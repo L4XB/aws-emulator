@@ -16,12 +16,13 @@
 //! which every handler calls first: the due instant is stored, never slept on,
 //! so a reporting operation only ever writes a change the clock already owed.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    DocumentAttribute, Principal, S3Path, ServerSideEncryptionConfiguration, Tag,
-    UserGroupResolutionConfiguration, UserTokenConfiguration,
+    DocumentAttribute, DocumentMetadataConfiguration, Principal, S3Path,
+    ServerSideEncryptionConfiguration, Tag, UserGroupResolutionConfiguration,
+    UserTokenConfiguration,
 };
 
 /// A process-wide mint counter, so two ids minted in the same nanosecond still differ.
@@ -179,6 +180,8 @@ pub struct Index {
     /// The `ClientToken` of the `CreateIndex` call that minted this index, so a
     /// retry with the same token answers with this same `Id`.
     pub client_token: Option<String>,
+    /// Explicit field configurations, ordered by field name for DescribeIndex.
+    pub document_metadata: BTreeMap<String, DocumentMetadataConfiguration>,
     pub documents: HashMap<String, StoredDocument>,
     /// Indexed question-answer pairs (`CreateFaq` is not implemented yet, so no
     /// call can raise this above zero).

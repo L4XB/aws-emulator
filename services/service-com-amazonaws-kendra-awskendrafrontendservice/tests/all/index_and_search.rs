@@ -1390,3 +1390,181 @@ async fn the_account_takes_at_most_its_indices_quota() {
         "once the deleted index is gone its slot must be free again"
     );
 }
+
+#[tokio::test]
+async fn metadata_updates_preserve_other_index_fields_and_lifecycle() {
+    let router = kendra();
+    let index = create_index(&router, "metadata-index").await;
+    let peer = create_index(&router, "metadata-peer").await;
+    let field = json!({
+        "Name": "department", "Type": "STRING_VALUE",
+        "Relevance": {"Importance": 5, "ValueImportanceMap": {"ops": 7}},
+        "Search": {"Facetable": true, "Searchable": true, "Displayable": true, "Sortable": false},
+    });
+    let request = json!({"Id": index, "DocumentMetadataConfigurationUpdates": [field]});
+    let (status, error) = call(&router, "UpdateIndex", request.clone()).await;
+    assert_eq!(
+        (status, error_code(&error).as_str()),
+        (409, "ConflictException")
+    );
+
+    wait_until_active(&router, &index).await;
+    wait_until_active(&router, &peer).await;
+    let (_, before) = call(&router, "DescribeIndex", json!({"Id": index})).await;
+    assert!(before.get("DocumentMetadataConfigurations").is_none());
+    let (_, peer_before) = call(&router, "DescribeIndex", json!({"Id": peer})).await;
+    put_text_document(
+        &router,
+        &index,
+        "existing-doc",
+        "Report",
+        "existing index content",
+    )
+    .await;
+    assert_eq!(call(&router, "UpdateIndex", request).await.0, 200);
+
+    let (status, result) = call(&router, "UpdateIndex", json!({
+        "Id": index, "Name": "renamed-metadata-index",
+        "Description": "Updated description", "RoleArn": "arn:aws:iam::123456789012:role/renamed-kendra",
+        "DocumentMetadataConfigurationUpdates": [
+            {"Name": "department", "Type": "STRING_VALUE", "Relevance": {"Importance": 6}},
+            {"Name": "year", "Type": "LONG_VALUE"},
+        ],
+    })).await;
+    assert_eq!(status, 200, "{result:?}");
+    let (_, after) = call(&router, "DescribeIndex", json!({"Id": index})).await;
+    let mut updated_field = field;
+    updated_field["Relevance"]["Importance"] = json!(6);
+    assert_eq!(
+        after["DocumentMetadataConfigurations"],
+        json!([updated_field, {"Name": "year", "Type": "LONG_VALUE"}])
+    );
+    assert_eq!(after["Name"], "renamed-metadata-index");
+    assert_eq!(after["Description"], "Updated description");
+    assert_eq!(
+        after["RoleArn"],
+        "arn:aws:iam::123456789012:role/renamed-kendra"
+    );
+    assert_eq!(after["Id"], before["Id"]);
+    assert_eq!(after["CreatedAt"], before["CreatedAt"]);
+    assert_ne!(after["UpdatedAt"], before["UpdatedAt"]);
+    assert_eq!(
+        after["IndexStatistics"]["TextDocumentStatistics"]["IndexedTextDocumentsCount"],
+        1
+    );
+
+    // Check both name-map transitions through public CreateIndex.
+    let replacement = create_index(&router, "metadata-index").await;
+    assert_ne!(replacement, index);
+    let (status, error) = call(
+        &router,
+        "CreateIndex",
+        json!({
+            "Name": "renamed-metadata-index", "RoleArn": ROLE_ARN,
+        }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&error).as_str()),
+        (400, "ResourceAlreadyExistException")
+    );
+    let (_, peer_after) = call(&router, "DescribeIndex", json!({"Id": peer})).await;
+    assert_eq!(peer_before, peer_after);
+
+    assert_eq!(
+        call(&router, "DeleteIndex", json!({"Id": index})).await.0,
+        200
+    );
+    let (status, error) = call(
+        &router,
+        "UpdateIndex",
+        json!({
+            "Id": index, "Description": "While deleting",
+        }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&error).as_str()),
+        (409, "ConflictException")
+    );
+    let (status, error) = call(
+        &router,
+        "UpdateIndex",
+        json!({
+            "Id": ABSENT_INDEX_ID, "Name": "missing-index",
+        }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&error).as_str()),
+        (404, "ResourceNotFoundException")
+    );
+}
+
+#[tokio::test]
+async fn invalid_metadata_batches_leave_the_index_entirely_unchanged() {
+    let router = kendra();
+    let index = create_index(&router, "metadata-validation").await;
+    let peer = create_index(&router, "rename-conflict").await;
+    wait_until_active(&router, &index).await;
+    let baseline = json!({"Name": "category", "Type": "STRING_VALUE"});
+    assert_eq!(
+        call(
+            &router,
+            "UpdateIndex",
+            json!({
+                "Id": index, "DocumentMetadataConfigurationUpdates": [baseline],
+            })
+        )
+        .await
+        .0,
+        200
+    );
+    let (_, before) = call(&router, "DescribeIndex", json!({"Id": index})).await;
+
+    for invalid in [
+        json!([{"Name": "new", "Type": "LONG_VALUE"}, {"Name": "category", "Type": "DATE_VALUE"}]),
+        json!([{"Name": "new", "Type": "LONG_VALUE"}, {"Name": "new", "Type": "LONG_VALUE"}]),
+        json!([{"Name": "new", "Type": "LONG_VALUE"}, {"Name": "bad", "Type": "NOT_A_TYPE"}]),
+    ] {
+        let (status, error) = call(
+            &router,
+            "UpdateIndex",
+            json!({
+                "Id": index, "Name": "invalid-rename", "Description": "will not be stored",
+                "DocumentMetadataConfigurationUpdates": invalid,
+            }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&error).as_str()),
+            (400, "ValidationException")
+        );
+        assert_eq!(
+            call(&router, "DescribeIndex", json!({"Id": index})).await.1,
+            before
+        );
+    }
+
+    let (status, error) = call(
+        &router,
+        "UpdateIndex",
+        json!({
+            "Id": index, "Name": "rename-conflict",
+            "DocumentMetadataConfigurationUpdates": [{"Name": "new", "Type": "STRING_VALUE"}],
+        }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&error).as_str()),
+        (409, "ConflictException")
+    );
+    assert_eq!(
+        call(&router, "DescribeIndex", json!({"Id": index})).await.1,
+        before
+    );
+    assert_eq!(
+        call(&router, "DescribeIndex", json!({"Id": peer})).await.1["Name"],
+        "rename-conflict"
+    );
+}

@@ -568,3 +568,152 @@ async fn a_locale_is_reachable_only_under_its_own_bot_version_and_id() {
         "a deleted bot's locale must be gone, got {status} {response:?}"
     );
 }
+
+#[tokio::test]
+async fn bot_locale_listing_scopes_filters_and_continuations() {
+    let router = emulator();
+    let bot = host_bot(&router, "LocaleInventory").await;
+    let other = host_bot(&router, "OtherLocaleInventory").await;
+    let draft = locales_uri(&bot, "DRAFT");
+    let other_draft = locales_uri(&other, "DRAFT");
+    for locale in ["en_US", "de_DE"] {
+        let (status, received) = call(
+            &router,
+            "PUT",
+            &draft,
+            Some(locale_body(locale, 0.5, json!({"description": locale}))),
+        )
+        .await;
+        assert_eq!(status, 202, "{received}");
+    }
+
+    let (status, first) = call(&router, "POST", &draft, Some(json!({"maxResults": 1}))).await;
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first["botId"], bot);
+    assert_eq!(first["botVersion"], "DRAFT");
+    let token = &first["nextToken"];
+    assert!(token.is_string(), "{first}");
+    let (status, second) = call(
+        &router,
+        "POST",
+        &draft,
+        Some(json!({"maxResults": 1, "nextToken": token})),
+    )
+    .await;
+    assert_eq!(status, 200, "{second}");
+    assert!(second["nextToken"].is_null(), "{second}");
+    let a = &first["botLocaleSummaries"][0];
+    let b = &second["botLocaleSummaries"][0];
+    assert!(a["localeName"].as_str().unwrap() < b["localeName"].as_str().unwrap());
+    assert_ne!(a["localeId"], b["localeId"]);
+    assert_eq!(a["description"], a["localeId"]);
+    assert!(a["lastUpdatedDateTime"].is_number());
+    assert!(a["botLocaleStatus"].is_string());
+
+    let descending = json!({"attribute": "BotLocaleName", "order": "Descending"});
+    let (status, reverse) =
+        call(&router, "POST", &draft, Some(json!({"sortBy": descending}))).await;
+    assert_eq!(status, 200, "{reverse}");
+    assert_eq!(reverse["botLocaleSummaries"][0]["localeId"], b["localeId"]);
+    for (operator, value) in [("EQ", a["localeName"].as_str().unwrap()), ("CO", "English")] {
+        let (status, filtered) = call(
+            &router,
+            "POST",
+            &draft,
+            Some(json!({"filters": [{"name": "BotLocaleName", "operator": operator, "values": [value]}]})),
+        )
+        .await;
+        assert_eq!(status, 200, "{filtered}");
+        let locales = filtered["botLocaleSummaries"].as_array().unwrap();
+        assert_eq!(locales.len(), 1);
+        assert_eq!(locales[0]["localeId"], a["localeId"]);
+    }
+
+    let (status, empty) = call(&router, "POST", &other_draft, Some(json!({}))).await;
+    assert_eq!(status, 200, "{empty}");
+    assert_eq!(empty["botLocaleSummaries"], json!([]));
+    assert!(empty["nextToken"].is_null());
+    let (status, response) = call(
+        &router,
+        "PUT",
+        &other_draft,
+        Some(locale_body(b["localeId"].as_str().unwrap(), 0.5, json!({}))),
+    )
+    .await;
+    assert_eq!(status, 202, "{response}");
+    for (path, body) in [
+        (other_draft, json!({"nextToken": token})),
+        (locales_uri(&bot, "9"), json!({})),
+        (locales_uri("0000000000", "DRAFT"), json!({})),
+        (draft.clone(), json!({"nextToken": "invalid"})),
+        (
+            draft.clone(),
+            json!({"nextToken": token, "sortBy": descending}),
+        ),
+        (
+            draft.clone(),
+            json!({"nextToken": token, "filters": [{"name": "BotLocaleName", "operator": "EQ", "values": [b["localeName"]]}]}),
+        ),
+        (draft.clone(), json!({"maxResults": 0})),
+        (draft.clone(), json!({"maxResults": 1001})),
+        (
+            draft,
+            json!({"filters": [{"name": "BotLocaleName", "operator": "EQ", "values": ["English", "German"]}]}),
+        ),
+    ] {
+        let (status, error) = call(&router, "POST", &path, Some(body)).await;
+        assert_eq!(status, 400, "{path}: {error}");
+        assert_eq!(error_code(&error), "ValidationException", "{path}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn bot_locale_listing_uses_the_numbered_version_snapshot() {
+    let router = emulator();
+    let bot = host_bot(&router, "VersionLocaleInventory").await;
+    let draft = locales_uri(&bot, "DRAFT");
+    for locale in ["en_US", "fr_FR"] {
+        let (status, response) = call(
+            &router,
+            "PUT",
+            &draft,
+            Some(locale_body(locale, 0.5, json!({}))),
+        )
+        .await;
+        assert_eq!(status, 202, "{response}");
+    }
+    let (status, version) = call(
+        &router,
+        "PUT",
+        &format!("/bots/{bot}/botversions"),
+        Some(json!({"botVersionLocaleSpecification": {"fr_FR": {"sourceBotVersion": "DRAFT"}}})),
+    )
+    .await;
+    assert_eq!(status, 202, "{version}");
+    let version = text(&version, "botVersion");
+    let (status, listed) = call(
+        &router,
+        "POST",
+        &locales_uri(&bot, &version),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, 200, "{listed}");
+    assert_eq!(listed["botId"], bot);
+    assert_eq!(listed["botVersion"], version);
+    let locales = listed["botLocaleSummaries"].as_array().unwrap();
+    assert_eq!(locales.len(), 1);
+    assert_eq!(locales[0]["localeId"], "fr_FR");
+    let (status, first_draft) = call(&router, "POST", &draft, Some(json!({"maxResults": 1}))).await;
+    assert_eq!(status, 200, "{first_draft}");
+    assert!(first_draft["nextToken"].is_string());
+    let (status, error) = call(
+        &router,
+        "POST",
+        &locales_uri(&bot, &version),
+        Some(json!({"nextToken": first_draft["nextToken"]})),
+    )
+    .await;
+    assert_eq!(status, 400, "{error}");
+    assert_eq!(error_code(&error), "ValidationException");
+}

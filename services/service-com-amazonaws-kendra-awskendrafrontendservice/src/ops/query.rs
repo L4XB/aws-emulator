@@ -308,10 +308,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             } = judge_request(&input)?;
             let term_set: ::std::collections::HashSet<&str> =
                 query_terms.iter().map(String::as_str).collect();
-            let requested_attributes: Option<::std::collections::HashSet<&str>> = input
-                .requested_document_attributes
-                .as_ref()
-                .map(|keys| keys.iter().map(String::as_str).collect());
+            let requested_attributes: Option<::std::collections::HashSet<&str>> =
+                input.requested_document_attributes.as_ref().map(|keys| {
+                    keys.iter()
+                        .map(String::as_str)
+                        .filter(|key| index.attribute_is_displayable(key))
+                        .collect()
+                });
 
             // DOCUMENT results come from the documents in the index. QUESTION_ANSWER
             // and ANSWER results are drawn from FAQs, and no operation that indexes an
@@ -574,7 +577,7 @@ fn result_item(
             .and_then(|title| text_with_highlights(title, query_terms)),
         document_excerpt: text_with_highlights(&excerpt(&document.body_text, query_terms), query_terms),
         document_uri: document_uri(document),
-        // Kendra returns the attributes the caller asked for.
+        // Return only the requested attributes visible on the bound index.
         document_attributes: requested_attributes.map(|keys| {
             document
                 .attributes

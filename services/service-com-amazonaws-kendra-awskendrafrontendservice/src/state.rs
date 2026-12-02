@@ -16,7 +16,7 @@
 //! which every handler calls first: the due instant is stored, never slept on,
 //! so a reporting operation only ever writes a change the clock already owed.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
@@ -213,22 +213,52 @@ impl Index {
             .sum()
     }
 
+    /// Whether a requested custom document attribute is visible in Query.
+    pub fn attribute_is_displayable(&self, key: &str) -> bool {
+        !is_custom_field(key)
+            || self
+                .document_metadata
+                .get(key)
+                .and_then(|field| field.search.as_ref())
+                .is_none_or(|search| search.displayable)
+    }
+
     /// Documents matching `terms`, most relevant first.
     ///
-    /// A document matches when at least one query term is one of its own terms
-    /// (title or body, case-insensitively). The score weights a title match
-    /// above a body match, and ties break on `Document.Id` so a repeated query
-    /// returns a stable order.
-    ///
-    /// The cost is BOUNDED on both factors: one hash lookup per (document, query
-    /// term) pair, with the documents in an index capped by
-    /// [`document_quota`] and the query terms capped by the caller-side limit on
-    /// `QueryText` that `Query` enforces before calling this.
+    /// Title and body hits retain the existing token score and ordering. An
+    /// explicitly searchable string field can add a document to the result set
+    /// without affecting the score of any title or body match.
     pub fn search(&self, terms: &[String]) -> Vec<DocumentMatch> {
+        let searchable: HashMap<&str, &str> = self
+            .document_metadata
+            .values()
+            .filter(|field| {
+                is_custom_field(&field.name)
+                    && matches!(field.r#type.as_str(), "STRING_VALUE" | "STRING_LIST_VALUE")
+                    && field
+                        .search
+                        .as_ref()
+                        .is_some_and(|search| search.searchable)
+            })
+            .map(|field| (field.name.as_str(), field.r#type.as_str()))
+            .collect();
+        let wanted: HashSet<&str> = terms.iter().map(String::as_str).collect();
         let mut matches: Vec<DocumentMatch> = self
             .documents
             .values()
-            .filter_map(|doc| DocumentMatch::of(doc, terms))
+            .filter_map(|doc| {
+                DocumentMatch::of(doc, terms).or_else(|| {
+                    if searchable.is_empty() {
+                        return None;
+                    }
+                    let matched_terms = metadata_hits(doc, &searchable, &wanted);
+                    (matched_terms != 0).then(|| DocumentMatch {
+                        document_id: doc.id.clone(),
+                        score: 0,
+                        matched_terms,
+                    })
+                })
+            })
             .collect();
         matches.sort_by(|a, b| {
             b.score
@@ -237,6 +267,61 @@ impl Index {
         });
         matches
     }
+}
+
+// The public Kendra field-mapping guide lists these reserved fields. Search
+// settings for them are separate from the custom attribute handling here.
+fn is_custom_field(key: &str) -> bool {
+    !matches!(
+        key,
+        "_authors"
+            | "_category"
+            | "_created_at"
+            | "_data_source_id"
+            | "_document_body"
+            | "_document_id"
+            | "_document_title"
+            | "_email_id"
+            | "_excerpt_page_number"
+            | "_faq_id"
+            | "_file_type"
+            | "_language_code"
+            | "_last_updated_at"
+            | "_source_uri"
+            | "_version"
+            | "_view_count"
+    )
+}
+
+/// Count distinct sought terms in the document's current searchable fields.
+/// Metadata stays with the original document. A settings update applies to it
+/// at Query time, including documents submitted before the field was configured.
+fn metadata_hits(
+    doc: &StoredDocument,
+    searchable: &HashMap<&str, &str>,
+    wanted: &HashSet<&str>,
+) -> usize {
+    let mut matched = HashSet::new();
+    for attribute in &doc.attributes {
+        let values = match searchable.get(attribute.key.as_str()).copied() {
+            Some("STRING_VALUE") => attribute.value.string_value.as_slice(),
+            Some("STRING_LIST_VALUE") => {
+                attribute.value.string_list_value.as_deref().unwrap_or(&[])
+            }
+            _ => continue,
+        };
+        for value in values {
+            tokenize(value, |_, _, term| {
+                if let Some(&wanted_term) = wanted.get(term.as_str()) {
+                    matched.insert(wanted_term);
+                }
+            });
+        }
+        if matched.len() == wanted.len() {
+            break;
+        }
+    }
+    matched.len()
 }
 
 /// How well one stored document matched a query.

@@ -1568,3 +1568,176 @@ async fn invalid_metadata_batches_leave_the_index_entirely_unchanged() {
         "rename-conflict"
     );
 }
+
+#[tokio::test]
+async fn query_observes_custom_search_and_display_updates_without_reingestion() {
+    let router = kendra();
+    let index = create_index(&router, "custom-metadata").await;
+    let peer = create_index(&router, "custom-metadata-peer").await;
+    wait_until_active(&router, &index).await;
+    wait_until_active(&router, &peer).await;
+
+    let document = json!({
+        "Id": "report", "Title": "Stable title",
+        "Blob": aws_smithy_types::base64::encode("An ordinary report."),
+        "ContentType": "PLAIN_TEXT",
+        "Attributes": [
+            {"Key": "topic", "Value": {"StringValue": "Garnet-Delta"}},
+            {"Key": "labels", "Value": {"StringListValue": ["Ochre", "Obsidian quartz"]}},
+            {"Key": "priority", "Value": {"LongValue": 98761}},
+            {"Key": "mismatch", "Value": {"StringValue": "mismatchedtoken"}},
+            {"Key": "unconfigured", "Value": {"StringValue": "unconfiguredtoken"}},
+            {"Key": "_source_uri", "Value": {"StringValue": "https://example.com/doc"}},
+        ],
+    });
+    let requests = [
+        "topic",
+        "labels",
+        "priority",
+        "mismatch",
+        "unconfigured",
+        "_source_uri",
+    ];
+    for target in [&index, &peer] {
+        let (status, reply) = call(
+            &router,
+            "BatchPutDocument",
+            json!({
+                "IndexId": target, "Documents": [document],
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "{reply:?}");
+        assert_eq!(reply["FailedDocuments"], json!([]));
+    }
+
+    async fn query(
+        router: &MultiServiceRouter,
+        index: &str,
+        text: &str,
+        attributes: &[&str],
+    ) -> Value {
+        let mut request = json!({"IndexId": index, "QueryText": text});
+        if !attributes.is_empty() {
+            request["RequestedDocumentAttributes"] = json!(attributes);
+        }
+        let (status, result) = call(router, "Query", request).await;
+        assert_eq!(status, 200, "{result:?}");
+        result
+    }
+
+    fn attribute_keys(result: &Value) -> Vec<&str> {
+        result["ResultItems"][0]["DocumentAttributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|attribute| attribute["Key"].as_str().unwrap())
+            .collect()
+    }
+
+    let before = query(&router, &index, "ordinary", &requests).await;
+    assert_eq!(attribute_keys(&before), requests);
+    let no_projection = query(&router, &index, "ordinary", &[]).await;
+    assert!(no_projection["ResultItems"][0]
+        .get("DocumentAttributes")
+        .is_none());
+    assert_eq!(
+        query(&router, &index, "garnet", &[]).await["TotalNumberOfResults"],
+        0
+    );
+
+    for (searchable, displayable) in [
+        (true, true),
+        (true, false),
+        (false, false),
+        (false, true),
+        (true, true),
+    ] {
+        let (status, reply) = call(
+            &router,
+            "UpdateIndex",
+            json!({
+                "Id": index, "DocumentMetadataConfigurationUpdates": [
+                    {"Name": "topic", "Type": "STRING_VALUE", "Search": {
+                        "Searchable": searchable, "Displayable": displayable,
+                    }},
+                    {"Name": "labels", "Type": "STRING_LIST_VALUE", "Search": {
+                        "Searchable": searchable, "Displayable": displayable,
+                    }},
+                    {"Name": "priority", "Type": "LONG_VALUE", "Search": {
+                        "Searchable": true, "Displayable": true,
+                    }},
+                    {"Name": "mismatch", "Type": "STRING_LIST_VALUE", "Search": {
+                        "Searchable": true, "Displayable": true,
+                    }},
+                    {"Name": "_source_uri", "Type": "STRING_VALUE", "Search": {
+                        "Searchable": true, "Displayable": false,
+                    }},
+                ],
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "{reply:?}");
+        for term in ["GARNET", "obsidian", "ochre"] {
+            let result = query(&router, &index, term, &[]).await;
+            assert_eq!(
+                result["TotalNumberOfResults"],
+                i32::from(searchable),
+                "{term}: {result:?}"
+            );
+        }
+        for term in [
+            "garn",
+            "unconfiguredtoken",
+            "mismatchedtoken",
+            "98761",
+            "https",
+        ] {
+            assert_eq!(
+                query(&router, &index, term, &[]).await["TotalNumberOfResults"],
+                0,
+                "{term}"
+            );
+        }
+
+        let hit = query(&router, &index, "ordinary", &requests).await;
+        let mut visible = requests.to_vec();
+        if !displayable {
+            visible.drain(..2);
+        }
+        assert_eq!(attribute_keys(&hit), visible);
+        for key in [
+            "DocumentId",
+            "DocumentTitle",
+            "DocumentExcerpt",
+            "DocumentURI",
+            "ScoreAttributes",
+        ] {
+            assert_eq!(
+                hit["ResultItems"][0][key], before["ResultItems"][0][key],
+                "{key}"
+            );
+        }
+        let requested_topic = query(&router, &index, "ordinary", &["topic"]).await;
+        let projected = if displayable {
+            vec!["topic"]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(attribute_keys(&requested_topic), projected);
+        assert!(
+            query(&router, &index, "ordinary", &[]).await["ResultItems"][0]
+                .get("DocumentAttributes")
+                .is_none()
+        );
+
+        assert_eq!(
+            query(&router, &peer, "garnet", &[]).await["TotalNumberOfResults"],
+            0
+        );
+        assert_eq!(
+            attribute_keys(&query(&router, &peer, "ordinary", &requests).await),
+            requests
+        );
+    }
+}

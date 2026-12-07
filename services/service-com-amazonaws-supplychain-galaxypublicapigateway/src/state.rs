@@ -841,6 +841,46 @@ pub fn entity_event_dataset_load() -> DataIntegrationEventDatasetTargetDetails {
     }
 }
 
+/// Whether the `eventType` a send names and the `datasetTarget` its request carried
+/// describe one load, and the sentence the send is refused with when they do not
+/// (`ValidationException`, HTTP 400) — `None` when the two go together.
+///
+/// SOURCE: the `datasetTarget` member's own documentation, "The target dataset
+/// configuration for scn.data.dataset event type", read beside the `eventType` member's,
+/// which gives that one type as "Send data directly to any specified dataset" and every
+/// other as "Send data to <some> dataset". The member is therefore the target configuration
+/// of exactly [`DATA_INTEGRATION_EVENT_TYPE_DATASET`]: an event of that type is loaded into
+/// the dataset its OWN request names, so a send of it carrying no target names no
+/// destination to load into at all; an event of any other type is loaded into the dataset
+/// the service keeps for that type ([`entity_event_dataset_load`]), which no request
+/// chooses, so a target such a send carries configures nothing. The model cannot express
+/// the dependency — the member is plainly optional — so the pair is checked here and
+/// refused with the modelled 400, in the same sentence forms the flow writes refuse their
+/// own type-to-configuration dependency with ([`missing_configuration_message`] and
+/// [`unsupported_configuration_message`]). No recording fixes AWS's own wording for either
+/// refusal, so a later reader re-verifies these sentences against one.
+pub fn event_dataset_target_problem(
+    event_type: &str,
+    carries_dataset_target: bool,
+) -> Option<String> {
+    match (
+        event_type == DATA_INTEGRATION_EVENT_TYPE_DATASET,
+        carries_dataset_target,
+    ) {
+        (true, false) => Some(missing_configuration_message(
+            "datasetTarget",
+            "eventType",
+            DATA_INTEGRATION_EVENT_TYPE_DATASET,
+        )),
+        (false, true) => Some(unsupported_configuration_message(
+            "datasetTarget",
+            "eventType",
+            event_type,
+        )),
+        (true, true) | (false, false) => None,
+    }
+}
+
 /// How a send refuses a `data` payload that is not the JSON the member documents
 /// (`ValidationException`, HTTP 400).
 ///
@@ -978,8 +1018,8 @@ pub fn flow_dataset_end_type(dataset_identifier: &str) -> String {
     kind.to_string()
 }
 
-/// How a flow write refuses a request that declares a source, target or transformation
-/// type but carries none of the configuration that type is configured by.
+/// How a write refuses a request that declares a type but carries none of the
+/// configuration that type is configured by.
 ///
 /// SOURCE: the configuration members themselves — each `…Type` member is the
 /// discriminator for the sibling that configures it (`s3Source` is "The S3
@@ -989,8 +1029,21 @@ pub fn flow_dataset_end_type(dataset_identifier: &str) -> String {
 /// target or transformation at all and cannot be stored as one. The model cannot express
 /// the dependency, so it is refused here with the modelled 400. No recording fixes AWS's
 /// own wording for this refusal, so a later reader re-verifies the sentence against one.
-pub fn missing_flow_configuration_message(member: &str, discriminator: &str, value: &str) -> String {
+///
+/// Shared by every write of this service that carries such a dependency: the flow writes'
+/// source, target and transformation types ([`flow_configuration_problem`]) and the event
+/// send's `datasetTarget`, which belongs to one `eventType`
+/// ([`event_dataset_target_problem`]) — so one defect is reported in one sentence form
+/// wherever it occurs.
+pub fn missing_configuration_message(member: &str, discriminator: &str, value: &str) -> String {
     format!("{member} is required when {discriminator} is {value}")
+}
+
+/// How a write refuses a configuration member the request carried for a declared type that
+/// member configures nothing for — the other direction of the dependency
+/// [`missing_configuration_message`] reports, so both are reported in one sentence form.
+pub fn unsupported_configuration_message(member: &str, discriminator: &str, value: &str) -> String {
+    format!("{member} is not supported when {discriminator} is {value}")
 }
 
 /// The first declared flow type whose configuration the request omitted, as the sentence
@@ -1014,7 +1067,7 @@ pub fn flow_configuration_problem(
             _ => None,
         };
         if let Some(member) = missing {
-            return Some(missing_flow_configuration_message(
+            return Some(missing_configuration_message(
                 member,
                 "sourceType",
                 &source.source_type,
@@ -1028,7 +1081,7 @@ pub fn flow_configuration_problem(
         _ => None,
     };
     if let Some(member) = missing_target {
-        return Some(missing_flow_configuration_message(
+        return Some(missing_configuration_message(
             member,
             "targetType",
             &target.target_type,
@@ -1038,7 +1091,7 @@ pub fn flow_configuration_problem(
     if transformation.transformation_type == FLOW_TRANSFORMATION_TYPE_SQL
         && transformation.sql_transformation.is_none()
     {
-        return Some(missing_flow_configuration_message(
+        return Some(missing_configuration_message(
             "sqlTransformation",
             "transformationType",
             &transformation.transformation_type,

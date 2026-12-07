@@ -17,6 +17,11 @@
 //! account is refused by the gateway's authorization step before the target is looked up
 //! at all, and an `eventId` an instance holds no event under is a not-found.
 //!
+//! WHICH event the target belongs to is the `eventType`, not the member's presence: the
+//! member configures the one type documented for it, so that type must carry a target and
+//! no other type may, and a send whose pair describes no load is refused before any
+//! identifier is resolved.
+//!
 //! The tables span what the rule generalises over: the namespace the target names
 //! (pre-defined, created, never created), the dataset name, every value of the
 //! `operationType` enum, a dataset the instance held and deleted, the payload form (one
@@ -968,4 +973,214 @@ async fn a_target_naming_another_instances_dataset_is_refused_and_records_nothin
             "case {case:?}: the refused send must leave no event to list, got {body}"
         );
     }
+}
+
+/// The sentence a send of the one type that names its own target dataset is refused with
+/// when it carries none, written out HERE rather than read from the crate: the wording is
+/// the requirement, so a drift in the function the handler answers from fails this suite
+/// instead of travelling with it. Its only variable part is the `eventType` the member
+/// belongs to.
+fn target_required_sentence() -> String {
+    format!("datasetTarget is required when eventType is {DATASET_EVENT_TYPE}")
+}
+
+/// The sentence a send of any OTHER type is refused with when it carries a target: written
+/// out here for the same reason, its only variable part being the `eventType` the request
+/// named.
+fn target_unsupported_sentence(event_type: &str) -> String {
+    format!("datasetTarget is not supported when eventType is {event_type}")
+}
+
+/// What one row of the pairing table must be answered with.
+enum Expected {
+    /// The pair describes one load: the send is recorded.
+    Accepted,
+    /// The `eventType` and the `datasetTarget` describe no load: `ValidationException`
+    /// (400) carrying this sentence.
+    PairRefused(String),
+    /// The pair is the one the member configures, but the identifier names no dataset of
+    /// this instance's lake: the target's own `ResourceNotFoundException` (404).
+    TargetNotFound(String),
+}
+
+/// RULE: `datasetTarget` is the target configuration of exactly ONE `eventType` — the one
+/// documented as "Send data directly to any specified dataset" — so the pair a request
+/// carries decides the send: that type must name a target, having no other way to say which
+/// dataset its payload is loaded into, and no other type may name one, each of those being
+/// loaded into the dataset the service keeps for it. A send whose pair describes no load is
+/// refused `ValidationException` (400) and records nothing, whatever the target it carried
+/// would have resolved to: the pairing is settled before any identifier is looked up, so
+/// such a send is never answered the target's own not-found.
+///
+/// The rows span every modelled `DataIntegrationEventType` (source:
+/// `DATA_INTEGRATION_EVENT_TYPE_VALUES`, the model's own enum, so no type rides on
+/// another's row) crossed with what the send carries for a target — none, one naming a
+/// dataset this instance's lake holds, one naming a dataset nothing created — and along the
+/// `operationType` such a target names, every value of the modelled enum.
+#[tokio::test]
+async fn the_dataset_target_member_belongs_to_the_dataset_event_type_alone() {
+    let emulator = Emulator::new();
+    let instance = emulator.given_instance("the target pairing").await;
+    let held = emulator
+        .given_dataset("the target pairing", &instance, "default", "lines")
+        .await;
+    // A well-formed identifier of the same instance's lake that no dataset was created
+    // under, so a row can carry a target that resolves to nothing.
+    let absent = dataset_arn(&instance, "default", "never_created");
+
+    let mut recorded = 0_usize;
+    let mut row_index = 0_usize;
+    for event_type in DATA_INTEGRATION_EVENT_TYPE_VALUES.iter().copied() {
+        let names_own_target = event_type == DATASET_EVENT_TYPE;
+        for (target_case, target) in [
+            ("no target at all", None),
+            ("a target this lake holds", Some(held.as_str())),
+            ("a target nothing created", Some(absent.as_str())),
+        ] {
+            // Every value of `DataIntegrationEventDatasetOperationType` is carried by some
+            // row, so the pairing decision cannot depend on which operation was asked.
+            let operation_type = DATA_INTEGRATION_EVENT_DATASET_OPERATION_TYPE_VALUES
+                [row_index % DATA_INTEGRATION_EVENT_DATASET_OPERATION_TYPE_VALUES.len()];
+            row_index += 1;
+            let case = format!("{event_type} with {target_case} / {operation_type}");
+
+            let expected = match (names_own_target, target) {
+                (true, None) => Expected::PairRefused(target_required_sentence()),
+                (false, Some(_)) => Expected::PairRefused(target_unsupported_sentence(event_type)),
+                (true, Some(arn)) if arn == absent => {
+                    Expected::TargetNotFound(target_not_valid_sentence(arn))
+                }
+                _ => Expected::Accepted,
+            };
+
+            let mut request = json!({
+                "eventType": event_type,
+                "eventGroupId": format!("group-{row_index}"),
+                "data": one_record().to_string(),
+            });
+            if let Some(arn) = target {
+                request["datasetTarget"] = json!({
+                    "datasetIdentifier": arn,
+                    "operationType": operation_type,
+                });
+            }
+            let (status, body) = emulator.send_event(&instance, request).await;
+
+            match expected {
+                Expected::PairRefused(sentence) => {
+                    assert_eq!(
+                        status, 400,
+                        "case {case:?}: a pair describing no load expected 400, got {status} \
+                         with {body}"
+                    );
+                    assert_eq!(
+                        error_code(&case, &body),
+                        "ValidationException",
+                        "case {case:?}: expected a ValidationException envelope, got {body}"
+                    );
+                    let message = message_of(&case, &body);
+                    assert_eq!(
+                        message, sentence,
+                        "case {case:?}: expected {sentence:?}, got {message:?}"
+                    );
+                }
+                Expected::TargetNotFound(sentence) => {
+                    assert_eq!(
+                        status, 404,
+                        "case {case:?}: a target naming no dataset expected 404, got {status} \
+                         with {body}"
+                    );
+                    assert_eq!(
+                        error_code(&case, &body),
+                        "ResourceNotFoundException",
+                        "case {case:?}: expected a ResourceNotFoundException envelope, got {body}"
+                    );
+                    let message = message_of(&case, &body);
+                    assert_eq!(
+                        message, sentence,
+                        "case {case:?}: expected {sentence:?}, got {message:?}"
+                    );
+                }
+                Expected::Accepted => {
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: a pair describing one load expected 200, got {status} \
+                         with {body}"
+                    );
+                    let event_id = event_id_of(&case, &body);
+                    recorded += 1;
+
+                    // The accepted send is readable back, and the load it reports is the one
+                    // its EVENT TYPE drives: the type that names its own target reports that
+                    // dataset and the operation the request asked, and every other type
+                    // reports the service's own dataset, which it names not at all.
+                    let (status, body) = emulator.get_event(&instance, &event_id).await;
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: GetDataIntegrationEvent expected 200, got {status} with \
+                         {body}"
+                    );
+                    let event = event_of(&case, &body);
+                    assert_eq!(
+                        event.get("eventType").and_then(Value::as_str),
+                        Some(event_type),
+                        "case {case:?}: the event must report the type it was sent as, got {event}"
+                    );
+                    let details = event.get("datasetTargetDetails").unwrap_or_else(|| {
+                        panic!("case {case:?}: the event reports no dataset load: {event}")
+                    });
+                    let identifier = details.get("datasetIdentifier").and_then(Value::as_str);
+                    if names_own_target {
+                        assert_eq!(
+                            identifier,
+                            target,
+                            "case {case:?}: the load must name the dataset the request named, \
+                             got {details}"
+                        );
+                        assert_eq!(
+                            details.get("operationType").and_then(Value::as_str),
+                            Some(operation_type),
+                            "case {case:?}: the load must report the operation the request \
+                             asked, got {details}"
+                        );
+                    } else {
+                        assert_eq!(
+                            identifier, None,
+                            "case {case:?}: a load into a dataset no client addressed names \
+                             none, got {details}"
+                        );
+                        // `APPEND`: the load adds the event's records to the service's own
+                        // dataset, the request having named no operation.
+                        assert_eq!(
+                            details.get("operationType").and_then(Value::as_str),
+                            Some(DATA_INTEGRATION_EVENT_DATASET_OPERATION_TYPE_VALUES[0]),
+                            "case {case:?}: an entity event's load appends, got {details}"
+                        );
+                    }
+                    assert_eq!(
+                        load_status(&case, &event),
+                        DATASET_LOAD_STATUS_SUCCEEDED,
+                        "case {case:?}: an accepted event's load must reach its terminal \
+                         status, got {event}"
+                    );
+                }
+            }
+
+            // Only the accepted sends recorded anything: a refused pair leaves the store
+            // exactly as it was, so no hollow event is left behind for a read to report.
+            assert_eq!(
+                emulator.stored_events(&instance),
+                recorded,
+                "case {case:?}: only a send describing one load records an event"
+            );
+        }
+    }
+
+    // Exactly one pairing per event type describes a load: the dataset type's own target,
+    // and no target at all for each of the others.
+    assert_eq!(
+        recorded,
+        DATA_INTEGRATION_EVENT_TYPE_VALUES.len(),
+        "every modelled event type has exactly one accepted pairing in the table"
+    );
 }

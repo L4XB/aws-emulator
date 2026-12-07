@@ -6,9 +6,12 @@
 //! reads then answer from. The gateway authorizes the call against the addressed INSTANCE
 //! first, so an `instanceId` naming no instance of this account is an
 //! `AccessDeniedException` (403); a `datasetTarget` naming a dataset this instance's data
-//! lake does not hold is a `ResourceNotFoundException` (404) and records nothing; a send
-//! past the per-instance event cap is the modelled `ServiceQuotaExceededException` (402);
-//! and a replayed `clientToken` answers with the event the first call recorded.
+//! lake does not hold is a `ResourceNotFoundException` (404) and records nothing; a request
+//! whose `eventType` and `datasetTarget` do not go together — the one type that names its
+//! own target dataset without one, or any other type with one — is the modelled
+//! `ValidationException` (400); a send past the per-instance event cap is the modelled
+//! `ServiceQuotaExceededException` (402); and a replayed `clientToken` answers with the
+//! event the first call recorded.
 //!
 //! The event's `data` payload is NOT stored: the modelled `DataIntegrationEvent` shape the
 //! reads answer carries no member for it, so nothing a read reports could come from it —
@@ -233,6 +236,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `datasetTarget` is the target configuration of the ONE event type that names its
+        // own dataset, so the pair the request carries is settled before anything is
+        // recorded and before a token is looked up: that type must carry a target, having no
+        // other way to name the dataset it loads into, and no other type may, the dataset it
+        // loads into being one the service keeps rather than one a request chooses.
+        if let Some(message) = crate::state::event_dataset_target_problem(
+            &input.event_type,
+            input.dataset_target.is_some(),
+        ) {
+            return Err(SendDataIntegrationEventErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A replayed `clientToken` answers with the event the first call recorded: the
         // operation is `@idempotent` and its token is an `@idempotencyToken`, so a retry
         // must not record a second event. The token is remembered per INSTANCE, so a token
@@ -253,14 +273,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // An event of the type that names its own target dataset is recorded against THAT
-        // dataset, so a target the instance's data lake does not hold names nothing to load
-        // into and the event is not recorded at all. Every other event type is loaded into
-        // the dataset the service keeps for it, which no request addresses. The identifier is
-        // resolved against the ADDRESSED instance's data lake, so one naming a dataset of
-        // another instance names nothing this send can load into either.
-        let dataset_target_details = match input.dataset_target {
-            Some(target) => {
+        // The EVENT TYPE decides how the event is recorded, the target member belonging to
+        // one of them: an event of the type that names its own target dataset is recorded
+        // against THAT dataset, so a target the instance's data lake does not hold names
+        // nothing to load into and the event is not recorded at all. Every other event type
+        // is loaded into the dataset the service keeps for it, which no request addresses.
+        // The identifier is resolved against the ADDRESSED instance's data lake, so one
+        // naming a dataset of another instance names nothing this send can load into either.
+        let dataset_target_details = match (
+            input.event_type == crate::state::DATA_INTEGRATION_EVENT_TYPE_DATASET,
+            input.dataset_target,
+        ) {
+            (true, Some(target)) => {
                 if store
                     .instance_dataset(&input.instance_id, &target.dataset_identifier)
                     .is_none()
@@ -287,8 +311,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             }
             // Every other type is loaded into the dataset the service keeps for it, which no
-            // client addresses, so the load is reported without naming one.
-            None => Some(crate::state::entity_event_dataset_load()),
+            // client addresses, so the load is reported without naming one. The pair above
+            // has already been settled, so neither mismatched pairing reaches this arm.
+            _ => Some(crate::state::entity_event_dataset_load()),
         };
 
         // The store holds its events for the life of the process and this is the only

@@ -938,7 +938,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             website_redirect_location: input.website_redirect_location.clone(),
             // The user-defined metadata this initiation carried, as the object the completion
             // writes stores it ([`crate::state::stored_user_metadata`]).
-            metadata: crate::state::stored_user_metadata(input.metadata.as_ref()),
+            metadata: crate::state::stored_user_metadata(input.metadata.as_ref(), ctx.parts()),
             tags,
             encryption: encryption.clone(),
             checksum_algorithm: input.checksum_algorithm.clone(),

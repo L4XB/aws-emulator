@@ -1468,7 +1468,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             object.content_encoding = input.content_encoding.clone();
             object.content_language = input.content_language.clone();
             object.expires = input.expires.clone();
-            object.metadata = crate::state::stored_user_metadata(input.metadata.as_ref());
+            object.metadata =
+                crate::state::stored_user_metadata(input.metadata.as_ref(), ctx.parts());
         }
 
         // Recorded through the one place an object is ever recorded, so a copy counts

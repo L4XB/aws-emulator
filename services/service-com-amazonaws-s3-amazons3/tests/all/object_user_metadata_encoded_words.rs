@@ -39,7 +39,11 @@ async fn head_object(router: &MultiServiceRouter, bucket: &str, key: &str) -> An
 ///
 /// Written here rather than taken from the crate under test, so the rule is judged against a
 /// reading of the published form rather than against the emulator's own.
-fn stated_text(value: &str) -> String {
+///
+/// `pub(crate)`: the suite that pins the SPELLING a read carries
+/// ([`super::object_user_metadata_reported_spelling`]) reads the text that spelling states
+/// through this one reading rather than a second copy of it.
+pub(crate) fn stated_text(value: &str) -> String {
     let Some(word) = value
         .strip_prefix("=?")
         .and_then(|rest| rest.strip_suffix("?="))

@@ -1245,7 +1245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             // each `x-amz-meta-` header value states, which for a value written as an RFC 2047
             // encoded word is the text it encodes rather than the spelling
             // ([`crate::state::stored_user_metadata`]).
-            metadata: crate::state::stored_user_metadata(input.metadata.as_ref()),
+            metadata: crate::state::stored_user_metadata(input.metadata.as_ref(), ctx.parts()),
             // A write REPLACES the whole object, so the object it replaces takes its tag
             // set with it: what the key carries afterwards is the tag set THIS request's
             // `x-amz-tagging` header named, and nothing of the one before it — a write

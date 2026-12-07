@@ -37,6 +37,13 @@
 //! `ACTIVE` does not serve its data plane yet, so it is [`NOT_SERVING_STATUS`]: the address
 //! exists and the plane behind it is not up.
 //!
+//! A failure of THIS SERVICE'S OWN store — reaching no store at all, before any connector is
+//! resolved and before anything this plane depends on is called — is a fault on the server's
+//! own side, so it is [`INTERNAL_FAILURE_STATUS`], the same class every modelled operation of
+//! this service reports an unreachable store in. The upstream class
+//! ([`CA_UNAVAILABLE_STATUS`]) states that Amazon Web Services Private CA was reached and had
+//! no certificate to present, so it is answered only on a path that did reach it.
+//!
 //! # Where it is addressed
 //!
 //! Both addressings `Connector$Endpoint` is announced on
@@ -97,6 +104,13 @@ const NOT_SERVING_STATUS: u16 = 503;
 /// What a connector whose private CA cannot be read is answered with: the plane reached
 /// Amazon Web Services Private CA and has no certificate to present.
 const CA_UNAVAILABLE_STATUS: u16 = 502;
+
+/// What a request this plane could not reach this service's own store for is answered with: a
+/// fault on the server's own side, which nothing about the request caused and no value in it
+/// can avoid. It is the status the modelled `InternalServerException` every operation of this
+/// service reports that same condition with renders as, so one condition has one class on
+/// both of this service's wires.
+const INTERNAL_FAILURE_STATUS: u16 = 500;
 
 /// How large a PEM body this plane will decode a certificate out of.
 ///
@@ -164,9 +178,13 @@ impl<Eng: Send + Sync + 'static> ScepDataPlane<Eng> {
         // What the connector record says, read under the lock and carried out of it, so the
         // private CA is read with no lock held.
         let serving = {
+            // Reaching no store is this service's own failure, and it happens before any
+            // connector is resolved and before Private CA is called at all — so it is the
+            // server-fault class, never the upstream one, which would name a dependency this
+            // request never reached.
             let Some(store) = state::service_state(&*self.engine) else {
                 return refused(
-                    CA_UNAVAILABLE_STATUS,
+                    INTERNAL_FAILURE_STATUS,
                     "The Connector for SCEP connector store is unavailable.",
                 );
             };

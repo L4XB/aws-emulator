@@ -46,9 +46,10 @@ const WINDOWS: &str = "WINDOWS";
 ///
 /// SOURCE: the `platform` and `minPower` a recorded `GetBlueprints` answer reports
 /// for these rows — the Windows images' floor of 500, the Windows SQL Server
-/// application images' 2000, and the `0` the Linux/Unix images carry. The rows
-/// differ along what the rule generalises over: both platforms, both `type`
-/// values, the floor `0` and two higher floors.
+/// application images' 2000, the application stacks' 1000 and the `0` the
+/// Linux/Unix operating-system images carry. The rows differ along what the rule
+/// generalises over: both platforms, both `type` values, the floor `0` and three
+/// higher floors.
 struct Image {
     blueprint_id: &'static str,
     platform: &'static str,
@@ -74,10 +75,14 @@ const IMAGES: &[Image] = &[
         platform: LINUX_UNIX,
         min_power: 0,
     },
+    // An application stack on the Linux/Unix platform: it installs an
+    // application, its runtime and a database beside the operating system, so
+    // its floor is the 2 GB plan's power rather than the `0` the bare operating
+    // system carries.
     Image {
         blueprint_id: "wordpress",
         platform: LINUX_UNIX,
-        min_power: 0,
+        min_power: 1_000,
     },
 ];
 
@@ -99,12 +104,12 @@ const PLAN_SIZES: &[(&str, &str)] = &[
 ];
 
 /// Every plan a default `GetBundles` walk reports.
-async fn plan_catalog(emulator: &Emulator) -> Vec<Value> {
+pub(crate) async fn plan_catalog(emulator: &Emulator) -> Vec<Value> {
     listing(emulator, "GetBundles", "bundles", json!({})).await
 }
 
 /// Every image a `GetBlueprints` walk reports, retired entries included.
-async fn image_catalog(emulator: &Emulator) -> Vec<Value> {
+pub(crate) async fn image_catalog(emulator: &Emulator) -> Vec<Value> {
     listing(
         emulator,
         "GetBlueprints",
@@ -130,7 +135,7 @@ fn platforms_of(plan: &Value) -> Vec<String> {
 }
 
 /// An integer member of a reported entry, or a panic naming the case.
-fn number(entry: &Value, member: &str) -> i64 {
+pub(crate) fn number(entry: &Value, member: &str) -> i64 {
     entry[member]
         .as_i64()
         .unwrap_or_else(|| panic!("case {entry:?}: expected an integer {member}"))
@@ -138,7 +143,7 @@ fn number(entry: &Value, member: &str) -> i64 {
 
 /// The plans `platform` can launch an image with floor `min_power` on: the plans
 /// sold on that platform whose power meets the floor.
-fn plans_for(plans: &[Value], platform: &str, min_power: i64) -> Vec<String> {
+pub(crate) fn plans_for(plans: &[Value], platform: &str, min_power: i64) -> Vec<String> {
     plans
         .iter()
         .filter(|plan| platforms_of(plan).iter().any(|sold| sold == platform))

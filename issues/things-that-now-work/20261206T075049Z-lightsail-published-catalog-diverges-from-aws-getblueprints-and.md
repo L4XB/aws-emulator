@@ -59,3 +59,39 @@ Note: open issue 20261127T163509Z-lightsail-response-payloads-diverge-from-aws-s
 2. Replay fixture lightsail-catalog-get-blueprints step task#1 (GetBlueprints with no appCategory and no pageToken) and diff `$.blueprints` against the recording: membership, ordering and per-entry members (e.g. windows_server_2019's licenseUrl) must match the published catalog.
 3. Replay fixture lightsail-catalog-and-operations-lifecycle step task#4 (GetBlueprints) and check that `$.blueprints` contains the published `app`-type blueprints (type 'app', minPower > 0, Lightsail EULA licenseUrl), not only `os` entries.
 4. Replay fixture lightsail-catalog-get-bundles step task#1 (GetBundles) and count `$.bundles`: the recording continues past the emulator's last entry with the 2xlarge..16xlarge Linux bundles and the bundles whose supportedPlatforms is ['WINDOWS']. Confirm those are served (and that nothing is hidden behind an unreported nextPageToken).
+
+## Resolution
+
+Two rules of the published blueprint catalog are closed, both in `src/state/blueprints.rs` and both
+pinned by the new suite `tests/all/blueprint_support_state_and_plan_floor.rs`:
+
+* `Blueprint$minPower` is the floor of THAT image, so an `app` entry — which installs an
+  application, its runtime, a web server and a database beside the operating system — publishes the
+  power of the smallest plan it is offered on (the 2 GB plan's 1000, the figure a recorded answer
+  reports for an application-stack entry) where an `os` entry on the same platform publishes `0`.
+  `BlueprintSpec::min_power` derived its default from the platform alone, so every Linux/Unix
+  application stack reported `0`; the published floors (the Windows SQL images' 2000) and the
+  Windows platform floor (500) are unchanged.
+* A release past its upstream support period is published INACTIVE — "not necessarily available for
+  launch of new instances", reported only when `includeInactive` asks for it. The catalog already
+  publishes `ubuntu_18_04` and `debian_10` that way; `ubuntu_20_04`, whose standard support has
+  ended, was still active, which is the one extra active operating-system row that pushed the first
+  application stack of the default answer one position past the recorded one.
+
+Cause 3's functional claim does not hold against this checkout and is pinned by
+`tests/all/blueprint_plan_compatibility.rs`: `GetBundles` publishes the large Linux/Unix tiers
+(2xlarge through 16xlarge) and the whole WINDOWS column of the general-purpose family, and replay
+reports `$.bundles[0..45]` matching the recording field for field. The concrete instance cause 1
+cites — `windows_server_2019`'s `licenseUrl` — is correct here too: replay reports
+`$.blueprints[0..9]` matching field for field, index 2 included.
+
+STILL OPEN, with nothing invented for it (the `$.blueprints[*]` and `$.bundles[*]` keys): AWS's
+catalog paragraph for the rows after `ubuntu_22_04`, the Marketplace product codes and agreement
+documents of the application stacks and the `group` token they are published under, the rows a
+recorded answer serves after the last stack, and the memory-optimized plan family's sizes above
+`m_xlarge_1_0` together with its Windows column. A marketing paragraph, a Marketplace product code,
+an agreement document id and a plan's monthly price are values no AWS rule produces; they are named
+nowhere in this report, in the replay detail (which withholds recorded values) or in this
+repository, and the emulator has no egress to read AWS's catalogs. Writing them from guesswork
+would publish exactly the locally authored catalog data this issue family is about, so they wait
+for a recording that reports their contents.

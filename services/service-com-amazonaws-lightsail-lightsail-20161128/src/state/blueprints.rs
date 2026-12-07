@@ -104,9 +104,9 @@ pub struct BlueprintSpec {
     /// catalog's name is the id's words title-cased — the derivation
     /// `Instance$blueprintName` reports ([`blueprint_name`]).
     pub published_name: Option<&'static str>,
-    /// `Blueprint$minPower` where the image requires a LARGER plan than its
-    /// platform's own floor, and `None` where the floor is the platform's
-    /// ([`BlueprintSpec::min_power`]).
+    /// `Blueprint$minPower` where the image requires a LARGER plan than the
+    /// floor of its platform and kind, and `None` where that floor is the
+    /// image's own ([`BlueprintSpec::min_power`]).
     ///
     /// The minimum is the image's own requirement, which is why the catalog
     /// publishes it per entry: an application image that installs a database
@@ -130,6 +130,21 @@ pub struct BlueprintSpec {
     /// are not necessarily available for launch of new instances" — and
     /// `CreateInstances$blueprintId` says "Use active blueprints when creating
     /// new instances", so only an active entry can be created from.
+    ///
+    /// A RELEASE PAST ITS UPSTREAM MAINTENANCE is published inactive: it is not
+    /// available for the launch of a new instance, which is what the member
+    /// states, and `GetBlueprints$includeInactive` — "whether to include
+    /// inactive (unavailable) blueprints in the response" — is then what it
+    /// takes to see it, so a retired release occupies no position in the answer
+    /// a request that does not ask for the inactive entries gets.
+    ///
+    /// The MILESTONE is the end of the period the release's vendor maintains it
+    /// with security updates for all users, its long-term support period
+    /// included and a paid extended-support subscription excluded: that is when
+    /// the image stops being one a new instance should be launched from, while
+    /// an instance already running it still resolves its entry. Where a
+    /// recorded answer reports a row's `isActive`, that answer is what the row
+    /// carries.
     pub is_active: bool,
     /// `Blueprint$description` — "The description of the blueprint": the catalog
     /// text this service publishes for the image, carried PER ENTRY.
@@ -389,6 +404,26 @@ pub const WINDOWS_BLUEPRINT_MIN_POWER: i32 = 500;
 /// publishes. See [`WINDOWS_BLUEPRINT_MIN_POWER`].
 pub const BLUEPRINT_MIN_POWER_ANY_SIZE: i32 = 0;
 
+/// `Blueprint$minPower` of an application-stack image published on the
+/// Linux/Unix platform: the plan floor a preinstalled application stack carries.
+///
+/// An image that installs an application, its runtime, a web server and a
+/// database beside the operating system does not run on the plans the bare
+/// operating system runs on, which is why the catalog publishes a floor for an
+/// `app` entry where it publishes `0` for an `os` one — "The minimum bundle
+/// power required to run this blueprint. `0` indicates that the blueprint runs
+/// on all instance sizes", the member's own documentation.
+///
+/// SOURCE: a recorded `GetBlueprints` answer reports an application-stack entry
+/// with this floor, which is the `small` plan's [`BundleSpec::power`] — the 2 GB
+/// plan, the smallest plan such a stack is offered on. An application image that
+/// states a floor of its own above it publishes that figure instead
+/// ([`WINDOWS_SQL_BLUEPRINT_MIN_POWER`], the Windows SQL Server images'), which
+/// is how a stack whose own requirement a recording names a larger plan for
+/// carries it: through its [`BlueprintSpec::published_min_power`], never by
+/// raising this class floor for every stack.
+pub const APPLICATION_STACK_BLUEPRINT_MIN_POWER: i32 = 1_000;
+
 /// The catalog copy AWS publishes on the Marketplace listing of a Windows Server
 /// release it serves that copy for, as a template naming the `$release` the image
 /// installs.
@@ -453,7 +488,11 @@ macro_rules! windows_family_copy {
 /// stacks. An entry whose upstream release has reached end of life stays in the
 /// catalog but is marked inactive, which is the state Lightsail keeps a retired
 /// image in so existing instances still resolve it while a new instance cannot
-/// be launched from it.
+/// be launched from it. That holds for EVERY release past its upstream
+/// maintenance, which is why the operating-system rows whose vendor no longer
+/// maintains them for all users carry `is_active: false`
+/// ([`BlueprintSpec::is_active`]) and are reported only to a request that asks
+/// for the inactive entries.
 ///
 /// Each entry carries its OWN catalog text, version and links: the description
 /// AWS publishes for the image — the paragraph in full, since an abridged one is
@@ -668,10 +707,16 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         published_min_power: None,
         group: "ubuntu_20_04",
         blueprint_type: BLUEPRINT_TYPE_OS,
-        is_active: true,
-        description: "Ubuntu Server 20.04 LTS from Canonical, carried for applications pinned \
-                      to its package set and runtimes. Newer long-term support releases are \
-                      published in this catalog for a new deployment.",
+        // Ubuntu 20.04 LTS is past its upstream maintenance for all users, the
+        // same state `ubuntu_18_04` and `debian_10` are published in: a retired
+        // release is listed so an instance already running it still resolves its
+        // image, and is kept out of the answer a request that does not ask for
+        // the inactive entries gets.
+        is_active: false,
+        description: "Ubuntu Server 20.04 LTS from Canonical. The release is past the end of \
+                      its standard support period and is listed so an instance already running \
+                      it still resolves its image; choose a current long-term support release \
+                      for a new instance.",
         version: "20.04",
         product_page: "marketplace/pp/prodview-g5rooj5oqzrw4",
         license: BlueprintLicense::ListingUsageTerms,
@@ -682,7 +727,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         published_min_power: None,
         group: "ubuntu_18_04",
         blueprint_type: BLUEPRINT_TYPE_OS,
-        // Ubuntu 18.04 LTS is past its upstream end of standard support.
+        // Ubuntu 18.04 LTS is past its upstream maintenance for all users.
         is_active: false,
         description: "Ubuntu Server 18.04 LTS from Canonical. The release is past the end of \
                       its standard support period and is listed so an instance already running \
@@ -1235,17 +1280,21 @@ impl BlueprintSpec {
     ///
     /// The power of the smallest instance plan the image runs on: the floor the
     /// catalog publishes for the image where it publishes one
-    /// ([`Self::published_min_power`]), otherwise its platform's — a Windows
-    /// image does not run on the smallest plan
-    /// ([`WINDOWS_BLUEPRINT_MIN_POWER`]), and a Linux/Unix image this catalog
-    /// publishes runs on every plan, which `0` states
-    /// ([`BLUEPRINT_MIN_POWER_ANY_SIZE`]).
+    /// ([`Self::published_min_power`]), otherwise the floor of its platform and
+    /// kind — a Windows image does not run on the smallest plan
+    /// ([`WINDOWS_BLUEPRINT_MIN_POWER`]), an application stack does not run on
+    /// the plans the bare operating system runs on
+    /// ([`APPLICATION_STACK_BLUEPRINT_MIN_POWER`]), and a Linux/Unix
+    /// operating-system image this catalog publishes runs on every plan, which
+    /// `0` states ([`BLUEPRINT_MIN_POWER_ANY_SIZE`]).
     pub fn min_power(&self) -> i32 {
         if let Some(min_power) = self.published_min_power {
             return min_power;
         }
         if self.platform() == PLATFORM_WINDOWS {
             WINDOWS_BLUEPRINT_MIN_POWER
+        } else if self.blueprint_type == BLUEPRINT_TYPE_APP {
+            APPLICATION_STACK_BLUEPRINT_MIN_POWER
         } else {
             BLUEPRINT_MIN_POWER_ANY_SIZE
         }

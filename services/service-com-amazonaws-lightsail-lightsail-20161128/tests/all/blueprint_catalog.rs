@@ -19,11 +19,12 @@
 //!   is the release of the software the entry's image installs and is therefore
 //!   the entry's own, `platform` is `WINDOWS` for exactly the Windows images and
 //!   `LINUX_UNIX` otherwise, `minPower` is the power of the smallest plan the
-//!   image runs on (the floor the entry publishes, else its platform's: the
-//!   `micro` plan's for a Windows image, 0 — "the blueprint runs on all instance
-//!   sizes" — for the others), `versionCode` is the published revision of the
-//!   image, and a vendor link the catalog publishes is reported as an absolute
-//!   `https` URL;
+//!   image runs on (the floor the entry publishes, else the floor of its
+//!   platform and kind: the `micro` plan's for a Windows image, the `small`
+//!   plan's for an application stack, 0 — "the blueprint runs on all instance
+//!   sizes" — for a Linux/Unix operating-system image), `versionCode` is the
+//!   published revision of the image, and a vendor link the catalog publishes is
+//!   reported as an absolute `https` URL;
 //! * `includeInactive` is what widens the answer from the active entries to every
 //!   published one, and an absent flag reports the active ones only;
 //! * `appCategory` selects the catalog: a request naming a category reports the
@@ -115,6 +116,13 @@ struct Expected {
     publishes_product_url: bool,
     publishes_license_url: bool,
 }
+
+/// The floor an application-stack image publishes, where an operating-system
+/// image on the same platform runs on every plan: the `small` (2 GB) plan's
+/// power, the figure a recorded `GetBlueprints` answer reports for an
+/// application-stack entry. Written out here rather than read off the crate, so
+/// this suite pins it.
+const APPLICATION_STACK_MIN_POWER: i64 = 1_000;
 
 const EXPECTED: &[Expected] = &[
     Expected {
@@ -226,7 +234,7 @@ const EXPECTED: &[Expected] = &[
         group: "wordpress",
         platform: "LINUX_UNIX",
         is_active: true,
-        min_power: 0,
+        min_power: APPLICATION_STACK_MIN_POWER,
         publishes_product_url: false,
         publishes_license_url: false,
     },
@@ -237,7 +245,7 @@ const EXPECTED: &[Expected] = &[
         group: "lamp-bitnami",
         platform: "LINUX_UNIX",
         is_active: true,
-        min_power: 0,
+        min_power: APPLICATION_STACK_MIN_POWER,
         publishes_product_url: false,
         publishes_license_url: false,
     },
@@ -248,7 +256,7 @@ const EXPECTED: &[Expected] = &[
         group: "plesk-ubuntu",
         platform: "LINUX_UNIX",
         is_active: true,
-        min_power: 0,
+        min_power: APPLICATION_STACK_MIN_POWER,
         publishes_product_url: false,
         publishes_license_url: false,
     },
@@ -259,7 +267,7 @@ const EXPECTED: &[Expected] = &[
         group: "cpanel-whm-almalinux",
         platform: "LINUX_UNIX",
         is_active: true,
-        min_power: 0,
+        min_power: APPLICATION_STACK_MIN_POWER,
         publishes_product_url: false,
         publishes_license_url: false,
     },

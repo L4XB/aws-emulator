@@ -18,8 +18,13 @@
 //!
 //! The rows differ along what the rule generalises over: whether the groups a declaration
 //! names belong to the subnets' VPC or to another one, how many groups it names, where in
-//! the list the group of the other VPC sits, and whether the other VPC is one the client
-//! created or the account's default network.
+//! the list the group of the other VPC sits, how many subnets the placement has, and how many
+//! other VPCs the groups come from.
+//!
+//! The refusal is also the PROVIDER's rather than a refusal of the template: only the service
+//! that owns the subnets and the groups can settle which VPC each is in, so CloudFormation
+//! takes the declaration, asks the provider to create the link, and reports what that
+//! provider answered — which is the second test here.
 //!
 //! Every subnet and group id a row names was MINTED by Amazon EC2 itself, and every expected
 //! value is computed from what the row declares or read from the owning service, never from
@@ -134,14 +139,20 @@ async fn cloudformation(
 }
 
 /// Call one API Gateway v2 operation over its restJson1 wire.
-async fn apigatewayv2(router: &MultiServiceRouter, method: &str, uri: &str) -> (u16, Value) {
+async fn apigatewayv2(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let sent = body.map_or_else(Bytes::new, |document| Bytes::from(document.to_string()));
     let request = http::Request::builder()
         .method(method)
         .uri(uri)
         .header("host", format!("apigateway.{REGION}.amazonaws.com"))
         .header("content-type", "application/json")
         .header("authorization", authorization("apigateway"))
-        .body(Bytes::new())
+        .body(sent)
         .expect("a well-formed request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
@@ -266,8 +277,16 @@ async fn settled(router: &MultiServiceRouter, case: &str, stack_name: &str) -> S
     panic!("case {case:?}: expected the stack to settle, last saw {last}");
 }
 
-/// The `ResourceStatusReason` the stack recorded on the link's `CREATE_FAILED` event.
-async fn create_failed_reason(router: &MultiServiceRouter, case: &str, stack_name: &str) -> String {
+/// One event the stack recorded for the link: the status it moved to, and the reason it
+/// carries (a status the stack reached without one carries `None`).
+#[derive(Clone, Debug)]
+struct Event {
+    status: String,
+    reason: Option<String>,
+}
+
+/// Every event the stack recorded for the link, as `DescribeStackEvents` reports them.
+async fn link_events(router: &MultiServiceRouter, case: &str, stack_name: &str) -> Vec<Event> {
     let (status, body) =
         cloudformation(router, "DescribeStackEvents", &[("StackName", stack_name)]).await;
     assert_eq!(
@@ -281,22 +300,34 @@ async fn create_failed_reason(router: &MultiServiceRouter, case: &str, stack_nam
     };
     crate::query_wire::members_of(&body)
         .into_iter()
-        .filter(|member| {
-            first(member, "LogicalResourceId").as_deref() == Some(LINK)
-                && first(member, "ResourceStatus").as_deref() == Some(CREATE_FAILED)
+        .filter(|member| first(member, "LogicalResourceId").as_deref() == Some(LINK))
+        .filter_map(|member| {
+            Some(Event {
+                status: first(member, "ResourceStatus")?,
+                reason: first(member, "ResourceStatusReason"),
+            })
         })
-        .find_map(|member| first(member, "ResourceStatusReason"))
+        .collect()
+}
+
+/// The `ResourceStatusReason` the stack recorded on the link's `CREATE_FAILED` event.
+async fn create_failed_reason(router: &MultiServiceRouter, case: &str, stack_name: &str) -> String {
+    let events = link_events(router, case, stack_name).await;
+    events
+        .iter()
+        .filter(|event| event.status == CREATE_FAILED)
+        .find_map(|event| event.reason.clone())
         .unwrap_or_else(|| {
             panic!(
                 "case {case:?}: expected a {CREATE_FAILED} event for {LINK:?} carrying a reason, \
-                 got {body}"
+                 got {events:?}"
             )
         })
 }
 
 /// The names of every VPC link the account holds, as `GetVpcLinks` reports them.
 async fn listed_names(router: &MultiServiceRouter, case: &str) -> Vec<String> {
-    let (status, body) = apigatewayv2(router, "GET", "/v2/vpclinks").await;
+    let (status, body) = apigatewayv2(router, "GET", "/v2/vpclinks", None).await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected 200 from GetVpcLinks, got {status} with {body}"
@@ -440,4 +471,159 @@ async fn a_stack_whose_link_mixes_two_vpcs_is_refused_and_rolled_back() {
              \"; Proxy: null)\", got {quoted:?}"
         );
     }
+}
+
+/// The status a resource records when its provider has been asked to create it.
+const CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mixed_vpc_refusal_is_the_providers_and_not_an_early_template_refusal() {
+    // The SAME rule, read on the other side: the one VPC a link's interfaces and their groups
+    // share is a fact only the service that OWNS the subnets and the groups can settle, so
+    // CloudFormation cannot decide it from the template text — it takes the declaration,
+    // asks the provider to create the link, and reports the refusal that provider answered.
+    // What this pins beyond the rows above is therefore the SHAPE of the deployment: the
+    // declaration is ACCEPTED (a stack is created and names itself in its answer), the link's
+    // own event trail records the create the provider was asked for as well as the refusal it
+    // answered, and the sentence the stack reports is the one API Gateway v2 answers the very
+    // same request with when a client makes it directly.
+    //
+    // It also carries two placements the rows above do not: a single-subnet placement, and
+    // groups of TWO VPCs neither of which is the subnets' own.
+    let case = "two groups, each of a VPC other than the single subnet's";
+    let router = build_router();
+    let own = network(&router, 60, &["us-east-2a"]).await;
+    let first_other = network(&router, 160, &["us-east-2a"]).await;
+    let second_other = network(&router, 161, &["us-east-2b"]).await;
+    let groups = vec![first_other.group.clone(), second_other.group.clone()];
+
+    let stack_name = "apigwv2-vpclink-handler-refusal";
+    let link_name = format!("{stack_name}-link");
+    let (status, body) = cloudformation(
+        &router,
+        "CreateStack",
+        &[
+            ("StackName", stack_name),
+            ("TemplateBody", &template(&link_name, &own.subnets, &groups)),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from CreateStack, got {status} with {body}"
+    );
+    // The declaration was TAKEN: a stack exists under the name it was created with, which is
+    // what an early refusal of the template would not have left behind.
+    let stack_id = crate::query_wire::element(&body, "StackId");
+    assert!(
+        stack_id.contains(stack_name),
+        "case {case:?}: expected the created stack to name {stack_name:?} in its StackId, got \
+         {stack_id:?}"
+    );
+
+    let reached = settled(&router, case, stack_name).await;
+    assert_eq!(
+        reached, ROLLBACK_COMPLETE,
+        "case {case:?}: expected the stack to settle at {ROLLBACK_COMPLETE}, got {reached}"
+    );
+
+    // The link's own trail: the provider was ASKED (a create opened the resource, carrying no
+    // reason of its own) and it answered a refusal (one create failed, carrying it) — which is
+    // what an early refusal of the declaration, decided before any provider ran, would not
+    // record.
+    let events = link_events(&router, case, stack_name).await;
+    let started: Vec<&Event> = events
+        .iter()
+        .filter(|event| event.status == CREATE_IN_PROGRESS)
+        .collect();
+    let failed: Vec<&Event> = events
+        .iter()
+        .filter(|event| event.status == CREATE_FAILED)
+        .collect();
+    // The stream is newest first, so the LAST of the creates recorded is the one that opened
+    // the resource. A provider's call that is in flight may record a create of its own beside
+    // it, which is why the count is not held to one.
+    let opened = started.last().unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected a {CREATE_IN_PROGRESS} event for {LINK:?}, got {events:?}"
+        )
+    });
+    assert_eq!(
+        failed.len(),
+        1,
+        "case {case:?}: expected exactly one {CREATE_FAILED} event for {LINK:?}, got {events:?}"
+    );
+    assert!(
+        opened.reason.is_none(),
+        "case {case:?}: expected the create that opened the resource to carry no reason, got \
+         {events:?}"
+    );
+    assert!(
+        failed[0].reason.is_some(),
+        "case {case:?}: expected the refusal to carry a reason, got {events:?}"
+    );
+
+    // The refusal the trail reports is the provider's, in the envelope CloudFormation words a
+    // provider's own refusal in.
+    let reason = create_failed_reason(&router, case, stack_name).await;
+    let (quoted, class) = quoted_and_class(case, &reason);
+    assert_eq!(
+        class, GENERAL_SERVICE_EXCEPTION,
+        "case {case:?}: expected the {GENERAL_SERVICE_EXCEPTION} class, got {class:?} in \
+         {reason:?}"
+    );
+    assert!(
+        quoted.starts_with(NOT_ONE_VPC),
+        "case {case:?}: expected the quoted exception to open with API Gateway v2's own \
+         sentence {NOT_ONE_VPC:?}, got {quoted:?}"
+    );
+
+    // Nothing was left behind, under the declared name or any other: the account holds no
+    // link at all after the rollback.
+    let listed = listed_names(&router, case).await;
+    assert!(
+        listed.is_empty(),
+        "case {case:?}: expected no VPC link after the rollback, got {listed:?}"
+    );
+
+    // And the very same request a client makes DIRECTLY is refused the same way: the status,
+    // the error code and the sentence the stack's reason quoted.
+    let (status, refused) = apigatewayv2(
+        &router,
+        "POST",
+        "/v2/vpclinks",
+        Some(json!({
+            "name": link_name,
+            "subnetIds": own.subnets,
+            "securityGroupIds": groups,
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, REFUSED_STATUS,
+        "case {case:?}: expected {REFUSED_STATUS} from CreateVpcLink, got {status} with \
+         {refused}"
+    );
+    let code = refused
+        .get("__type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .rsplit(['#', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(
+        code, BAD_REQUEST,
+        "case {case:?}: expected {BAD_REQUEST} from CreateVpcLink, got {refused}"
+    );
+    assert_eq!(
+        refused.get("message").and_then(Value::as_str),
+        Some(NOT_ONE_VPC),
+        "case {case:?}: expected the one-VPC sentence from CreateVpcLink, got {refused}"
+    );
+    let listed = listed_names(&router, case).await;
+    assert!(
+        listed.is_empty(),
+        "case {case:?}: expected the refused create to write no VPC link, got {listed:?}"
+    );
 }

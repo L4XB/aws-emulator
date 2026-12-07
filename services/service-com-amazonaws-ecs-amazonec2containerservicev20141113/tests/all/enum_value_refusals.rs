@@ -29,7 +29,10 @@
 //! * `SchedulingStrategy` — REPLICA, DAEMON
 //! * `DeploymentControllerType` — ECS, CODE_DEPLOY, EXTERNAL
 //! * `NetworkMode` — bridge, host, awsvpc, none
-//! * `TaskDefinitionStatus` — ACTIVE, INACTIVE, DELETE_IN_PROGRESS
+//! * `TaskDefinitionStatus` — ACTIVE, INACTIVE, DELETE_IN_PROGRESS (its `sort` sibling is a
+//!   row below; the `status` FILTER itself is not, because the sentence it earns lists the
+//!   statuses the OPERATION publishes rather than the member's sorted modelled set, so it is
+//!   pinned by `crate::refusal_classes_per_operation` with the launch types)
 //! * `SortOrder` — ASC, DESC
 //! * `DesiredStatus` — RUNNING, PENDING, STOPPED (the one set below that is matched without
 //!   regard to ASCII case, since Amazon ECS serves a task listing whose `desiredStatus`
@@ -273,12 +276,6 @@ async fn a_value_outside_an_enumerated_members_set_is_refused_naming_the_member_
                 "containerDefinitions": [container("web", "public.ecr.aws/nginx/nginx:latest")],
             }),
             "requires compatibilities should be one of [EC2,EXTERNAL,FARGATE,MANAGED_INSTANCES]",
-        ),
-        (
-            "a lower-case status filter on a list",
-            "ListTaskDefinitions",
-            json!({ "status": "active" }),
-            "status should be one of [ACTIVE,DELETE_IN_PROGRESS,INACTIVE]",
         ),
         (
             "a sort order outside its two values on a list",

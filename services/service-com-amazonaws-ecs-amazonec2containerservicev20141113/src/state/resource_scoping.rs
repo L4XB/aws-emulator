@@ -170,6 +170,33 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 .is_some_and(|cluster_name| !self.holds_cluster(region, &cluster_name))
         })
     }
+
+    /// Whether `reference` names a task this store HOLDS in a cluster of `region` that is not
+    /// `cluster_name`.
+    ///
+    /// Every `task` member documents two forms — "the task ID or full ARN entry of the task" —
+    /// and both end in the id, which is what identifies the task; the cluster is carried by
+    /// the request's `cluster` member and, in the ARN form, by the ARN as well. So a reference
+    /// whose id belongs to ANOTHER cluster's task is the two identifiers of one request
+    /// naming two scopes, exactly as an ARN spelling another cluster is
+    /// ([`CLUSTER_IDENTIFIERS_MISMATCH_MESSAGE`]) — and not a task that does not exist, which
+    /// is what an id no task of this account carries would be.
+    ///
+    /// The Region is the request's own: an endpoint holds the tasks of its own Region, so a
+    /// task of another Region's endpoint is not this request's task under any cluster.
+    pub fn task_of_another_cluster(
+        &self,
+        region: &str,
+        cluster_name: &str,
+        reference: &str,
+    ) -> bool {
+        let task_id = task_id_from_reference(reference.trim());
+        self.tasks.values().any(|task| {
+            task.task_id == task_id
+                && task.cluster_name != cluster_name
+                && cluster_region_of_arn(&task.cluster_arn) == region
+        })
+    }
 }
 
 impl TaskRecord {

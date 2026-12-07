@@ -36,8 +36,9 @@ use smithy_server_runtime::{
 };
 
 use crate::ops::types::{
-    AccessDeniedException, InvalidParameterException, ServerException,
-    SCHEMA_ACCESS_DENIED_EXCEPTION, SCHEMA_INVALID_PARAMETER_EXCEPTION, SCHEMA_SERVER_EXCEPTION,
+    AccessDeniedException, ClientException, InvalidParameterException, ServerException,
+    SCHEMA_ACCESS_DENIED_EXCEPTION, SCHEMA_CLIENT_EXCEPTION, SCHEMA_INVALID_PARAMETER_EXCEPTION,
+    SCHEMA_SERVER_EXCEPTION,
 };
 use crate::service::refusal_wording::{RefusedShape, WordedRefusal};
 
@@ -56,6 +57,11 @@ const INVALID_PARAMETER_EXCEPTION: &str = "InvalidParameterException";
 
 /// The error code the model pins on `ServerException`, which is also its shape name.
 const SERVER_EXCEPTION: &str = "ServerException";
+
+/// The error code the model pins on `ClientException`, which is also its shape name — the
+/// class Amazon ECS answers a request it will not serve at all, as against the one bad
+/// parameter `InvalidParameterException` reports.
+const CLIENT_EXCEPTION: &str = "ClientException";
 
 /// The pre-dispatch sequence of this service.
 ///
@@ -194,6 +200,15 @@ fn worded_refusal_response(
                 &InvalidParameterException { message: stated },
                 &SCHEMA_INVALID_PARAMETER_EXCEPTION,
                 INVALID_PARAMETER_EXCEPTION,
+                status,
+            ),
+        ),
+        RefusedShape::Client => (
+            CLIENT_EXCEPTION,
+            protocol.serialize_error(
+                &ClientException { message: stated },
+                &SCHEMA_CLIENT_EXCEPTION,
+                CLIENT_EXCEPTION,
                 status,
             ),
         ),

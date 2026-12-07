@@ -49,9 +49,10 @@ const CLUSTER_SETTING_VALUES: [&str; 3] = ["enhanced", "enabled", "disabled"];
 /// resolves to no cluster record at all, as the wire corpus records it.
 const CLUSTER_NOT_FOUND_MESSAGE: &str = "Cluster not found.";
 
-/// The fixed sentence the same error code carries when the cluster IS still there, in the
-/// status a delete leaves it in, as the wire corpus records it.
-const CLUSTER_INACTIVE_MESSAGE: &str = "The referenced cluster was inactive.";
+/// The fixed sentence Amazon ECS answers as a `ClientException` when the cluster IS still
+/// there, in the status a delete leaves it in: the record was found, and it is not in the
+/// status an operation may act in.
+const CLUSTER_NOT_ACTIVE_MESSAGE: &str = "Cluster was not ACTIVE.";
 
 /// The Amazon ECS service quota "Capacity providers per cluster", which bounds both
 /// lists one `PutClusterCapacityProviders` may carry (the handler's
@@ -686,21 +687,22 @@ async fn an_override_log_configuration_is_required_and_a_setting_value_is_checke
             json!({ "cluster": "deleted", "containerInstance": "whatever" }),
         ),
     ] {
+        // Which refusal is correct is selected by the cluster's own observable state, not by
+        // the request: the tombstone still describes, so it is reported as the cluster that
+        // is there and not ACTIVE, and the name that never existed as the cluster that was
+        // not found.
+        let (code, expected) = match request["cluster"] == "deleted" {
+            true => ("ClientException", CLUSTER_NOT_ACTIVE_MESSAGE),
+            false => ("ClusterNotFoundException", CLUSTER_NOT_FOUND_MESSAGE),
+        };
         let body = refused(
             &router,
             operation,
             request.clone(),
-            "ClusterNotFoundException",
+            code,
             &format!("{operation} against {}", request["cluster"]),
         )
         .await;
-        // Which of the two fixed sentences is correct is selected by the cluster's own
-        // observable state, not by the request: the tombstone still describes, so it is
-        // reported as inactive, and the name that never existed as not found.
-        let expected = match request["cluster"] == "deleted" {
-            true => CLUSTER_INACTIVE_MESSAGE,
-            false => CLUSTER_NOT_FOUND_MESSAGE,
-        };
         assert_eq!(
             body["message"].as_str(),
             Some(expected),

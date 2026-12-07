@@ -342,8 +342,8 @@ async fn create_task_set_refuses_each_condition_it_models_and_creates_nothing() 
                 "launchType": "EC2",
             }),
             code: "InvalidParameterException",
-            message: "A task set can only be created in a service that uses the EXTERNAL \
-                      or CODE_DEPLOY deployment controller."
+            message: "Amazon ECS only supports task set management on services configured \
+                      to use external deployment controllers."
                 .to_string(),
         },
         RefusalCase {

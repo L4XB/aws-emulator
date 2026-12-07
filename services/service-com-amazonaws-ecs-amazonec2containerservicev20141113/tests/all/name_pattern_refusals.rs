@@ -124,7 +124,9 @@ async fn a_name_outside_the_rule_is_refused_with_the_rule_and_the_value() {
                     "desiredCount": 0,
                 })
             },
-            "Service name",
+            // This operation names the member in its own spelling, where a cluster create
+            // names it in the camelCase-split words of a sentence — recorded per operation.
+            "ServiceName",
         ),
         (
             "RegisterTaskDefinition",

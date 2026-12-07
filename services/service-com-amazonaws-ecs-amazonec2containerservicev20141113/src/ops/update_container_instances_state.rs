@@ -295,16 +295,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // container instance to update": a cluster this account does not hold hosts none,
         // and the sentence is selected by the stored record as it is everywhere else.
         if !guard.has_active_cluster(&region, &cluster_name) {
-            return Err(
-                UpdateContainerInstancesStateErrorModeled::ClusterNotFoundException(
-                    ClusterNotFoundException {
-                        message: Some(crate::state::cluster_refusal_message(
-                            guard.cluster(&region, &cluster_name),
-                        )),
-                    },
-                )
-                .into(),
-            );
+            return Err(crate::refuse_cluster_scope!(
+                UpdateContainerInstancesStateErrorModeled,
+                guard.cluster(&region, &cluster_name)
+            )
+            .into());
         }
 
         let mut container_instances = Vec::new();

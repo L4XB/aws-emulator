@@ -397,11 +397,12 @@ async fn deleting_a_cluster_that_still_holds_work_is_refused_with_one_fixed_sent
     )
     .await;
 
-    // The contains-services sentence is the one the wire corpus RECORDS for that refusal
-    // (the `ecs|DeleteCluster|4xx->4xx|$.message` evidence in
-    // issues/things-that-now-work/20261022T152302Z-ecs-deletecluster-refuses-valid-deletes-and-never-tombstones.md);
-    // no recording fixes the contains-tasks one, so it stays the error shape's own doc
-    // sentence. Either way the sentence is a CONSTANT of the condition.
+    // Both sentences are the ones the wire corpus RECORDS for those refusals (the
+    // `ecs|DeleteCluster|4xx->4xx|$.message` evidence in
+    // issues/things-that-now-work/20261022T152302Z-ecs-deletecluster-refuses-valid-deletes-and-never-tombstones.md
+    // for the services one), and they are built alike: the resource the cluster still
+    // holds, and nothing of the request. Either way the sentence is a CONSTANT of the
+    // condition.
     let rows = [
         (
             "a cluster holding a service",
@@ -413,7 +414,7 @@ async fn deleting_a_cluster_that_still_holds_work_is_refused_with_one_fixed_sent
             "a cluster holding a task",
             "tasks-only",
             "ClusterContainsTasksException",
-            "You can't delete a cluster that has active tasks.",
+            "The Cluster cannot be deleted while Tasks are active.",
         ),
     ];
     for (case, cluster, code, expected) in rows {

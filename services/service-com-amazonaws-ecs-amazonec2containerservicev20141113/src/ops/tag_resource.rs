@@ -278,9 +278,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The rule of this operation, applied to the resource's own tag list: a key the
         // request names takes the value it gives, a key it does not name is left where it
-        // was, and the documented per-resource maximum is what a refusal reports.
+        // was, and the documented per-resource maximum is what a refusal reports — as a
+        // `ClientException`, the class a request this API will not serve at all carries:
+        // the merged set is a permanent property of the request and the resource's stored
+        // tags, not a quota that clears on retry.
         crate::state::merge_tags(stored, &input.tags).map_err(|message| {
-            TagResourceErrorModeled::LimitExceededException(LimitExceededException {
+            TagResourceErrorModeled::ClientException(ClientException {
                 message: Some(message),
             })
         })?;

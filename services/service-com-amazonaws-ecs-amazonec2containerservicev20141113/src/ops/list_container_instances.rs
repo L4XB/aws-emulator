@@ -250,18 +250,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the task listing beside it, no recording shows AWS answering this read for the
         // tombstone a delete leaves, so the tombstone keeps the refusal every other
         // cluster-resolving call answers, worded by the cluster's own stored state
-        // ([`crate::state::cluster_refusal_message`]).
+        // ([`crate::state::cluster_scope_refusal`]).
         if !guard.has_active_cluster(&region, &cluster_name) {
-            return Err(
-                ListContainerInstancesErrorModeled::ClusterNotFoundException(
-                    ClusterNotFoundException {
-                        message: Some(crate::state::cluster_refusal_message(
-                            guard.cluster(&region, &cluster_name),
-                        )),
-                    },
-                )
-                .into(),
-            );
+            return Err(crate::refuse_cluster_scope!(
+                ListContainerInstancesErrorModeled,
+                guard.cluster(&region, &cluster_name)
+            )
+            .into());
         }
 
         let mut matching: Vec<String> = guard

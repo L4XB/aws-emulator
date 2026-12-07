@@ -208,12 +208,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.advance_clock(now);
 
         if !guard.has_active_cluster(&region, &cluster_name) {
-            return Err(DeleteTaskSetErrorModeled::ClusterNotFoundException(
-                ClusterNotFoundException {
-                    message: Some(crate::state::cluster_refusal_message(
-                        guard.cluster(&region, &cluster_name),
-                    )),
-                },
+            return Err(crate::refuse_cluster_scope!(
+                DeleteTaskSetErrorModeled,
+                guard.cluster(&region, &cluster_name)
             )
             .into());
         }

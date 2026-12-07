@@ -356,12 +356,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let Some(cluster) = guard.active_cluster(&region, &cluster_name) else {
-            return Err(CreateDaemonErrorModeled::ClusterNotFoundException(
-                ClusterNotFoundException {
-                    message: Some(crate::state::cluster_refusal_message(
-                        guard.cluster(&region, &cluster_name),
-                    )),
-                },
+            return Err(crate::refuse_cluster_scope!(
+                CreateDaemonErrorModeled,
+                guard.cluster(&region, &cluster_name)
             )
             .into());
         };

@@ -157,12 +157,13 @@ use crate::ops::types::{
     CLUSTER_SETTING_NAME_VALUES,
 };
 
-/// How a `cluster` an operation cannot act in is WORDED: the two sentences behind the one
-/// error code, and the function that chooses between them off the stored cluster record.
+/// How a `cluster` an operation cannot act in is REFUSED: the two conditions behind it, the
+/// sentence each carries, and the function that chooses between them off the stored cluster
+/// record.
 mod cluster_refusal;
 pub use cluster_refusal::{
-    cluster_not_active_message, cluster_refusal_message, names_an_inactive_cluster,
-    CLUSTER_INACTIVE_FOR_TAGGING_MESSAGE, CLUSTER_INACTIVE_MESSAGE,
+    cluster_not_active_message, cluster_scope_refusal, names_an_inactive_cluster,
+    ClusterScopeRefusal, CLUSTER_INACTIVE_FOR_TAGGING_MESSAGE, CLUSTER_NOT_ACTIVE_MESSAGE,
 };
 
 /// Whether a repeated `CreateCluster` asks for the cluster already stored under the name
@@ -3572,11 +3573,13 @@ pub fn container_instance_not_found_message(reference: &str) -> String {
 pub const CLUSTER_CONTAINS_SERVICES_MESSAGE: &str =
     "The Cluster cannot be deleted while Services are active.";
 
-/// `ClusterContainsTasksException$message`: the shape's own doc sentence, which names no
-/// cluster (`smithy_query` query="shape" shape="ClusterContainsTasksException"). No
-/// recording fixes this one; what the rule fixes is that the sentence is the SAME for
-/// every request that meets the condition.
-pub const CLUSTER_CONTAINS_TASKS_MESSAGE: &str = "You can't delete a cluster that has active tasks.";
+/// `ClusterContainsTasksException$message`: the sentence the wire corpus records for this
+/// refusal, which names no cluster — the same shape of sentence its `Services` sibling
+/// carries ([`CLUSTER_CONTAINS_SERVICES_MESSAGE`]). It is the RECORDED text rather than the
+/// shape's doc paraphrase ("You can't delete a cluster that has active tasks."): the
+/// documentation describes the condition, while the recording is what the wire carries.
+pub const CLUSTER_CONTAINS_TASKS_MESSAGE: &str =
+    "The Cluster cannot be deleted while Tasks are active.";
 
 /// `ClientException$message` when `DeleteCluster` is asked to delete a cluster that still
 /// carries a CLUSTER-SCOPED capacity provider (an Amazon ECS Managed Instances provider,

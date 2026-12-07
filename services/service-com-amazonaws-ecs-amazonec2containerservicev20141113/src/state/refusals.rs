@@ -2860,8 +2860,9 @@ pub(super) fn starts_with_reserved_tag_prefix(value: &str) -> bool {
 /// value rather than reading as a key with none.
 ///
 /// `Err` carries the message of the resource limit the merged set would break ("Maximum
-/// number of tags per resource - 50", [`MAX_TAGS_PER_RESOURCE`]); `stored` is left
-/// untouched in that case, so a refused write changes nothing.
+/// number of tags per resource - 50", [`MAX_TAGS_PER_RESOURCE`]) —
+/// [`TAGS_PER_RESOURCE_LIMIT_MESSAGE`]; `stored` is left untouched in that case, so a
+/// refused write changes nothing.
 ///
 /// The limit is what bounds the WORK one write may ask for: how many tags the write would
 /// leave the resource carrying is ONE entry per distinct key across the two lists, counted
@@ -2877,7 +2878,7 @@ pub fn merge_tags(stored: &mut Vec<Tag>, requested: &[Tag]) -> Result<(), String
         .collect::<HashSet<Option<&str>>>()
         .len();
     if merged_count > MAX_TAGS_PER_RESOURCE {
-        return Err(tags_per_resource_limit_message(merged_count));
+        return Err(TAGS_PER_RESOURCE_LIMIT_MESSAGE.to_string());
     }
     let mut merged = stored.clone();
     let mut positions: HashMap<Option<String>, usize> = HashMap::with_capacity(merged.len());
@@ -2910,17 +2911,14 @@ pub fn remove_tags(stored: &mut Vec<Tag>, tag_keys: &[String]) {
     });
 }
 
-/// `LimitExceededException$message` for a tagging write whose merged tag set would carry
-/// more than [`MAX_TAGS_PER_RESOURCE`] tags.
+/// `ClientException$message` for a tagging write whose merged tag set would carry more than
+/// [`MAX_TAGS_PER_RESOURCE`] tags.
 ///
-/// DERIVED from the request: it names the limit and how many tags the resource would be
-/// left carrying, so a caller can tell how far over it went.
-pub fn tags_per_resource_limit_message(merged_count: usize) -> String {
-    format!(
-        "The limit of {MAX_TAGS_PER_RESOURCE} tags per resource was exceeded: the request \
-         would leave the resource with {merged_count} tags"
-    )
-}
+/// RECORDED fixed text: the whole sentence is the condition, naming neither the limit, nor
+/// how many tags the write would leave the resource with, nor the resource it was written
+/// to. The cap breach is a CLIENT error — a permanent defect of the request against the tag
+/// set the resource already holds, not a quota that clears on retry.
+pub const TAGS_PER_RESOURCE_LIMIT_MESSAGE: &str = "Tag Limit Exceeded.";
 
 /// `AwsVpcConfiguration$assignPublicIp` as Amazon ECS materialises it when a service
 /// leaves it out — the member's own doc: "When you use `create-service` or

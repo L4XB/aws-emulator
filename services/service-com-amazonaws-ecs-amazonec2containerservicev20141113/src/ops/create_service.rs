@@ -300,6 +300,13 @@ impl From<CreateServiceErrorModeled> for CreateServiceError {
     }
 }
 
+/// The subject this operation's refusal of a `serviceName` outside the name rule names the
+/// member by: the member's own name, in the spelling Amazon ECS prints for it — RECORDED for
+/// this operation, which states it as the member rather than in the camelCase-split words a
+/// cluster create's refusal spells its own member in
+/// ([`crate::state::member_name_pattern_violation`]).
+const SERVICE_NAME_SUBJECT: &str = "ServiceName";
+
 /// The `CreateService` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -343,8 +350,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let name = input.service_name.clone();
-        if let Some(message) = crate::state::member_name_pattern_violation("serviceName", &name)
-        {
+        if let Some(message) = crate::state::name_pattern_violation(SERVICE_NAME_SUBJECT, &name) {
             return Err(CreateServiceErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(message),
@@ -818,16 +824,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Runs and maintains your desired number of tasks ... in the specified cluster":
         // a cluster this account does not hold as one to act in holds no service either.
-        // The sentence the refusal carries is read off the cluster's OWN stored state —
-        // a deleted record is still there and reported as inactive, a name that resolves
-        // to nothing as not found — so a client can tell the two apart.
+        // The refusal is read off the cluster's OWN stored state — a deleted record is
+        // still there and reported as a cluster that is not ACTIVE, a name that resolves to
+        // nothing as a cluster that was not found — so a client can tell the two apart.
         let Some(cluster) = guard.active_cluster(&region, &cluster_name) else {
-            return Err(CreateServiceErrorModeled::ClusterNotFoundException(
-                ClusterNotFoundException {
-                    message: Some(crate::state::cluster_refusal_message(
-                        guard.cluster(&region, &cluster_name),
-                    )),
-                },
+            return Err(crate::refuse_cluster_scope!(
+                CreateServiceErrorModeled,
+                guard.cluster(&region, &cluster_name)
             )
             .into());
         };

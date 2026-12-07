@@ -13,14 +13,19 @@
 //! >    `healthCheck` is refused with `ClientException` and the one sentence Amazon ECS states
 //! >    for the class, and no revision of the family is created. Every other condition
 //! >    (`START`, `COMPLETE`, `SUCCESS`) needs nothing of the container it names.
-//! > 2. `linuxParameters` carries two members whose values Amazon ECS publishes a closed
-//! >    catalog for that the model cannot hold, and a value outside its catalog is refused
-//! >    with `ClientException` and no revision is created:
+//! > 2. `linuxParameters` carries three members whose values Amazon ECS publishes a closed
+//! >    catalog for, and a value outside its catalog is refused with `ClientException` and no
+//! >    revision is created:
 //! >    `capabilities.add`/`.drop` take only the capability names their docs publish — the
 //! >    `capabilities(7)` names WITHOUT the kernel's `CAP_` prefix, plus `ALL` — reported with
-//! >    the member at fault and the names it did not recognise, and `tmpfs.mountOptions` takes
+//! >    the member at fault and the names it did not recognise; `tmpfs.mountOptions` takes
 //! >    only the `mount(8)` options its own doc publishes, reported with the one option at
-//! >    fault. A value either catalog holds is accepted whichever member carries it.
+//! >    fault; and `devices[].permissions` takes only the three cgroup permissions
+//! >    `DeviceCgroupPermission` models, reported with the rejected permission and the device
+//! >    it was declared on. A value a catalog holds is accepted whichever member carries it.
+//! > 2a. The container list itself is bounded at the "Containers per task definition" quota,
+//! >    and `RegisterTaskDefinition` publishes ONE fixed sentence for a list past it, naming
+//! >    neither the member nor the bound.
 //! > 3. A Fargate task runs on capacity Amazon ECS owns, so a registration that REQUIRES
 //! >    Fargate may only declare what that capacity can present to a container: the
 //! >    `linuxParameters` members that configure the HOST — `devices`, `sharedMemorySize`,
@@ -625,5 +630,263 @@ async fn a_capability_refusal_names_the_member_it_was_carried_in() {
     assert_eq!(
         message, "Unrecognized Linux capabilities in add: [CAP_CHOWN]",
         "case \"both members wrong\": expected the add member to be reported, got {message:?}"
+    );
+}
+
+/// The cgroup permissions a `linuxParameters.devices` entry may name:
+/// `smithy_query(query="shape",shape="DeviceCgroupPermission")` — read, write, mknod.
+const DEVICE_PERMISSIONS: [&str; 3] = ["read", "write", "mknod"];
+
+/// One `linuxParameters.devices` entry: the host path, the path inside the container, and
+/// the cgroup permissions it is exposed with.
+fn device(host_path: &str, container_path: Option<&str>, permissions: &[&str]) -> Value {
+    let mut entry = json!({ "hostPath": host_path, "permissions": permissions });
+    if let Some(container_path) = container_path {
+        entry["containerPath"] = json!(container_path);
+    }
+    entry
+}
+
+/// A container definition exposing `devices`.
+fn exposing(devices: Value) -> Value {
+    container("app", json!({ "linuxParameters": { "devices": devices } }))
+}
+
+#[tokio::test]
+async fn a_device_permission_outside_the_models_set_names_the_device_and_the_value() {
+    let router = service();
+
+    // RULE: a permission that is not one of the three the model publishes is refused as a
+    // CLIENT error naming the rejected permission and the device it was declared on — never
+    // the catalog, and never the member path the request carried it at. The rows differ
+    // along the rejected value (a cgroup permission Linux has that ECS does not take, a
+    // pair, a member in the wrong case, a near-miss, an empty string), the device the
+    // entry names, which device of a list carries it, and which permission of the entry
+    // does.
+    let rows: [(&str, Value, &str); 7] = [
+        (
+            "a permission outside the set on one device",
+            json!([device("/dev/null", Some("/dev/null"), &["execute"])]),
+            "Invalid permission: execute for device /dev/null",
+        ),
+        (
+            "another device path, another rejected value",
+            json!([device("/dev/sda", Some("/dev/xvda"), &["rw"])]),
+            "Invalid permission: rw for device /dev/xvda",
+        ),
+        (
+            "a member of the set in the wrong case",
+            json!([device("/dev/null", Some("/dev/null"), &["READ"])]),
+            "Invalid permission: READ for device /dev/null",
+        ),
+        (
+            "a near-miss of a member",
+            json!([device("/dev/null", Some("/dev/null"), &["mknodd"])]),
+            "Invalid permission: mknodd for device /dev/null",
+        ),
+        (
+            "an empty permission",
+            json!([device("/dev/null", Some("/dev/null"), &[""])]),
+            "Invalid permission:  for device /dev/null",
+        ),
+        (
+            // The SECOND permission of the entry, after one the set holds: the entry is
+            // read in the order it lists them.
+            "a permission after one the set holds",
+            json!([device("/dev/fuse", Some("/dev/fuse"), &["read", "execute"])]),
+            "Invalid permission: execute for device /dev/fuse",
+        ),
+        (
+            // The SECOND device of the list, after one whose permissions the set holds.
+            "the second device of a list",
+            json!([
+                device("/dev/null", Some("/dev/null"), &["read"]),
+                device("/dev/sda", Some("/dev/sda"), &["chown"]),
+            ]),
+            "Invalid permission: chown for device /dev/sda",
+        ),
+    ];
+
+    for (index, (case, devices, expected)) in rows.into_iter().enumerate() {
+        let family = format!("devicerules{index}");
+        let (code, message) = register(&router, &family, json!([exposing(devices)])).await;
+        assert_eq!(
+            code, CLIENT_EXCEPTION,
+            "case {case:?}: expected a {CLIENT_EXCEPTION}, got {code:?} with {message:?}"
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        // The sentence states the device and the value, so it carries neither the catalog
+        // nor the member path the value sat at.
+        assert!(
+            !message.contains("linuxParameters") && !message.contains("mknod,"),
+            "case {case:?}: the sentence must name neither the member path nor the \
+             catalog, got {message:?}"
+        );
+        assert!(
+            !holds_revision(&router, &family, case).await,
+            "case {case:?}: a refused registration must create no revision"
+        );
+    }
+
+    // A device with no `containerPath` is named by the host path it is exposed at, which is
+    // the path the device then carries inside the container.
+    let case = "a device declaring only a host path";
+    let (code, message) = register(
+        &router,
+        "devicerulesnopath",
+        json!([exposing(json!([device("/dev/null", None, &["execute"])]))]),
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (CLIENT_EXCEPTION, "Invalid permission: execute for device /dev/null"),
+        "case {case:?}: expected the host path to name the device, got {code:?} with \
+         {message:?}"
+    );
+
+    // The DAEMON registration carries the same `Device` list under its own
+    // `linuxParameters` shape, so it states the same rule.
+    let case = "the daemon registration";
+    let (code, message) = refusal(
+        &router,
+        "RegisterDaemonTaskDefinition",
+        json!({
+            "family": "devicerulesdaemon",
+            "containerDefinitions": [exposing(json!([
+                device("/dev/null", Some("/dev/null"), &["execute"]),
+            ]))],
+        }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (CLIENT_EXCEPTION, "Invalid permission: execute for device /dev/null"),
+        "case {case:?}: expected the same sentence from the daemon registration, got \
+         {code:?} with {message:?}"
+    );
+
+    // The CONTROL: every permission the catalog holds is accepted, and the devices the
+    // registration stored read back through the describe.
+    let case = "every permission the catalog holds";
+    let registered = ok(
+        &router,
+        "RegisterTaskDefinition",
+        json!({
+            "family": "devicerulesok",
+            "containerDefinitions": [exposing(json!([
+                device("/dev/null", Some("/dev/null"), &DEVICE_PERMISSIONS),
+                device("/dev/sda", Some("/dev/sda"), &["read"]),
+            ]))],
+        }),
+        case,
+    )
+    .await;
+    let arn = string(&registered["taskDefinition"], "taskDefinitionArn", case);
+    let described = ok(
+        &router,
+        "DescribeTaskDefinition",
+        json!({ "taskDefinition": arn }),
+        case,
+    )
+    .await;
+    let containers = list(&described["taskDefinition"], "containerDefinitions", case);
+    let stored = list(
+        &containers[0]["linuxParameters"],
+        "devices",
+        case,
+    );
+    assert_eq!(
+        stored.len(),
+        2,
+        "case {case:?}: expected both devices stored, got {described}"
+    );
+    let permissions: Vec<String> = list(&stored[0], "permissions", case)
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: expected a permission string"))
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        permissions,
+        DEVICE_PERMISSIONS
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect::<Vec<String>>(),
+        "case {case:?}: expected the stored permissions back, got {described}"
+    );
+}
+
+/// The Amazon ECS service quota "Containers per task definition", which the registration is
+/// bounded at (the handler's `state::MAX_CONTAINER_DEFINITIONS`).
+const MAX_CONTAINERS: usize =
+    service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::MAX_CONTAINER_DEFINITIONS;
+
+#[tokio::test]
+async fn a_registration_past_the_container_quota_states_the_operations_own_sentence() {
+    let router = service();
+
+    // RULE: `RegisterTaskDefinition` publishes ONE fixed sentence for a container list past
+    // the quota — it names neither the member the list arrived in nor the limit it crossed.
+    // The rows differ along how far past the bound the list is.
+    for over in [1, 2, MAX_CONTAINERS] {
+        let case = format!("{} containers", MAX_CONTAINERS + over);
+        let family = format!("toomany{over}");
+        let containers: Vec<Value> = (0..MAX_CONTAINERS + over)
+            .map(|slot| container(&format!("app{slot}"), json!({})))
+            .collect();
+        let (code, message) = register(&router, &family, json!(containers)).await;
+        assert_eq!(
+            code, CLIENT_EXCEPTION,
+            "case {case:?}: expected a {CLIENT_EXCEPTION}, got {code:?} with {message:?}"
+        );
+        assert_eq!(
+            message, "Too many containers.",
+            "case {case:?}: expected the operation's own sentence, got {message:?}"
+        );
+        // The sentence is fixed text: neither the wire member nor the bound reaches it.
+        assert!(
+            !message.contains("container definitions")
+                && !message.contains(&MAX_CONTAINERS.to_string()),
+            "case {case:?}: the sentence must name neither the member nor the limit, got \
+             {message:?}"
+        );
+        assert!(
+            !holds_revision(&router, &family, &case).await,
+            "case {case:?}: a refused registration must create no revision"
+        );
+    }
+
+    // The CONTROL: a list AT the quota is registered, and the revision reads back carrying
+    // every container of it.
+    let case = format!("{MAX_CONTAINERS} containers");
+    let containers: Vec<Value> = (0..MAX_CONTAINERS)
+        .map(|slot| container(&format!("app{slot}"), json!({})))
+        .collect();
+    let registered = ok(
+        &router,
+        "RegisterTaskDefinition",
+        json!({ "family": "atquota", "containerDefinitions": containers }),
+        &case,
+    )
+    .await;
+    let arn = string(&registered["taskDefinition"], "taskDefinitionArn", &case);
+    let described = ok(
+        &router,
+        "DescribeTaskDefinition",
+        json!({ "taskDefinition": arn }),
+        &case,
+    )
+    .await;
+    assert_eq!(
+        list(&described["taskDefinition"], "containerDefinitions", &case).len(),
+        MAX_CONTAINERS,
+        "case {case:?}: expected every container of the revision back, got {described}"
     );
 }

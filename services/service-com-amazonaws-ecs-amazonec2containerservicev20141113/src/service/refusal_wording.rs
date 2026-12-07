@@ -85,6 +85,8 @@ use crate::service::{absent_member, read_input};
 pub enum RefusedShape {
     /// `InvalidParameterException`.
     InvalidParameter,
+    /// `ClientException`.
+    Client,
     /// `AccessDeniedException`.
     AccessDenied,
     /// `ServerException`.
@@ -111,6 +113,19 @@ impl WordedRefusal {
     pub fn invalid_parameter(message: impl Into<String>) -> Self {
         Self {
             shape: RefusedShape::InvalidParameter,
+            status: 400,
+            message: message.into(),
+        }
+    }
+
+    /// A refusal of the request as a CLIENT error: `ClientException` at the status the model
+    /// pins on it (`@httpError 400`), the class Amazon ECS answers a request it will not
+    /// serve for a reason that is a permanent defect of the request rather than one bad
+    /// parameter — which is what a client branches on to tell "fix this value" from "do not
+    /// retry this call".
+    pub fn client(message: impl Into<String>) -> Self {
+        Self {
+            shape: RefusedShape::Client,
             status: 400,
             message: message.into(),
         }
@@ -175,6 +190,24 @@ const LISTED_SCHEDULING_STRATEGIES: [&str; 2] = ["REPLICA", "DAEMON"];
 /// How a LISTING names the scheduling strategy it filters on when it refuses a value outside
 /// the set: as a sentence opens, rather than in the lower-case member words a create states.
 const LISTED_SCHEDULING_STRATEGY_MEMBER: &str = "Scheduling strategy";
+
+/// How the task-definition LISTINGS name the `status` they filter on when they refuse a value
+/// outside the set: as a sentence opens, in the member's own spelling — RECORDED for
+/// `ListTaskDefinitions`.
+const LISTED_STATUS_MEMBER: &str = "Status";
+
+/// The task-definition statuses `ListTaskDefinitions` publishes for its `status` filter, in
+/// the order it publishes them — the order the modelled enum declares them in
+/// (`smithy_query(query="shape",shape="TaskDefinitionStatus")`: ACTIVE, INACTIVE,
+/// DELETE_IN_PROGRESS), which is neither the order nor the spelling a sort of the generated
+/// value list yields. RECORDED behaviour of the operation.
+const LISTED_TASK_DEFINITION_STATUSES: [&str; 3] = ["ACTIVE", "INACTIVE", "DELETE_IN_PROGRESS"];
+
+/// The same for `ListTaskDefinitionFamilies`, whose filter takes a set of its own
+/// (`smithy_query(query="shape",shape="TaskDefinitionFamilyStatus")`: ACTIVE, INACTIVE, ALL):
+/// the two listings filter on different statuses, so each prints the set IT accepts, in its
+/// own model's order.
+const LISTED_TASK_DEFINITION_FAMILY_STATUSES: [&str; 3] = ["ACTIVE", "INACTIVE", "ALL"];
 
 /// The name the API prints for `ListServiceDeployments$status` when it reports the list's
 /// entries back — the member that FILTERS the listing by status, not the `status` the wire
@@ -257,12 +290,14 @@ const INVALID_STOP_TYPE_MESSAGE: &str = "The StopType is invalid.";
 /// request earns no refusal of its own here — which leaves it to the framework's walk and to
 /// the operation exactly as before.
 ///
-/// Three layers, in this order: the refusal a GATEWAY operation publishes for a member it
+/// Four layers, in this order: the refusal a GATEWAY operation publishes for a member it
 /// requires and the request names nothing in ([`gateways`]), the condition the OPERATION words
-/// its own sentence for ([`operation_condition_refusal`]), and then the one MEMBER rule every
+/// its own sentence for ([`operation_condition_refusal`]), the condition it answers as a CLIENT
+/// error instead ([`operation_client_refusal`]), and then the one MEMBER rule every
 /// operation that takes it shares — the `cluster` the request names, which has to be one of
-/// the two forms that member documents ([`cluster_reference_refusal`]). The three are disjoint:
-/// no operation of the gateway surface is keyed in either of the two below it.
+/// the two forms that member documents ([`cluster_reference_refusal`]). The layers are
+/// disjoint: no operation of the gateway surface is keyed in any of the three below it, and no
+/// operation is keyed for the same condition twice.
 pub fn operation_worded_refusal(
     operation: &str,
     protocol: &dyn ServerHttpProtocol,
@@ -273,10 +308,79 @@ pub fn operation_worded_refusal(
             operation_condition_refusal(operation, protocol, req)
                 .map(WordedRefusal::invalid_parameter)
         })
+        .or_else(|| operation_client_refusal(operation, protocol, req).map(WordedRefusal::client))
         .or_else(|| {
             cluster_reference_refusal(operation, protocol, req)
                 .map(WordedRefusal::invalid_parameter)
         })
+}
+
+/// The condition the OPERATION answers as a `ClientException` — the sentence it publishes for
+/// a request it will not serve at all — or `None` when the request meets none of them.
+///
+/// Stated here, before dispatch, for the same reason the sentences in
+/// [`operation_condition_refusal`] are: the framework's walk is handed the violations without
+/// the operation, and these conditions are about values the model constrains, so the walk
+/// would answer them in the one class a bad parameter earns before any handler could state
+/// what Amazon ECS states.
+///
+/// The one condition so far: a DEVICE a container definition exposes with a cgroup permission
+/// outside the three the model publishes. Amazon ECS words that one from the request — the
+/// rejected permission and the device it was declared on
+/// ([`crate::state::device_permission_violation`]) — and answers it as a client error, which
+/// is neither the class nor the sentence the member's own enum clause would carry. Both
+/// operations that register container definitions state it, since both carry the same `Device`
+/// list under their own `linuxParameters` shape.
+fn operation_client_refusal(
+    operation: &str,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Option<String> {
+    match operation {
+        "RegisterTaskDefinition" => {
+            let input = read_input::<RegisterTaskDefinitionInput>(
+                protocol,
+                REGISTER_TASK_DEFINITION_INPUT_SCHEMA,
+                req,
+            )?;
+            crate::state::device_permission_violation(
+                input
+                    .container_definitions
+                    .iter()
+                    .flat_map(|definition| declared_devices(definition.linux_parameters.as_ref())),
+            )
+        }
+        "RegisterDaemonTaskDefinition" => {
+            let input = read_input::<RegisterDaemonTaskDefinitionInput>(
+                protocol,
+                REGISTER_DAEMON_TASK_DEFINITION_INPUT_SCHEMA,
+                req,
+            )?;
+            crate::state::device_permission_violation(
+                input
+                    .container_definitions
+                    .iter()
+                    .flat_map(|definition| daemon_declared_devices(definition.linux_parameters.as_ref())),
+            )
+        }
+        _ => None,
+    }
+}
+
+/// The `devices` one container definition declares, or none for a definition that declares no
+/// `linuxParameters` or no devices in them.
+fn declared_devices(parameters: Option<&LinuxParameters>) -> &[Device] {
+    parameters
+        .and_then(|parameters| parameters.devices.as_deref())
+        .unwrap_or_default()
+}
+
+/// The same for a DAEMON container definition, whose `linuxParameters` is its own shape
+/// holding the same `Device` list.
+fn daemon_declared_devices(parameters: Option<&DaemonLinuxParameters>) -> &[Device] {
+    parameters
+        .and_then(|parameters| parameters.devices.as_deref())
+        .unwrap_or_default()
 }
 
 /// The `cluster` reference `req` carries, judged against the two forms that member documents
@@ -492,6 +596,30 @@ fn operation_condition_refusal(
                 .map(|_| SERVICES_EMPTY_MESSAGE.to_string()),
             }
         }
+        "ListTaskDefinitions" => {
+            let input = read_input::<ListTaskDefinitionsInput>(
+                protocol,
+                LIST_TASK_DEFINITIONS_INPUT_SCHEMA,
+                req,
+            )?;
+            listed_status_refusal(
+                TASK_DEFINITION_STATUS_VALUES,
+                &LISTED_TASK_DEFINITION_STATUSES,
+                input.status.as_deref(),
+            )
+        }
+        "ListTaskDefinitionFamilies" => {
+            let input = read_input::<ListTaskDefinitionFamiliesInput>(
+                protocol,
+                LIST_TASK_DEFINITION_FAMILIES_INPUT_SCHEMA,
+                req,
+            )?;
+            listed_status_refusal(
+                TASK_DEFINITION_FAMILY_STATUS_VALUES,
+                &LISTED_TASK_DEFINITION_FAMILY_STATUSES,
+                input.status.as_deref(),
+            )
+        }
         "ListAttributes" => {
             let input =
                 read_input::<ListAttributesInput>(protocol, LIST_ATTRIBUTES_INPUT_SCHEMA, req)?;
@@ -591,6 +719,24 @@ fn scheduling_strategy_refusal(requested: Option<&str>) -> Option<String> {
             &LISTED_SCHEDULING_STRATEGIES,
         )
     })
+}
+
+/// The sentence a task-definition LISTING's `status` filter outside its set earns, listing
+/// the statuses `published` — or `None` when the request names one the member takes, or names
+/// none at all.
+///
+/// As with [`launch_type_refusal`], the set a value is CHECKED against is the member's
+/// `modelled` one, so no request's outcome changes here; what the sentence carries is the
+/// subject this surface names the filter by ([`LISTED_STATUS_MEMBER`]) and the statuses that
+/// operation publishes, in the order it publishes them.
+fn listed_status_refusal(
+    modelled: &[&str],
+    published: &[&str],
+    requested: Option<&str>,
+) -> Option<String> {
+    let requested = requested?;
+    (!modelled.contains(&requested))
+        .then(|| crate::state::value_set_message(LISTED_STATUS_MEMBER, published))
 }
 
 /// The sentence a `services` list that names one service more than once earns, or `None`

@@ -728,8 +728,13 @@ async fn deleting_the_stack_deletes_the_task_set_it_created() {
 
     // The task set is gone from Amazon ECS: that read either reports no task set under the id
     // at all, or is refused because the service or the cluster it lived in went with the stack
-    // — judged on that service's own error CODE and on nothing else. Waited for as the
-    // CONDITION, under a deadline generous enough that a loaded host cannot decide the outcome.
+    // — judged on that service's own refusal of the state the delete left, and on nothing else.
+    // Amazon ECS answers the two states of a cluster a read cannot act in differently: a
+    // reference that resolves to no record is `ClusterNotFoundException`, while the record a
+    // delete leaves behind is still there and is refused as the cluster that is not ACTIVE —
+    // one `ClientException` carrying that fixed sentence. Waited for as the CONDITION, under a
+    // deadline generous enough that a loaded host cannot decide the outcome.
+    let cluster_not_active = "Cluster was not ACTIVE.";
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
         let (status, answer) = ecs(
@@ -738,12 +743,13 @@ async fn deleting_the_stack_deletes_the_task_set_it_created() {
             &json!({"cluster": cluster, "service": service, "taskSets": [id]}),
         )
         .await;
+        let reported = answer["__type"].as_str().unwrap_or_default();
         let refused_as_gone = status == 400
-            && ["ClusterNotFoundException", "ServiceNotFoundException"].iter().any(|code| {
-                answer["__type"]
-                    .as_str()
-                    .is_some_and(|reported| reported.ends_with(code))
-            });
+            && (["ClusterNotFoundException", "ServiceNotFoundException"]
+                .iter()
+                .any(|code| reported.ends_with(code))
+                || (reported.ends_with("ClientException")
+                    && answer["message"].as_str() == Some(cluster_not_active)));
         let reported_none = status == 200
             && answer["taskSets"]
                 .as_array()

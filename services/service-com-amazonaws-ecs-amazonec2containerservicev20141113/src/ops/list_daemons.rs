@@ -283,12 +283,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_deref()
                 .is_some_and(crate::state::is_cluster_arn);
             if !filtered_by_arn {
-                return Err(ListDaemonsErrorModeled::ClusterNotFoundException(
-                    ClusterNotFoundException {
-                        message: Some(crate::state::cluster_refusal_message(
-                            guard.cluster(&region, &cluster_name),
-                        )),
-                    },
+                return Err(crate::refuse_cluster_scope!(
+                    ListDaemonsErrorModeled,
+                    guard.cluster(&region, &cluster_name)
                 )
                 .into());
             }

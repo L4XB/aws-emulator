@@ -402,20 +402,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The `cluster` a request names is the scope it acts in, so it is resolved FIRST,
         // before any other resource the request references. A deleted cluster is not one
         // this provider can be scoped to ("The cluster has been deleted"), so a tombstone is
-        // refused too — as the inactive cluster it is, which is what tells it apart from a
-        // name that never existed.
+        // refused too — as the cluster that is there and not ACTIVE, which is what tells it
+        // apart from a name that never existed.
         if let Some(cluster_name) = cluster_name.as_deref() {
             if !guard.has_active_cluster(&region, cluster_name) {
-                return Err(
-                    CreateCapacityProviderErrorModeled::ClusterNotFoundException(
-                        ClusterNotFoundException {
-                            message: Some(crate::state::cluster_refusal_message(
-                                guard.cluster(&region, cluster_name),
-                            )),
-                        },
-                    )
-                    .into(),
-                );
+                return Err(crate::refuse_cluster_scope!(
+                    CreateCapacityProviderErrorModeled,
+                    guard.cluster(&region, cluster_name)
+                )
+                .into());
             }
         }
 

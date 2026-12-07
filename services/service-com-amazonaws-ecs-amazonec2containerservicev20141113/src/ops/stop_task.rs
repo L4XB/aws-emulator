@@ -258,12 +258,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.advance_clock(now);
 
         if !guard.has_active_cluster(&region, &cluster_name) {
-            return Err(StopTaskErrorModeled::ClusterNotFoundException(
-                ClusterNotFoundException {
-                    message: Some(crate::state::cluster_refusal_message(
-                        guard.cluster(&region, &cluster_name),
-                    )),
-                },
+            return Err(crate::refuse_cluster_scope!(
+                StopTaskErrorModeled,
+                guard.cluster(&region, &cluster_name)
             )
             .into());
         }
@@ -274,9 +271,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&arn)
             .is_some_and(|task| task.cluster_name == cluster_name);
         if !in_cluster {
+            // A reference whose id names a task this account holds in ANOTHER cluster of
+            // this Region is the same disagreement the ARN form is refused for above — the
+            // request's two identifiers name two scopes — rather than a task that does not
+            // exist ([`crate::state::task_of_another_cluster`]).
+            let message = match guard.task_of_another_cluster(&region, &cluster_name, &input.task) {
+                true => crate::state::CLUSTER_IDENTIFIERS_MISMATCH_MESSAGE,
+                false => crate::state::TASK_NOT_FOUND_MESSAGE,
+            };
             return Err(StopTaskErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(crate::state::TASK_NOT_FOUND_MESSAGE.to_string()),
+                    message: Some(message.to_string()),
                 },
             )
             .into());

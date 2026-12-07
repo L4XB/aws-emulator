@@ -4,10 +4,13 @@
 //! read it.
 //!
 //! `LinuxParameters` is "The Linux-specific options that are applied to the container", and
-//! two of its members carry values Amazon ECS publishes a closed catalog for that the model
-//! cannot hold — the kernel capabilities ([`super::kernel_capabilities`]) and a tmpfs mount's
-//! options ([`super::tmpfs_mount_options`]). Both rules are about one container's own members
-//! and are checked for every operation that registers container definitions
+//! three of its members carry values Amazon ECS publishes a closed catalog for — the kernel
+//! capabilities ([`super::kernel_capabilities`]), a tmpfs mount's options
+//! ([`super::tmpfs_mount_options`]) and the cgroup permissions a device is exposed with
+//! ([`device_permission_violation`]). The first two the model cannot hold at all; the third
+//! it models as an enum whose refusal Amazon ECS words in the DEVICE's terms rather than by
+//! listing the catalog, so it is stated here too. The rules are about one container's own
+//! members and are checked for every operation that registers container definitions
 //! ([`crate::ops::register_task_definition`] and
 //! [`crate::ops::register_daemon_task_definition`]), whose `linuxParameters` shapes differ
 //! while the members these rules read are the same — which is why they are read through the
@@ -15,7 +18,10 @@
 //! refused BEFORE any revision is allocated, so the family's revision counter does not advance
 //! for a request Amazon ECS never persists.
 
-use crate::ops::types::{DaemonLinuxParameters, KernelCapabilities, LinuxParameters, Tmpfs};
+use crate::ops::types::{
+    DaemonLinuxParameters, Device, KernelCapabilities, LinuxParameters, Tmpfs,
+    DEVICE_CGROUP_PERMISSION_VALUES,
+};
 
 /// What one container definition declares under `linuxParameters` for these rules, read off
 /// whichever shape the registration carries.
@@ -61,6 +67,50 @@ impl<'a> DeclaredLinuxParameters<'a> {
 pub fn linux_parameters_violation(declared: DeclaredLinuxParameters<'_>) -> Option<String> {
     super::kernel_capabilities_violation(declared.capabilities)
         .or_else(|| super::tmpfs_mount_option_violation(declared.tmpfs))
+}
+
+/// `ClientException$message` for a DEVICE whose `permissions` names a cgroup permission that
+/// is not one of the three the model publishes.
+///
+/// RECORDED template: fixed text around two values taken from the request — the permission
+/// that was rejected and the device it was declared on — so the caller is told WHICH device
+/// and WHICH value to change, rather than being read the catalog. The device is named by the
+/// path it is exposed at inside the container (`Device$containerPath`: "The path inside the
+/// container at which to expose the host device"), and by its `hostPath` when the request
+/// declares no container path, which is the path the device is then exposed at.
+pub fn device_permission_message(permission: &str, device: &str) -> String {
+    format!("Invalid permission: {permission} for device {device}")
+}
+
+/// The first permission any of `devices` declares that is outside the catalog
+/// `DeviceCgroupPermission` publishes (`smithy_query(query="shape",
+/// shape="DeviceCgroupPermission")`: read, write, mknod — the catalog
+/// [`DEVICE_CGROUP_PERMISSION_VALUES`] spells once), stated as the refusal's message, or
+/// `None` when every permission every device names is one of them.
+///
+/// The devices are weighed in the order the request lists them, and each device's
+/// permissions in the order it lists those, so the refusal a registration earns depends on
+/// nothing but the values it carries. Read through the borrowed `Device` list, which both
+/// registering operations' `linuxParameters` shapes hold, so both state the same rule.
+pub fn device_permission_violation<'a>(
+    devices: impl IntoIterator<Item = &'a Device>,
+) -> Option<String> {
+    devices.into_iter().find_map(|device| {
+        device
+            .permissions
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|permission| !DEVICE_CGROUP_PERMISSION_VALUES.contains(&permission.as_str()))
+            .map(|permission| {
+                let named = device
+                    .container_path
+                    .as_deref()
+                    .filter(|path| !path.is_empty())
+                    .unwrap_or(device.host_path.as_str());
+                device_permission_message(permission, named)
+            })
+    })
 }
 
 #[cfg(test)]

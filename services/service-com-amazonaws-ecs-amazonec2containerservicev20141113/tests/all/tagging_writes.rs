@@ -341,13 +341,19 @@ async fn a_write_over_the_documented_maximum_is_refused_and_writes_nothing() {
             )
             .await;
             assert_eq!(
-                code, "LimitExceededException",
+                code, "ClientException",
                 "case {case:?}: expected the per-resource tag limit to be reported as \
-                 LimitExceededException, got {code} ({message:?})"
+                 ClientException, got {code} ({message:?})"
             );
+            assert_eq!(
+                message, "Tag Limit Exceeded.",
+                "case {case:?}: expected the fixed cap sentence, got {message:?}"
+            );
+            // The sentence is fixed text: neither the limit nor the count the write would
+            // have left the resource with reaches it.
             assert!(
-                message.contains(&MAX_TAGS.to_string()),
-                "case {case:?}: the refusal must name the limit it reports, got {message:?}"
+                !message.contains(&MAX_TAGS.to_string()),
+                "case {case:?}: the refusal must name no count, got {message:?}"
             );
 
             // A refused write leaves the stored tag set exactly as it was.

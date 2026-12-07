@@ -212,9 +212,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !guard.has_active_cluster(&region, &cluster_name) {
             return Err(
                 SubmitAttachmentStateChangesErrorModeled::ClientException(ClientException {
-                    message: Some(crate::state::cluster_refusal_message(
-                        guard.cluster(&region, &cluster_name),
-                    )),
+                    message: Some(
+                        crate::state::cluster_scope_refusal(guard.cluster(&region, &cluster_name))
+                            .message()
+                            .to_string(),
+                    ),
                 })
                 .into(),
             );

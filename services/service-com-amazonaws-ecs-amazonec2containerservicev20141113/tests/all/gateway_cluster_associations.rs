@@ -56,7 +56,7 @@ const CLUSTER_LIMIT: &str = "A single cluster can be associated with up to 5 gat
 
 /// The sentences a reference neither call can act on earns.
 const CLUSTER_NOT_FOUND: &str = "Cluster not found.";
-const CLUSTER_INACTIVE: &str = "The referenced cluster was inactive.";
+const CLUSTER_NOT_ACTIVE: &str = "Cluster was not ACTIVE.";
 const ASSOCIATION_DENIED: &str =
     "You are not authorized to perform this operation on the specified gateway, or it does not \
      exist.";
@@ -407,8 +407,8 @@ async fn a_reference_neither_call_can_act_on_is_refused_and_stores_nothing() {
             case: "a cluster a delete left inactive",
             operation: "AssociateGatewayWithCluster",
             request: json!({ "gateway": "edge", "cluster": "deleted" }),
-            code: "ClusterNotFoundException",
-            message: CLUSTER_INACTIVE,
+            code: "ClientException",
+            message: CLUSTER_NOT_ACTIVE,
         },
         RefusalCase {
             case: "a gateway this account resolves none for",

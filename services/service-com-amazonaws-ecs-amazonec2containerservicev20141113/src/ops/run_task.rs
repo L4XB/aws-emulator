@@ -565,12 +565,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.advance_clock(now);
 
         let Some(cluster) = guard.active_cluster(&region, &cluster_name) else {
-            return Err(RunTaskErrorModeled::ClusterNotFoundException(
-                ClusterNotFoundException {
-                    message: Some(crate::state::cluster_refusal_message(
-                        guard.cluster(&region, &cluster_name),
-                    )),
-                },
+            return Err(crate::refuse_cluster_scope!(
+                RunTaskErrorModeled,
+                guard.cluster(&region, &cluster_name)
             )
             .into());
         };

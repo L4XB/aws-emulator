@@ -960,10 +960,11 @@ const CLUSTER_NOT_FOUND_CODE: &str = "ClusterNotFoundException";
 /// (`state`'s `CLUSTER_NOT_FOUND_MESSAGE`): fixed text, naming nothing from the request.
 const CLUSTER_NOT_FOUND: &str = "Cluster not found.";
 
-/// The same error's message for a cluster this account still holds as the record a delete
-/// left behind (`state`'s `CLUSTER_INACTIVE_MESSAGE`) — the sentence that tells a deleted
-/// cluster apart from one this account never held.
-const CLUSTER_INACTIVE: &str = "The referenced cluster was inactive.";
+/// The error code and message a cluster this account still HOLDS as the record a delete left
+/// behind earns (`state`'s `CLUSTER_NOT_ACTIVE_MESSAGE`) — the client error that tells a
+/// deleted cluster apart from one this account never held.
+const CLUSTER_NOT_ACTIVE_CODE: &str = "ClientException";
+const CLUSTER_NOT_ACTIVE: &str = "Cluster was not ACTIVE.";
 
 /// The refusal an `autoScalingGroupProvider` naming a group Amazon EC2 Auto Scaling holds
 /// none of earns (`state`'s `AUTO_SCALING_GROUP_NOT_FOUND_MESSAGE`) — the refusal the rows
@@ -1122,11 +1123,11 @@ async fn the_cluster_a_request_names_is_resolved_before_what_else_it_references(
     ok(&router, "DeleteCluster", json!({ "cluster": "deleted" }), setup).await;
 
     // Every row, against a reference that resolves to NO cluster record and against the
-    // record a delete left: the same error code either way, and the sentence that says
-    // which of the two states the cluster is in.
-    for (cluster, expected_message) in [
-        ("nosuchcluster", CLUSTER_NOT_FOUND),
-        ("deleted", CLUSTER_INACTIVE),
+    // record a delete left: the cluster is resolved first either way, and which refusal it
+    // earns says which of the two states the cluster is in.
+    for (cluster, expected_code, expected_message) in [
+        ("nosuchcluster", CLUSTER_NOT_FOUND_CODE, CLUSTER_NOT_FOUND),
+        ("deleted", CLUSTER_NOT_ACTIVE_CODE, CLUSTER_NOT_ACTIVE),
     ] {
         for row in cluster_first_rows() {
             let case = format!("{} in {cluster:?}", row.case);
@@ -1135,7 +1136,7 @@ async fn the_cluster_a_request_names_is_resolved_before_what_else_it_references(
             let (code, message) = refusal(&router, row.operation, request, &case).await;
             assert_eq!(
                 (code.as_str(), message.as_str()),
-                (CLUSTER_NOT_FOUND_CODE, expected_message),
+                (expected_code, expected_message),
                 "case {case:?}: expected the cluster to be resolved first, got {code} with \
                  {message:?}"
             );

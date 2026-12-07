@@ -242,6 +242,15 @@ impl From<RegisterTaskDefinitionErrorModeled> for RegisterTaskDefinitionError {
     }
 }
 
+/// `ClientException$message` when a registration carries more container definitions than one
+/// task definition may hold ([`crate::state::MAX_CONTAINER_DEFINITIONS`]).
+///
+/// RECORDED behaviour of this operation: the whole sentence is fixed text, naming neither the
+/// member the list arrived in nor the limit it crossed — this operation publishes its own
+/// sentence for the condition rather than the shared list-length one every other bounded list
+/// of this API states ([`crate::state::at_most_items_message`]).
+const TOO_MANY_CONTAINERS_MESSAGE: &str = "Too many containers.";
+
 /// The `RegisterTaskDefinition` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -459,14 +468,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The list is caller-supplied, and everything downstream scales with it: the
         // stored revision, the containers each task of it mints, and what every describe
         // renders. It is bounded here, before any per-entry work, at the ECS service
-        // quota for containers per task definition.
+        // quota for containers per task definition — stated in this operation's own
+        // sentence ([`TOO_MANY_CONTAINERS_MESSAGE`]).
         if input.container_definitions.len() > crate::state::MAX_CONTAINER_DEFINITIONS {
             return Err(RegisterTaskDefinitionErrorModeled::ClientException(
                 ClientException {
-                    message: Some(crate::state::at_most_items_message(
-                        "container definitions",
-                        crate::state::MAX_CONTAINER_DEFINITIONS,
-                    )),
+                    message: Some(TOO_MANY_CONTAINERS_MESSAGE.to_string()),
                 },
             )
             .into());

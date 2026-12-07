@@ -378,16 +378,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let Some(cluster) = guard.active_cluster(&region, &cluster_name) else {
-            return Err(
-                CreateExpressGatewayServiceErrorModeled::ClusterNotFoundException(
-                    ClusterNotFoundException {
-                        message: Some(crate::state::cluster_refusal_message(
-                            guard.cluster(&region, &cluster_name),
-                        )),
-                    },
-                )
-                .into(),
-            );
+            return Err(crate::refuse_cluster_scope!(
+                CreateExpressGatewayServiceErrorModeled,
+                guard.cluster(&region, &cluster_name)
+            )
+            .into());
         };
         let cluster_arn = cluster.arn.clone();
 

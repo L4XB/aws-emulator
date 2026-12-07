@@ -52,11 +52,10 @@ const POLL_STEP: Duration = Duration::from_millis(50);
 /// `CLUSTER_CONTAINS_SERVICES_MESSAGE`).
 const CONTAINS_SERVICES: &str = "The Cluster cannot be deleted while Services are active.";
 
-/// The `ClusterContainsTasksException` sentence: the error shape's own doc sentence, the
-/// constant the refusal carries (`state`'s `CLUSTER_CONTAINS_TASKS_MESSAGE`). No
-/// recording fixes this one; what the rule fixes is that it is the same for every request
-/// that meets the condition.
-const CONTAINS_TASKS: &str = "You can't delete a cluster that has active tasks.";
+/// The `ClusterContainsTasksException` sentence: the RECORDED text, which names no cluster
+/// and reads as its `Services` sibling above does (`state`'s
+/// `CLUSTER_CONTAINS_TASKS_MESSAGE`) rather than as the shape's doc paraphrase.
+const CONTAINS_TASKS: &str = "The Cluster cannot be deleted while Tasks are active.";
 
 /// Describe one cluster, asserting it is reported rather than reported missing.
 async fn describe(router: &MultiServiceRouter, reference: &str, case: &str) -> Value {
@@ -976,9 +975,9 @@ async fn a_tombstoned_cluster_is_no_longer_a_cluster_an_operation_can_work_in() 
 
     // "The cluster has been deleted": the tombstone is discoverable, but it is not a
     // cluster anything can run, register or write resources in — every one of those
-    // operations refuses it with the same error code it answers for a name that never
-    // existed, and with the sentence that says the cluster is STILL there and inactive,
-    // which is what tells the two states apart. Rows: every implemented operation that
+    // operations refuses it as the CLIENT error that says the cluster was not ACTIVE, which
+    // is what tells it apart from a name that never existed, answered as the cluster that
+    // was not found. Rows: every implemented operation that
     // resolves a `cluster` to WORK IN. The READS that answer ABOUT the record answer instead —
     // the describes that answer per NAME report its names as `MISSING` failures, and the
     // listings of the cluster's own tasks and services answer with the records there are left
@@ -1015,13 +1014,13 @@ async fn a_tombstoned_cluster_is_no_longer_a_cluster_an_operation_can_work_in() 
         let case = format!("{operation} against a deleted cluster");
         let (code, message) = refusal(&router, operation, build("gone"), &case).await;
         assert_eq!(
-            code, "ClusterNotFoundException",
-            "case {case:?}: expected a deleted cluster to be not found, got {code:?} \
-             with {message:?}"
+            code, "ClientException",
+            "case {case:?}: expected a deleted cluster to be refused as a cluster that is \
+             not ACTIVE, got {code:?} with {message:?}"
         );
         assert_eq!(
-            message, "The referenced cluster was inactive.",
-            "case {case:?}: expected the fixed inactive-cluster sentence, got {message:?}"
+            message, "Cluster was not ACTIVE.",
+            "case {case:?}: expected the fixed not-ACTIVE sentence, got {message:?}"
         );
 
         // The SAME request against a name this account never held keeps the other fixed
@@ -1138,7 +1137,7 @@ async fn a_tombstoned_cluster_is_no_longer_a_cluster_an_operation_can_work_in() 
     // `InvalidParameterException` it answers a request it cannot read — and the SENTENCE
     // is still selected by the cluster's own stored state.
     for (reference, expected) in [
-        ("gone", "The referenced cluster was inactive."),
+        ("gone", "Cluster was not ACTIVE."),
         ("nosuchcluster", "Cluster not found."),
     ] {
         let case = format!("RegisterContainerInstance against cluster {reference:?}");

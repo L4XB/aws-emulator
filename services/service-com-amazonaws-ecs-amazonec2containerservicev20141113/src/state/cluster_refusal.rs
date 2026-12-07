@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How this service words the refusal of a `cluster` an operation cannot act in.
+//! How this service refuses a `cluster` an operation cannot act in.
 //!
-//! Amazon ECS answers ONE error code (`ClusterNotFoundException`, and on the agent plane
-//! the `ClientException` those operations model instead) for two different cluster
-//! states, so the sentence it carries is the only thing that tells them apart:
+//! A cluster-scoped operation resolves the `cluster` its request names to a record it may
+//! act IN, and there are two ways that can fail — which Amazon ECS reports as two different
+//! errors, because they are two different conditions:
 //!
 //! * a cluster record this account still HOLDS, deleted and so left
 //!   [`super::CLUSTER_INACTIVE`] — the `Cluster$status` doc: "The cluster has been
 //!   deleted. Clusters with an INACTIVE status may remain discoverable in your account
-//!   for a period of time" — is reported as the inactive cluster it is;
-//! * a reference that resolves to NO cluster record is reported as not found.
+//!   for a period of time" — is reported as a CLIENT error: the cluster is there and is not
+//!   in the status an operation may act in ([`CLUSTER_NOT_ACTIVE_MESSAGE`]);
+//! * a reference that resolves to NO cluster record is reported as not found
+//!   ([`super::CLUSTER_NOT_FOUND_MESSAGE`], under `ClusterNotFoundException`).
 //!
-//! The selector is the cluster's own stored state, never the request: the same request
-//! earns a different sentence only because the cluster behind it is in a different state.
-//! Both sentences are fixed text — no name, id or limit from the request reaches either —
-//! so a client can branch on which of the two states it is in (re-create or wait for a
-//! deleted cluster; check the name or the Region for one this account never held).
+//! The selector is the cluster's own stored state, never the request
+//! ([`cluster_scope_refusal`]): the same request earns a different answer only because the
+//! cluster behind it is in a different state. Both sentences are fixed text — no name, id or
+//! limit from the request reaches either — so a client can branch on which of the two states
+//! it is in (wait for or re-create a deleted cluster; check the name or the Region for one
+//! this account never held), and it branches on the error SHAPE first: a cluster reported
+//! not found is one to create, while one reported not ACTIVE exists already.
 //!
 //! Which of the two a TOMBSTONE earns is the question only for a call that works in the
 //! cluster. A read that answers ABOUT the record resolves the tombstone instead
@@ -28,17 +32,12 @@
 //! reference that resolves to no record at all.
 //!
 //! Two operations state the TOMBSTONE in their own terms instead, under their own error
-//! code, because the condition they report is the cluster's STATE rather than its absence:
+//! code, because the condition they report is the cluster's STATE as that call publishes it:
 //! a write of the cluster's own settings ([`cluster_not_active_message`]) and a tagging
 //! call on the deleted cluster's ARN ([`CLUSTER_INACTIVE_FOR_TAGGING_MESSAGE`], selected
 //! by [`names_an_inactive_cluster`]).
 
 use super::{ClusterRecord, CLUSTER_INACTIVE, CLUSTER_NOT_FOUND_MESSAGE};
-
-/// The message a cluster-resolution refusal carries for a cluster record this store still
-/// holds, in the status a delete leaves it in. Like its neighbours in [`super`] it names
-/// no resource from the request.
-pub const CLUSTER_INACTIVE_MESSAGE: &str = "The referenced cluster was inactive.";
 
 /// `ClientException$message` for a write of a cluster's own SETTINGS against a cluster
 /// record this store holds in a status that is not ACTIVE — a tombstone a delete left
@@ -76,20 +75,84 @@ pub fn names_an_inactive_cluster<'a>(
         .any(|cluster| cluster.arn == resource_arn && cluster.status == CLUSTER_INACTIVE)
 }
 
-/// The sentence the refusal of a `cluster` that is not one
+/// `ClientException$message` for a `cluster` this store HOLDS a record for in a status that
+/// is not ACTIVE — the tombstone a delete leaves ([`CLUSTER_INACTIVE`]).
+///
+/// Fixed text: it names neither the cluster nor the request, and states the STATUS the
+/// cluster is not in, which is the condition — the record was found, and it is not one an
+/// operation may act in.
+pub const CLUSTER_NOT_ACTIVE_MESSAGE: &str = "Cluster was not ACTIVE.";
+
+/// WHICH of the two conditions a `cluster` an operation cannot act in is in, read off the
+/// stored record alone ([`cluster_scope_refusal`]).
+///
+/// The two are different answers, not two wordings of one: a client branching on the error
+/// re-creates a cluster that is not there, and waits for or re-creates a cluster that is
+/// there and not usable yet, so each carries its own modelled error shape as well as its own
+/// sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClusterScopeRefusal {
+    /// A cluster record this store holds, in a status that is not ACTIVE: a CLIENT error
+    /// stating the cluster was not ACTIVE ([`CLUSTER_NOT_ACTIVE_MESSAGE`]).
+    NotActive,
+    /// A reference that resolves to no cluster record at all: the cluster was not found
+    /// ([`CLUSTER_NOT_FOUND_MESSAGE`]).
+    NotFound,
+}
+
+impl ClusterScopeRefusal {
+    /// The sentence this condition carries.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NotActive => CLUSTER_NOT_ACTIVE_MESSAGE,
+            Self::NotFound => CLUSTER_NOT_FOUND_MESSAGE,
+        }
+    }
+}
+
+/// Which refusal a `cluster` that is not one
 /// [`active_cluster`](super::ComAmazonawsEcsAmazonec2containerservicev20141113State::active_cluster)
-/// names carries, chosen from the record this store holds under that name — which the
-/// caller hands in, already looked up, so the choice reads off stored state and nothing
-/// else: [`CLUSTER_INACTIVE_MESSAGE`] for a record whose status is [`CLUSTER_INACTIVE`],
-/// and [`CLUSTER_NOT_FOUND_MESSAGE`] when there is no record at all.
+/// names earns, chosen from the record this store holds under that name — which the caller
+/// hands in, already looked up, so the choice reads off stored state and nothing else:
+/// [`ClusterScopeRefusal::NotActive`] for a record whose status is [`CLUSTER_INACTIVE`], and
+/// [`ClusterScopeRefusal::NotFound`] when there is no record at all.
 ///
 /// One comparison over one borrowed record: every operation that resolves a `cluster`
-/// words the same condition the same way, and the wording follows the stored record
-/// rather than whatever the caller sent.
-pub fn cluster_refusal_message(stored: Option<&ClusterRecord>) -> String {
+/// answers the same condition the same way — through [`crate::refuse_cluster_scope`], which
+/// turns this choice into that operation's own modelled error — and the answer follows the
+/// stored record rather than whatever the caller sent.
+pub fn cluster_scope_refusal(stored: Option<&ClusterRecord>) -> ClusterScopeRefusal {
     match stored.is_some_and(|cluster| cluster.status == CLUSTER_INACTIVE) {
-        true => CLUSTER_INACTIVE_MESSAGE,
-        false => CLUSTER_NOT_FOUND_MESSAGE,
+        true => ClusterScopeRefusal::NotActive,
+        false => ClusterScopeRefusal::NotFound,
     }
-    .to_string()
+}
+
+/// Refuse a request whose `cluster` is not one the operation may act in, as the modelled
+/// error the cluster's own stored state earns ([`crate::state::cluster_scope_refusal`]): the
+/// `ClientException` that states the cluster was not ACTIVE for a record this store holds in
+/// the status a delete leaves it in, and the `ClusterNotFoundException` that states the
+/// cluster was not found for a reference resolving to no record at all.
+///
+/// `$error` is the operation's own modelled-error enum and `$stored` the record the store
+/// holds under the name the request resolved to, so every cluster-scoped operation answers
+/// this one condition alike while keeping its own error type. Spelled as a macro because
+/// those enums are one type per operation: the rule lives here once, rather than in each
+/// handler.
+#[macro_export]
+macro_rules! refuse_cluster_scope {
+    ($error:ident, $stored:expr) => {
+        match $crate::state::cluster_scope_refusal($stored) {
+            $crate::state::ClusterScopeRefusal::NotActive => {
+                $error::ClientException($crate::ops::types::ClientException {
+                    message: Some($crate::state::CLUSTER_NOT_ACTIVE_MESSAGE.to_string()),
+                })
+            }
+            $crate::state::ClusterScopeRefusal::NotFound => $error::ClusterNotFoundException(
+                $crate::ops::types::ClusterNotFoundException {
+                    message: Some($crate::state::CLUSTER_NOT_FOUND_MESSAGE.to_string()),
+                },
+            ),
+        }
+    };
 }

@@ -1439,7 +1439,7 @@ pub fn express_gateway_reference(reference: &str) -> Option<(String, String)> {
 pub enum ExpressGatewayRefusal {
     /// The ARN names a cluster this account does not hold as one an operation may act in.
     /// The operation words it from that cluster's own stored record, exactly as the
-    /// operations that take a `cluster` member do (see [`cluster_refusal_message`]).
+    /// operations that take a `cluster` member do (see [`cluster_scope_refusal`]).
     ClusterNotFound,
     /// The ARN names no Express service of this account: the cluster it names holds none
     /// of that name, or the value names no cluster-and-service pair at all.

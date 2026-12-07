@@ -285,19 +285,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.advance_clock(::std::time::SystemTime::now());
 
         // A deleted cluster is not one this operation may act in ("The cluster has been
-        // deleted"), so a tombstone is refused under the same error code a name that
-        // never existed earns — with the sentence that says it is still there, inactive.
+        // deleted"), so a tombstone is refused as the client error that says the cluster is
+        // there and not ACTIVE, and a name that never existed as the cluster that was not
+        // found.
         let Some(cluster) = guard.active_cluster(&region, &cluster_name) else {
-            return Err(
-                PutClusterCapacityProvidersErrorModeled::ClusterNotFoundException(
-                    ClusterNotFoundException {
-                        message: Some(crate::state::cluster_refusal_message(
-                            guard.cluster(&region, &cluster_name),
-                        )),
-                    },
-                )
-                .into(),
-            );
+            return Err(crate::refuse_cluster_scope!(
+                PutClusterCapacityProvidersErrorModeled,
+                guard.cluster(&region, &cluster_name)
+            )
+            .into());
         };
 
         // "Cluster attachments must be in UPDATE_COMPLETE or UPDATE_FAILED state before

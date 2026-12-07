@@ -214,12 +214,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the daemon's cluster, so that cluster is resolved first and a cluster this
         // account does not hold is what the call is refused about.
         if let Some(cluster_name) = guard.daemon_arn_cluster_refusal(&region, &input.daemon_arn) {
-            return Err(DeleteDaemonErrorModeled::ClusterNotFoundException(
-                ClusterNotFoundException {
-                    message: Some(crate::state::cluster_refusal_message(
-                        guard.cluster(&region, &cluster_name),
-                    )),
-                },
+            return Err(crate::refuse_cluster_scope!(
+                DeleteDaemonErrorModeled,
+                guard.cluster(&region, &cluster_name)
             )
             .into());
         }

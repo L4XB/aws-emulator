@@ -3,15 +3,17 @@
 //! The CLUSTER a `StopTask` request may act in, driven end to end over the shared wire
 //! harness in [`crate::ecs_wire`].
 //!
-//! The rule under test: **a `task` reference whose ARN carries a cluster other than the one
-//! the request names names two scopes at once — so it names no task at all, and the call is
-//! refused `InvalidParameterException` for the two identifiers disagreeing rather than
-//! answered as a task that could not be found.** A task ARN of this service puts the cluster
-//! that holds the task first in its resource path (`task/<cluster>/<id>`), so a request that
-//! also names a `cluster` carries two scopes; a reference that carries no cluster of its own
-//! (a bare task id, or the older cluster-less ARN form) carries one scope and resolves inside
-//! the cluster the request names, which is where a task that is not there is reported as not
-//! there.
+//! The rule under test: **a `task` reference that names another cluster than the one the
+//! request names — in its ARN, or by naming a task this account holds in another cluster —
+//! names two scopes at once, so the call is refused `InvalidParameterException` for the two
+//! identifiers disagreeing rather than answered as a task that could not be found.** A task
+//! ARN of this service puts the cluster that holds the task first in its resource path
+//! (`task/<cluster>/<id>`), so a request that also names a `cluster` carries two scopes; and a
+//! reference that carries no cluster of its own (a bare task id, or the older cluster-less ARN
+//! form) still ends in the id that identifies the task, so an id this account holds under
+//! ANOTHER cluster is the same disagreement. Only a reference whose id names no task of this
+//! account at all leaves the request one scope and nothing in it, which is where a task is
+//! reported as not there.
 //!
 //! The docs the rule is read off:
 //!
@@ -29,10 +31,10 @@
 //! protection calls, [`crate::agent_plane`] for `ExecuteCommand`).
 //!
 //! The rows differ along what the rule generalises over: how the request names the cluster
-//! (short name, cluster ARN, left out altogether), which cluster the task ARN carries, and
-//! whether the reference carries a cluster at all. Every value asserted is read back through
-//! the API, and the control rows prove the refusal is about the two scopes disagreeing and
-//! not about the ARN form.
+//! (short name, cluster ARN, left out altogether), which cluster the task ARN carries, whether
+//! the reference carries a cluster at all, and whether the id it ends in names a task this
+//! account holds. Every value asserted is read back through the API, and the control rows prove
+//! the refusal is about the two scopes disagreeing and not about the ARN form.
 
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
@@ -53,9 +55,13 @@ const ELSEWHERE: &str = "stopscopethere";
 /// text, naming neither of the two.
 const CLUSTER_IDENTIFIERS_MISMATCH: &str = "Invalid identifier: cluster identifiers mismatch";
 
-/// `InvalidParameterException$message` for a reference that names ONE scope and resolves to
-/// no task inside it.
+/// `InvalidParameterException$message` for a reference whose id names no task of this
+/// account, so the request names ONE scope and nothing in it.
 const TASK_NOT_FOUND: &str = "The referenced task was not found";
+
+/// An id of a length the identifier rule admits (`taskId length should be one of [32,36]`)
+/// that no task of this account carries.
+const ABSENT_TASK_ID: &str = "00000000000000000000000000000000";
 
 /// Place one task in `cluster` and answer its ARN.
 async fn run_task(router: &MultiServiceRouter, cluster: &str, family: &str, case: &str) -> String {
@@ -88,7 +94,7 @@ async fn stop_task_refuses_a_task_arn_of_another_cluster_for_the_scopes_it_names
 
     // Each row: the `cluster` the request names (`None` leaves the member out, so "the
     // default cluster is assumed"), the `task` it names, and the sentence it earns.
-    let rows: [(&str, Option<String>, String, &str); 6] = [
+    let rows: [(&str, Option<String>, String, &str); 9] = [
         (
             "the cluster by short name, a task ARN of another cluster",
             Some(HERE.to_string()),
@@ -117,15 +123,33 @@ async fn stop_task_refuses_a_task_arn_of_another_cluster_for_the_scopes_it_names
             "the cluster by short name, the bare id of another cluster's task",
             Some(HERE.to_string()),
             task_id(&elsewhere).to_string(),
-            TASK_NOT_FOUND,
+            CLUSTER_IDENTIFIERS_MISMATCH,
         ),
         (
-            "the cluster by short name, a cluster-less task ARN",
+            "the cluster by short name, a cluster-less ARN of another cluster's task",
             Some(HERE.to_string()),
             format!(
                 "arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:task/{}",
                 task_id(&elsewhere)
             ),
+            CLUSTER_IDENTIFIERS_MISMATCH,
+        ),
+        (
+            "the cluster by short name, a bare id no task carries",
+            Some(HERE.to_string()),
+            ABSENT_TASK_ID.to_string(),
+            TASK_NOT_FOUND,
+        ),
+        (
+            "the cluster by ARN, a bare id no task carries",
+            Some(here_cluster_arn.clone()),
+            ABSENT_TASK_ID.to_string(),
+            TASK_NOT_FOUND,
+        ),
+        (
+            "the cluster by short name, a cluster-less ARN of an id no task carries",
+            Some(HERE.to_string()),
+            format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:task/{ABSENT_TASK_ID}"),
             TASK_NOT_FOUND,
         ),
     ];

@@ -188,19 +188,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some((cluster, _)) => cluster,
             None => String::new(),
         };
-        let cluster_message =
-            crate::state::cluster_refusal_message(guard.cluster(&region, &referenced_cluster));
+        let cluster_refusal =
+            crate::state::cluster_scope_refusal(guard.cluster(&region, &referenced_cluster));
 
         let stored = guard
             .express_gateway_service_mut(&region, &input.service_arn)
             .map_err(|refusal| match refusal {
-                crate::state::ExpressGatewayRefusal::ClusterNotFound => {
-                    DeleteExpressGatewayServiceErrorModeled::ClusterNotFoundException(
-                        ClusterNotFoundException {
-                            message: Some(cluster_message),
-                        },
-                    )
-                }
+                crate::state::ExpressGatewayRefusal::ClusterNotFound => match cluster_refusal {
+                    crate::state::ClusterScopeRefusal::NotActive => {
+                        DeleteExpressGatewayServiceErrorModeled::ClientException(ClientException {
+                            message: Some(cluster_refusal.message().to_string()),
+                        })
+                    }
+                    crate::state::ClusterScopeRefusal::NotFound => {
+                        DeleteExpressGatewayServiceErrorModeled::ClusterNotFoundException(
+                            ClusterNotFoundException {
+                                message: Some(cluster_refusal.message().to_string()),
+                            },
+                        )
+                    }
+                },
                 crate::state::ExpressGatewayRefusal::NotFound => {
                     DeleteExpressGatewayServiceErrorModeled::ServiceNotFoundException(
                         ServiceNotFoundException {

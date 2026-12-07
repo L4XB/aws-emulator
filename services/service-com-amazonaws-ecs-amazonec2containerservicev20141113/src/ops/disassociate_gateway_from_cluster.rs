@@ -202,16 +202,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the pair is what this call acts on, so a reference that names no cluster this
         // endpoint may act in names no association either.
         let Some(cluster) = guard.active_cluster(&region, &cluster_name) else {
-            return Err(
-                DisassociateGatewayFromClusterErrorModeled::ClusterNotFoundException(
-                    ClusterNotFoundException {
-                        message: Some(crate::state::cluster_refusal_message(
-                            guard.cluster(&region, &cluster_name),
-                        )),
-                    },
-                )
-                .into(),
-            );
+            return Err(crate::refuse_cluster_scope!(
+                DisassociateGatewayFromClusterErrorModeled,
+                guard.cluster(&region, &cluster_name)
+            )
+            .into());
         };
         let cluster_arn = cluster.arn.clone();
 

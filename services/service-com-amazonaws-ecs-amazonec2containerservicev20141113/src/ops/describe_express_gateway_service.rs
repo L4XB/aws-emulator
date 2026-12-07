@@ -180,25 +180,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.advance_clock(now);
 
         // The cluster the `serviceArn` names, resolved from the store BEFORE the record
-        // is borrowed, so the refusal below is worded from that cluster's own stored
+        // is borrowed, so the refusal below is answered from that cluster's own stored
         // record — the resolution checks the cluster before the service it names.
         let referenced_cluster = match crate::state::express_gateway_reference(&input.service_arn) {
             Some((cluster, _)) => cluster,
             None => String::new(),
         };
-        let cluster_message =
-            crate::state::cluster_refusal_message(guard.cluster(&region, &referenced_cluster));
+        let cluster_refusal =
+            crate::state::cluster_scope_refusal(guard.cluster(&region, &referenced_cluster));
 
         let stored = guard
             .express_gateway_service(&region, &input.service_arn)
             .map_err(|refusal| match refusal {
-                crate::state::ExpressGatewayRefusal::ClusterNotFound => {
-                    DescribeExpressGatewayServiceErrorModeled::ClusterNotFoundException(
-                        ClusterNotFoundException {
-                            message: Some(cluster_message),
-                        },
-                    )
-                }
+                crate::state::ExpressGatewayRefusal::ClusterNotFound => match cluster_refusal {
+                    crate::state::ClusterScopeRefusal::NotActive => {
+                        DescribeExpressGatewayServiceErrorModeled::ClientException(
+                            ClientException {
+                                message: Some(cluster_refusal.message().to_string()),
+                            },
+                        )
+                    }
+                    crate::state::ClusterScopeRefusal::NotFound => {
+                        DescribeExpressGatewayServiceErrorModeled::ClusterNotFoundException(
+                            ClusterNotFoundException {
+                                message: Some(cluster_refusal.message().to_string()),
+                            },
+                        )
+                    }
+                },
                 crate::state::ExpressGatewayRefusal::NotFound => {
                     DescribeExpressGatewayServiceErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {

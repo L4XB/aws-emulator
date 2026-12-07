@@ -726,9 +726,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// For the operations that ACT in the daemon's cluster rather than merely reporting the
     /// daemon the ARN identifies: a daemon's cluster is where its tasks run, so a call that
     /// changes what runs there resolves that cluster first and is refused about the cluster
-    /// when it is not there — `ClusterNotFoundException`, the refusal every cluster-scoped
-    /// operation of this service answers ([`cluster_refusal_message`]). A pure read of one
-    /// daemon takes the ARN as the whole identifier instead ([`Self::daemon_from_arn`]).
+    /// when it is not there — the refusal every cluster-scoped operation of this service
+    /// answers, chosen from the cluster's own stored record ([`cluster_scope_refusal`]). A
+    /// pure read of one daemon takes the ARN as the whole identifier instead
+    /// ([`Self::daemon_from_arn`]).
     pub fn daemon_arn_cluster_refusal(&self, region: &str, reference: &str) -> Option<String> {
         let (cluster_name, _) = Self::daemon_arn_parts(reference)?;
         // "Amazon ECS daemons are cluster specific and Region specific": the cluster is

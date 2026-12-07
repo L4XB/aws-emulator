@@ -305,9 +305,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation answers it with.
         if !guard.has_active_cluster(&region, &cluster_name) {
             return Err(SubmitTaskStateChangeErrorModeled::ClientException(ClientException {
-                message: Some(crate::state::cluster_refusal_message(
-                    guard.cluster(&region, &cluster_name),
-                )),
+                message: Some(
+                    crate::state::cluster_scope_refusal(guard.cluster(&region, &cluster_name))
+                        .message()
+                        .to_string(),
+                ),
             })
             .into());
         }

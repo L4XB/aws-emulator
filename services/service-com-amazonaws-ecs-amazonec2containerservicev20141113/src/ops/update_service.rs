@@ -656,12 +656,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.advance_clock(now);
         guard.record_subnet_placements(placements);
         if !guard.has_active_cluster(&region, &cluster_name) {
-            return Err(UpdateServiceErrorModeled::ClusterNotFoundException(
-                ClusterNotFoundException {
-                    message: Some(crate::state::cluster_refusal_message(
-                        guard.cluster(&region, &cluster_name),
-                    )),
-                },
+            return Err(crate::refuse_cluster_scope!(
+                UpdateServiceErrorModeled,
+                guard.cluster(&region, &cluster_name)
             )
             .into());
         }

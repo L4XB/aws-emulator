@@ -100,9 +100,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     ///
     /// A tombstone (`status` [`CLUSTER_INACTIVE`]) is not one — the `Cluster$status` doc:
     /// "The cluster has been deleted" — so every operation that resolves a `cluster` to
-    /// WORK IN refuses it with the same error code it answers for a name that never
-    /// existed, and with the sentence that condition carries
-    /// ([`super::cluster_refusal_message`]). The operations that own the tombstone read the
+    /// WORK IN refuses it as the CLIENT error that states the cluster is not ACTIVE, which
+    /// is the condition that tells it apart from a name that never existed
+    /// ([`super::cluster_scope_refusal`]). The operations that own the tombstone read the
     /// record directly instead ([`Self::cluster`]): `DescribeClusters` reports it,
     /// `DeleteCluster` answers idempotently with it, and `CreateCluster` creates a new
     /// cluster over it — and a read that answers ABOUT the record resolves it through

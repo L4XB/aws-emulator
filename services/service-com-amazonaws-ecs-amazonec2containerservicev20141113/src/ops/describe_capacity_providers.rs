@@ -271,16 +271,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(cluster_name) => {
                 let Some(cluster) = guard.active_cluster(&region, cluster_name) else {
-                    return Err(
-                        DescribeCapacityProvidersErrorModeled::ClusterNotFoundException(
-                            ClusterNotFoundException {
-                                message: Some(crate::state::cluster_refusal_message(
-                                    guard.cluster(&region, cluster_name),
-                                )),
-                            },
-                        )
-                        .into(),
-                    );
+                    return Err(crate::refuse_cluster_scope!(
+                        DescribeCapacityProvidersErrorModeled,
+                        guard.cluster(&region, cluster_name)
+                    )
+                    .into());
                 };
                 Some(cluster.capacity_providers.clone())
             }

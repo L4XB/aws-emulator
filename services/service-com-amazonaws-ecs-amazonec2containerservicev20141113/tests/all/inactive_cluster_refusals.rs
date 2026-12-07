@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Which sentence a `ClusterNotFoundException` carries, driven end to end over HTTP.
+//! WHICH refusal a `cluster` an operation cannot act in earns, driven end to end over HTTP.
 //!
-//! The rule under test: Amazon ECS answers ONE error code for a `cluster` an operation
-//! cannot act in, and the cluster's own stored state picks the sentence that code carries.
-//! A record this account still holds, deleted and so left `INACTIVE` (`Cluster$status`:
-//! "The cluster has been deleted. Clusters with an INACTIVE status may remain discoverable
-//! in your account for a period of time"), is reported as the inactive cluster it is; a
-//! reference that resolves to no record at all is reported as not found. Both sentences
-//! are fixed text with no variable part, so the same request earns different wording only
-//! because the cluster behind it is in a different state — which is the only signal a
-//! client has for telling "you deleted this, re-create it or wait" from "you named a
-//! cluster this account and Region never held".
+//! The rule under test: a cluster-scoped operation resolves the `cluster` it names to a record
+//! it may act IN, and the cluster's own stored state decides which of two different errors it
+//! is refused with. A record this account still holds, deleted and so left `INACTIVE`
+//! (`Cluster$status`: "The cluster has been deleted. Clusters with an INACTIVE status may
+//! remain discoverable in your account for a period of time"), is refused as a CLIENT error
+//! stating the cluster was not ACTIVE — it was found, and it is not usable; a reference that
+//! resolves to no record at all is refused as the cluster that was not found. Both sentences
+//! are fixed text with no variable part, so the same request earns a different answer only
+//! because the cluster behind it is in a different state — and the error SHAPE is what a client
+//! branches on for telling "you deleted this, re-create it or wait" from "you named a cluster
+//! this account and Region never held".
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front
 //! door a client uses, so nothing reaches into the state struct and a response that is not
@@ -25,12 +26,14 @@ use crate::ecs_wire::{
     SIGNED_REGION,
 };
 
-/// The sentence the refusal carries for a cluster record that is still there, in the
-/// status a delete leaves it in.
-const INACTIVE: &str = "The referenced cluster was inactive.";
+/// The error and the sentence the refusal carries for a cluster record that is still there,
+/// in the status a delete leaves it in.
+const NOT_ACTIVE_CODE: &str = "ClientException";
+const NOT_ACTIVE: &str = "Cluster was not ACTIVE.";
 
-/// The sentence the same error code carries for a reference that resolves to no cluster
-/// record at all.
+/// The error and the sentence the refusal carries for a reference that resolves to no
+/// cluster record at all.
+const NOT_FOUND_CODE: &str = "ClusterNotFoundException";
 const NOT_FOUND: &str = "Cluster not found.";
 
 /// The family every row that has to name a task definition runs. Registered once: a
@@ -116,7 +119,7 @@ fn cluster_arn(name: &str) -> String {
 }
 
 #[tokio::test]
-async fn the_cluster_refusal_sentence_is_selected_by_the_clusters_stored_state() {
+async fn the_cluster_refusal_is_selected_by_the_clusters_stored_state() {
     let router = service();
     register_definition(&router, FAMILY, "setup").await;
 
@@ -150,17 +153,37 @@ async fn the_cluster_refusal_sentence_is_selected_by_the_clusters_stored_state()
             // Each state is named in both documented identifier forms, so the selector
             // is shown to be the resolved cluster rather than the spelling.
             let cases = [
-                ("inactive by name", name.to_string(), INACTIVE),
-                ("inactive by ARN", arn.clone(), INACTIVE),
-                ("absent by name", absent.clone(), NOT_FOUND),
-                ("absent by ARN", cluster_arn(&absent), NOT_FOUND),
+                (
+                    "inactive by name",
+                    name.to_string(),
+                    NOT_ACTIVE_CODE,
+                    NOT_ACTIVE,
+                ),
+                (
+                    "inactive by ARN",
+                    arn.clone(),
+                    NOT_ACTIVE_CODE,
+                    NOT_ACTIVE,
+                ),
+                (
+                    "absent by name",
+                    absent.clone(),
+                    NOT_FOUND_CODE,
+                    NOT_FOUND,
+                ),
+                (
+                    "absent by ARN",
+                    cluster_arn(&absent),
+                    NOT_FOUND_CODE,
+                    NOT_FOUND,
+                ),
             ];
-            for (state, reference, expected) in cases {
+            for (state, reference, expected_code, expected) in cases {
                 let case = format!("{operation}, {state}, cluster {name:?}");
                 let (code, message) = refusal(&router, operation, build(&reference), &case).await;
                 assert_eq!(
-                    code, "ClusterNotFoundException",
-                    "case {case:?}: expected a ClusterNotFoundException, got {code:?} with \
+                    code, expected_code,
+                    "case {case:?}: expected a {expected_code}, got {code:?} with \
                      {message:?}"
                 );
                 assert_eq!(
@@ -195,8 +218,8 @@ async fn a_request_that_names_no_cluster_is_answered_for_the_default_cluster_it_
     let case = "no default cluster has ever been created";
     let (code, message) = refusal(&router, "CreateService", request.clone(), case).await;
     assert_eq!(
-        code, "ClusterNotFoundException",
-        "case {case:?}: expected a ClusterNotFoundException, got {code:?} with {message:?}"
+        code, NOT_FOUND_CODE,
+        "case {case:?}: expected a {NOT_FOUND_CODE}, got {code:?} with {message:?}"
     );
     assert_eq!(
         message, NOT_FOUND,
@@ -215,12 +238,12 @@ async fn a_request_that_names_no_cluster_is_answered_for_the_default_cluster_it_
     let case = "the default cluster was created and then deleted";
     let (code, message) = refusal(&router, "CreateService", request, case).await;
     assert_eq!(
-        code, "ClusterNotFoundException",
-        "case {case:?}: expected a ClusterNotFoundException, got {code:?} with {message:?}"
+        code, NOT_ACTIVE_CODE,
+        "case {case:?}: expected a {NOT_ACTIVE_CODE}, got {code:?} with {message:?}"
     );
     assert_eq!(
-        message, INACTIVE,
-        "case {case:?}: expected {INACTIVE:?}, got {message:?}"
+        message, NOT_ACTIVE,
+        "case {case:?}: expected {NOT_ACTIVE:?}, got {message:?}"
     );
 }
 
@@ -238,7 +261,7 @@ async fn a_cluster_created_over_a_tombstone_is_a_cluster_an_operation_can_work_i
     .await;
 
     let case = "while the tombstone stands";
-    let (_, message) = refusal(
+    let (code, message) = refusal(
         &router,
         "CreateService",
         json!({
@@ -252,8 +275,9 @@ async fn a_cluster_created_over_a_tombstone_is_a_cluster_an_operation_can_work_i
     )
     .await;
     assert_eq!(
-        message, INACTIVE,
-        "case {case:?}: expected {INACTIVE:?}, got {message:?}"
+        (code.as_str(), message.as_str()),
+        (NOT_ACTIVE_CODE, NOT_ACTIVE),
+        "case {case:?}: expected {NOT_ACTIVE:?}, got {code:?} with {message:?}"
     );
 
     // Creating the cluster again over the tombstone makes it a cluster to act in: the

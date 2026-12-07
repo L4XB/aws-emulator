@@ -202,20 +202,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.advance_clock(now);
 
         // The CLUSTER the gateway is associated with. A reference that names no cluster this
-        // endpoint may act in is refused as the missing cluster it is, with the sentence the
-        // state of that record earns ([`crate::state::cluster_refusal_message`]) — a deleted
-        // cluster is no cluster to associate a gateway with either.
+        // endpoint may act in is refused as the state of that record earns
+        // ([`crate::state::cluster_scope_refusal`]) — a deleted cluster is no cluster to
+        // associate a gateway with either.
         let Some(cluster) = guard.active_cluster(&region, &cluster_name) else {
-            return Err(
-                AssociateGatewayWithClusterErrorModeled::ClusterNotFoundException(
-                    ClusterNotFoundException {
-                        message: Some(crate::state::cluster_refusal_message(
-                            guard.cluster(&region, &cluster_name),
-                        )),
-                    },
-                )
-                .into(),
-            );
+            return Err(crate::refuse_cluster_scope!(
+                AssociateGatewayWithClusterErrorModeled,
+                guard.cluster(&region, &cluster_name)
+            )
+            .into());
         };
         let cluster_arn = cluster.arn.clone();
 

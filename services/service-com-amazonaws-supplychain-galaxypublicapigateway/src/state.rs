@@ -116,6 +116,11 @@ pub const INSTANCE_VERSION_NUMBER: f64 = 2.0;
 mod instance_domains;
 pub use instance_domains::*;
 
+/// The envelope every paginated read of this service issues its `nextToken` in and reads one
+/// back through: the one place the token format lives, so no listing derives it again.
+mod page_token;
+pub use page_token::*;
+
 /// The number of instances this store holds.
 ///
 /// A generated emulator keeps its resources in memory for the life of the process and
@@ -2314,13 +2319,32 @@ fn new_uuid_v4() -> String {
 /// has to recognise a namespace name cannot drift from the modelled constraint. The
 /// modelled constraints already refuse a bad `name` MEMBER before a handler runs; this is
 /// for a name that arrives inside an opaque value instead, where no member carries it.
+///
+/// The bounds and the expression are the ones the service already states for this shape
+/// ([`crate::service::instance_authorization`], held against the generated schema by that
+/// module's own test), so recognising a name and refusing a label are one judgement.
 pub fn is_modelled_namespace_name(name: &str) -> bool {
-    const MAX_NAMESPACE_NAME_LENGTH: usize = 50;
-    !name.is_empty()
-        && name.len() <= MAX_NAMESPACE_NAME_LENGTH
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    crate::service::instance_authorization::DATA_LAKE_NAMESPACE_NAME.admits(name)
+}
+
+/// Whether `name` has the shape the model gives `DataLakeDatasetName`: length 1..75 and
+/// `^[a-z0-9_]+$` — read, like its siblings here, from the one statement of that shape's
+/// constraint.
+///
+/// For the resume key a data-lake dataset listing's `nextToken` carries, which is the name
+/// of a dataset the listing pages on.
+pub fn is_modelled_dataset_name(name: &str) -> bool {
+    crate::service::instance_authorization::DATA_LAKE_DATASET_NAME.admits(name)
+}
+
+/// Whether `name` has the shape the model gives `DataIntegrationFlowName`: length 1..256 and
+/// `^[A-Za-z0-9-]+$` — read, like its siblings here, from the one statement of that shape's
+/// constraint.
+///
+/// For the resume key a data-integration flow listing's `nextToken` carries, which is the
+/// name of a flow the listing pages on.
+pub fn is_modelled_flow_name(name: &str) -> bool {
+    crate::service::instance_authorization::DATA_INTEGRATION_FLOW_NAME.admits(name)
 }
 
 /// Whether `value` is an `instanceId` of the model's `UUID` shape: length 36 and

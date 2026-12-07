@@ -266,6 +266,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// version, and the list it is a boundary for.
 const PAGE_STAMP: &str = "scn:1:data-integration-event:";
 
+/// The envelope this listing's tokens are issued in and read back through — the one
+/// statement of the token format, shared by every paginated read of this service
+/// ([`crate::state::PageTokenEnvelope`]).
+const PAGE_TOKEN: crate::state::PageTokenEnvelope =
+    crate::state::PageTokenEnvelope::stamped(PAGE_STAMP);
+
 /// The page token naming the event keyed `event_id`, for the query it was cut from: the
 /// instance addressed and the `eventType` filter in effect (empty when the request named
 /// none).
@@ -276,35 +282,23 @@ const PAGE_STAMP: &str = "scn:1:data-integration-event:";
 /// bound — and readable only through [`decode_page_token`]. Carrying the query identity is
 /// what lets a forged value, or one issued for another instance or another filter, be
 /// refused instead of honoured as a boundary for THIS query.
-///
-/// `:` separates the three fields because none of them can contain one: an `instanceId`
-/// and an `eventId` are hyphenated hex UUIDs, and every value of the modelled
-/// `DataIntegrationEventType` enum is dotted lowercase.
 fn encode_page_token(instance_id: &str, event_type: Option<&str>, event_id: &str) -> String {
-    ::hex::encode(
-        format!(
-            "{PAGE_STAMP}{instance_id}:{}:{event_id}",
-            event_type.unwrap_or_default()
-        )
-        .as_bytes(),
-    )
+    PAGE_TOKEN.issue(&[instance_id, event_type.unwrap_or_default()], event_id)
 }
 
 /// The resume key a token names, or `None` when `token` is not one this operation issued
 /// for this instance and this filter — which the caller is told as a `ValidationException`,
 /// never as a silently truncated or restarted page.
+///
+/// Every key this operation pages on is an `eventId` of the instance and filter the page was
+/// cut from, so those two are the query identity the envelope compares — a request that named
+/// no filter carries the empty field a page of the unfiltered listing was cut with — and the
+/// modelled `UUID` form is the one the resume key has to have; anything else is a boundary
+/// this service could not have issued for this query.
 fn decode_page_token(token: &str, instance_id: &str, event_type: Option<&str>) -> Option<String> {
-    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    let mut fields = decoded.strip_prefix(PAGE_STAMP)?.split(':');
-    let token_instance = fields.next()?;
-    let token_filter = fields.next()?;
-    let token_key = fields.next()?;
-    // Every key this operation pages on is an `eventId` of the instance and filter the
-    // page was cut from, so anything else is a boundary this service could not have
-    // issued for this query.
-    (fields.next().is_none()
-        && token_instance == instance_id
-        && token_filter == event_type.unwrap_or_default()
-        && crate::state::is_modelled_uuid(token_key))
-    .then(|| token_key.to_string())
+    PAGE_TOKEN.resume_key(
+        token,
+        &[instance_id, event_type.unwrap_or_default()],
+        crate::state::is_modelled_uuid,
+    )
 }

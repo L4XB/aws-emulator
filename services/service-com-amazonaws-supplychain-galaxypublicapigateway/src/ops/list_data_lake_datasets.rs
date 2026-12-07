@@ -300,14 +300,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The published bounds of `DataLakeDatasetName` (`@length(min: 1, max: 75)`), which is what
-/// a resume key this listing pages on is a value of.
-const MIN_DATASET_NAME_LEN: usize = 1;
-const MAX_DATASET_NAME_LEN: usize = 75;
-
 /// The stamp every token this operation issues carries: this service, the token format
 /// version, and the list it is a boundary for.
 const PAGE_STAMP: &str = "scn:1:data-lake-dataset:";
+
+/// The envelope this listing's tokens are issued in and read back through — the one
+/// statement of the token format, shared by every paginated read of this service
+/// ([`crate::state::PageTokenEnvelope`]).
+const PAGE_TOKEN: crate::state::PageTokenEnvelope =
+    crate::state::PageTokenEnvelope::stamped(PAGE_STAMP);
 
 /// The page token naming the dataset called `name`, for the query it was cut from: the
 /// instance and the namespace addressed.
@@ -320,39 +321,22 @@ const PAGE_STAMP: &str = "scn:1:data-lake-dataset:";
 /// for another instance or another namespace, be refused instead of honoured as a boundary for
 /// THIS query. The three fields it holds are values the caller addressed the listing with or
 /// already read in a page of it.
-///
-/// `:` separates the three fields because none of them can contain one: an `instanceId` is a
-/// hyphenated hex UUID, and `DataLakeNamespaceName` and `DataLakeDatasetName` are both
-/// `^[a-z0-9_]+$`.
 fn encode_page_token(instance_id: &str, namespace: &str, name: &str) -> String {
-    ::hex::encode(format!("{PAGE_STAMP}{instance_id}:{namespace}:{name}").as_bytes())
+    PAGE_TOKEN.issue(&[instance_id, namespace], name)
 }
 
 /// The resume key a token names, or `None` when `token` is not one this operation issued for
 /// this instance and this namespace — which the caller is told as a `ValidationException`,
 /// never as a silently truncated or restarted page.
+///
+/// Every key this operation pages on is the name of a dataset of the instance and namespace
+/// the page was cut from, so those two are the query identity the envelope compares and
+/// `DataLakeDatasetName`'s is the form the resume key has to have; anything else is a boundary
+/// this service could not have issued for this query.
 fn decode_page_token(token: &str, instance_id: &str, namespace: &str) -> Option<String> {
-    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    let mut fields = decoded.strip_prefix(PAGE_STAMP)?.split(':');
-    let token_instance = fields.next()?;
-    let token_namespace = fields.next()?;
-    let token_key = fields.next()?;
-    // Every key this operation pages on is the name of a dataset of the instance and
-    // namespace the page was cut from, so anything else is a boundary this service could not
-    // have issued for this query.
-    (fields.next().is_none()
-        && token_instance == instance_id
-        && token_namespace == namespace
-        && is_modelled_dataset_name(token_key))
-    .then(|| token_key.to_string())
-}
-
-/// Whether `value` is a name of the model's `DataLakeDatasetName` shape: length 1..75 and
-/// `^[a-z0-9_]+$`. Only such a value can be a dataset this listing pages on, so a resume key
-/// that is not one names no boundary this service issued.
-fn is_modelled_dataset_name(value: &str) -> bool {
-    (MIN_DATASET_NAME_LEN..=MAX_DATASET_NAME_LEN).contains(&value.chars().count())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    PAGE_TOKEN.resume_key(
+        token,
+        &[instance_id, namespace],
+        crate::state::is_modelled_dataset_name,
+    )
 }

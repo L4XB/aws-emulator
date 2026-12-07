@@ -38,6 +38,9 @@ hex = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so this crate's one integration-test
+# target (`tests/all/main.rs`) needs no hand-maintained list of its suites.
+automod = { workspace = true }
 sha2 = { workspace = true }
 # RFC 3986 percent-encoding, so the tagging suite can put a tag key carrying a space or a
 # query separator in the `tagKeys` query parameter the way an SDK does, rather than

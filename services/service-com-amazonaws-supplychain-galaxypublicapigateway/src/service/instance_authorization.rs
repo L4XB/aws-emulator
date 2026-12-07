@@ -143,6 +143,23 @@ pub(crate) const DATA_LAKE_DATASET_NAME: ResourceNameConstraint = ResourceNameCo
 /// REQUEST spells it at, and the value the caller sent.
 pub(crate) type NameLabel<'a> = (&'a ResourceNameConstraint, &'a str, &'a str);
 
+impl ResourceNameConstraint {
+    /// Whether `name` is a value the shape ADMITS: inside its published bounds and matched by
+    /// its published expression.
+    ///
+    /// The same judgement [`resource_name_refusal`] refuses a label with, asked as a
+    /// predicate — so nothing that has to RECOGNISE a name of one of these shapes restates
+    /// the bounds or the expression. What needs it is a name that arrives INSIDE an opaque
+    /// value rather than as a member of its own: the resume key a paginated listing's
+    /// `nextToken` carries ([`crate::state::PageTokenEnvelope`]), which no boundary walk and
+    /// no label check ever sees.
+    pub(crate) fn admits(&self, name: &str) -> bool {
+        let mut violations: Vec<Violation> = Vec::new();
+        name_violations(self, "", name, &mut violations);
+        violations.is_empty()
+    }
+}
+
 /// The `ValidationException` message a resource name outside `constraint` is refused with,
 /// or `None` for a name the shape admits.
 ///

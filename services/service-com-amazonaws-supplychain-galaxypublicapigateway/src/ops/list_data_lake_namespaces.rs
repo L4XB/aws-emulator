@@ -260,6 +260,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// service's listings therefore names no boundary here.
 const PAGE_STAMP: &str = "scn:1:namespace:";
 
+/// The envelope this listing's tokens are issued in and read back through — the one
+/// statement of the token format, shared by every paginated read of this service
+/// ([`crate::state::PageTokenEnvelope`]).
+const PAGE_TOKEN: crate::state::PageTokenEnvelope =
+    crate::state::PageTokenEnvelope::stamped(PAGE_STAMP);
+
 /// The page token naming the namespace a resumed page starts at, for the instance whose
 /// listing it was cut from.
 ///
@@ -276,26 +282,22 @@ const PAGE_STAMP: &str = "scn:1:namespace:";
 /// honoured as a boundary for THIS listing. A boundary a caller does assemble for its own
 /// instance names a namespace of that same instance, which is a position it can already
 /// reach by paging.
-///
-/// `:` separates the two fields because neither can contain one: an `instanceId` is a
-/// hyphenated hex UUID and `DataLakeNamespaceName` is `^[a-z0-9_]+$`.
 fn encode_page_token(instance_id: &str, name: &str) -> String {
-    ::hex::encode(format!("{PAGE_STAMP}{instance_id}:{name}").as_bytes())
+    PAGE_TOKEN.issue(&[instance_id], name)
 }
 
 /// The namespace name a token names, or `None` when `token` is not one this operation
 /// issued for this instance — which the caller is told as a `ValidationException`, never
 /// as a silently truncated or restarted page.
+///
+/// Every boundary this operation pages on is a namespace name of the instance the page was
+/// cut from, so the query identity the envelope compares is that instance and the form the
+/// resume key has to have is `DataLakeNamespaceName`'s; anything else is a boundary this
+/// service could not have issued for this listing.
 fn decode_page_token(token: &str, instance_id: &str) -> Option<String> {
-    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    let mut fields = decoded.strip_prefix(PAGE_STAMP)?.split(':');
-    let token_instance = fields.next()?;
-    let token_name = fields.next()?;
-    // Every boundary this operation pages on is a namespace name of the instance the page
-    // was cut from, so anything else is a boundary this service could not have issued for
-    // this listing.
-    (fields.next().is_none()
-        && token_instance == instance_id
-        && crate::state::is_modelled_namespace_name(token_name))
-    .then(|| token_name.to_string())
+    PAGE_TOKEN.resume_key(
+        token,
+        &[instance_id],
+        crate::state::is_modelled_namespace_name,
+    )
 }

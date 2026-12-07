@@ -255,6 +255,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// by [`decode_page_token`] rather than misread as a position.
 const PAGE_STAMP: &str = "scn:2:instance:";
 
+/// The envelope this listing's tokens are issued in and read back through — the one
+/// statement of the token format, shared by every paginated read of this service
+/// ([`crate::state::PageTokenEnvelope`]). This listing walks ONE collection with no parent
+/// and no filter inside the token, so its payload carries the boundary alone and no query
+/// identity ahead of it.
+const PAGE_TOKEN: crate::state::PageTokenEnvelope =
+    crate::state::PageTokenEnvelope::stamped(PAGE_STAMP);
+
 /// The page token naming the creation POSITION a resumed page starts at.
 ///
 /// The payload is the position ([`crate::state::InstanceRecord::creation_seq`]) and not an
@@ -266,16 +274,16 @@ const PAGE_STAMP: &str = "scn:2:instance:";
 /// [`decode_page_token`]. The stamp is what lets a forged or foreign value be refused
 /// instead of honoured as a boundary.
 fn encode_page_token(creation_seq: u64) -> String {
-    ::hex::encode(format!("{PAGE_STAMP}{creation_seq}").as_bytes())
+    PAGE_TOKEN.issue(&[], &creation_seq.to_string())
 }
 
 /// The resume position a token names, or `None` when `token` is not one this operation
 /// issued — which the caller is told as a `ValidationException`, never as a silently
 /// truncated page.
+///
+/// Every boundary this operation pages on is a creation position, so a payload whose
+/// boundary is not one — a token stamped with an earlier format version included — is a
+/// boundary this service could not have issued.
 fn decode_page_token(token: &str) -> Option<u64> {
-    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    // Every boundary this operation pages on is a creation position, so anything else —
-    // including a token stamped with an earlier format version — is a boundary this service
-    // could not have issued.
-    decoded.strip_prefix(PAGE_STAMP)?.parse().ok()
+    PAGE_TOKEN.resume_boundary(token, &[], |boundary| boundary.parse().ok())
 }

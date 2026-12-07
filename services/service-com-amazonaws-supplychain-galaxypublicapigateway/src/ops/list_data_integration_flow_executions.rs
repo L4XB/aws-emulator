@@ -304,6 +304,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// version, and the list it is a boundary for.
 const PAGE_STAMP: &str = "scn:1:data-integration-flow-execution:";
 
+/// The envelope this listing's tokens are issued in and read back through — the one
+/// statement of the token format, shared by every paginated read of this service
+/// ([`crate::state::PageTokenEnvelope`]).
+const PAGE_TOKEN: crate::state::PageTokenEnvelope =
+    crate::state::PageTokenEnvelope::stamped(PAGE_STAMP);
+
 /// The page token naming the run `execution_id`, for the query it was cut from: the instance
 /// and the flow addressed.
 ///
@@ -315,28 +321,22 @@ const PAGE_STAMP: &str = "scn:1:data-integration-flow-execution:";
 /// instance or flow, be refused instead of honoured as a boundary for THIS query. The three
 /// fields it holds are values the caller addressed the listing with or already read in a page
 /// of it.
-///
-/// `:` separates the fields because none of them can contain one: an `instanceId` and an
-/// `executionId` are hyphenated hex UUIDs and `DataIntegrationFlowName` is `^[A-Za-z0-9-]+$`.
 fn encode_page_token(instance_id: &str, flow_name: &str, execution_id: &str) -> String {
-    ::hex::encode(format!("{PAGE_STAMP}{instance_id}:{flow_name}:{execution_id}").as_bytes())
+    PAGE_TOKEN.issue(&[instance_id, flow_name], execution_id)
 }
 
 /// The resume key a token names, or `None` when `token` is not one this operation issued for
 /// this instance and flow — which the caller is told as a `ValidationException`, never as a
 /// silently truncated or restarted page.
+///
+/// Every key this operation pages on is the `executionId` of a run of the flow the page was
+/// cut from, so the instance and the flow are the query identity the envelope compares and the
+/// modelled `UUID` form is the one the resume key has to have; anything else is a boundary this
+/// service could not have issued for this query.
 fn decode_page_token(token: &str, instance_id: &str, flow_name: &str) -> Option<String> {
-    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    let mut fields = decoded.strip_prefix(PAGE_STAMP)?.split(':');
-    let token_instance = fields.next()?;
-    let token_flow = fields.next()?;
-    let token_key = fields.next()?;
-    // Every key this operation pages on is the `executionId` of a run of the flow the page
-    // was cut from, so anything else is a boundary this service could not have issued for
-    // this query.
-    (fields.next().is_none()
-        && token_instance == instance_id
-        && token_flow == flow_name
-        && crate::state::is_modelled_uuid(token_key))
-    .then(|| token_key.to_string())
+    PAGE_TOKEN.resume_key(
+        token,
+        &[instance_id, flow_name],
+        crate::state::is_modelled_uuid,
+    )
 }

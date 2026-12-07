@@ -35,9 +35,13 @@
 //!
 //! An input that addresses a node which is not the flow's own input node is one of those
 //! refusals ([`FlowRefusal::NotTheInputNode`]): the flow is invocable, but the node the input
-//! names is not where this flow is entered, so the flow's OWN input node is left without the
-//! input the run depends on — which is the class both paths of this surface refuse it in, the
-//! streaming one inside its stream and the synchronous one as the HTTP error of that class.
+//! names is not where this flow is entered. The two paths of this surface answer that one
+//! refusal in the two classes their own operations carry it in: the STREAMING invocation has
+//! already begun answering, so it reports the flow's own input node being left without the
+//! input the run depends on as the dependency failure inside its stream
+//! ([`dependency_failed_message`]), while a START of an execution judges the member before any
+//! execution exists and refuses the REQUEST for the member it carries
+//! ([`not_the_input_node_message`]).
 //!
 //! READ-ONLY for everything a later caller can observe: the one write on its path is the
 //! build-time plane materialising the status transitions its own clock had already made
@@ -625,9 +629,13 @@ pub fn alias_not_prepared_message() -> String {
         .to_string()
 }
 
-/// The message a flow invocation delivers when the input it carries does not address the
-/// flow's own input node: that node is then left without the input the run depends on, so the
-/// failure is the DEPENDENCY's and the node it is about travels in `resourceName`.
+/// The message a STREAMING flow invocation delivers when the input it carries does not address
+/// the flow's own input node: that invocation has already begun answering, so the flow's own
+/// input node being left without the input the run depends on is delivered as the DEPENDENCY's
+/// failure, with the node it is about travelling in `resourceName`.
+///
+/// An operation that judges the request BEFORE anything of it runs refuses the member instead
+/// ([`not_the_input_node_message`]).
 ///
 /// Fixed text for this error class, as the model words `DependencyFailedException`
 /// (`smithy_query(query="shape",shape="DependencyFailedException")`).
@@ -638,6 +646,30 @@ pub fn dependency_failed_message() -> String {
 /// The sentence [`dependency_failed_message`] answers with.
 const DEPENDENCY_FAILED: &str = "There was an issue with a dependency. Check the resource \
                                  configurations and retry the request.";
+
+/// The message a request whose input addresses a node that is NOT the input node of the flow
+/// version it would run is refused with: an input of this surface enters the flow at the
+/// version's own `Input` node ("The name of the flow input node that begins the prompt flow",
+/// `smithy_query(query="shape",shape="FlowInput")`), so any other node name is a fault of the
+/// member itself.
+///
+/// Fixed text for this class, as AWS words it. Both variable parts are read rather than
+/// invented: `submitted` is the node name the request carried, and `input_node` is the name of
+/// the `Input` node of the version being executed, taken from the stored definition. A
+/// definition that declares no such node names none, there being nothing to provide, so the
+/// sentence stops at the fault — nothing is prepared, and so nothing is executable, without
+/// one.
+pub fn not_the_input_node_message(submitted: &str, input_node: Option<&str>) -> String {
+    match input_node {
+        Some(node) => format!(
+            "Node '{submitted}' is not the flow input node of the flow version being executed. \
+             Provide '{node}'."
+        ),
+        None => format!(
+            "Node '{submitted}' is not the flow input node of the flow version being executed."
+        ),
+    }
+}
 
 /// The resource an identity-based policy for `bedrock:InvokeFlow` names: the flow alias the
 /// call invokes.

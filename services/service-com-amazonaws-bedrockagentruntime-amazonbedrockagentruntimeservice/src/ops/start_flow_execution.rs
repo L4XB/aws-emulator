@@ -14,9 +14,13 @@
 //! runs, because an execution runs the flow a client could also invoke synchronously. A
 //! call that cannot run the flow AT ALL is refused here, as the HTTP error its modelled
 //! class carries, because this operation is not streaming: `ResourceNotFoundException` for a
-//! flow, alias or version that plane does not hold, `ValidationException` for a version
-//! nothing has prepared, and `DependencyFailedException` for an input that addresses no
-//! input node of the flow, which leaves that node without the input the run depends on.
+//! flow, alias or version that plane does not hold, and `ValidationException` for a version
+//! nothing has prepared or for an `inputs[].nodeName` that is not the input node of the
+//! version being executed — the member the request got wrong, judged before any execution
+//! exists. The streaming sibling has already begun answering by then, so it reports that same
+//! mis-addressed input as the dependency failure its stream carries
+//! (`crate::state::flow_invocation::dependency_failed_message`); the HTTP
+//! `DependencyFailedException` of this operation is left to a dependency that really failed.
 //!
 //! A flow that IS invocable is STARTED, and the outcome of its run is the execution's own
 //! status: NO LANGUAGE MODEL, LAMBDA FUNCTION OR OTHER EXTERNAL WORKER RUNS IN THIS
@@ -208,21 +212,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into()
             }
-            // An input addressed to a node that is not the flow's input node leaves the
-            // flow's OWN input node with no input, so what the run would have depended on is
-            // not there: the same class the streaming sibling delivers in its stream, as the
-            // HTTP error this non-streaming path carries it as. The dependency named is that
-            // input node — the submitted name for a definition that declares none, there
-            // being no other node to name.
+            // An input of this operation enters the flow at the input node of the version
+            // being executed, so a `nodeName` naming any other node — a node of another kind,
+            // or one the definition does not hold at all — is a fault of the REQUEST, judged
+            // here before any execution is written: the refusal states the name that was
+            // submitted and the input node the version does declare, so the caller can
+            // correct the member from the message alone.
             flows::FlowRefusal::NotTheInputNode {
                 submitted,
                 input_node,
-            } => StartFlowExecutionErrorModeled::DependencyFailedException(
-                DependencyFailedException {
-                    message: Some(flows::dependency_failed_message()),
-                    resource_name: Some(input_node.unwrap_or(submitted)),
-                },
-            )
+            } => StartFlowExecutionErrorModeled::ValidationException(ValidationException {
+                message: Some(flows::not_the_input_node_message(
+                    &submitted,
+                    input_node.as_deref(),
+                )),
+            })
             .into(),
             flows::FlowRefusal::Unservable(message) => {
                 crate::scaffolded::Scaffolded::validation(message)

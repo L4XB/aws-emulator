@@ -337,7 +337,7 @@ impl Emulator {
     /// Publish the prepared draft of `flow_id` as a numbered version through the build-time
     /// plane's own `CreateFlowVersion` (`POST /flows/{flowIdentifier}/versions`), and answer
     /// the `NumericalVersion` it cut.
-    async fn create_flow_version(&self, case: &str, flow_id: &str) -> String {
+    pub(crate) async fn create_flow_version(&self, case: &str, flow_id: &str) -> String {
         let reply = self
             .bedrock(
                 ACCOUNT_KEY,
@@ -366,7 +366,13 @@ impl Emulator {
     /// Move the DRAFT of `flow_id` to `definition` through the build-time plane's own
     /// `UpdateFlow` (`PUT /flows/{flowIdentifier}/`), which that operation documents as
     /// returning the flow to `NotPrepared`.
-    async fn update_flow(&self, case: &str, flow_id: &str, name: &str, definition: Value) {
+    pub(crate) async fn update_flow(
+        &self,
+        case: &str,
+        flow_id: &str,
+        name: &str,
+        definition: Value,
+    ) {
         let reply = self
             .bedrock(
                 ACCOUNT_KEY,
@@ -2872,9 +2878,16 @@ async fn a_start_of_a_flow_that_cannot_run_persists_nothing() {
             prepared: true,
             unheld: None,
             node: "NotTheInputNode",
-            status: 424,
-            code: "DependencyFailedException",
-            message: Some(DEPENDENCY_FAILED.to_string()),
+            status: 400,
+            code: "ValidationException",
+            // The member the request got wrong, named beside the input node this flow's
+            // definition does declare (`tests/all/start_flow_execution_input_node.rs` spans
+            // that rule).
+            message: Some(
+                "Node 'NotTheInputNode' is not the flow input node of the flow version being \
+                 executed. Provide 'FlowInput'."
+                    .to_string(),
+            ),
         },
         Row {
             case: "a flow the build-time plane holds nothing for",

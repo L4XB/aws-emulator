@@ -245,74 +245,101 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let mut store = state.lock();
-        // A configuration whose accepted deletion the clock has already made due is gone
-        // before this create looks at the names this account holds, so the name it reserved is
-        // free again.
-        store.expire_deleted_online_evaluation_configs(now);
+        // The store work is done inside a block, so the guard is RELEASED before the call
+        // into another service below: a lock is never held across an await.
+        let output = {
+            let mut store = state.lock();
+            // A configuration whose accepted deletion the clock has already made due is gone
+            // before this create looks at the names this account holds, so the name it
+            // reserved is free again.
+            store.expire_deleted_online_evaluation_configs(now);
 
-        // A replayed request carrying the same `clientToken` answers with the configuration
-        // that token first produced, rather than minting a second one: "If this token matches
-        // a previous request, the service ignores the request, but doesn't return an error."
-        if let Some(config_id) = store
-            .replayed_online_evaluation_config_result(Self::NAME, input.client_token.as_deref())
-        {
-            // `replayed_online_evaluation_config_result` answers only for a configuration the
-            // store still holds, so this lookup cannot miss.
-            if let Some(record) = store.online_evaluation_configs.get(&config_id) {
-                return Ok(record.create_output(now));
+            // A replayed request carrying the same `clientToken` answers with the
+            // configuration that token first produced, rather than minting a second one: "If
+            // this token matches a previous request, the service ignores the request, but
+            // doesn't return an error."
+            if let Some(config_id) = store
+                .replayed_online_evaluation_config_result(Self::NAME, input.client_token.as_deref())
+            {
+                // `replayed_online_evaluation_config_result` answers only for a configuration
+                // the store still holds, so this lookup cannot miss.
+                if let Some(record) = store.online_evaluation_configs.get(&config_id) {
+                    return Ok(record.create_output(now));
+                }
             }
-        }
 
-        // "The name of the online evaluation configuration. Must be unique within your
-        // account", so a name this account already holds is a conflict and not a second
-        // configuration a caller reading by name could not tell apart.
-        if store
-            .online_evaluation_config_names
-            .contains_key(&input.online_evaluation_config_name)
-        {
-            return Err(CreateOnlineEvaluationConfigErrorModeled::ConflictException(
-                crate::state::online_evaluation_config_name_conflict(),
-            )
-            .into());
-        }
-
-        // The store this request would grow is bounded, so a caller looping on create meets
-        // the modelled quota instead of this process's memory limit.
-        if store.online_evaluation_configs.len() >= crate::state::MAX_ONLINE_EVALUATION_CONFIGS {
-            return Err(
-                CreateOnlineEvaluationConfigErrorModeled::ServiceQuotaExceededException(
-                    ServiceQuotaExceededException {
-                        message: Some(format!(
-                            "this account already holds the maximum of {} online evaluation \
-                             configs",
-                            crate::state::MAX_ONLINE_EVALUATION_CONFIGS
-                        )),
-                    },
+            // "The name of the online evaluation configuration. Must be unique within your
+            // account", so a name this account already holds is a conflict and not a second
+            // configuration a caller reading by name could not tell apart.
+            if store
+                .online_evaluation_config_names
+                .contains_key(&input.online_evaluation_config_name)
+            {
+                return Err(CreateOnlineEvaluationConfigErrorModeled::ConflictException(
+                    crate::state::online_evaluation_config_name_conflict(),
                 )
-                .into(),
+                .into());
+            }
+
+            // The store this request would grow is bounded, so a caller looping on create
+            // meets the modelled quota instead of this process's memory limit.
+            if store.online_evaluation_configs.len() >= crate::state::MAX_ONLINE_EVALUATION_CONFIGS
+            {
+                return Err(
+                    CreateOnlineEvaluationConfigErrorModeled::ServiceQuotaExceededException(
+                        ServiceQuotaExceededException {
+                            message: Some(format!(
+                                "this account already holds the maximum of {} online evaluation \
+                                 configs",
+                                crate::state::MAX_ONLINE_EVALUATION_CONFIGS
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+
+            let config_id =
+                store.mint_online_evaluation_config_id(&input.online_evaluation_config_name, now);
+            let name = input.online_evaluation_config_name.clone();
+            let client_token = input.client_token.clone();
+            // A new configuration is created, not active: the transition to `ACTIVE` is owed
+            // by the clock rather than by this call, which is why the create is accepted with
+            // 202.
+            let record = crate::state::OnlineEvaluationConfigRecord::created(
+                &region,
+                config_id.clone(),
+                input,
+                now,
             );
+            let output = record.create_output(now);
+
+            store.remember_online_evaluation_config_client_token(
+                Self::NAME,
+                client_token,
+                &config_id,
+            );
+            store
+                .online_evaluation_config_names
+                .insert(name, config_id.clone());
+            store.online_evaluation_configs.insert(config_id, record);
+            output
+        };
+
+        // Every refusal this create can answer has been decided and the name, the id and the
+        // record are all written, so what follows provisions the destination of a
+        // configuration that EXISTS. An evaluation's results are written to a CloudWatch Logs
+        // group, so the group the resolved output configuration names — the service-managed
+        // one for a request that named none — exists in the account from this create onward,
+        // which is what makes the name this call reports one a client can read, query and
+        // clean up ([`crate::state::results_log_group_to_create`]).
+        if let Some(results_log_group) = output
+            .output_config
+            .as_ref()
+            .and_then(crate::state::results_log_group_to_create)
+        {
+            crate::state::vended_log_groups::vend_log_group(ctx, &region, results_log_group).await;
         }
-
-        let config_id =
-            store.mint_online_evaluation_config_id(&input.online_evaluation_config_name, now);
-        let name = input.online_evaluation_config_name.clone();
-        let client_token = input.client_token.clone();
-        // A new configuration is created, not active: the transition to `ACTIVE` is owed by
-        // the clock rather than by this call, which is why the create is accepted with 202.
-        let record = crate::state::OnlineEvaluationConfigRecord::created(
-            &region,
-            config_id.clone(),
-            input,
-            now,
-        );
-        let output = record.create_output(now);
-
-        store.remember_online_evaluation_config_client_token(Self::NAME, client_token, &config_id);
-        store
-            .online_evaluation_config_names
-            .insert(name, config_id.clone());
-        store.online_evaluation_configs.insert(config_id, record);
 
         Ok(output)
     }

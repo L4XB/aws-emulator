@@ -8,8 +8,10 @@
 //! (`smithy_query(query="doc", shape="LlmAsAJudgeEvaluatorConfig", member="instructions")`),
 //! and the service substitutes the evaluated agent's own data into them wherever a placeholder
 //! it allows for the submitted level is written. Instructions that reference NONE of those
-//! placeholders would prompt the judge model with nothing about the agent, so the request is
-//! refused — before any evaluator exists — with the modelled `ValidationException` (HTTP 400,
+//! placeholders would prompt the judge model with nothing about the agent, and instructions
+//! that WRITE a token the service defines no substitution for would prompt it with a token
+//! nothing replaces, so either request is refused — before any evaluator exists — with the
+//! modelled `ValidationException` (HTTP 400,
 //! `x-amzn-errortype: ValidationException`,
 //! `smithy_query(query="shape", shape="ValidationException")`: `message` and `reason`
 //! required, `fieldList` naming the offending member).
@@ -50,11 +52,33 @@ const SESSION_WIDE: [&str; 5] = [
 /// The placeholders that name ONE turn of the evaluated interaction, which only a level scoped
 /// to a single interaction has one of.
 ///
-/// Source: `assistant_turn` is the name the service accepts instructions written about at
-/// `TRACE`, "for single request-response interactions"
-/// (`smithy_query(query="doc", shape="CreateEvaluatorRequest", member="level")`); `user_turn`
-/// is the other half of that same request-response pair.
-const PER_TURN: [&str; 2] = ["user_turn", "assistant_turn"];
+/// Source: both are names the service publishes ([`PUBLISHED`]) — `assistant_turn` is the
+/// answer the agent gave at `TRACE`, "for single request-response interactions", and
+/// `user_message` the message the user sent in that same request-response pair
+/// (`smithy_query(query="doc", shape="CreateEvaluatorRequest", member="level")`).
+const PER_TURN: [&str; 2] = ["user_message", "assistant_turn"];
+
+/// Every placeholder the service DEFINES, in the order it lists them when it refuses
+/// instructions that write one it does not — the whole of what a placeholder token may name,
+/// whatever level the evaluator evaluates at.
+///
+/// Source: the sentence the service itself publishes for a refusal of instructions writing an
+/// undefined token, asserted below for each level.
+const PUBLISHED: [&str; 13] = [
+    "context",
+    "assistant_turn",
+    "tool_turn",
+    "available_tools",
+    "actual_tool_trajectory",
+    "expected_tool_trajectory",
+    "assertions",
+    "expected_response",
+    "system_instructions",
+    "user_message",
+    "available_skills",
+    "invoked_skill",
+    "skill_content",
+];
 
 /// Every value of `EvaluatorLevel`
 /// (`smithy_query(query="shape", shape="EvaluatorLevel")`).
@@ -211,6 +235,15 @@ fn refusal_message(level: &str) -> String {
     )
 }
 
+/// The sentence the service refuses instructions that write an UNDEFINED placeholder with:
+/// fixed text and the names it defines, whatever the level.
+fn undefined_placeholder_message() -> String {
+    format!(
+        "Instructions contain invalid placeholders. Allowed placeholders: {}",
+        PUBLISHED.join(", ")
+    )
+}
+
 /// Instructions that reference a placeholder the level allows are accepted, and the evaluator
 /// they configure reads back with the instructions as sent.
 ///
@@ -228,9 +261,9 @@ async fn instructions_that_reference_an_allowed_placeholder_are_accepted() {
         // Each placeholder is tried at every level, so no row depends on one level's set.
         let level = LEVELS[index % LEVELS.len()];
         rows.push((
-            format!("the {placeholder} placeholder inside a template reference"),
+            format!("the {placeholder} placeholder written in braces"),
             level,
-            format!("Rate the agent against {{{{{placeholder}}}}}."),
+            format!("Rate the agent against {{{placeholder}}}."),
         ));
         rows.push((
             format!("the {placeholder} placeholder written alone"),
@@ -320,8 +353,8 @@ async fn instructions_that_reference_no_placeholder_are_refused() {
             "Judge the trajectory of the tools the agent used.",
         ),
         (
-            "a template reference the service defines no placeholder for",
-            "Rate {{agent_answer}} out of five.",
+            "prose naming data the service defines no placeholder for",
+            "Rate the agent's own answer out of five.",
         ),
         ("instructions of a single character", "."),
     ];
@@ -493,7 +526,7 @@ async fn a_configuration_without_instructions_is_not_checked() {
 #[tokio::test]
 async fn an_update_is_held_to_the_same_instructions_rule() {
     let router = router();
-    let stored_config = llm_as_a_judge(&format!("Rate against {{{{{}}}}}.", SESSION_WIDE[1]));
+    let stored_config = llm_as_a_judge(&format!("Rate against {{{}}}.", SESSION_WIDE[1]));
     let created = create_evaluator(
         &router,
         &json!({
@@ -616,5 +649,233 @@ async fn an_update_is_held_to_the_same_instructions_rule() {
                 }
             }
         }
+    }
+}
+
+/// Instructions that WRITE a placeholder the service defines no substitution for are refused,
+/// in the one sentence the service words that refusal with — which lists every placeholder it
+/// does define — and nothing is created.
+///
+/// The rows differ in HOW the written token misses the set: a name written with the doubled
+/// braces a templating language uses, which makes the token itself a brace plus a name; a name
+/// nothing defines; a defined name misspelled, padded with spaces, upper-cased or written
+/// beside another word; and a name of a turn this service once accepted but the service does
+/// not define. Each is tried at a level that would allow what it nearly names, so the refusal
+/// is about the TOKEN and not about the level.
+#[tokio::test]
+async fn instructions_writing_an_undefined_placeholder_are_refused() {
+    let router = router();
+
+    // (case, the instructions the write carries)
+    let rows: Vec<(String, String)> = vec![
+        (
+            "a defined name written in doubled braces".to_string(),
+            format!("Rate this response: {{{{{}}}}}", PER_TURN[1]),
+        ),
+        (
+            "a name the service defines nothing for".to_string(),
+            "Rate {agent_answer} out of five.".to_string(),
+        ),
+        (
+            "a defined name misspelled".to_string(),
+            format!("Rate {{{}s}} out of five.", SESSION_WIDE[1]),
+        ),
+        (
+            "a defined name padded with spaces".to_string(),
+            format!("Rate {{ {} }} out of five.", SESSION_WIDE[1]),
+        ),
+        (
+            "a defined name upper-cased".to_string(),
+            format!("Rate {{{}}} out of five.", SESSION_WIDE[1].to_uppercase()),
+        ),
+        (
+            "a defined name written beside another word".to_string(),
+            format!("Rate {{the {}}} out of five.", SESSION_WIDE[1]),
+        ),
+        (
+            "a turn name the service does not define".to_string(),
+            "Judge {user_turn} against the context.".to_string(),
+        ),
+        (
+            "one defined token and one undefined one".to_string(),
+            format!("Weigh {{{}}} against {{tool_output}}.", SESSION_WIDE[0]),
+        ),
+    ];
+
+    for (index, (case, instructions)) in rows.iter().enumerate() {
+        // Every level, in turn, so no row depends on one level's own set.
+        let level = LEVELS[index % LEVELS.len()];
+        let name = format!("undefinedJudge{index}");
+        let refused = create_evaluator(
+            &router,
+            &json!({
+                "evaluatorName": name,
+                "evaluatorConfig": llm_as_a_judge(instructions),
+                "level": level
+            }),
+        )
+        .await;
+        assert_eq!(
+            (
+                refused.status,
+                error_code(&refused.body).as_str(),
+                refused.error_type.as_str()
+            ),
+            (400, "ValidationException", "ValidationException"),
+            "case {case:?} at {level}: expected the modelled 400 ValidationException, got {} \
+             {:?} ({})",
+            refused.status,
+            refused.error_type,
+            refused.body
+        );
+        assert_eq!(
+            text(&refused.body, "message"),
+            undefined_placeholder_message(),
+            "case {case:?} at {level}: the refusal lists every placeholder the service defines, \
+             got {}",
+            refused.body
+        );
+        assert_eq!(
+            refused.body.get("fieldList"),
+            Some(&json!([
+                {"name": "instructions", "message": undefined_placeholder_message()}
+            ])),
+            "case {case:?} at {level}: the refusal names the offending member in a single-entry \
+             fieldList, got {}",
+            refused.body
+        );
+        assert_eq!(
+            text(&refused.body, "reason"),
+            "FieldValidationFailed",
+            "case {case:?} at {level}: a member of the request failed validation, got {}",
+            refused.body
+        );
+
+        // Nothing was created: the name the refused request asked for is still free, which a
+        // create whose tokens the service does define proves by taking it.
+        let accepted = create_evaluator(
+            &router,
+            &json!({
+                "evaluatorName": name,
+                "evaluatorConfig": llm_as_a_judge(&format!("Rate against {{{}}}.", SESSION_WIDE[1])),
+                "level": level
+            }),
+        )
+        .await;
+        assert_eq!(
+            accepted.status, 202,
+            "case {case:?} at {level}: the refused create left no evaluator holding the name, \
+             got {} ({})",
+            accepted.status, accepted.body
+        );
+    }
+}
+
+/// Every placeholder the service DEFINES may be written: a token naming one of them is accepted
+/// wherever the instructions also reference a name the level allows, and the evaluator reads
+/// back with those instructions.
+///
+/// The catalogue is walked whole — including the names no row of the suite cites otherwise — so
+/// a name dropped from the set would fail here rather than be refused at a create.
+#[tokio::test]
+async fn every_placeholder_the_service_defines_may_be_written() {
+    let router = router();
+
+    for (index, placeholder) in PUBLISHED.iter().enumerate() {
+        let level = LEVELS[index % LEVELS.len()];
+        let name = format!("definedJudge{index}");
+        // `context` is in every level's own set, so the instructions reference a name the
+        // level allows whatever the written token is.
+        let instructions = format!("Weigh {{{placeholder}}} given {}.", SESSION_WIDE[1]);
+        let config = llm_as_a_judge(&instructions);
+        let created = create_evaluator(
+            &router,
+            &json!({
+                "evaluatorName": name,
+                "evaluatorConfig": config,
+                "level": level
+            }),
+        )
+        .await;
+        assert_eq!(
+            (created.status, text(&created.body, "status").as_str()),
+            (202, "ACTIVE"),
+            "case {placeholder:?} at {level}: a token naming a placeholder the service defines \
+             is accepted, got {} ({})",
+            created.status,
+            created.body
+        );
+
+        let id = text(&created.body, "evaluatorId");
+        let fetched = get_evaluator(&router, &id).await;
+        assert_eq!(
+            (fetched.status, fetched.body.get("evaluatorConfig")),
+            (200, Some(&config)),
+            "case {placeholder:?} at {level}: the read reports the instructions the create \
+             persisted, got {} ({})",
+            fetched.status,
+            fetched.body
+        );
+    }
+}
+
+/// An update is held to the same rule about written tokens, and a refused one leaves the
+/// evaluator's stored instructions alone.
+#[tokio::test]
+async fn an_update_writing_an_undefined_placeholder_is_refused() {
+    let router = router();
+    let stored_config = llm_as_a_judge(&format!("Rate against {{{}}}.", SESSION_WIDE[1]));
+    let created = create_evaluator(
+        &router,
+        &json!({
+            "evaluatorName": "patchedUndefined",
+            "evaluatorConfig": stored_config,
+            "level": "TRACE"
+        }),
+    )
+    .await;
+    assert_eq!(
+        created.status, 202,
+        "case \"the create\": expected HTTP 202, got {} ({})",
+        created.status, created.body
+    );
+    let id = text(&created.body, "evaluatorId");
+
+    for (case, instructions) in [
+        (
+            "a defined name written in doubled braces",
+            format!("Rate this response: {{{{{}}}}}", PER_TURN[1]),
+        ),
+        (
+            "a name the service defines nothing for",
+            "Rate {agent_answer} out of five.".to_string(),
+        ),
+    ] {
+        let refused = update_evaluator(
+            &router,
+            &id,
+            &json!({"evaluatorConfig": llm_as_a_judge(&instructions)}),
+        )
+        .await;
+        assert_eq!(
+            (refused.status, error_code(&refused.body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the modelled 400 ValidationException, got {} ({})",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            text(&refused.body, "message"),
+            undefined_placeholder_message(),
+            "case {case:?}: the refusal lists every placeholder the service defines, got {}",
+            refused.body
+        );
+        let fetched = get_evaluator(&router, &id).await;
+        assert_eq!(
+            fetched.body.get("evaluatorConfig"),
+            Some(&stored_config),
+            "case {case:?}: the refused update left the stored configuration alone, got {}",
+            fetched.body
+        );
     }
 }

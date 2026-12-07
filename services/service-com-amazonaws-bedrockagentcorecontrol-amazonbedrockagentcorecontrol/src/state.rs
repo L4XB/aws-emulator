@@ -1746,6 +1746,9 @@ mod token_vault_secrets;
 /// `crate::state::…` for it exactly as it does for the object-storage and IAM
 /// resolutions beside it.
 pub mod runtime_logs;
+/// The one step every CloudWatch Logs group this service VENDS is provisioned with, which
+/// the runtime's group and an online evaluation's results group both go through.
+pub mod vended_log_groups;
 /// The capacity provider this account holds: the record `CreateCapacityProvider`
 /// persists, the ARN and id forms it is addressed by, and the status the clock
 /// owes it. Re-exported, so a handler names `crate::state::…` for it exactly as

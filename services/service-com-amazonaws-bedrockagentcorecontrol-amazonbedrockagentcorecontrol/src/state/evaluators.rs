@@ -216,12 +216,58 @@ const SESSION_WIDE_INSTRUCTION_PLACEHOLDERS: &[&str] = &[
 /// has many turns and no single one of them to substitute, so these names belong only to the
 /// narrower scopes ([`level_evaluates_one_interaction`]).
 ///
-/// `assistant_turn` is the name the service is on record accepting at a single-interaction
-/// level; `user_turn` is the other half of the same request-response pair. No refusal of a
-/// single-interaction level is on record, so the names such a refusal lists — unlike the
-/// session-wide sentence — are this emulator's reading of the scope rather than a set the
-/// service has been seen to publish.
-const PER_TURN_INSTRUCTION_PLACEHOLDERS: &[&str] = &["user_turn", "assistant_turn"];
+/// Both are names the service PUBLISHES ([`PUBLISHED_INSTRUCTION_PLACEHOLDERS`]) — the answer
+/// the agent gave and the message the user sent — because a refusal that listed a name the
+/// service itself does not define would send the caller to a placeholder the next request would
+/// be refused for. No refusal of a single-interaction level is on record, so WHICH of the
+/// published names belong to such a level — unlike the session-wide sentence — is this
+/// emulator's reading of the scope.
+const PER_TURN_INSTRUCTION_PLACEHOLDERS: &[&str] = &["user_message", "assistant_turn"];
+
+/// Every placeholder this service defines for an LLM-as-a-Judge evaluator's `instructions`,
+/// in the order the service lists them when it refuses instructions that write one it does
+/// not define.
+///
+/// This is the set the service itself publishes in that refusal, so it is the whole of what a
+/// placeholder token may name, whatever level the evaluator evaluates at; which of them the
+/// instructions must reference for the level is the narrower question
+/// [`allowed_instruction_placeholders`] answers.
+const PUBLISHED_INSTRUCTION_PLACEHOLDERS: &[&str] = &[
+    "context",
+    "assistant_turn",
+    "tool_turn",
+    "available_tools",
+    "actual_tool_trajectory",
+    "expected_tool_trajectory",
+    "assertions",
+    "expected_response",
+    "system_instructions",
+    "user_message",
+    "available_skills",
+    "invoked_skill",
+    "skill_content",
+];
+
+/// The placeholder TOKENS `instructions` writes: the text inside each `{`…`}` span, which is
+/// the name the service substitutes the evaluated agent's data for.
+///
+/// A token runs from a `{` to the next `}`, so the name is whatever stands between them — a
+/// span that carries another brace (`{{context}}`, a doubled brace a templating language would
+/// write) names no placeholder this service defines and is reported as the token it is. Text
+/// after an unclosed `{` writes no complete token and is none.
+fn written_instruction_placeholders(instructions: &str) -> Vec<&str> {
+    let mut written = Vec::new();
+    let mut rest = instructions;
+    while let Some(opened) = rest.find('{') {
+        let after = &rest[opened + '{'.len_utf8()..];
+        let Some(closed) = after.find('}') else {
+            break;
+        };
+        written.push(&after[..closed]);
+        rest = &after[closed + '}'.len_utf8()..];
+    }
+    written
+}
 
 /// Whether `level` evaluates a SINGLE interaction of the agent rather than a whole
 /// conversation: `TOOL_CALL` is "for individual tool invocations", `TRACE` "for single
@@ -249,13 +295,20 @@ fn allowed_instruction_placeholders(level: &str) -> Vec<&'static str> {
 }
 
 /// Whether `config`'s instructions can be evaluated at `level`: an LLM-as-a-Judge evaluator's
-/// instructions must reference at least one of the placeholders that level allows, or the
-/// judge model is handed a prompt with none of the evaluated agent's data in it.
+/// instructions may write only the placeholders the service defines, and must reference at
+/// least one of those the level allows, or the judge model is handed a prompt with a token
+/// nothing substitutes or none of the evaluated agent's data in it.
 ///
-/// A placeholder is referenced by its name occurring in the instructions — the service
-/// substitutes the data wherever the name is written — so the instructions are searched for
-/// each allowed name. Every other `EvaluatorConfig` member carries no instructions
+/// A placeholder is WRITTEN as its name inside braces and is REFERENCED by its name occurring
+/// in the instructions — the service substitutes the data wherever the name is written — so the
+/// written tokens are read out of the instructions ([`written_instruction_placeholders`]) and
+/// held to the published set, and the instructions are then searched for each name the level
+/// allows. Every other `EvaluatorConfig` member carries no instructions
 /// (`smithy_query shape=EvaluatorConfig`), so there is nothing to check for it.
+///
+/// An undefined token is answered FIRST: instructions writing one are refused whatever else
+/// they reference, because that token is the fault in them, and the sentence naming it is the
+/// one the service words such a refusal with.
 ///
 /// Shared by the create and the update rather than written in either, so one request body
 /// cannot be accepted by one and refused by the other.
@@ -266,6 +319,12 @@ pub fn validate_evaluator_instructions(
     let EvaluatorConfig::llmAsAJudge(judge) = config else {
         return Ok(());
     };
+    if written_instruction_placeholders(&judge.instructions)
+        .iter()
+        .any(|written| !PUBLISHED_INSTRUCTION_PLACEHOLDERS.contains(written))
+    {
+        return Err(instructions_with_an_undefined_placeholder());
+    }
     let allowed = allowed_instruction_placeholders(level);
     if allowed
         .iter()
@@ -274,6 +333,31 @@ pub fn validate_evaluator_instructions(
         return Ok(());
     }
     Err(instructions_without_a_placeholder(level, &allowed))
+}
+
+/// The modelled validation error for instructions that write a placeholder the service defines
+/// no substitution for: what is wrong with them, and every placeholder they may write.
+///
+/// The whole sentence is FIXED — the names it lists are the service's own set
+/// ([`PUBLISHED_INSTRUCTION_PLACEHOLDERS`]), in the order the service lists them, and no part
+/// of it is a value of the request. The same sentence is carried on the error and on the single
+/// `fieldList` entry that names the offending member, which is what lets a caller point at the
+/// field rather than parse the message, and `reason` says a field of the request failed
+/// validation — the shape every refusal of this member carries
+/// ([`instructions_without_a_placeholder`]).
+fn instructions_with_an_undefined_placeholder() -> ValidationException {
+    let message = format!(
+        "Instructions contain invalid placeholders. Allowed placeholders: {}",
+        PUBLISHED_INSTRUCTION_PLACEHOLDERS.join(", ")
+    );
+    ValidationException {
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: EVALUATOR_INSTRUCTIONS_MEMBER.to_string(),
+            message: message.clone(),
+        }]),
+        message,
+    }
 }
 
 /// The modelled validation error for instructions that reference none of the placeholders the

@@ -225,7 +225,9 @@ impl Resource {
     fn descriptor(self) -> Descriptor {
         match self {
             // `CreateBrowserProfile` answers the `profileId` it minted and the ARN built
-            // around it, with the profile already `READY`.
+            // around it, with the profile already `READY`. The identity this type publishes is
+            // that `profileId` — the label `GetBrowserProfile` and `DeleteBrowserProfile`
+            // bind — rather than the ARN.
             Self::BrowserProfile => Descriptor {
                 create: Call {
                     operation: "CreateBrowserProfile",
@@ -254,7 +256,7 @@ impl Resource {
                     ("ProfileId", "profileId"),
                     (STATUS_ATTRIBUTE, STATUS_MEMBER),
                 ],
-                identity: Identity::MintedArn("ProfileArn"),
+                identity: Identity::Minted("ProfileId"),
                 ready: Some(PROFILE_READY),
                 settling: PROFILE_SETTLING,
                 failure: Diagnosis::None,

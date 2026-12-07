@@ -382,7 +382,8 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
-            case: "a browser profile, which its create answers already ready",
+            case: "a browser profile, which its create answers already ready and whose Ref is \
+                   the profileId the control plane minted",
             stack_name: "agentcore-estate-browser-profile",
             resource_type: "AWS::BedrockAgentCore::BrowserProfile",
             properties: json!({
@@ -390,7 +391,7 @@ fn rows() -> Vec<Row> {
                 "Description": "deployed by a CloudFormation stack"
             }),
             attributes: &["ProfileArn", "ProfileId"],
-            ref_output: "ProfileArn",
+            ref_output: "ProfileId",
             address_output: "ProfileId",
             read_uri: |id| format!("/browser-profiles/{id}"),
             reported: &[("ProfileId", "profileId"), ("ProfileArn", "profileArn")],

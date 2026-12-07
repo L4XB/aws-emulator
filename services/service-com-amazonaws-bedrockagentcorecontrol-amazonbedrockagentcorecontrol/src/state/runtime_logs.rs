@@ -33,20 +33,9 @@
 //!   exactly what an operator diagnosing its last session reads. `DeleteAgentRuntime`
 //!   therefore touches CloudWatch Logs nowhere.
 //!
-//! The group is provisioned by calling the emulator's OWN CloudWatch Logs service over the
-//! in-process callback ([`smithy_server_runtime::OperationContext::callback`]), the way
-//! this crate already resolves object storage and IAM, so no other service crate is named
-//! here. Two consequences, both deliberate:
-//!
-//! * it is BEST EFFORT. A router that mounts this service WITHOUT CloudWatch Logs cannot
-//!   provision anything, and its answer — the router's own `UnknownService` — says nothing
-//!   about the caller's request, which asked for a runtime and never for a log group. So a
-//!   failure to provision is traced rather than failing a create whose runtime is already
-//!   recorded; the assembled emulator mounts every service crate in the workspace, and
-//!   this crate's own suite mounts the pair explicitly;
-//! * it is IDEMPOTENT. A group already under that name is the group this runtime's logs
-//!   land in, so finding one is success: a replayed create (one carrying a `clientToken`
-//!   that was already served) and a re-created id both adopt it instead of colliding.
+//! The group is provisioned by the one step every group this service vends is created with
+//! ([`super::vended_log_groups::vend_log_group`]), which is best effort and idempotent for
+//! the reasons stated there.
 
 /// The prefix CloudWatch Logs holds an AgentCore Runtime's vended logs under. Fixed: the
 /// service vends into its own namespace, and the caller names no part of it.
@@ -85,58 +74,10 @@ pub async fn vend_runtime_log_group(
     agent_runtime_id: &str,
     endpoint_name: &str,
 ) {
-    let log_group = runtime_log_group(agent_runtime_id, endpoint_name);
-    match logs_client(ctx, region)
-        .create_log_group()
-        .log_group_name(&log_group)
-        .send()
-        .await
-    {
-        Ok(_) => {}
-        // The group this runtime's logs land in is there, which is all this step owes.
-        Err(error)
-            if error
-                .as_service_error()
-                .is_some_and(|service| service.is_resource_already_exists_exception()) => {}
-        Err(error) => {
-            ::tracing::warn!(
-                %agent_runtime_id,
-                %endpoint_name,
-                %log_group,
-                %region,
-                detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "the agent runtime's vended log group could not be created, so a client that \
-                 tails the runtime will not find it",
-            );
-        }
-    }
-}
-
-/// The CloudWatch Logs client this service vends a runtime's group through: the in-process
-/// callback into this same emulator, at the endpoint of the REQUEST's own Region, so the
-/// group lands where the runtime's ARN says the runtime is.
-fn logs_client(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-) -> ::aws_sdk_cloudwatchlogs::Client {
-    let config = ::aws_sdk_cloudwatchlogs::Config::builder()
-        .behavior_version(::aws_sdk_cloudwatchlogs::config::BehaviorVersion::latest())
-        .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .region(::aws_sdk_cloudwatchlogs::config::Region::new(
-            region.to_string(),
-        ))
-        .endpoint_url(format!("https://logs.{region}.amazonaws.com"))
-        // The transport is in-process: there is nothing to retry, time out or watch for a
-        // stalled stream, and each of those would need a sleep implementation this client
-        // is not given. The same goes for caching the identity: the credentials are handed
-        // over directly.
-        .retry_config(::aws_sdk_cloudwatchlogs::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_cloudwatchlogs::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_cloudwatchlogs::config::IdentityCache::no_cache())
-        .stalled_stream_protection(
-            ::aws_sdk_cloudwatchlogs::config::StalledStreamProtectionConfig::disabled(),
-        )
-        .build();
-    ::aws_sdk_cloudwatchlogs::Client::from_conf(config)
+    super::vended_log_groups::vend_log_group(
+        ctx,
+        region,
+        &runtime_log_group(agent_runtime_id, endpoint_name),
+    )
+    .await;
 }

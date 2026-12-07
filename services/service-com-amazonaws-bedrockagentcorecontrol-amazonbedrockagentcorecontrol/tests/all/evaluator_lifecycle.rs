@@ -200,7 +200,7 @@ fn rows() -> Vec<Row> {
             body: json!({
                 "evaluatorName": "judgeQuality",
                 "description": "the evaluator the suite reads back",
-                "evaluatorConfig": llm_as_a_judge("Rate the agent's answer given {{context}}."),
+                "evaluatorConfig": llm_as_a_judge("Rate the agent's answer given {context}."),
                 "level": "SESSION",
                 "kmsKeyArn": KMS_KEY,
                 "tags": {"owner": "agentcore", "tier": "test"}
@@ -330,7 +330,7 @@ async fn a_name_this_account_already_holds_is_a_conflict() {
     let router = router();
     let body = json!({
         "evaluatorName": "uniqueJudge",
-        "evaluatorConfig": llm_as_a_judge("Rate the first answer given {{context}}."),
+        "evaluatorConfig": llm_as_a_judge("Rate the first answer given {context}."),
         "level": "TRACE"
     });
     let (status, created) = create_evaluator(&router, &body).await;
@@ -377,7 +377,7 @@ async fn a_repeated_client_token_answers_with_the_first_evaluator() {
     let body = json!({
         "evaluatorName": "idempotentJudge",
         "clientToken": token,
-        "evaluatorConfig": llm_as_a_judge("Rate the answer once given {{context}}."),
+        "evaluatorConfig": llm_as_a_judge("Rate the answer once given {context}."),
         "level": "SESSION"
     });
     let (status, first) = create_evaluator(&router, &body).await;
@@ -387,7 +387,7 @@ async fn a_repeated_client_token_answers_with_the_first_evaluator() {
     );
 
     let mut again = body.clone();
-    again["evaluatorConfig"] = llm_as_a_judge("Rate the answer twice given {{context}}.");
+    again["evaluatorConfig"] = llm_as_a_judge("Rate the answer twice given {context}.");
     let (status, replayed) = create_evaluator(&router, &again).await;
     assert_eq!(
         (status, text(&replayed, "evaluatorId")),
@@ -501,7 +501,7 @@ async fn a_created_evaluator_is_active_on_the_create_and_on_every_read() {
         (
             "an LLM-as-a-Judge evaluator at session level",
             "settlingJudge",
-            llm_as_a_judge("Rate the settling answer given {{context}}."),
+            llm_as_a_judge("Rate the settling answer given {context}."),
             "SESSION",
         ),
         (
@@ -559,7 +559,7 @@ async fn an_accepted_update_patches_the_members_it_carries() {
     let created_body = json!({
         "evaluatorName": "patchedJudge",
         "description": "the description the create persisted",
-        "evaluatorConfig": llm_as_a_judge("Rate the answer before the update given {{context}}."),
+        "evaluatorConfig": llm_as_a_judge("Rate the answer before the update given {context}."),
         "level": "TRACE",
         "kmsKeyArn": KMS_KEY
     });
@@ -578,7 +578,7 @@ async fn an_accepted_update_patches_the_members_it_carries() {
             json!({"description": "the description the update carried"}),
             json!({
                 "description": "the description the update carried",
-                "evaluatorConfig": llm_as_a_judge("Rate the answer before the update given {{context}}."),
+                "evaluatorConfig": llm_as_a_judge("Rate the answer before the update given {context}."),
                 "level": "TRACE",
                 "evaluatorType": "Custom",
                 "kmsKeyArn": KMS_KEY
@@ -663,7 +663,7 @@ async fn an_evaluator_takes_a_change_and_a_deletion_straight_after_the_create() 
     let router = router();
     let body = json!({
         "evaluatorName": "busyJudge",
-        "evaluatorConfig": llm_as_a_judge("Rate the busy answer given {{context}}."),
+        "evaluatorConfig": llm_as_a_judge("Rate the busy answer given {context}."),
         "level": "SESSION"
     });
     let (status, created) = create_evaluator(&router, &body).await;
@@ -871,7 +871,7 @@ async fn an_evaluator_a_running_evaluation_uses_is_locked_for_modification() {
             &router,
             &json!({
                 "evaluatorName": evaluator_name,
-                "evaluatorConfig": llm_as_a_judge("Rate the referenced answer given {{context}}."),
+                "evaluatorConfig": llm_as_a_judge("Rate the referenced answer given {context}."),
                 "level": "SESSION"
             }),
         )
@@ -958,7 +958,7 @@ async fn an_evaluator_a_running_evaluation_uses_is_locked_for_modification() {
 #[tokio::test]
 async fn metadata_only_withholds_the_instructions_and_the_rating_scale() {
     let router = router();
-    let config = llm_as_a_judge("Rate the withheld answer given {{context}}.");
+    let config = llm_as_a_judge("Rate the withheld answer given {context}.");
     let (status, created) = create_evaluator(
         &router,
         &json!({
@@ -981,13 +981,13 @@ async fn metadata_only_withholds_the_instructions_and_the_rating_scale() {
         (
             "no includedData, which is ALL_DATA",
             None,
-            "Rate the withheld answer given {{context}}.",
+            "Rate the withheld answer given {context}.",
             config["llmAsAJudge"]["ratingScale"].clone(),
         ),
         (
             "ALL_DATA",
             Some("ALL_DATA"),
-            "Rate the withheld answer given {{context}}.",
+            "Rate the withheld answer given {context}.",
             config["llmAsAJudge"]["ratingScale"].clone(),
         ),
         (

@@ -118,6 +118,26 @@ fn cloud_watch_logs(inner: Value) -> Value {
     json!({"cloudWatchLogs": inner})
 }
 
+/// The output configuration a read must report for `row_body`, which is the one the service
+/// RESOLVED: the destination the create named, or — for a create that named none, or named the
+/// dedicated destination without naming a group — the service-managed results log group under
+/// this service's reserved `/aws/bedrock-agentcore/evaluations/` namespace, named for the
+/// configuration's own id.
+///
+/// Source: `CloudWatchOutputConfig.resultDestination` defaults to `DEDICATED_LOG_GROUP` and
+/// `logGroupName`'s own documentation names that namespace as the one "this configuration's own
+/// service-managed default group" lives under
+/// (`smithy_query(query="shape", shape="CloudWatchOutputConfig")`).
+fn expected_output_config(row_body: &Value, config_id: &str) -> Value {
+    match row_body.get("outputConfig") {
+        Some(named) => named.clone(),
+        None => json!({"cloudWatchConfig": {
+            "logGroupName": format!("/aws/bedrock-agentcore/evaluations/{config_id}"),
+            "resultDestination": "DEDICATED_LOG_GROUP"
+        }}),
+    }
+}
+
 /// One create this suite drives, and what a read of the configuration must report back.
 struct Row {
     case: &'static str,
@@ -244,8 +264,8 @@ async fn a_created_online_evaluation_config_reads_back() {
         );
         assert_eq!(
             created.get("outputConfig"),
-            row.body.get("outputConfig"),
-            "case {case:?}: the create reports the output configuration it carried, got {created}"
+            Some(&expected_output_config(&row.body, &id)),
+            "case {case:?}: the create reports the output configuration in force, got {created}"
         );
         assert!(
             created.get("createdAt").is_some() && created.get("failureReason").is_none(),
@@ -296,19 +316,20 @@ async fn a_created_online_evaluation_config_reads_back() {
             "case {case:?}: the read reports the status the record carries, got {read_status:?} \
              ({fetched})"
         );
-        for member in [
-            "description",
-            "rule",
-            "insights",
-            "clusteringConfig",
-            "outputConfig",
-        ] {
+        for member in ["description", "rule", "insights", "clusteringConfig"] {
             assert_eq!(
                 fetched.get(member),
                 row.body.get(member),
                 "case {case:?}: the read reports the {member} the create persisted, got {fetched}"
             );
         }
+        // The output configuration a read reports is the RESOLVED one: what the create
+        // carried, or the service-managed results destination for a create that carried none.
+        assert_eq!(
+            fetched.get("outputConfig"),
+            Some(&expected_output_config(&row.body, &id)),
+            "case {case:?}: the read reports the output configuration in force, got {fetched}"
+        );
         // `evaluators` is optional on the create and carries the modelled default `[]` on a
         // read, so a create that named none reads back as the empty list.
         assert_eq!(

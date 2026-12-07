@@ -17,10 +17,10 @@
 use super::*;
 
 use crate::ops::types::{
-    ClusteringConfig, CreateOnlineEvaluationConfigInput, CreateOnlineEvaluationConfigOutput,
-    DataSourceConfig, DeleteOnlineEvaluationConfigOutput, EvaluatorReference,
-    GetOnlineEvaluationConfigOutput, Insight, OnlineEvaluationConfigSummary, OutputConfig, Rule,
-    UpdateOnlineEvaluationConfigInput, UpdateOnlineEvaluationConfigOutput,
+    ClusteringConfig, CloudWatchOutputConfig, CreateOnlineEvaluationConfigInput,
+    CreateOnlineEvaluationConfigOutput, DataSourceConfig, DeleteOnlineEvaluationConfigOutput,
+    EvaluatorReference, GetOnlineEvaluationConfigOutput, Insight, OnlineEvaluationConfigSummary,
+    OutputConfig, Rule, UpdateOnlineEvaluationConfigInput, UpdateOnlineEvaluationConfigOutput,
 };
 
 /// The ARN resource type an online evaluation configuration carries:
@@ -197,6 +197,99 @@ pub fn online_evaluation_config_status_conflict(
     }
 }
 
+/// The namespace this service holds the results log group it creates for an online evaluation
+/// under: the service-reserved `/aws/bedrock-agentcore/evaluations/` prefix a caller-named
+/// group may not be under, "apart from this configuration's own service-managed default group"
+/// (`smithy_query doc shape=CloudWatchOutputConfig member=logGroupName`). Fixed: the service
+/// writes into its own namespace, and the caller names no part of it.
+pub const EVALUATION_RESULTS_LOG_GROUP_PREFIX: &str = "/aws/bedrock-agentcore/evaluations/";
+
+/// The `ResultDestination` a configuration's results are written to a DEDICATED results log
+/// group under — "`DEDICATED_LOG_GROUP` (default) – Writes results to a dedicated result log
+/// group" — beside `SOURCE_LOG_GROUP`, which writes them back to the group the traces were
+/// read from and names no group of its own
+/// (`smithy_query doc shape=CloudWatchOutputConfig member=resultDestination`).
+pub const RESULT_DESTINATION_DEDICATED_LOG_GROUP: &str = "DEDICATED_LOG_GROUP";
+
+/// The service-managed results log group ONE configuration's evaluation results are written
+/// to: this service's reserved namespace and the `onlineEvaluationConfigId` the create minted.
+///
+/// The id is the configuration's own, so the name is a function of the resource rather than of
+/// anything the caller sent, and every character of it is one CloudWatch Logs admits in a group
+/// name (`^[\.\-_/#A-Za-z0-9]+$`, `smithy_query(query="shape", shape="LogGroupName",
+/// model_path="services/service-com-amazonaws-cloudwatchlogs-logs-20140328/smithy-model/\
+/// com-amazonaws-cloudwatchlogs-logs-20140328.json")`): an `OnlineEvaluationConfigId` is
+/// `^[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$`, whose longest value still leaves the name
+/// well inside that shape's 1..512 length.
+pub fn evaluation_results_log_group(online_evaluation_config_id: &str) -> String {
+    format!("{EVALUATION_RESULTS_LOG_GROUP_PREFIX}{online_evaluation_config_id}")
+}
+
+/// The output configuration a configuration is STORED and reported with, for the `requested`
+/// one a write carried: the destination the caller asked for, with the values the service
+/// decides filled in.
+///
+/// `cloudWatchConfig` is `@required` on `OutputConfig` and its `resultDestination` defaults to
+/// [`RESULT_DESTINATION_DEDICATED_LOG_GROUP`] (`smithy_query shape=OutputConfig,
+/// CloudWatchOutputConfig`), so a configuration written with no output configuration at all —
+/// and one that names the dedicated destination without naming a group — has its results
+/// written to the group the SERVICE manages for it ([`evaluation_results_log_group`]), which is
+/// the one piece of information a client needs to read, query or clean up those results. That
+/// resolved configuration is what the record holds, so the create, the update and every read
+/// report the destination in force rather than leaving the member absent.
+///
+/// A caller who named a group keeps it — "An existing log group is used as-is; otherwise the
+/// service creates it" — and a configuration whose results go back to the SOURCE log group
+/// names no group of its own, so neither is filled in.
+pub fn resolved_output_config(
+    online_evaluation_config_id: &str,
+    requested: Option<OutputConfig>,
+) -> OutputConfig {
+    let mut resolved = requested.unwrap_or_else(|| OutputConfig {
+        cloud_watch_config: CloudWatchOutputConfig {
+            log_group_name: None,
+            metrics_namespace: None,
+            result_destination: RESULT_DESTINATION_DEDICATED_LOG_GROUP.to_string(),
+        },
+    });
+    let cloud_watch = &mut resolved.cloud_watch_config;
+    // The member carries the modelled default on the wire, so a request that stated no
+    // destination is one whose results go to the dedicated group.
+    if cloud_watch.result_destination.is_empty() {
+        cloud_watch.result_destination = RESULT_DESTINATION_DEDICATED_LOG_GROUP.to_string();
+    }
+    if cloud_watch.result_destination == RESULT_DESTINATION_DEDICATED_LOG_GROUP
+        && cloud_watch
+            .log_group_name
+            .as_ref()
+            .is_none_or(|named| named.is_empty())
+    {
+        cloud_watch.log_group_name = Some(evaluation_results_log_group(
+            online_evaluation_config_id,
+        ));
+    }
+    resolved
+}
+
+/// The log group a configuration's results are written to and this service therefore CREATES,
+/// for the resolved output configuration `config` ([`resolved_output_config`]); `None` for a
+/// configuration whose results go back to the source log group, which already exists because
+/// the traces were read from it.
+///
+/// A group this answers is provisioned through the one step every group this service vends goes
+/// through ([`super::vended_log_groups::vend_log_group`]), which adopts a group already under
+/// the name — what "An existing log group is used as-is" asks for a group the caller named.
+pub fn results_log_group_to_create(config: &OutputConfig) -> Option<&str> {
+    let cloud_watch = &config.cloud_watch_config;
+    if cloud_watch.result_destination != RESULT_DESTINATION_DEDICATED_LOG_GROUP {
+        return None;
+    }
+    cloud_watch
+        .log_group_name
+        .as_deref()
+        .filter(|named| !named.is_empty())
+}
+
 /// One online evaluation configuration: everything `CreateOnlineEvaluationConfig` persisted
 /// for it, whether its evaluation is running, and the transition the clock owes it.
 ///
@@ -259,6 +352,13 @@ impl OnlineEvaluationConfigRecord {
         requested: CreateOnlineEvaluationConfigInput,
         now: SystemTime,
     ) -> Self {
+        // The destination the results are written to is resolved before the record is
+        // written, so the create, the update and every read report one resolved
+        // configuration ([`resolved_output_config`]).
+        let output_config = Some(resolved_output_config(
+            &online_evaluation_config_id,
+            requested.output_config,
+        ));
         Self {
             online_evaluation_config_arn: online_evaluation_config_arn(
                 region,
@@ -272,7 +372,7 @@ impl OnlineEvaluationConfigRecord {
             evaluators: requested.evaluators.unwrap_or_default(),
             insights: requested.insights,
             clustering_config: requested.clustering_config,
-            output_config: requested.output_config,
+            output_config,
             evaluation_execution_role_arn: requested.evaluation_execution_role_arn,
             execution_status: if requested.enable_on_create {
                 ONLINE_EVALUATION_EXECUTION_ENABLED.to_string()
@@ -403,7 +503,10 @@ impl OnlineEvaluationConfigRecord {
             self.clustering_config = Some(clustering_config);
         }
         if let Some(output_config) = output_config {
-            self.output_config = Some(output_config);
+            self.output_config = Some(resolved_output_config(
+                &self.online_evaluation_config_id,
+                Some(output_config),
+            ));
         }
         if let Some(role_arn) = evaluation_execution_role_arn {
             self.evaluation_execution_role_arn = role_arn;

@@ -125,7 +125,7 @@ fn text(body: &Value, member: &str) -> String {
 /// and a rating scale. The instructions reference a placeholder the SESSION level allows.
 fn llm_as_a_judge() -> Value {
     json!({"llmAsAJudge": {
-        "instructions": "Rate the agent's answer given {{context}}.",
+        "instructions": "Rate the agent's answer given {context}.",
         "ratingScale": {"numerical": [
             {"definition": "the answer is wrong", "value": 1.0, "label": "poor"},
             {"definition": "the answer is right", "value": 5.0, "label": "good"}

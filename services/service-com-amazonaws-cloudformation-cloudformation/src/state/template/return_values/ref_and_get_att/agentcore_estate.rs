@@ -6,9 +6,10 @@
 //!
 //! Source for each row: the AgentCore control-plane model, whose creates publish the members
 //! a CloudFormation resource of that type returns and whose `@pattern`s fix the form of each
-//! identifier and ARN. `Ref` returns the type's primary identifier — for every type of this
+//! identifier and ARN. `Ref` returns the type's primary identifier — for most types of this
 //! family whose create answers an ARN of the resource ITSELF, that ARN, which carries each
-//! label the resource's own calls bind, the resource it lives under among them; for the two
+//! label the resource's own calls bind, the resource it lives under among them; for the browser
+//! PROFILE, the `profileId` that service minted, which is the type's own identifier; for the two
 //! that publish no ARN of their own (a gateway's rate limit and its rule), the PAIR of the
 //! gateway and the resource's own id — and `Fn::GetAtt` reads the identifier, the ARN and the
 //! status.
@@ -91,13 +92,14 @@ pub(super) fn estate_return_values(
     match resource_kind {
         // A `BrowserProfileId` is `^[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$` — the agent
         // runtime's label alphabet — and the ARN nests the profile under
-        // `browser-profile/`, which is the identity this type's `Ref` returns.
+        // `browser-profile/`. The identity this type's `Ref` returns is that id, which is the
+        // label `GetBrowserProfile` and `StartBrowserSession` bind, with the ARN published as
+        // the profile's own read-only attribute.
         Resource::BrowserProfile => {
             let id = minted_id(name, 'p');
-            let arn = estate_arn(resource_kind, region, &id);
-            attributes.insert("ProfileId".to_string(), id);
-            attributes.insert("ProfileArn".to_string(), arn.clone());
-            (arn, attributes)
+            attributes.insert("ProfileArn".to_string(), estate_arn(resource_kind, region, &id));
+            attributes.insert("ProfileId".to_string(), id.clone());
+            (id, attributes)
         }
         // A `ConfigurationBundleId` is `^[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$` — the
         // memory's label alphabet — and the create also answers the `versionId` of the first

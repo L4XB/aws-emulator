@@ -1515,6 +1515,28 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     ("bedrock-agentcore", "CreatePolicy", SdkDiagnostic::Operation),
     ("bedrock-agentcore", "GetPolicy", SdkDiagnostic::Operation),
     ("bedrock-agentcore", "DeletePolicy", SdkDiagnostic::Operation),
+    // The `AWS::BedrockAgentCore::Evaluator` provider is written against a client of that same
+    // generation too: it words the semicolon-separated shape naming the refused operation and
+    // the error code, and names the service by that model's `sdkId` as written. Read from the
+    // recorded `ResourceStatusReason` of such a resource whose LLM-as-a-Judge instructions
+    // write a placeholder that service defines no substitution for (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `bedrock-agentcore-control__cloudformation.\
+    // deploy-evaluator-invalid-placeholder-rejected`, whose reason reads `<the service's
+    // sentence> (Service: Bedrock AgentCore Control; Operation: CreateEvaluator; Status Code:
+    // 400; Error Code: ValidationException; Request ID: …)` with `HandlerErrorCode:
+    // InvalidRequest`). The read and the delete beside it are the same provider's other calls
+    // on the evaluator, which word the shape it words.
+    (
+        "bedrock-agentcore",
+        "CreateEvaluator",
+        SdkDiagnostic::Operation,
+    ),
+    ("bedrock-agentcore", "GetEvaluator", SdkDiagnostic::Operation),
+    (
+        "bedrock-agentcore",
+        "DeleteEvaluator",
+        SdkDiagnostic::Operation,
+    ),
     // The AWS Client VPN types of Amazon EC2 — the endpoint and an ingress authorization rule
     // of one ([`crate::state::provisioner::client_vpn`]) — are provisioned by a provider that
     // words the ATTEMPT-counting shape, where that service's entry above carries the
@@ -1786,6 +1808,24 @@ const SDK_PROVIDER_SERVICE_NAMES: &[(&str, &str, &str)] = &[
     (
         "bedrock-agentcore",
         "DeletePolicy",
+        AGENTCORE_CONTROL_SDK_ID,
+    ),
+    // The EVALUATOR provider's client names the control plane by that model's `sdkId` as
+    // written as well — read from the same recorded reason the rows for its three calls in
+    // [`SDK_PROVIDER_SHAPES`] cite.
+    (
+        "bedrock-agentcore",
+        "CreateEvaluator",
+        AGENTCORE_CONTROL_SDK_ID,
+    ),
+    (
+        "bedrock-agentcore",
+        "GetEvaluator",
+        AGENTCORE_CONTROL_SDK_ID,
+    ),
+    (
+        "bedrock-agentcore",
+        "DeleteEvaluator",
         AGENTCORE_CONTROL_SDK_ID,
     ),
     // The certificate-list calls name the client of the generation that words the proxied shape

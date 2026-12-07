@@ -237,62 +237,86 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let mut store = state.lock();
-        // A configuration whose accepted deletion the clock has already made due is gone
-        // before this call looks for it, so a change asked of it is the modelled 404.
-        store.expire_deleted_online_evaluation_configs(now);
+        // The store work is done inside a block, so the guard is RELEASED before the call into
+        // another service below: a lock is never held across an await.
+        let (output, results_log_group) = {
+            let mut store = state.lock();
+            // A configuration whose accepted deletion the clock has already made due is gone
+            // before this call looks for it, so a change asked of it is the modelled 404.
+            store.expire_deleted_online_evaluation_configs(now);
 
-        // Whether this request replays one this token already applied to the configuration the
-        // path names: "If this token matches a previous request, the service ignores the
-        // request, but doesn't return an error." A token remembered for another configuration
-        // is not a replay of this request, so it is applied rather than answered for.
-        let replays_this_config = store
-            .replayed_online_evaluation_config_result(Self::NAME, input.client_token.as_deref())
-            .is_some_and(|remembered| remembered == input.online_evaluation_config_id);
+            // Whether this request replays one this token already applied to the configuration
+            // the path names: "If this token matches a previous request, the service ignores
+            // the request, but doesn't return an error." A token remembered for another
+            // configuration is not a replay of this request, so it is applied rather than
+            // answered for.
+            let replays_this_config = store
+                .replayed_online_evaluation_config_result(Self::NAME, input.client_token.as_deref())
+                .is_some_and(|remembered| remembered == input.online_evaluation_config_id);
 
-        // The store is keyed by the `onlineEvaluationConfigId` the create minted; an id naming
-        // no stored configuration is the modelled 404, and nothing is written for it.
-        let record = store
-            .online_evaluation_configs
-            .get_mut(&input.online_evaluation_config_id)
-            .ok_or_else(|| {
-                UpdateOnlineEvaluationConfigErrorModeled::ResourceNotFoundException(
-                    crate::state::online_evaluation_config_not_found(),
-                )
-            })?;
+            // The store is keyed by the `onlineEvaluationConfigId` the create minted; an id
+            // naming no stored configuration is the modelled 404, and nothing is written for
+            // it.
+            let record = store
+                .online_evaluation_configs
+                .get_mut(&input.online_evaluation_config_id)
+                .ok_or_else(|| {
+                    UpdateOnlineEvaluationConfigErrorModeled::ResourceNotFoundException(
+                        crate::state::online_evaluation_config_not_found(),
+                    )
+                })?;
 
-        // The replay is answered with the configuration that token first updated, before the
-        // status the first update left behind could refuse it.
-        if replays_this_config {
-            return Ok(record.update_output(now));
-        }
+            // The replay is answered with the configuration that token first updated, before
+            // the status the first update left behind could refuse it.
+            if replays_this_config {
+                return Ok(record.update_output(now));
+            }
 
-        // A configuration whose own asynchronous create or last update is still under way
-        // cannot take another change: the request collides with the operation already running
-        // on it, so it is refused the modelled 409 and the stored configuration is left
-        // exactly as it was.
-        let status = record.status_at(now).to_string();
-        if status != crate::state::ONLINE_EVALUATION_CONFIG_STATUS_ACTIVE {
-            return Err(
-                UpdateOnlineEvaluationConfigErrorModeled::ConflictException(
-                    crate::state::online_evaluation_config_status_conflict(
-                        &input.online_evaluation_config_id,
-                        &status,
-                    ),
-                )
-                .into(),
+            // A configuration whose own asynchronous create or last update is still under way
+            // cannot take another change: the request collides with the operation already
+            // running on it, so it is refused the modelled 409 and the stored configuration is
+            // left exactly as it was.
+            let status = record.status_at(now).to_string();
+            if status != crate::state::ONLINE_EVALUATION_CONFIG_STATUS_ACTIVE {
+                return Err(
+                    UpdateOnlineEvaluationConfigErrorModeled::ConflictException(
+                        crate::state::online_evaluation_config_status_conflict(
+                            &input.online_evaluation_config_id,
+                            &status,
+                        ),
+                    )
+                    .into(),
+                );
+            }
+
+            // Accepted: every member the request carried replaces the stored one, every member
+            // it omitted is left as it was, and the configuration reports `UPDATING` until the
+            // clock owes it `ACTIVE` again.
+            let config_id = input.online_evaluation_config_id.clone();
+            let client_token = input.client_token.clone();
+            record.apply_update(input, now);
+            let output = record.update_output(now);
+            // The group the results of the configuration AS UPDATED are written to, read off
+            // the record this call just wrote: an update that named a destination resolves it
+            // the way the create does, so the group it names is provisioned the way the
+            // create's is.
+            let results_log_group = record
+                .output_config
+                .as_ref()
+                .and_then(crate::state::results_log_group_to_create)
+                .map(str::to_string);
+
+            store.remember_online_evaluation_config_client_token(
+                Self::NAME,
+                client_token,
+                &config_id,
             );
+            (output, results_log_group)
+        };
+
+        if let Some(results_log_group) = results_log_group {
+            crate::state::vended_log_groups::vend_log_group(ctx, &region, &results_log_group).await;
         }
-
-        // Accepted: every member the request carried replaces the stored one, every member it
-        // omitted is left as it was, and the configuration reports `UPDATING` until the clock
-        // owes it `ACTIVE` again.
-        let config_id = input.online_evaluation_config_id.clone();
-        let client_token = input.client_token.clone();
-        record.apply_update(input, now);
-        let output = record.update_output(now);
-
-        store.remember_online_evaluation_config_client_token(Self::NAME, client_token, &config_id);
 
         Ok(output)
     }

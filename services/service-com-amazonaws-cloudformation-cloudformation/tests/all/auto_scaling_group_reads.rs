@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::stack_lifecycle::{autoscaling, xml_texts};
+use crate::stack_lifecycle::{autoscaling, xml_blocks, xml_text, xml_texts};
 
 /// The longest a caller waits for the instances a group was sized for to come into service: a
 /// group's launches settle on the clock at an instant Auto Scaling records, and nothing sleeps
@@ -71,6 +71,44 @@ pub async fn described_group(case: &str, router: &MultiServiceRouter, name: &str
     body
 }
 
+/// The ids of the instances Auto Scaling reports IN SERVICE in the group RIGHT NOW: the read a
+/// client watching a group takes, rather than a wait for a count.
+///
+/// The two members are read as PARALLEL lists and zipped, which is sound exactly because the
+/// answering service reports both on every instance it carries. The one place that parse lives,
+/// so a suite sampling a group while a deployment moves it and a suite waiting for its capacity
+/// read the same thing.
+pub async fn in_service_now(case: &str, router: &MultiServiceRouter, name: &str) -> Vec<String> {
+    let body = described_group(case, router, name).await;
+    xml_texts(&body, "InstanceId")
+        .into_iter()
+        .zip(xml_texts(&body, "LifecycleState"))
+        .filter(|(_, state)| state == IN_SERVICE)
+        .map(|(instance_id, _)| instance_id)
+        .collect()
+}
+
+/// The launch template version the GROUP itself launches from
+/// (`LaunchTemplateSpecification$Version`), read off its own `LaunchTemplate` — the first one the
+/// answer carries, the group's own, ahead of the specification each instance reports.
+pub async fn group_launch_template_version(
+    case: &str,
+    router: &MultiServiceRouter,
+    name: &str,
+) -> String {
+    let body = described_group(case, router, name).await;
+    xml_blocks(&body, "LaunchTemplate")
+        .first()
+        .and_then(|specification| xml_text(specification, "Version"))
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the group {name:?} reports no launch template version: {body}")
+        })
+}
+
+/// The lifecycle state a serving instance of a group is reported in ("`InService` — the instance
+/// is running and in service", `Instance$LifecycleState`).
+const IN_SERVICE: &str = "InService";
+
 /// The ids of the instances Auto Scaling reports IN SERVICE in the group, once it reports
 /// `wanted` of them — polled, because a launch settles at an instant that service records.
 ///
@@ -84,13 +122,7 @@ pub async fn in_service_instances(
 ) -> Vec<String> {
     let deadline = Instant::now() + IN_SERVICE_DEADLINE;
     loop {
-        let body = described_group(case, router, name).await;
-        let in_service: Vec<String> = xml_texts(&body, "InstanceId")
-            .into_iter()
-            .zip(xml_texts(&body, "LifecycleState"))
-            .filter(|(_, state)| state == "InService")
-            .map(|(instance_id, _)| instance_id)
-            .collect();
+        let in_service = in_service_now(case, router, name).await;
         if in_service.len() == wanted {
             return in_service;
         }

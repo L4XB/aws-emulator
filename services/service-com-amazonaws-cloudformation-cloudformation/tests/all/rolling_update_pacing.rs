@@ -4,18 +4,23 @@
 //! update for: how long the operation it holds open takes, and what a client reading the group
 //! while it runs can see.
 //!
-//! RULE: **a batched replacement of an Auto Scaling group's instances is paced over ONE bounded
-//! window its batches share, not a span of its own per batch: each batch is held below the
-//! group's capacity long enough for a client watching the group to read the dip — never below
-//! `MinInstancesInService`, never above the capacity the group holds — and the operation as a
-//! whole reaches a terminal stack status inside the wait a client gives a deploy, however many
-//! instances the group holds.** CloudFormation "doesn't proceed with a stack creation or update
-//! until resources receive the required number of signals", and what a client DOES with the
-//! update it started is wait for it: a deployment gate, a canary or a waiter blocks on
-//! `DescribeStacks` reporting a terminal `UPDATE_*` status. Nothing the policy promises — the
-//! floor under each dip, the ceiling the group never surges past, the rollback a replacement
-//! that reported its own bootstrap failed earns — can be read off a stack that has not settled,
-//! so a pace which outlasts that wait leaves every reader with no observation at all.
+//! RULE: **a batched replacement of an Auto Scaling group's instances is paced over a BOUNDED
+//! budget its batches share: each batch is held below the group's capacity long enough for a
+//! client watching the group to read the dip — never below `MinInstancesInService`, never above
+//! the capacity the group holds — and the whole replacement spends at most that budget, so the
+//! operation reaches a terminal stack status however many instances the group holds.**
+//! CloudFormation "doesn't proceed with a stack creation or update until resources receive the
+//! required number of signals", and what a client DOES with the update it started is wait for
+//! it: a deployment gate, a canary or a waiter blocks on `DescribeStacks` reporting a terminal
+//! `UPDATE_*` status. Nothing the policy promises — the floor under each dip, the ceiling the
+//! group never surges past, the rollback a replacement that reported its own bootstrap failed
+//! earns — can be read off a stack that has not settled, so a pace which never settles leaves
+//! every reader with no observation at all.
+//!
+//! How LONG one batch is held inside that budget is `paced_batch_hold_per_batch.rs`'s — a whole
+//! look of the client the hold exists for, per batch, until the budget runs out of whole holds —
+//! and neither assertion here re-pins it: what this suite holds the emulator to is the BUDGET
+//! and what a reader sees of the dips inside it.
 //!
 //! Why a client cares: `AutoScalingRollingUpdate` exists so a fleet is replaced a bounded piece
 //! at a time and a bad revision is caught at the first batch. A client gets neither outcome from
@@ -43,7 +48,7 @@ use service_com_amazonaws_cloudformation_cloudformation::state::rolling_update::
 };
 
 use crate::stack_lifecycle::{
-    autoscaling, call, create_stack, ec2, member, router, xml_blocks, xml_text, xml_texts,
+    call, create_stack, ec2, member, router, xml_blocks, xml_text,
 };
 
 /// The type the policy governs, and the lifecycle state a serving instance of one is reported in
@@ -290,17 +295,18 @@ fn replace(row: &Row) -> Observed {
     );
 }
 
-/// RULE: the batches of one replacement SHARE one bounded window — so the whole operation is
-/// over inside the wait a client gives a deploy — and each batch's dip lasts long enough to be
+/// RULE: the batches of one replacement SHARE one bounded budget — so the whole operation
+/// settles rather than growing with the group — and each batch's dip lasts long enough to be
 /// read, under the group's capacity and above the policy's floor.
 #[test]
-fn a_replacement_is_paced_over_one_bounded_window_its_batches_share() {
+fn a_replacement_is_paced_over_one_bounded_budget_its_batches_share() {
     for row in rows() {
         let case = row.case;
         let batches = row.instances.div_ceil(row.max_batch_size).max(1);
         let divisor = u32::try_from(batches).expect("a group of a readable size");
-        // What one batch is held for: the window the whole replacement is paced over, shared
-        // between its batches, between the floor and the ceiling one hold has.
+        // What one batch is held for: the hold one batch is owed, or the share of the budget
+        // left for it where the replacement takes more batches than the budget holds in full,
+        // between the floor and the ceiling one hold has.
         let hold = (PACED_REPLACEMENT_WINDOW / divisor)
             .clamp(MIN_BATCH_REPLACEMENT, BATCH_REPLACEMENT);
         let observed = replace(&row);
@@ -319,7 +325,7 @@ fn a_replacement_is_paced_over_one_bounded_window_its_batches_share() {
              {batches} batch(es) sharing {PACED_REPLACEMENT_WINDOW:?} — got {:?}",
             observed.elapsed
         );
-        // ...and that window is the bound the rule states: the budget the batches share, or the
+        // ...and that budget is the bound the rule states: what the batches share, or the
         // floor under one batch's hold where there are more batches than shares of it.
         let bound = PACED_REPLACEMENT_WINDOW.max(MIN_BATCH_REPLACEMENT * divisor);
         assert!(
@@ -397,7 +403,7 @@ const MIN_INSTANCES_IN_SERVICE: usize = 1;
 
 /// How long one leg of the flow is given to reach a terminal stack status.
 ///
-/// Twice the window the whole replacement is paced over, plus room for the stack's own
+/// Twice the budget a whole replacement's holds share, plus room for the stack's own
 /// transitions and the calls each batch makes on a loaded host — so what the case holds the
 /// emulator to is the BOUND the rule states (the operation settles inside the wait a client gives
 /// a deploy) with generous room inside it, and the condition each leg waits for is the status
@@ -490,48 +496,24 @@ async fn settled_within(case: &str, router: &MultiServiceRouter, stack: &str) ->
 }
 
 /// The ids the group's owning service reports IN SERVICE in it, sorted.
+///
+/// The read itself is the shared one every suite of this target takes of a group
+/// ([`crate::auto_scaling_group_reads`]); what is added here is the order the assertions below
+/// compare sets in.
 async fn in_service(case: &str, router: &MultiServiceRouter, group: &str) -> Vec<String> {
-    let body = described(case, router, group).await;
-    let mut serving: Vec<String> = xml_texts(&body, "InstanceId")
-        .into_iter()
-        .zip(xml_texts(&body, "LifecycleState"))
-        .filter(|(_, state)| state == IN_SERVICE)
-        .map(|(instance_id, _)| instance_id)
-        .collect();
+    let mut serving = crate::auto_scaling_group_reads::in_service_now(case, router, group).await;
     serving.sort();
     serving
 }
 
-/// The launch template version the GROUP itself launches from, read off its own
-/// `LaunchTemplate` — the first one the answer carries, the group's own, ahead of the
-/// specification each instance reports.
+/// The launch template version the GROUP itself launches from, read through the shared reader of
+/// that member ([`crate::auto_scaling_group_reads::group_launch_template_version`]).
 async fn group_launch_template_version(
     case: &str,
     router: &MultiServiceRouter,
     group: &str,
 ) -> String {
-    let body = described(case, router, group).await;
-    xml_blocks(&body, "LaunchTemplate")
-        .first()
-        .and_then(|specification| xml_text(specification, "Version"))
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: the group reports no launch template version: {body}")
-        })
-}
-
-/// One `DescribeAutoScalingGroups` answer about `group`.
-async fn described(case: &str, router: &MultiServiceRouter, group: &str) -> String {
-    let (code, body) = autoscaling(
-        router,
-        "DescribeAutoScalingGroups",
-        &[("AutoScalingGroupNames.member.1", group)],
-    )
-    .await;
-    assert_eq!(
-        code, 200,
-        "case {case:?}: expected Amazon EC2 Auto Scaling to describe {group}, got {code} {body}"
-    );
-    body
+    crate::auto_scaling_group_reads::group_launch_template_version(case, router, group).await
 }
 
 /// The physical id the stack reports for one of its resources.

@@ -29,10 +29,14 @@
 //! capacity. It is also what makes a bad revision catchable: nothing is replaced past the batch
 //! whose instances reported their own bootstrap failed.
 //!
-//! What that pacing must NOT do is outlast the client it exists for: the batches share ONE
-//! bounded window ([`PACED_REPLACEMENT_WINDOW`]) rather than each taking a span of its own, so
-//! the whole operation reaches its terminal status inside the wait a deployment gate, a canary
-//! or a waiter gives it however many instances the group holds.
+//! How long a batch is held follows from the client that hold exists for: it is a WHOLE look of a
+//! client watching the group ([`BATCH_REPLACEMENT`]) and the same span whether the replacement
+//! takes one batch or several, because a client polling the group every look samples a dip
+//! shorter than that straight past — so a replacement of several batches takes about one such
+//! hold per batch, as the policy's own promise is per batch. What that pacing must NOT do is grow
+//! without limit: the batches share one bounded budget ([`PACED_REPLACEMENT_WINDOW`]), sized at
+//! the batches the policy is written for, so a group of many instances replaced one at a time
+//! still reaches a terminal status rather than holding its stack in progress for ever.
 //!
 //! This module is the MODEL of that: what the policy states ([`RollingUpdatePolicy`]), which
 //! of a deployment's resources carry one ([`declared`]), the state one replacement in flight
@@ -92,33 +96,31 @@ const DEFAULT_SIGNALLED_PAUSE_TIME: Duration = Duration::from_secs(300);
 /// update in flight, which is seconds — a client watching a fleet being replaced over minutes
 /// looks on the order of ten.
 ///
-/// It is not a span this emulator waits: it is the measure the CEILING on one batch's hold
-/// ([`BATCH_REPLACEMENT`]) is taken from. A hold longer than one look of such a client buys no
-/// reader anything it could not already read, and costs the whole replacement part of the budget
-/// it has to settle inside ([`PACED_REPLACEMENT_WINDOW`]).
-const WATCHER_LOOK_INTERVAL: Duration = Duration::from_secs(10);
+/// It is not a span this emulator waits: it is the measure one batch's hold
+/// ([`BATCH_REPLACEMENT`]) is taken from, and the whole replacement's budget
+/// ([`PACED_REPLACEMENT_WINDOW`]) with it.
+pub const WATCHER_LOOK_INTERVAL: Duration = Duration::from_secs(10);
 
-/// How long the WHOLE replacement of one group's instances is paced over: the budget every
-/// batch of it shares ([`RollingUpdate::batch_replacement`]).
+/// How many batches a replacement may take before the budget below starts cutting their holds
+/// short.
 ///
-/// A replacement is carried out a batch at a time by the CLOCK, and what a client DOES with
-/// such an operation is wait for it: a deployment gate, a canary or a waiter blocks on
-/// `DescribeStacks` reporting a terminal `UPDATE_*` status, and the budget it gives the whole
-/// flow it drives — the create, the paced update and the rollback a bad revision earns — is
-/// tens of seconds rather than the minutes AWS takes. So the pacing is sized against THAT
-/// budget: nothing of what the policy promises — the floor under the dip, the ceiling the group
-/// never surges past, the rollback a failed signal earns — can be read off a stack that has not
-/// settled, so a replacement which outlasts a client's wait leaves every reader with no
-/// observation at all, which is strictly worse than one whose dips are brief.
-///
-/// The value is CHOSEN, not an AWS-published figure, and is never slept for: each batch stores
-/// the instant its replacements come due and whichever pass finds that instant past materialises
-/// it.
-pub const PACED_REPLACEMENT_WINDOW: Duration = Duration::from_secs(15);
+/// The shape the policy is stated in: "the maximum number of instances that CloudFormation
+/// updates" is 1 by default, and the groups a signal-gated deploy paces this way hold a handful
+/// of instances — so a replacement of up to this many batches holds EVERY batch for a whole look
+/// of the client that hold exists for, and only one working through more of them trades hold for
+/// total time.
+const BATCHES_HELD_IN_FULL: u32 = 6;
 
-/// The LONGEST one batch is held below the group's capacity: one whole look of a client watching
-/// the deploy, which is as much of the window above as a replacement of few batches can spend on
-/// a single dip.
+/// The LONGEST one batch is held below the group's capacity: a WHOLE look of a client watching
+/// the deploy, which is the hold every batch of a replacement of the batches above gets.
+///
+/// A whole look rather than a share of one divided among the batches, because what the hold
+/// exists for is a client READING the dip: a client polling the group every look samples a dip
+/// shorter than that straight past — it looks before the batch's instances leave service and
+/// again after their replacements are serving — and the floor the policy promises is then
+/// modelled but unobservable, whatever the model says it held. The hold is therefore the same
+/// span whether the replacement takes one batch or several, and it is the number of batches that
+/// makes such an operation take longer, exactly as it is on AWS.
 ///
 /// Its own CEILING is the window the batch itself is bounded by
 /// ([`RollingUpdate::batch_deadline`]): the span the policy gives a batch to come through
@@ -129,6 +131,31 @@ pub const PACED_REPLACEMENT_WINDOW: Duration = Duration::from_secs(15);
 /// whose signals did not arrive in time: "if the `PauseTime` is exceeded before the Auto Scaling
 /// group receives the required number of signals, the update fails".
 pub const BATCH_REPLACEMENT: Duration = WATCHER_LOOK_INTERVAL;
+
+/// How long the WHOLE replacement of one group's instances is paced over: the budget every
+/// batch of it shares ([`RollingUpdate::batch_replacement`]).
+///
+/// A replacement is carried out a batch at a time by the CLOCK, and what a client DOES with
+/// such an operation is wait for it: a deployment gate, a canary or a waiter blocks on
+/// `DescribeStacks` reporting a terminal `UPDATE_*` status, and nothing of what the policy
+/// promises — the floor under the dip, the ceiling the group never surges past, the rollback a
+/// failed signal earns — can be read off a stack that has not settled. So the whole replacement
+/// is BOUNDED, and the bound is as many held batches as the policy is written for
+/// ([`BATCHES_HELD_IN_FULL`] of [`BATCH_REPLACEMENT`]): a replacement of that many batches or
+/// fewer holds every batch for the whole look its watcher needs, and one working through more of
+/// them shares this budget out instead of growing without limit — which is the only case where a
+/// batch's hold is cut back towards [`MIN_BATCH_REPLACEMENT`].
+///
+/// What it must NOT be sized at is ONE hold for the whole replacement: a budget that small is
+/// the binding constraint rather than the hold, so every batch past the first is held for a
+/// fraction of a look and the dip the policy's floor is a floor under stops being a state a
+/// client can read at all.
+///
+/// It is a CHOSEN figure rather than an AWS-published one — AWS paces such a replacement over
+/// minutes — and it is never slept for: each batch stores the instant its replacements come due
+/// and whichever pass finds that instant past materialises it.
+pub const PACED_REPLACEMENT_WINDOW: Duration =
+    Duration::from_secs(BATCH_REPLACEMENT.as_secs() * BATCHES_HELD_IN_FULL as u64);
 
 /// The SHORTEST one batch is held: the span this emulator gives a transition the CLOCK — rather
 /// than a caller — brings about, which is what one batch is (the composite of its instances
@@ -597,9 +624,10 @@ impl RollingUpdate {
             .is_none_or(|due| due <= now)
     }
 
-    /// How long THIS replacement holds ONE batch below the group's capacity: the window the
-    /// whole replacement is paced over ([`PACED_REPLACEMENT_WINDOW`]) shared equally between the
-    /// batches it works through, held between the floor and the ceiling one hold has
+    /// How long THIS replacement holds ONE batch below the group's capacity: the hold one batch
+    /// is owed ([`BATCH_REPLACEMENT`]), or the share of the whole replacement's budget
+    /// ([`PACED_REPLACEMENT_WINDOW`]) that is left for it where it works through more batches
+    /// than that budget holds in full — held between the floor and the ceiling one hold has
     /// ([`MIN_BATCH_REPLACEMENT`], [`BATCH_REPLACEMENT`]).
     ///
     /// A batch is a COMPOSITE of moves another service makes — the batch's instances go out of
@@ -610,15 +638,16 @@ impl RollingUpdate {
     /// something to read. So the group holds the capacity the batch took out of service for this
     /// span, which is the dip the floor is a floor under.
     ///
-    /// SHARED rather than fixed per batch, because what a client waits for is the whole
-    /// replacement rather than one of its batches: a span fixed per batch makes the operation
-    /// take as long as the group has instances, so a group of a handful outlasts any client's
-    /// wait and NOTHING of the pacing can be read — not the floor, not the ceiling, not the
-    /// rollback a failed signal earns. Dividing one bounded window instead keeps the whole
-    /// operation inside that wait and still gives every batch the longest dip that window
-    /// affords. The divisor is how many batches `MaxBatchSize` divides the set this replacement
-    /// works through into, so it is settled once the first pass has read the group
-    /// ([`super::StoredStack::record_rolling_update_start`]) and does not move while the
+    /// BOUNDED rather than unbounded, because a replacement nobody can wait out shows a client
+    /// nothing either: a group of fifty instances replaced one at a time would hold its stack in
+    /// progress for the whole budget times fifty, and nothing of the pacing — not the floor, not
+    /// the ceiling, not the rollback a failed signal earns — can be read off a stack that never
+    /// settles. So the hold is the whole of [`BATCH_REPLACEMENT`] for a replacement of the
+    /// batches the policy is written for ([`PACED_REPLACEMENT_WINDOW`] is that many of them) and
+    /// a share of that budget beyond them, never below the floor one hold has
+    /// ([`MIN_BATCH_REPLACEMENT`]). The divisor is how many batches `MaxBatchSize` divides the
+    /// set this replacement works through into, so it is settled once the first pass has read the
+    /// group ([`super::StoredStack::record_rolling_update_start`]) and does not move while the
     /// replacement runs.
     pub fn batch_replacement(&self) -> Duration {
         let batches = self

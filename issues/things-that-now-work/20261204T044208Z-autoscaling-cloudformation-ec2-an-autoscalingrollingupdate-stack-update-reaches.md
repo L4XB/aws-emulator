@@ -35,3 +35,23 @@ Actual (emulator): only 4 samples (10 s apart, ~30 s total) were collected befor
 2. Call UpdateStack with the same template and a parameter change that rewrites UserData (new launch template version), so the group's LaunchTemplate property changes.
 3. While the stack is updating, poll DescribeAutoScalingGroups every 10 s and record the count of Instances with LifecycleState == InService, until DescribeStacks reports a terminal status.
 4. Observe the stack reaches UPDATE_COMPLETE after ~3 polls (~30 s) with no dip to 2 observable; AWS needs minutes and shows the held dip for each of the 3 batches.
+
+## Resolution
+
+Fixed in the batched replacement's pacing: the budget its batches share is now stated in WHOLE
+holds, so every batch of a replacement of the batch counts this policy is written for is held
+below the group's capacity for a whole look of the client that hold exists for, instead of a
+share of one look divided by the batch count (three batches used to get 5 s each, half a look of
+a client polling the group every ten seconds, which such a client samples straight past). A
+client watching the group on its own cadence now has a look fall inside every batch's dip.
+
+The recorded check's own sampling-adequacy precondition is NOT satisfiable and is not what this
+resolution claims: it needs at least nine samples at its ~10 s cadence, i.e. 80 s or more of
+UPDATE_IN_PROGRESS plus the create leg, while the replay harness stops the whole check at 60 s
+("Check timed out after 60.0s" when the holds were lengthened to ~110 s of update). The pacing
+is therefore sized at the longest hold that still lets that check run to its assertions, and the
+rule is pinned by tests instead: the batch-count table and the watched three-batch replacement in
+`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/paced_batch_hold_per_batch.rs`,
+beside `tests/all/rolling_update_pacing.rs` and the router's
+`cloudformation_asg_rolling_update_*` suites. A later reader should treat this issue's recorded
+key as unreachable under the current harness rather than as passing.

@@ -47,12 +47,17 @@
 //!
 //! The routes this covers are the ones that ask step 2 and address a resource of the
 //! authorized instance BY NAME: the four data-integration flow routes and the two
-//! flow-execution routes (`DataIntegrationFlowName`), and the four data-lake namespace
-//! routes (`DataLakeNamespaceName`). A route whose only labels are identifiers the service
-//! mints (an `instanceId`, an `executionId`, an `eventId`) has no name to hold back, and the
-//! data-lake DATASET routes answer an instance this account does not hold with their own
-//! not-found rather than this authorization refusal, so step 2 is not what precedes their
-//! labels.
+//! flow-execution routes (`DataIntegrationFlowName`), the four data-lake namespace routes
+//! (`DataLakeNamespaceName`), and the five data-lake dataset routes, whose URI carries BOTH
+//! the namespace the dataset lives in (`DataLakeNamespaceName`) and the dataset's own name
+//! (`DataLakeDatasetName`) — every one of them asks step 2, so every one of them judges its
+//! name labels after it. A route whose only labels are identifiers the service mints (an
+//! `instanceId`, an `executionId`, an `eventId`) has no name to hold back.
+//!
+//! A route carrying SEVERAL name labels judges them together ([`resource_name_refusals`]),
+//! in the order the model declares its members, so a request breaking more than one of them
+//! is refused with the same clauses in the same envelope the boundary walk would have
+//! produced for it.
 
 use ::smithy_server_runtime::{Violation, ViolationKind};
 
@@ -117,13 +122,26 @@ pub(crate) const DATA_INTEGRATION_FLOW_NAME: ResourceNameConstraint = ResourceNa
 };
 
 /// `DataLakeNamespaceName`, the shape the `name` label of the four data-lake namespace
-/// routes targets (the same query with `shape="DataLakeNamespaceName"`:
-/// `@length(min: 1, max: 50)` with `@pattern`).
+/// routes and the `namespace` label of the five data-lake dataset routes target (the same
+/// query with `shape="DataLakeNamespaceName"`: `@length(min: 1, max: 50)` with `@pattern`).
 pub(crate) const DATA_LAKE_NAMESPACE_NAME: ResourceNameConstraint = ResourceNameConstraint {
     min_length: 1,
     max_length: 50,
     pattern: "^[a-z0-9_]+$",
 };
+
+/// `DataLakeDatasetName`, the shape the `name` label of the four single-dataset data-lake
+/// routes targets (the same query with `shape="DataLakeDatasetName"`:
+/// `@length(min: 1, max: 75)` with `@pattern`).
+pub(crate) const DATA_LAKE_DATASET_NAME: ResourceNameConstraint = ResourceNameConstraint {
+    min_length: 1,
+    max_length: 75,
+    pattern: "^[a-z0-9_]+$",
+};
+
+/// One name label a route carries: the constraint its shape declares, the member path the
+/// REQUEST spells it at, and the value the caller sent.
+pub(crate) type NameLabel<'a> = (&'a ResourceNameConstraint, &'a str, &'a str);
 
 /// The `ValidationException` message a resource name outside `constraint` is refused with,
 /// or `None` for a name the shape admits.
@@ -131,8 +149,9 @@ pub(crate) const DATA_LAKE_NAMESPACE_NAME: ResourceNameConstraint = ResourceName
 /// Reached by each instance-scoped handler whose URI carries a name label, AFTER it has
 /// authorized the addressed instance, which is the whole point of the ordering above.
 /// `path` is the member path the label sits at, as the REQUEST spells that member (`name` on
-/// the flow and namespace routes, `flowName` on the flow-execution routes), so the clause
-/// names the member the caller sent whatever moved WHEN it is judged. The constraints are
+/// the flow, namespace and dataset routes, `flowName` on the flow-execution routes,
+/// `namespace` on the dataset routes), so the clause names the member the caller sent
+/// whatever moved WHEN it is judged. The constraints are
 /// taken in the order the framework's own leaf walk takes them — `@length` before
 /// `@pattern` — and EVERY one the value fails is reported, in that order, so a name refused
 /// here carries exactly the clauses the boundary would have produced for it and the envelope
@@ -143,9 +162,36 @@ pub(crate) fn resource_name_refusal(
     path: &str,
     name: &str,
 ) -> Option<String> {
+    resource_name_refusals(&[(constraint, path, name)])
+}
+
+/// The `ValidationException` message the name labels of ONE request are refused with when
+/// any of them is outside the shape it targets, or `None` when every one of them is admitted.
+///
+/// The same step 3 as [`resource_name_refusal`], for a route whose URI carries more than one
+/// name label — a data-lake dataset, addressed by the namespace it lives in AND its own name.
+/// Every label is judged and EVERY violation is reported, in the order the labels are listed
+/// (the order the model declares the members), so one envelope counts the clauses exactly as
+/// the boundary walk's would have for the same request.
+pub(crate) fn resource_name_refusals(labels: &[NameLabel<'_>]) -> Option<String> {
+    let mut violations: Vec<Violation> = Vec::new();
+    for (constraint, path, name) in labels {
+        name_violations(constraint, path, name, &mut violations);
+    }
+    super::validation::envelope(&violations)
+}
+
+/// Every modelled constraint `name` breaks, appended to `violations` in the order the
+/// framework's own leaf walk takes them — `@length` before `@pattern` — so a label refused
+/// here carries exactly the clauses the boundary would have produced for it.
+fn name_violations(
+    constraint: &ResourceNameConstraint,
+    path: &str,
+    name: &str,
+    violations: &mut Vec<Violation>,
+) {
     // `@length` on a string counts characters, the way the framework's walk counts them.
     let length = i64::try_from(name.chars().count()).unwrap_or(i64::MAX);
-    let mut violations: Vec<Violation> = Vec::new();
     if length < constraint.min_length {
         violations.push(at(path, ViolationKind::MinLength(constraint.min_length)));
     } else if length > constraint.max_length {
@@ -159,7 +205,6 @@ pub(crate) fn resource_name_refusal(
             ViolationKind::Pattern(constraint.pattern.to_string()),
         ));
     }
-    super::validation::envelope(&violations)
 }
 
 /// One violation of `kind` at the `path` label, as the framework's walk reports one: the
@@ -201,8 +246,9 @@ mod tests {
     ///
     /// One row per constraint this module states, each paired with a shape the service
     /// REPORTS that binds a member to the same string shape: `DataIntegrationFlowExecution`
-    /// binds `flowName` to `DataIntegrationFlowName`, and `DataLakeNamespace` binds `name`
-    /// to `DataLakeNamespaceName`.
+    /// binds `flowName` to `DataIntegrationFlowName`, `DataLakeNamespace` binds `name` to
+    /// `DataLakeNamespaceName`, and `DataLakeDataset` binds `namespace` to
+    /// `DataLakeNamespaceName` and `name` to `DataLakeDatasetName`.
     #[test]
     fn every_stated_constraint_is_the_one_the_model_declares() {
         let rows: Vec<(
@@ -221,6 +267,18 @@ mod tests {
                 "DataLakeNamespaceName",
                 DATA_LAKE_NAMESPACE_NAME,
                 &crate::ops::types::DataLakeNamespace::SCHEMA,
+                "name",
+            ),
+            (
+                "DataLakeNamespaceName, at the member the dataset routes spell it",
+                DATA_LAKE_NAMESPACE_NAME,
+                &crate::ops::types::DataLakeDataset::SCHEMA,
+                "namespace",
+            ),
+            (
+                "DataLakeDatasetName",
+                DATA_LAKE_DATASET_NAME,
+                &crate::ops::types::DataLakeDataset::SCHEMA,
                 "name",
             ),
         ];
@@ -276,8 +334,10 @@ mod tests {
         let flow_outside = "Member must satisfy regular expression pattern: [A-Za-z0-9-]+";
         let namespace_too_long = "Member must have length less than or equal to 50";
         let namespace_outside = "Member must satisfy regular expression pattern: [a-z0-9_]+";
+        let dataset_too_long = "Member must have length less than or equal to 75";
         let flow_max = DATA_INTEGRATION_FLOW_NAME.max_length as usize;
         let namespace_max = DATA_LAKE_NAMESPACE_NAME.max_length as usize;
+        let dataset_max = DATA_LAKE_DATASET_NAME.max_length as usize;
         // Rows cross the two constraints of this surface and the two member paths it spells
         // a name at with the form of the name: both published length bounds, one past each,
         // the alphabet each expression admits or refuses, and names breaking both classes.
@@ -414,9 +474,169 @@ mod tests {
                 "Z".repeat(namespace_max + 1),
                 two("name", namespace_too_long, namespace_outside),
             ),
+            (
+                "the shortest dataset name the shape admits",
+                &DATA_LAKE_DATASET_NAME,
+                "name",
+                "d".to_string(),
+                None,
+            ),
+            (
+                "the longest dataset name the shape admits",
+                &DATA_LAKE_DATASET_NAME,
+                "name",
+                "d".repeat(dataset_max),
+                None,
+            ),
+            (
+                // Longer than a NAMESPACE name may be and still inside the dataset shape,
+                // which is why each label travels with the constraint of the shape it
+                // targets.
+                "a dataset name past the longest namespace name but inside its own bound",
+                &DATA_LAKE_DATASET_NAME,
+                "name",
+                "d".repeat(namespace_max + 1),
+                None,
+            ),
+            (
+                "one character past the longest dataset name",
+                &DATA_LAKE_DATASET_NAME,
+                "name",
+                "d".repeat(dataset_max + 1),
+                one("name", dataset_too_long),
+            ),
+            (
+                "a dataset name carrying uppercase",
+                &DATA_LAKE_DATASET_NAME,
+                "name",
+                "Lines".to_string(),
+                one("name", namespace_outside),
+            ),
+            (
+                "an empty dataset name",
+                &DATA_LAKE_DATASET_NAME,
+                "name",
+                String::new(),
+                two("name", too_short, namespace_outside),
+            ),
         ];
         for (case, constraint, path, name, expected) in rows {
             let actual = resource_name_refusal(constraint, path, &name);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a route carrying SEVERAL name labels judges every one of them, so one envelope
+    /// carries a clause per violated constraint of every label, in the order the labels are
+    /// listed — the same envelope, counted the same way, the boundary walk would have
+    /// produced for the same request.
+    ///
+    /// Rows cross the ways two labels of one request can stand: both admitted, each one
+    /// alone outside its shape, both outside, and a label outside two constraint classes
+    /// beside one that is admitted.
+    #[test]
+    fn a_route_with_several_name_labels_states_a_clause_for_each_violated_one() {
+        fn clause(path: &str, requirement: &str) -> String {
+            format!("Value at '{path}' failed to satisfy constraint: {requirement}")
+        }
+        let too_short = "Member must have length greater than or equal to 1";
+        let outside = "Member must satisfy regular expression pattern: [a-z0-9_]+";
+        let namespace_too_long = "Member must have length less than or equal to 50";
+        let dataset_too_long = "Member must have length less than or equal to 75";
+        let namespace_max = DATA_LAKE_NAMESPACE_NAME.max_length as usize;
+        let dataset_max = DATA_LAKE_DATASET_NAME.max_length as usize;
+        let rows: Vec<(&str, String, String, Option<String>)> = vec![
+            (
+                "both labels admitted",
+                "orders".to_string(),
+                "shipment_lines".to_string(),
+                None,
+            ),
+            (
+                "the namespace label alone outside its expression",
+                "Orders".to_string(),
+                "shipment_lines".to_string(),
+                Some(format!(
+                    "1 validation error detected: {}",
+                    clause("namespace", outside)
+                )),
+            ),
+            (
+                "the dataset label alone outside its expression",
+                "orders".to_string(),
+                "shipment-lines".to_string(),
+                Some(format!(
+                    "1 validation error detected: {}",
+                    clause("name", outside)
+                )),
+            ),
+            (
+                "the namespace label alone past its bound",
+                "z".repeat(namespace_max + 1),
+                "shipment_lines".to_string(),
+                Some(format!(
+                    "1 validation error detected: {}",
+                    clause("namespace", namespace_too_long)
+                )),
+            ),
+            (
+                // Inside the DATASET bound and past the NAMESPACE one: only the label whose
+                // own shape refuses the value is named.
+                "a value past the namespace bound carried as the dataset label",
+                "orders".to_string(),
+                "d".repeat(namespace_max + 1),
+                None,
+            ),
+            (
+                "the dataset label alone past its bound",
+                "orders".to_string(),
+                "d".repeat(dataset_max + 1),
+                Some(format!(
+                    "1 validation error detected: {}",
+                    clause("name", dataset_too_long)
+                )),
+            ),
+            (
+                "both labels outside their expression",
+                "Orders".to_string(),
+                "Lines".to_string(),
+                Some(format!(
+                    "2 validation errors detected: {}; {}",
+                    clause("namespace", outside),
+                    clause("name", outside)
+                )),
+            ),
+            (
+                "an empty dataset label beside an admitted namespace",
+                "orders".to_string(),
+                String::new(),
+                Some(format!(
+                    "2 validation errors detected: {}; {}",
+                    clause("name", too_short),
+                    clause("name", outside)
+                )),
+            ),
+            (
+                "both labels breaking both constraint classes",
+                "Z".repeat(namespace_max + 1),
+                "D".repeat(dataset_max + 1),
+                Some(format!(
+                    "4 validation errors detected: {}; {}; {}; {}",
+                    clause("namespace", namespace_too_long),
+                    clause("namespace", outside),
+                    clause("name", dataset_too_long),
+                    clause("name", outside)
+                )),
+            ),
+        ];
+        for (case, namespace, name, expected) in rows {
+            let actual = resource_name_refusals(&[
+                (&DATA_LAKE_NAMESPACE_NAME, "namespace", namespace.as_str()),
+                (&DATA_LAKE_DATASET_NAME, "name", name.as_str()),
+            ]);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"

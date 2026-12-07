@@ -194,6 +194,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Inside an authorized instance, the NAME labels are held to their own modelled
+        // constraints — the same clauses the boundary walk states for every other member,
+        // stated here because these labels are judged AFTER the authorization above (see
+        // [`crate::service::instance_authorization`]). Both are judged together, so a
+        // request breaking both is refused about both.
+        if let Some(message) = crate::service::instance_authorization::resource_name_refusals(&[
+            (
+                &crate::service::instance_authorization::DATA_LAKE_NAMESPACE_NAME,
+                "namespace",
+                &input.namespace,
+            ),
+            (
+                &crate::service::instance_authorization::DATA_LAKE_DATASET_NAME,
+                "name",
+                &input.name,
+            ),
+        ]) {
+            return Err(UpdateDataLakeDatasetErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // The triple names the dataset, so a triple this data lake holds no dataset under
         // names no dataset at all — including the triple of one a delete already removed —
         // and the mutation is refused with the same sentence a read of it carries.

@@ -1344,9 +1344,9 @@ fn flow_name_routes(instance_id: &str, name: &str) -> Vec<NameRoute> {
 /// `instance_id` with `name` as that label — the four data-lake namespace routes, from the
 /// same digest, each spelling the label `name`.
 ///
-/// The data-lake DATASET routes are NOT here: they answer an `instanceId` this account does
-/// not hold with their own not-found rather than the gateway's authorization refusal, so
-/// that refusal is not what precedes their labels.
+/// The data-lake DATASET routes carry a label of this shape too, spelled `namespace`, and
+/// they ask the same authorization step before judging it; they are driven by
+/// [`dataset_namespace_label_routes`], which also carries their second name label.
 fn namespace_name_routes(instance_id: &str, name: &str) -> Vec<NameRoute> {
     let path = namespace_path(instance_id, name);
     vec![
@@ -1595,5 +1595,414 @@ async fn inside_a_live_instance_a_name_each_shape_admits_is_never_refused_about_
             "case {operation:?}: a name the shape admits must not be refused about the label, \
              got {status} with {body}"
         );
+    }
+}
+
+/// The `@pattern` of `DataLakeDatasetName`, the shape the dataset URI's `name` label targets
+/// (`smithy_query(query="shape", shape="DataLakeDatasetName", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`).
+const DATASET_NAME_PATTERN: &str = "^[a-z0-9_]+$";
+
+/// The published maximum length of `DataLakeDatasetName`, from the same source — longer than
+/// `DataLakeNamespaceName`'s [`NAMESPACE_NAME_MAX_LENGTH`], which is what makes the two
+/// labels of one dataset URI answerable only by their own shapes.
+const DATASET_NAME_MAX_LENGTH: usize = 75;
+
+/// One data-lake dataset route: the operation, its HTTP method, its URI as the model's
+/// `http` trait spells it, and a body its `@required` members admit.
+type DatasetRoute = (&'static str, &'static str, String, Option<Value>);
+
+/// The URI the four single-dataset operations are addressed at.
+fn dataset_path(instance_id: &str, namespace: &str, name: &str) -> String {
+    format!("/api/datalake/instance/{instance_id}/namespaces/{namespace}/datasets/{name}")
+}
+
+/// The URI `ListDataLakeDatasets` is addressed at.
+fn list_datasets_path(instance_id: &str, namespace: &str) -> String {
+    format!("/api/datalake/instance/{instance_id}/namespaces/{namespace}/datasets")
+}
+
+/// The four routes whose URI carries BOTH data-lake dataset labels — the `namespace` the
+/// dataset lives in (`DataLakeNamespaceName`) and its own `name` (`DataLakeDatasetName`) —
+/// addressed at `instance_id` with those two labels.
+///
+/// SOURCE of the list: the operations whose `http` URI carries a dataset name
+/// (`smithy_query(query="digest", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`).
+fn dataset_name_routes(instance_id: &str, namespace: &str, name: &str) -> Vec<DatasetRoute> {
+    let path = dataset_path(instance_id, namespace, name);
+    vec![
+        (
+            "CreateDataLakeDataset",
+            "PUT",
+            path.clone(),
+            Some(json!({ "schema": minimal_dataset_schema() })),
+        ),
+        ("GetDataLakeDataset", "GET", path.clone(), None),
+        (
+            "UpdateDataLakeDataset",
+            "PATCH",
+            path.clone(),
+            Some(json!({ "description": "the orders dataset" })),
+        ),
+        ("DeleteDataLakeDataset", "DELETE", path, None),
+    ]
+}
+
+/// Every route whose URI carries a `namespace` label of `DataLakeNamespaceName` — the four
+/// above plus `ListDataLakeDatasets`, which pages a namespace's datasets and so carries that
+/// label alone — with the dataset label, where a route carries one, fixed to a name its own
+/// shape admits, so `namespace` is the only label in question.
+fn dataset_namespace_label_routes(instance_id: &str, namespace: &str) -> Vec<DatasetRoute> {
+    let mut routes = dataset_name_routes(instance_id, namespace, DATASET_NAME);
+    routes.push((
+        "ListDataLakeDatasets",
+        "GET",
+        list_datasets_path(instance_id, namespace),
+        None,
+    ));
+    routes
+}
+
+/// The forms the two labels of a dataset URI take together, each a pair a client could
+/// really send: both admitted, each one alone outside the shape it targets, both outside, a
+/// value past each shape's published maximum length, a percent-escaped character outside
+/// both, and a value the dataset shape admits that the namespace shape is too short for.
+fn dataset_label_forms() -> Vec<(&'static str, String, String)> {
+    vec![
+        (
+            "two labels both shapes admit",
+            NAMESPACE_NAME.to_string(),
+            DATASET_NAME.to_string(),
+        ),
+        (
+            "a namespace label carrying uppercase",
+            "Orders".to_string(),
+            DATASET_NAME.to_string(),
+        ),
+        (
+            "a dataset label carrying a hyphen",
+            NAMESPACE_NAME.to_string(),
+            "shipment-lines".to_string(),
+        ),
+        (
+            "both labels outside their expression",
+            "Orders".to_string(),
+            "Lines".to_string(),
+        ),
+        (
+            "a namespace label past the longest a namespace name may be",
+            "z".repeat(NAMESPACE_NAME_MAX_LENGTH + 1),
+            DATASET_NAME.to_string(),
+        ),
+        (
+            "a dataset label past the longest a dataset name may be",
+            NAMESPACE_NAME.to_string(),
+            "d".repeat(DATASET_NAME_MAX_LENGTH + 1),
+        ),
+        (
+            "labels whose escaped character is outside both shapes",
+            "orders%20lake".to_string(),
+            "shipment%20lines".to_string(),
+        ),
+        (
+            // Inside the dataset shape's bound and past the namespace shape's: a pair no
+            // label-first refusal could tell apart from the row above.
+            "a dataset label longer than a namespace name may be",
+            NAMESPACE_NAME.to_string(),
+            "d".repeat(NAMESPACE_NAME_MAX_LENGTH + 1),
+        ),
+    ]
+}
+
+/// RULE: a resource NAME addresses a resource INSIDE an instance, so an instance-scoped call
+/// is authorized against that instance before its name labels are judged — the same rule the
+/// flow and namespace routes answer, applied to the routes that carry TWO such labels: a
+/// well-formed `instanceId` naming no instance of this account is `AccessDeniedException`
+/// (HTTP 403) with the gateway's one sentence, whatever either label says.
+///
+/// The rows span every data-lake dataset route ([`dataset_namespace_label_routes`]: four
+/// HTTP methods, a read, a listing, a create, an update and a delete) crossed with every
+/// form the two labels take together ([`dataset_label_forms`]) and with two `instanceId`s
+/// that name no instance — so neither the route, nor either label, nor the instance decides
+/// the answer.
+#[tokio::test]
+async fn every_dataset_route_authorizes_the_instance_before_it_judges_its_labels() {
+    let emulator = Emulator::new();
+
+    for unknown in [UNKNOWN_INSTANCE, OTHER_UNKNOWN_INSTANCE] {
+        for (form, namespace, name) in dataset_label_forms() {
+            let routes = dataset_name_routes(unknown, &namespace, &name)
+                .into_iter()
+                .chain([(
+                    "ListDataLakeDatasets",
+                    "GET",
+                    list_datasets_path(unknown, &namespace),
+                    None,
+                )]);
+            for (operation, method, path, request) in routes {
+                let case = format!("{operation} at {unknown} with {form}");
+                let (status, error_type, body) =
+                    emulator.send_detailed(method, &path, request).await;
+                assert_eq!(
+                    (status, error_code(&body).as_str()),
+                    (403, "AccessDeniedException"),
+                    "case {case:?}: expected 403 AccessDeniedException, got {status} with {body}"
+                );
+                // The header a restJson1 client resolves the error SHAPE from must name it too.
+                assert!(
+                    error_type.contains("AccessDeniedException"),
+                    "case {case:?}: expected an x-amzn-errortype naming AccessDeniedException, \
+                     got {error_type:?}"
+                );
+                let message = error_message(&body);
+                assert_eq!(
+                    message,
+                    expected_authorization_failure(unknown),
+                    "case {case:?}: expected the gateway's authorization sentence, got \
+                     {message:?}"
+                );
+                // And it does not send the caller to correct a label instead: neither label
+                // nor a constraint clause is mentioned at all.
+                assert!(
+                    !message.contains("'namespace'")
+                        && !message.contains("'name'")
+                        && !message.contains("failed to satisfy constraint"),
+                    "case {case:?}: the refusal must not be about a label, got {message:?}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE, the other half: authorizing the instance first moves WHEN a dataset route's labels
+/// are judged, not whether they are — inside an instance this account holds, a label outside
+/// the shape IT targets is still `ValidationException` (HTTP 400) stating that member and
+/// the requirement it broke, each label held to its own shape, both reported when both
+/// break, and a refused write persists nothing.
+///
+/// The rows cross the two label shapes of a dataset URI — `DataLakeNamespaceName`
+/// (`@length 1..50`, `@pattern` [`NAMESPACE_NAME_PATTERN`]) at the `namespace` member and
+/// `DataLakeDatasetName` (`@length 1..75`, `@pattern` [`DATASET_NAME_PATTERN`]) at the `name`
+/// member — with the constraint classes a label can break, over every route that carries
+/// each.
+#[tokio::test]
+async fn inside_a_live_instance_a_dataset_label_outside_its_shape_is_refused_at_its_own_member() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    let (status, body) = emulator
+        .send(
+            "PUT",
+            &namespace_path(&instance_id, NAMESPACE_NAME),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "CreateDataLakeNamespace expected 200, got {status} with {body}"
+    );
+    let outside = |pattern: &str| {
+        format!(
+            "Member must satisfy regular expression pattern: {}",
+            published(pattern)
+        )
+    };
+    let too_long = |max: usize| format!("Member must have length less than or equal to {max}");
+
+    // Rows the `namespace` label owns, driven over every route that carries one — the
+    // listing included, whose only name label it is.
+    let namespace_rows: Vec<(&str, String, String)> = vec![
+        (
+            "a namespace label carrying uppercase",
+            "Orders".to_string(),
+            outside(NAMESPACE_NAME_PATTERN),
+        ),
+        (
+            // A hyphen is inside the flow shape and outside this one.
+            "a namespace label carrying a hyphen",
+            "orders-2026".to_string(),
+            outside(NAMESPACE_NAME_PATTERN),
+        ),
+        (
+            "a namespace label one character past the published maximum length",
+            "z".repeat(NAMESPACE_NAME_MAX_LENGTH + 1),
+            too_long(NAMESPACE_NAME_MAX_LENGTH),
+        ),
+    ];
+    let mut refused_labels: Vec<String> = Vec::new();
+    for (form, namespace, requirement) in namespace_rows {
+        refused_labels.push(namespace.clone());
+        for (operation, method, path, request) in
+            dataset_namespace_label_routes(&instance_id, &namespace)
+        {
+            let case = format!("{operation} with {form}");
+            assert_label_refusal(
+                &emulator,
+                &case,
+                method,
+                &path,
+                request,
+                &one_error(&clause("namespace", &requirement)),
+            )
+            .await;
+        }
+    }
+
+    // Rows the dataset `name` label owns, driven over the four routes that carry one.
+    let name_rows: Vec<(&str, String, String)> = vec![
+        (
+            "a dataset label carrying uppercase",
+            "Lines".to_string(),
+            outside(DATASET_NAME_PATTERN),
+        ),
+        (
+            "a dataset label carrying a hyphen",
+            "shipment-lines".to_string(),
+            outside(DATASET_NAME_PATTERN),
+        ),
+        (
+            "a dataset label one character past the published maximum length",
+            "d".repeat(DATASET_NAME_MAX_LENGTH + 1),
+            too_long(DATASET_NAME_MAX_LENGTH),
+        ),
+    ];
+    for (form, name, requirement) in name_rows {
+        refused_labels.push(name.clone());
+        for (operation, method, path, request) in
+            dataset_name_routes(&instance_id, NAMESPACE_NAME, &name)
+        {
+            let case = format!("{operation} with {form}");
+            assert_label_refusal(
+                &emulator,
+                &case,
+                method,
+                &path,
+                request,
+                &one_error(&clause("name", &requirement)),
+            )
+            .await;
+        }
+    }
+
+    // Both labels outside their own shape: one envelope, a clause per label, in the order
+    // the model declares the members — exactly what the boundary walk would have counted.
+    let both = format!(
+        "2 validation errors detected: {}; {}",
+        clause("namespace", &outside(NAMESPACE_NAME_PATTERN)),
+        clause("name", &outside(DATASET_NAME_PATTERN))
+    );
+    refused_labels.push("Lake".to_string());
+    for (operation, method, path, request) in dataset_name_routes(&instance_id, "Lake", "Lines") {
+        let case = format!("{operation} with both labels outside their expression");
+        assert_label_refusal(&emulator, &case, method, &path, request, &both).await;
+    }
+
+    // A refused write created nothing: neither the namespace listing nor the dataset listing
+    // of the namespace that does exist reports a resource under any of the labels above.
+    for (listing, path) in [
+        (
+            "ListDataLakeNamespaces",
+            format!("/api/datalake/instance/{instance_id}/namespaces"),
+        ),
+        (
+            "ListDataLakeDatasets",
+            list_datasets_path(&instance_id, NAMESPACE_NAME),
+        ),
+    ] {
+        let (status, body) = emulator.send("GET", &path, None).await;
+        assert_eq!(
+            status, 200,
+            "case {listing:?}: expected 200, got {status} with {body}"
+        );
+        let reported = body.to_string();
+        for label in &refused_labels {
+            assert!(
+                !reported.contains(label.as_str()),
+                "case {listing:?}: a refused write must persist nothing, but {label:?} is in \
+                 {reported}"
+            );
+        }
+    }
+}
+
+/// Assert one dataset route refused `path` with `expected`: the status, the error shape the
+/// `x-amzn-errortype` header names, and the whole sentence.
+async fn assert_label_refusal(
+    emulator: &Emulator,
+    case: &str,
+    method: &str,
+    path: &str,
+    request: Option<Value>,
+    expected: &str,
+) {
+    let (status, error_type, body) = emulator.send_detailed(method, path, request).await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "ValidationException"),
+        "case {case:?}: expected 400 ValidationException, got {status} with {body}"
+    );
+    // The header a restJson1 client resolves the error SHAPE from must name it too.
+    assert!(
+        error_type.contains("ValidationException"),
+        "case {case:?}: expected an x-amzn-errortype naming ValidationException, got \
+         {error_type:?}"
+    );
+    let message = error_message(&body);
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected the member-and-requirement wording, got {message:?}"
+    );
+}
+
+/// RULE, the control for the two above: a label the shape IT targets admits is not refused
+/// about that label at all — including a dataset name longer than a namespace name may be,
+/// which only the dataset shape's own bound can admit — on every dataset route.
+#[tokio::test]
+async fn inside_a_live_instance_dataset_labels_each_shape_admits_are_never_refused_about_a_label() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    let (status, body) = emulator
+        .send(
+            "PUT",
+            &namespace_path(&instance_id, NAMESPACE_NAME),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "CreateDataLakeNamespace expected 200, got {status} with {body}"
+    );
+
+    // Rows: a dataset name of the shortest length its shape admits, one of letters, digits
+    // and underscores, one at the published maximum, and one past the longest a NAMESPACE
+    // name may be — every one inside `DataLakeDatasetName`.
+    let names = [
+        ("the shortest dataset name the shape admits", "d".to_string()),
+        (
+            "a dataset name of letters, digits and underscores",
+            "shipment_lines_2026".to_string(),
+        ),
+        (
+            "a dataset name longer than a namespace name may be",
+            "d".repeat(NAMESPACE_NAME_MAX_LENGTH + 1),
+        ),
+        (
+            "the longest dataset name the shape admits",
+            "d".repeat(DATASET_NAME_MAX_LENGTH),
+        ),
+    ];
+    for (form, name) in names {
+        for (operation, method, path, request) in
+            dataset_name_routes(&instance_id, NAMESPACE_NAME, &name)
+        {
+            let case = format!("{operation} with {form}");
+            let (status, _, body) = emulator.send_detailed(method, &path, request).await;
+            let message = error_message(&body);
+            assert!(
+                !message.contains("'namespace'")
+                    && !message.contains("'name'")
+                    && !message.contains("failed to satisfy constraint"),
+                "case {case:?}: labels both shapes admit must not be refused about a label, got \
+                 {status} with {body}"
+            );
+        }
     }
 }

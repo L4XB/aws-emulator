@@ -216,6 +216,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Inside an authorized instance, the namespace NAME is held to its own modelled
+        // constraint — the same clause the boundary walk states for every other member,
+        // stated here because this label is judged AFTER the authorization above (see
+        // [`crate::service::instance_authorization`]).
+        if let Some(message) = crate::service::instance_authorization::resource_name_refusal(
+            &crate::service::instance_authorization::DATA_LAKE_NAMESPACE_NAME,
+            "namespace",
+            &input.namespace,
+        ) {
+            return Err(ListDataLakeDatasetsErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A namespace exists either because the instance comes with it
         // ([`crate::state::PREDEFINED_NAMESPACES`]) or because a caller created it; the
         // store holds both, so ONE lookup decides whether this data lake has the namespace

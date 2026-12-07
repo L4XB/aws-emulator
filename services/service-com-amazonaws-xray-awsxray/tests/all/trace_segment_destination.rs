@@ -34,8 +34,6 @@
 //!   enforces itself by the handler as the modelled `InvalidRequestException` —
 //!   and a refused call changes nothing.
 
-use std::time::{Duration, Instant};
-
 use serde_json::{json, Value};
 
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
@@ -51,13 +49,6 @@ use service_com_amazonaws_xray_awsxray::state::{
 };
 
 use super::xray_wire::{Answer, Xray, DEFAULT_REGION};
-
-/// How long a switch is waited FOR before a case gives up: generous on purpose,
-/// because what each wait below is bounded by is the CONDITION, not the clock.
-const SETTLE_DEADLINE: Duration = Duration::from_secs(30);
-
-/// How often the reported destination is looked at again while waiting.
-const LOOK_AGAIN: Duration = Duration::from_millis(25);
 
 /// A valid KMS key ARN, the only form `SpansLogGroupKmsKeyId` accepts per that
 /// member's documentation ("Key IDs and alias ARNs are not supported").
@@ -78,7 +69,7 @@ fn destination_and_status(answer: &Answer) -> (Option<&str>, Option<&str>) {
 }
 
 async fn get_destination(xray: &Xray) -> Answer {
-    xray.call("/GetTraceSegmentDestination", &json!({})).await
+    xray.trace_segment_destination().await
 }
 
 async fn update_destination(xray: &Xray, body: &Value) -> Answer {
@@ -140,29 +131,11 @@ async fn grant_spans_delivery(xray: &Xray, case: &str) {
 }
 
 /// Read the reported destination until the switch the clock owes it is in
-/// effect, and answer what was read then.
-///
-/// The move to `ACTIVE` falls due at a fixed instant after the call that asked
-/// for it, so the condition is waited FOR rather than for a duration: the
-/// deadline is generous and the poll looks again until the status is the terminal
-/// one.
+/// effect, and answer what was read then — the shared harness's wait
+/// ([`Xray::settled_destination`]), which is where the poll and its generous
+/// deadline live.
 async fn settled(xray: &Xray, case: &str, destination: &str) -> Answer {
-    let deadline = Instant::now() + SETTLE_DEADLINE;
-    loop {
-        let read = get_destination(xray).await;
-        assert_eq!(
-            read.status, 200,
-            "case {case:?}: reading the destination must succeed, got {read:?}"
-        );
-        if destination_and_status(&read) == (Some(destination), Some(DESTINATION_STATUS_ACTIVE)) {
-            return read;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the switch to {destination:?} never took effect, last read {read:?}"
-        );
-        tokio::time::sleep(LOOK_AGAIN).await;
-    }
+    xray.settled_destination(case, destination).await
 }
 
 /// Configure `destination` and leave it in effect, granting the delivery it needs

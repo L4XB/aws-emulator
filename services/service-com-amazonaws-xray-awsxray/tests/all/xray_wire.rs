@@ -9,7 +9,9 @@
 
 #![allow(dead_code)]
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
@@ -17,7 +19,7 @@ use service_com_amazonaws_xray_awsxray::state::destination_switch::{
     SPANS_DELIVERY_ACTION, XRAY_SERVICE_PRINCIPAL,
 };
 use service_com_amazonaws_xray_awsxray::state::span_delivery::SPANS_LOG_GROUP;
-use service_com_amazonaws_xray_awsxray::state::TRACE_PAGE_SECONDS;
+use service_com_amazonaws_xray_awsxray::state::{DESTINATION_STATUS_ACTIVE, TRACE_PAGE_SECONDS};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// One emulator with an empty store.
@@ -417,6 +419,79 @@ impl Xray {
         self.call("/GetIndexingRules", &body).await
     }
 
+    /// Every `Service` the service map of `[start, end)` reports, in the order its
+    /// pages serve them — the WHOLE map, walked the way a client walks it:
+    /// `GetServiceGraph` is modelled `@paginated` over `Services`, an `Edge` names
+    /// its downstream node by a `ReferenceId` that may land on any page, and a
+    /// client reads the map to discover what it is talking to, so it follows
+    /// `NextToken` until the service stops issuing one.
+    ///
+    /// Fails the case when a page is refused or the walk does not end, because
+    /// neither answer is a map.
+    pub async fn walked_services(&self, case: &str, start: f64, end: f64) -> Vec<Value> {
+        let mut services: Vec<Value> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0usize;
+        loop {
+            let mut body = json!({ "StartTime": start, "EndTime": end });
+            if let Some(token) = token.as_deref() {
+                body["NextToken"] = json!(token);
+            }
+            let answer = self.call("/ServiceGraph", &body).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: every page of the map must be answered, got {answer:?}"
+            );
+            services.extend(array(&answer.body, "Services").iter().cloned());
+            pages += 1;
+            token = answer.get("NextToken").as_str().map(str::to_string);
+            if token.is_none() {
+                return services;
+            }
+            assert!(
+                pages < MAX_SERVICE_GRAPH_PAGES,
+                "case {case:?}: the walk of this window must end; it is still unread after \
+                 {pages} pages carrying {} services",
+                services.len()
+            );
+        }
+    }
+
+    /// `GetTraceSegmentDestination`: the account's trace segment destination and the
+    /// status of the last switch to it. Its input models no members.
+    pub async fn trace_segment_destination(&self) -> Answer {
+        self.call("/GetTraceSegmentDestination", &json!({})).await
+    }
+
+    /// Read that destination until the account reports `destination` as the SETTLED
+    /// one, and answer what was read then.
+    ///
+    /// The move to `ACTIVE` falls due at a fixed instant after the call that asked
+    /// for the switch, so the condition is waited FOR rather than for a duration:
+    /// the deadline is generous and the poll looks again until the status is the
+    /// terminal one. Fails the case when it never settles.
+    pub async fn settled_destination(&self, case: &str, destination: &str) -> Answer {
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        loop {
+            let read = self.trace_segment_destination().await;
+            assert_eq!(
+                read.status, 200,
+                "case {case:?}: reading the destination must succeed, got {read:?}"
+            );
+            if (read.get("Destination").as_str(), read.get("Status").as_str())
+                == (Some(destination), Some(DESTINATION_STATUS_ACTIVE))
+            {
+                return read;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: the switch to {destination:?} never took effect, last read \
+                 {read:?}"
+            );
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
+    }
+
     /// `UpdateIndexingRule` with a probabilistic configuration.
     pub async fn update_rule(&self, name: &str, percentage: f64) -> Answer {
         self.call(
@@ -428,6 +503,35 @@ impl Xray {
         )
         .await
     }
+}
+
+/// More pages than the map of any window a suite here builds is cut into, so a
+/// walk that does not terminate fails its case instead of hanging.
+const MAX_SERVICE_GRAPH_PAGES: usize = 20;
+
+/// How long a configured destination switch is waited FOR before a case gives up:
+/// generous on purpose, because what the wait is bounded by is the CONDITION — the
+/// destination the account reports — and not the clock.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How often the reported destination is looked at again while waiting for it.
+const LOOK_AGAIN: Duration = Duration::from_millis(25);
+
+/// Every name a walk of a service map reports: each node's `Name` and each entry of
+/// its `Names` alias list, which is what a client looks its own service up by.
+pub fn graph_node_names(services: &[Value]) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for service in services {
+        if let Some(name) = service.get("Name").and_then(Value::as_str) {
+            names.insert(name.to_string());
+        }
+        for alias in array(service, "Names") {
+            if let Some(alias) = alias.as_str() {
+                names.insert(alias.to_string());
+            }
+        }
+    }
+    names
 }
 
 /// Floating-point seconds compare: the values travel as JSON doubles.

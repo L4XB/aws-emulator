@@ -38,3 +38,49 @@ Supporting reading of the checkout (file/line citations only): services/service-
 4. xray.put_telemetry_records(EC2InstanceId='i-<17 hex>', Hostname='telonly-<hex>', ResourceARN='*', TelemetryRecords=[{'Timestamp': now, 'SegmentsReceivedCount': 5, 'SegmentsSentCount': 5, 'SegmentsSpilloverCount': 0, 'SegmentsRejectedCount': 0}]) — observe HTTP 200.
 5. Page xray.get_service_graph(StartTime=now-600, EndTime=now+300) following NextToken and collect every Services[*].Name and Services[*].Names[*]. Expected: 'svc-probe-<hex>' present and 'telonly-<hex>' absent. Observed in replay: the traced name never becomes present within the check's poll, so the check is cut off at the 60 s ceiling.
 6. Re-replay xray.telemetry-only-host-absent-from-service-graph to confirm the fix, and additionally run step 5 directly, because that check spends a further 240 s of its own wall clock on the absence re-check loop after the poll succeeds.
+
+## Resolution (cause 1 declined: the probe is already served, including across the destination pin this check performs)
+
+The probe this report asks a fixer to gate on (Steps to Reproduce 5) does NOT reproduce on this
+build. A segment `PutTraceSegments` accepted is a node of the window `[start-600, now+300]` from the
+FIRST read onwards — `Name` set, `Root` true, `State` `active` — the paginated walk ends by itself
+within one page of that map, and no value `PutTelemetryRecords` stored (`Hostname`, `EC2InstanceId`,
+`ResourceARN`) is ever a node `Name` or one of a node's `Names`:
+
+* `tests/all/service_map_reachability.rs` pins the presence, the window selection and the
+  telemetry-only absence over a crowded account and over every shape of window;
+* `tests/all/service_map_read_is_repeatable.rs` pins the first read after the ingest and the
+  identity of the map across repeated reads of one window;
+* `tests/all/service_map_sdk_client_walk.rs` pins the same rule over an AWS SDK client's own
+  paginator, which is the path this check reads through; and
+* `tests/all/service_map_across_the_destination_pin.rs`, added for this report, pins it across the
+  account trace-segment destination state this check's pinning helper leaves behind — nothing
+  configured, a settled switch to the delivering destination, a switch whose activation is still
+  owed, and the default pinned BACK after a settled switch away from it — each read as many times
+  over as the check's watch reads it while the daemon keeps uploading telemetry. The map walk and
+  the wait for a configured switch to take effect moved into the crate's shared wire harness
+  (`tests/all/xray_wire.rs`) rather than being re-pasted into the new suite.
+
+What the recorded unit still reports is `Check timed out after 60.0s`, and that is arithmetic rather
+than a response difference, as the two earlier cycles of this same check id already measured against
+the booted emulator (`issues/things-that-now-work/20261120T135946Z-xray-the-telemetry-trace-pipeline-separation-is-unobservable.md`
+and `issues/things-that-now-work/20261125T193309Z-xray-getservicegraph-a-service-whose-segment-puttracesegments-just.md`):
+the presence poll is satisfied by its first read, ~15 ms after the ingest answered, and the absence
+watch that follows then owes 2 s of sleeping per re-check — 60.0 s of wall clock for its thirty of
+them, and more on the 240 s reading of the loop in this corpus' check body — while the replay ceiling
+is 60.0 s. No answer this service can give buys the check its verdict; against AWS the same check
+spent 25-65 s on the presence poll alone, before the watch began.
+
+No status, error code or error message diverges, so there is no refusal to refine: the cause is
+declined, and what landed is the test that pins the rule the check watches for over the one part of
+its sequence no suite covered yet — the destination pin.
+
+Beside it, one unrelated workspace test the merge gate reported failing on the merged tree is made
+to wait for the condition it needs:
+`core/router/tests/all/rds_instance_log_export_starts_and_stops_with_the_log_type.rs` opened an
+engine session straight after a `ModifyDBInstance` with `ApplyImmediately`, which applies the change
+with the instance in `modifying` and settles back to `available` on its own, while an engine session
+is admitted only on an available instance (`57P03`, "the database system is starting up"). Its
+`export_postgresql` phase now polls until the instance reports BOTH the exported log types it moved
+and the status it moved, so the phase ends on the condition rather than on whichever of the two the
+host got to first.

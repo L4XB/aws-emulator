@@ -39,7 +39,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use crate::xray_wire::{array, root_document, trace_id, Xray};
+use crate::xray_wire::{array, graph_node_names, root_document, trace_id, Xray};
 
 /// Now, in whole seconds of epoch time: every fixture records traffic just
 /// before it, so the windows asked about name intervals of recorded traffic.
@@ -57,10 +57,6 @@ fn now() -> f64 {
         .floor()
 }
 
-/// More pages than the map of any window these cases build is cut into, so a
-/// walk that does not terminate fails its case instead of hanging.
-const MAX_PAGES: usize = 20;
-
 /// The widest window this read serves, in seconds: the bound the read publishes
 /// ([`service_com_amazonaws_xray_awsxray::state::MAX_SERVICE_GRAPH_WINDOW_HOURS`]),
 /// read from the service's own statement of it so no case drifts from it.
@@ -69,55 +65,17 @@ const WIDEST_WINDOW_SECONDS: f64 =
     (service_com_amazonaws_xray_awsxray::state::MAX_SERVICE_GRAPH_WINDOW_HOURS * 60 * 60) as f64;
 
 /// Every `Service` the window `[start, end)` reports, in the order its pages
-/// serve them — what a client that walks the whole map reads.
-///
-/// Fails the case when a page is refused or the walk does not end, because
-/// neither answer is a map.
+/// serve them — what a client that walks the whole map reads, through the shared
+/// harness's walk ([`Xray::walked_services`]), which is where the page loop and
+/// its bound live.
 async fn walked_services(case: &str, xray: &Xray, start: f64, end: f64) -> Vec<Value> {
-    let mut services: Vec<Value> = Vec::new();
-    let mut token: Option<String> = None;
-    let mut pages = 0usize;
-    loop {
-        let mut body = json!({ "StartTime": start, "EndTime": end });
-        if let Some(token) = token.as_deref() {
-            body["NextToken"] = json!(token);
-        }
-        let answer = xray.call("/ServiceGraph", &body).await;
-        assert_eq!(
-            answer.status, 200,
-            "case {case:?}: every page of the map must be answered, got {answer:?}"
-        );
-        services.extend(array(&answer.body, "Services").iter().cloned());
-        pages += 1;
-        token = answer.get("NextToken").as_str().map(str::to_string);
-        if token.is_none() {
-            break;
-        }
-        assert!(
-            pages < MAX_PAGES,
-            "case {case:?}: the walk of this window must end; it is still unread after {pages} \
-             pages carrying {} services",
-            services.len()
-        );
-    }
-    services
+    xray.walked_services(case, start, end).await
 }
 
 /// Every name a walk of a window reports: each node's `Name` and each entry of
 /// its `Names` alias list, which is what a client looks its own service up by.
 fn reported_names(services: &[Value]) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = BTreeSet::new();
-    for service in services {
-        if let Some(name) = service.get("Name").and_then(Value::as_str) {
-            names.insert(name.to_string());
-        }
-        for alias in array(service, "Names") {
-            if let Some(alias) = alias.as_str() {
-                names.insert(alias.to_string());
-            }
-        }
-    }
-    names
+    graph_node_names(services)
 }
 
 /// Submit one segment document and require that the ingest accepted it, which is

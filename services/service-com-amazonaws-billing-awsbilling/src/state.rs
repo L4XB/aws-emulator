@@ -1299,19 +1299,68 @@ impl ComAmazonawsBillingAwsbillingState {
     /// association that points at nothing — the state `AssociateSourceViews`
     /// refuses to write.
     ///
-    /// A view that drew from `arn` loses that one source and keeps the rest in
-    /// the order it held them. Its source set is part of its definition, so the
-    /// two instants a definition change moves — `updatedAt` and
-    /// `viewDefinitionLastUpdatedAt`, the pair `AssociateSourceViews` and
-    /// `DisassociateSourceViews` move when they widen or narrow the same set —
-    /// move to `at`, and a view whose set did not contain `arn` is left
-    /// untouched.
+    /// A view that drew from `arn` and keeps at least one other source loses
+    /// that one source and keeps the rest in the order it held them. Its source
+    /// set is part of its definition, so the two instants a definition change
+    /// moves — `updatedAt` and `viewDefinitionLastUpdatedAt`, the pair
+    /// `AssociateSourceViews` and `DisassociateSourceViews` move when they widen
+    /// or narrow the same set — move to `at`, and a view whose set did not
+    /// contain `arn` is left untouched.
     ///
-    /// The views this cascade rewrites are the ones [`Self::derived_view_arns`]
-    /// reports, so they are exactly the resources the delete's own conflict gate
-    /// counted: both are inside the caller's account, and a call of one account
-    /// changes no record of another.
+    /// A view whose LAST source this was goes WITH it. The narrowing collects
+    /// through [`remove_source_views`], the one bound every writer that narrows
+    /// a stored source set shares, so this cascade cannot leave behind what a
+    /// caller's own removal may not produce: `BillingViewSourceViewsList` is
+    /// `@length` 1..10, so a view drawing from nothing is a record no create can
+    /// make and no read can report inside the `@required`
+    /// `ListSourceViewsForBillingView$sourceViews` output. Where that helper
+    /// refuses the removal the record cannot stay at all, so the delete takes
+    /// the derived view too — and then applies the same test to the views that
+    /// drew from THAT one, however deep the chain runs. This is the breakage
+    /// `force` documents ("forces deletion of the billing view even if it has
+    /// derived resources … this may break dependent resources"): a dependent
+    /// view the delete leaves without a source is removed, not persisted outside
+    /// the model.
+    ///
+    /// The views this cascade rewrites or removes are the ones
+    /// [`Self::derived_view_arns`] reports, so they are exactly the resources
+    /// the delete's own conflict gate counted: both are inside the caller's
+    /// account, and a call of one account changes no record of another.
     pub fn forget_view(&mut self, arn: &str, at: SystemTime) -> Option<BillingView> {
+        let removed = self.drop_view_record(arn);
+        // The views that drew from a view this delete removed, one removed view
+        // at a time: a derived view that is itself removed is a view others may
+        // draw from, and they face the same bound.
+        let mut gone: Vec<String> = vec![arn.to_string()];
+        while let Some(deleted) = gone.pop() {
+            for derived_arn in self.derived_view_arns(&deleted) {
+                let Some(view) = self.billing_views.get_mut(&derived_arn) else {
+                    continue;
+                };
+                match remove_source_views(&view.source_views, ::std::slice::from_ref(&deleted)) {
+                    Ok(remaining) => {
+                        view.source_views = remaining;
+                        view.updated_at = Some(at);
+                        view.view_definition_last_updated_at = Some(at);
+                    }
+                    Err(_) => {
+                        self.drop_view_record(&derived_arn);
+                        gone.push(derived_arn);
+                    }
+                }
+            }
+        }
+        removed
+    }
+
+    /// Drop ONE view's own record and the records this store keys by that view's
+    /// ARN — its idempotency tokens and its whole segment timeline — leaving
+    /// every other view's source set alone.
+    ///
+    /// The per-ARN half of [`Self::forget_view`], which is what callers use: the
+    /// source sets that named the view are the other half, and a record removed
+    /// without them would leave an association pointing at nothing.
+    fn drop_view_record(&mut self, arn: &str) -> Option<BillingView> {
         let removed = self.billing_views.remove(arn);
         self.idempotency_tokens.retain(|_, made| made.arn != arn);
         // The deleted view's timeline is a contiguous key range of the segment
@@ -1324,14 +1373,6 @@ impl ComAmazonawsBillingAwsbillingState {
             .collect();
         for key in timeline {
             self.billing_view_segments.remove(&key);
-        }
-        for derived_arn in self.derived_view_arns(arn) {
-            let Some(view) = self.billing_views.get_mut(&derived_arn) else {
-                continue;
-            };
-            view.source_views.retain(|source| source != arn);
-            view.updated_at = Some(at);
-            view.view_definition_last_updated_at = Some(at);
         }
         removed
     }
@@ -2210,14 +2251,14 @@ pub fn add_source_views(held: &mut Vec<String>, requested: impl IntoIterator<Ite
 /// A request that removes NOTHING — every ARN it names is one the view does not
 /// draw from — leaves the stored set exactly as it stands, so it is answered
 /// rather than refused however small that set is: it moves the set no closer to
-/// the bound, and these writers are `@idempotent`. That exemption is also what
-/// keeps a view whose last source was DELETED out from under it (see
-/// [`ComAmazonawsBillingAwsbillingState::forget_view`], the cascade a forced
-/// delete runs) answerable: the caller of this did not take that set down, and
-/// refusing it would not put the deleted source back.
+/// the bound, and these writers are `@idempotent`.
 ///
 /// The caller renders the `Err` as its own modeled `ValidationException` over
-/// the member that carried the list, and writes nothing.
+/// the member that carried the list, and writes nothing — except the delete
+/// cascade ([`ComAmazonawsBillingAwsbillingState::forget_view`]), which has no
+/// caller to refuse: a view it cannot narrow this far is a view whose last
+/// source the delete took away, so it removes that view instead of storing one
+/// outside the bound.
 pub fn remove_source_views(held: &[String], requested: &[String]) -> Result<Vec<String>, String> {
     let remaining: Vec<String> = held
         .iter()

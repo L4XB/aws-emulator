@@ -3,9 +3,10 @@
 //! @op DeleteBillingView
 //! Removes the persisted billing view, so the next caller no longer sees it. A
 //! view other views draw from is refused with `ConflictException` (409) unless
-//! `force` is set; an ARN outside the caller's own account is an
-//! `AccessDeniedException` (403); an ARN that names no existing `CUSTOM` view of
-//! this account — absent, or the account's `PRIMARY` view — is a
+//! `force` is set, which breaks those derived views: each loses this source, and
+//! one left drawing from nothing is removed with it. An ARN outside the caller's
+//! own account is an `AccessDeniedException` (403); an ARN that names no existing
+//! `CUSTOM` view of this account — absent, or the account's `PRIMARY` view — is a
 //! `ValidationException` (400).
 //!
 //! ## Shape of an operation
@@ -215,7 +216,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // writer (`AssociateSourceViews`) refuses to create, so a delete may not
         // leave one behind: `force` lets the delete break the views that draw
         // from this one, and what that breakage IS is the loss of this source,
-        // not a stored ARN that resolves to nothing.
+        // not a stored ARN that resolves to nothing. A derived view whose LAST
+        // source this was cannot be stored at all — the source list it would be
+        // left with is outside the modelled `@length` of
+        // `BillingViewSourceViewsList` — so the cascade removes that view too,
+        // and every view left without a source behind it.
         state.forget_view(&input.arn, ::std::time::SystemTime::now());
 
         Ok(DeleteBillingViewOutput { arn: input.arn })

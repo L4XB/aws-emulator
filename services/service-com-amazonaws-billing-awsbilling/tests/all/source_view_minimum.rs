@@ -23,10 +23,10 @@
 //! hold or names the same one twice, and — on the accepted side — a removal that
 //! stops exactly at the minimum and one that removes nothing at all.
 //!
-//! The one path that still leaves a view drawing from nothing is a FORCED delete
-//! of a view another one draws from, which the model documents as breaking the
-//! derived resources; that state, and that a request which removes nothing from
-//! it is still answered, is the second test here.
+//! The bound holds for the DELETE cascade too, which has no caller to refuse: a
+//! forced delete of a view another one draws from takes that other view with it
+//! when the delete would leave it drawing from nothing, which is what the model's
+//! `force` documents breaking. That is the third test here.
 //!
 //! The harness (`call`, `error_code`, …) is the one `billing_views.rs` owns and
 //! the view creation is `source_view_disassociation.rs`'s.
@@ -291,12 +291,15 @@ async fn the_refused_source_view_can_be_removed_once_another_is_associated() {
 }
 
 #[tokio::test]
-async fn a_forced_delete_still_takes_the_last_source_away_and_a_no_op_removal_is_answered() {
+async fn a_forced_delete_takes_the_view_whose_last_source_it_removes() {
     // "If set to true, forces deletion of the billing view even if it has
-    // derived resources": the view that drew from the deleted one loses that
-    // source, and what it is left with is nothing. A later disassociation
-    // against that view removes nothing, so it is answered rather than refused —
-    // the caller of it is not the one that took the set down.
+    // derived resources (e.g. other billing views or budgets). Use with caution
+    // as this may break dependent resources": the view that drew from the
+    // deleted one loses that source, and one that would be left drawing from
+    // nothing is removed with it rather than persisted below the modelled
+    // minimum — the cascade may not store what a caller's own removal is
+    // refused. A view that keeps another source stays, so this is the bound and
+    // not a blanket removal.
     let (router, engine) = emulator_with_engine();
     let case = "a forced delete of the only source";
     let source = create_view(
@@ -315,6 +318,16 @@ async fn a_forced_delete_still_takes_the_last_source_away_and_a_no_op_removal_is
         std::slice::from_ref(&source),
     )
     .await;
+    // A second view drawing from the same source BESIDE the account's PRIMARY
+    // view: the delete leaves it exactly at the minimum, so it survives.
+    let also_drawing = create_view(
+        &router,
+        &engine,
+        case,
+        "forced-also-drawing",
+        &[source.clone(), PRIMARY_ARN.to_string()],
+    )
+    .await;
 
     let (status, body) = call(
         &router,
@@ -326,47 +339,34 @@ async fn a_forced_delete_still_takes_the_last_source_away_and_a_no_op_removal_is
         status, 200,
         "case {case:?}: expected the forced delete to answer 200, got {status} {body:?}"
     );
-    let (sources, count, _) = stored(&router, case, &drawing).await;
-    assert_eq!(
-        (sources.clone(), count),
-        (Vec::<String>::new(), 0),
-        "case {case:?}: the cascade left the drawing view without its source, got {sources:?}"
-    );
 
-    let (status, body) = call(
-        &router,
+    // The view left without a source is gone, so no read reports a source list
+    // outside the `@required` 1..10 output and no later write is answered
+    // against a record below the bound.
+    for operation in [
+        "GetBillingView",
+        "ListSourceViewsForBillingView",
         "DisassociateSourceViews",
-        &json!({ "arn": drawing, "sourceViews": [source.clone()] }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: a removal that removes nothing is answered, got {status} {body:?}"
-    );
-    let (sources, count, _) = stored(&router, case, &drawing).await;
-    assert_eq!(
-        (sources.clone(), count),
-        (Vec::<String>::new(), 0),
-        "case {case:?}: that call changed nothing, got {sources:?}"
-    );
+    ] {
+        let request = if operation == "DisassociateSourceViews" {
+            json!({ "arn": drawing, "sourceViews": [source.clone()] })
+        } else {
+            json!({ "arn": drawing })
+        };
+        let (status, body) = call(&router, operation, &request).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: {operation} must not resolve the removed view, got {status} {body:?}"
+        );
+    }
 
-    // And the view is usable again as soon as it draws from something: the bound
-    // guards what a CALLER's removal may leave behind, not what the view holds
-    // now.
-    let (status, body) = call(
-        &router,
-        "AssociateSourceViews",
-        &json!({ "arn": drawing, "sourceViews": [PRIMARY_ARN] }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected the association to answer 200, got {status} {body:?}"
-    );
-    let (sources, count, _) = stored(&router, case, &drawing).await;
+    // The view that keeps a source is untouched by the same delete and holds
+    // exactly what the delete did not name.
+    let (sources, count, _) = stored(&router, case, &also_drawing).await;
     assert_eq!(
         (sources.clone(), count),
         (vec![PRIMARY_ARN.to_string()], 1),
-        "case {case:?}: expected the re-associated source, got {sources:?}"
+        "case {case:?}: a view that keeps a source stays at the minimum, got {sources:?}"
     );
 }

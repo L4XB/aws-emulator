@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::billing_views::{
-    call, emulator, emulator_with_engine, error_code, plant_source_views, ACCOUNT_ID, PRIMARY_ARN,
+    call, emulator_with_engine, error_code, plant_source_views, ACCOUNT_ID, PRIMARY_ARN,
 };
 
 /// Account ids other than the emulated caller's, for the ARNs of source views
@@ -327,28 +327,37 @@ async fn the_filter_selects_every_view_that_uses_the_account_as_a_source() {
 
 #[tokio::test]
 async fn the_source_account_follows_the_sources_a_later_call_changes() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let case = "association round trip";
-    let only_source = create_view(&router, case, "only-source", &[PRIMARY_ARN.to_string()]).await;
-    let arn = create_view(&router, case, "round-trip", std::slice::from_ref(&only_source)).await;
+    // A source of ANOTHER account beside one of the caller's own, so the account
+    // a read reports can change without the view ever leaving the modelled 1..10
+    // its stored source list has to stay inside.
+    let foreign = view_arn(OTHER_ACCOUNT, "round-trip-foreign");
+    plant_source_views(&engine, std::slice::from_ref(&foreign));
+    let own_source = create_view(&router, case, "only-source", &[PRIMARY_ARN.to_string()]).await;
+    let arn = create_view(
+        &router,
+        case,
+        "round-trip",
+        &[own_source.clone(), foreign.clone()],
+    )
+    .await;
     let other = create_view(&router, case, "other-source", &[PRIMARY_ARN.to_string()]).await;
 
     assert_eq!(
         get_source_account(&router, case, &arn).await.as_deref(),
         Some(ACCOUNT_ID),
-        "case {case:?}: the created view draws from a view of the caller's own account"
+        "case {case:?}: the created view draws first from a view of the caller's own account"
     );
 
-    // Losing every source leaves a view that draws from nothing: it is no longer
-    // derived, so no account owns its source view and no filter value selects
-    // it. A disassociation may not take the set that far (`@length` 1..10, see
-    // `source_view_minimum.rs`); a FORCED delete of the only view it draws from
-    // does, which is what "forces deletion of the billing view even if it has
-    // derived resources" means for the view that was drawing from it.
+    // A FORCED delete of one of the views it draws from — "forces deletion of
+    // the billing view even if it has derived resources" — takes that source out
+    // of the set, so the account a read reports is the one owning the first
+    // source that REMAINS.
     let (status, body) = call(
         &router,
         "DeleteBillingView",
-        &json!({ "arn": only_source, "force": true }),
+        &json!({ "arn": own_source, "force": true }),
     )
     .await;
     assert_eq!(
@@ -356,28 +365,23 @@ async fn the_source_account_follows_the_sources_a_later_call_changes() {
         "case {case:?}: expected the forced delete to answer 200, got {status} {body:?}"
     );
     assert_eq!(
-        get_source_account(&router, case, &arn).await,
-        None,
-        "case {case:?}: a view whose sources were all removed reports no source account"
+        get_source_account(&router, case, &arn).await.as_deref(),
+        Some(OTHER_ACCOUNT),
+        "case {case:?}: the source the delete left is owned by the other account"
     );
-    for account in [ACCOUNT_ID, OTHER_ACCOUNT] {
-        let selected: Vec<String> = list_views(
-            &router,
-            case,
-            &json!({ "sourceAccountId": account }),
-        )
+    let selected: Vec<String> = list_views(&router, case, &json!({ "sourceAccountId": ACCOUNT_ID }))
         .await
         .into_iter()
         .map(|(listed, _)| listed)
         .collect();
-        assert!(
-            !selected.contains(&arn),
-            "case {case:?}: a view with no source must not be selected for {account}, got \
-             {selected:?}"
-        );
-    }
+    assert!(
+        !selected.contains(&arn),
+        "case {case:?}: the view no longer uses a view of {ACCOUNT_ID} as a source, got \
+         {selected:?}"
+    );
 
-    // Associating a source puts the account that owns it back on every read.
+    // Associating a source of the caller's own account puts that account back on
+    // the filter — the set widens, and the first source stays the one it was.
     let (status, body) = call(
         &router,
         "AssociateSourceViews",
@@ -390,29 +394,27 @@ async fn the_source_account_follows_the_sources_a_later_call_changes() {
     );
     assert_eq!(
         get_source_account(&router, case, &arn).await.as_deref(),
-        Some(ACCOUNT_ID),
-        "case {case:?}: the re-associated source is owned by the caller's account"
+        Some(OTHER_ACCOUNT),
+        "case {case:?}: the first stored source still owns the reported account"
     );
-    let selected: Vec<String> = list_views(
-        &router,
-        case,
-        &json!({ "sourceAccountId": ACCOUNT_ID }),
-    )
-    .await
-    .into_iter()
-    .map(|(listed, _)| listed)
-    .collect();
-    assert!(
-        selected.contains(&arn),
-        "case {case:?}: the view is selected again once it draws from that account, got \
-         {selected:?}"
-    );
+    for account in [ACCOUNT_ID, OTHER_ACCOUNT] {
+        let selected: Vec<String> =
+            list_views(&router, case, &json!({ "sourceAccountId": account }))
+                .await
+                .into_iter()
+                .map(|(listed, _)| listed)
+                .collect();
+        assert!(
+            selected.contains(&arn),
+            "case {case:?}: the view uses a view of {account} as a source, got {selected:?}"
+        );
+    }
 
     // Reading the projection changes nothing a later caller sees: the same reads
     // answer the same way.
     assert_eq!(
         get_source_account(&router, case, &arn).await.as_deref(),
-        Some(ACCOUNT_ID),
+        Some(OTHER_ACCOUNT),
         "case {case:?}: a repeated read reports the same source account"
     );
 }

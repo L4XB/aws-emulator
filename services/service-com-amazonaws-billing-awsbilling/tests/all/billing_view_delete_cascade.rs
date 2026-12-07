@@ -13,6 +13,13 @@
 //! back every bounded slot it took — an ARN is minted once and never again, so
 //! a record left under a deleted one could never be observed or freed.
 //!
+//! A view the delete leaves drawing from NOTHING is not kept either: the source
+//! list it would hold is outside the modelled `@length` of
+//! `BillingViewSourceViewsList` (1..10), so it goes with the view it drew from,
+//! and so does anything left without a source behind it. That is the dependent
+//! resource `force` documents breaking; the lower bound itself is
+//! `source_view_minimum.rs`'s.
+//!
 //! The rows span what the rule generalises over: how many source views the
 //! drawing view holds (1 through 10, the `BillingViewSourceViewsList` `@length`
 //! maximum), where in that stored order the deleted view sits (only, first,
@@ -205,6 +212,34 @@ async fn a_forced_delete_leaves_no_view_drawing_from_the_deleted_one() {
             "case {case:?}: the deleted view must be gone, got {status} {gone:?}"
         );
 
+        // A drawing view whose LAST source this was is a record the store cannot
+        // keep: the set it would be left with falls outside the modelled
+        // `@length` of `BillingViewSourceViewsList`, so the forced delete took
+        // that view with the one it drew from — the breakage `force` documents.
+        if expected.is_empty() {
+            for arn in &drawing {
+                let (status, gone) = call(&router, "GetBillingView", &json!({ "arn": arn })).await;
+                assert_eq!(
+                    (status, error_code(&gone).as_str()),
+                    (404, "ResourceNotFoundException"),
+                    "case {case:?}: a view left without a source goes with the delete, \
+                     got {status} {gone:?}"
+                );
+                let (status, listed) = call(
+                    &router,
+                    "ListSourceViewsForBillingView",
+                    &json!({ "arn": arn }),
+                )
+                .await;
+                assert_eq!(
+                    (status, error_code(&listed).as_str()),
+                    (404, "ResourceNotFoundException"),
+                    "case {case:?}: no read may report a source list for it, got {status} {listed:?}"
+                );
+            }
+            continue;
+        }
+
         for arn in &drawing {
             let listed = listed_sources(&router, case, arn).await;
             assert_eq!(
@@ -287,7 +322,7 @@ async fn a_forced_delete_leaves_no_view_drawing_from_the_deleted_one() {
 }
 
 #[tokio::test]
-async fn a_forced_delete_in_a_chain_drops_only_the_deleted_link() {
+async fn a_forced_delete_in_a_chain_takes_the_link_left_without_a_source() {
     let (router, engine) = emulator_with_engine();
     // A three-link chain: `head` draws from `middle`, `middle` draws from
     // `tail`, `tail` draws from the account's PRIMARY view.
@@ -310,15 +345,25 @@ async fn a_forced_delete_in_a_chain_drops_only_the_deleted_link() {
          got {status} {forced:?}"
     );
 
-    let listed = listed_sources(&router, case, &head).await;
-    assert!(
-        listed.is_empty(),
-        "case {case:?}: the head drew only from the deleted link, got {listed:?}"
-    );
+    // The head drew only from the deleted link, so the delete took it too: a
+    // view drawing from nothing is a record no create can produce and no read
+    // can report inside the `@required` source-view output.
+    let (status, gone) = call(&router, "GetBillingView", &json!({ "arn": head })).await;
     assert_eq!(
-        view_of(&router, case, &head).await["sourceViewCount"].as_u64(),
-        Some(0),
-        "case {case:?}: the head holds no source view now"
+        (status, error_code(&gone).as_str()),
+        (404, "ResourceNotFoundException"),
+        "case {case:?}: the head drew only from the deleted link, got {status} {gone:?}"
+    );
+    let (status, listed) = call(
+        &router,
+        "ListSourceViewsForBillingView",
+        &json!({ "arn": head }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&listed).as_str()),
+        (404, "ResourceNotFoundException"),
+        "case {case:?}: no read reports a source list for the head now, got {status} {listed:?}"
     );
 
     // The link BELOW the deleted one is untouched: it keeps its own source and

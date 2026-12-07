@@ -18,6 +18,12 @@
 //! not carry and of every key left, and tag values differing in length (one character up to
 //! the modelled maximum of 256) and in form.
 //!
+//! The two bounds a tag set is held to — at most `MAX_TAGS` tags on one resource, each key
+//! at most `MAX_TAG_KEY_LENGTH` characters — belong to the tag SET a resource ends up
+//! holding, not to the operation that wrote it, so they are exercised here on every
+//! operation that writes tags: `TagResource` and each of the three creates that accept a
+//! `Tags` member (`CreateCluster`, `CreateControlPanel`, `CreateSafetyRule`).
+//!
 //! Every sentence and bound this suite expects is restated here, independently of the
 //! service's own code.
 
@@ -839,4 +845,387 @@ async fn an_arn_of_another_account_is_refused_with_access_denied() {
             "case {kind} after the refusals: expected {created:?}, got {actual:?}"
         );
     }
+}
+
+/// One of the three creates that accept a `Tags` member — `CreateCluster`,
+/// `CreateControlPanel` and `CreateSafetyRule`
+/// (`smithy_query(query="digest")`: no other operation of this service takes `Tags`
+/// except `TagResource`).
+#[derive(Clone, Copy, Debug)]
+enum TaggedCreate {
+    Cluster,
+    ControlPanel,
+    SafetyRule,
+}
+
+/// The resources a taggable create runs against: the cluster a control panel is created
+/// in, and the panel plus one of its routing controls a safety rule is built from.
+struct Scope {
+    cluster_arn: String,
+    panel_arn: String,
+    control_arn: String,
+}
+
+/// One cluster, one control panel in it and one routing control in that panel.
+async fn scope(router: &MultiServiceRouter, label: &str) -> Scope {
+    let cluster = create_cluster(
+        router,
+        json!({ "ClusterName": format!("{label}-cluster") }),
+    )
+    .await;
+    let cluster_arn = cluster["ClusterArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let panel = create_control_panel(
+        router,
+        json!({
+            "ClusterArn": cluster_arn,
+            "ControlPanelName": format!("{label}-panel")
+        }),
+    )
+    .await;
+    let panel_arn = panel["ControlPanelArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let control = create_routing_control(
+        router,
+        json!({
+            "ClusterArn": cluster_arn,
+            "ControlPanelArn": panel_arn,
+            "RoutingControlName": format!("{label}-control")
+        }),
+    )
+    .await;
+    let control_arn = control["RoutingControlArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    Scope {
+        cluster_arn,
+        panel_arn,
+        control_arn,
+    }
+}
+
+impl TaggedCreate {
+    /// Every create that carries `Tags`.
+    const ALL: [TaggedCreate; 3] = [
+        TaggedCreate::Cluster,
+        TaggedCreate::ControlPanel,
+        TaggedCreate::SafetyRule,
+    ];
+
+    /// The operation this is, for a case label.
+    fn operation(self) -> &'static str {
+        match self {
+            TaggedCreate::Cluster => "CreateCluster",
+            TaggedCreate::ControlPanel => "CreateControlPanel",
+            TaggedCreate::SafetyRule => "CreateSafetyRule",
+        }
+    }
+
+    /// The path the create is `POST`ed to
+    /// (`smithy_query(query="operation",operation="CreateCluster,CreateControlPanel,CreateSafetyRule")`).
+    fn path(self) -> &'static str {
+        match self {
+            TaggedCreate::Cluster => "/cluster",
+            TaggedCreate::ControlPanel => "/controlpanel",
+            TaggedCreate::SafetyRule => "/safetyrule",
+        }
+    }
+
+    /// The create request for a resource named `name` carrying `tags`.
+    fn body(self, scope: &Scope, name: &str, tags: &Value) -> Value {
+        match self {
+            TaggedCreate::Cluster => json!({ "ClusterName": name, "Tags": tags }),
+            TaggedCreate::ControlPanel => json!({
+                "ClusterArn": scope.cluster_arn,
+                "ControlPanelName": name,
+                "Tags": tags
+            }),
+            TaggedCreate::SafetyRule => json!({
+                "AssertionRule": {
+                    "AssertedControls": [scope.control_arn],
+                    "ControlPanelArn": scope.panel_arn,
+                    "Name": name,
+                    "RuleConfig": { "Inverted": false, "Threshold": 1, "Type": "ATLEAST" },
+                    "WaitPeriodMs": 5000
+                },
+                "Tags": tags
+            }),
+        }
+    }
+
+    /// The ARN of the resource a successful create answered with.
+    fn created_arn(self, created: &Value) -> String {
+        let member = match self {
+            TaggedCreate::Cluster => &created["Cluster"]["ClusterArn"],
+            TaggedCreate::ControlPanel => &created["ControlPanel"]["ControlPanelArn"],
+            TaggedCreate::SafetyRule => &created["AssertionRule"]["SafetyRuleArn"],
+        };
+        member.as_str().unwrap_or_default().to_string()
+    }
+
+    /// How many resources of this kind the store holds, read back through the list
+    /// operation that reports them — so a refused create that nonetheless persisted
+    /// something is visible.
+    async fn stored(self, router: &MultiServiceRouter, scope: &Scope) -> usize {
+        let (path, member) = match self {
+            TaggedCreate::Cluster => ("/cluster".to_string(), "Clusters"),
+            TaggedCreate::ControlPanel => (
+                format!("/controlpanels?ClusterArn={}", enc(&scope.cluster_arn)),
+                "ControlPanels",
+            ),
+            TaggedCreate::SafetyRule => (
+                format!("/controlpanel/{}/safetyrules", enc(&scope.panel_arn)),
+                "SafetyRules",
+            ),
+        };
+        let (status, listed) = call(router, "GET", &path, None).await;
+        assert_eq!(
+            status, 200,
+            "case list what {} created: expected 200, got {status} {listed:?}",
+            self.operation()
+        );
+        listed[member].as_array().map_or(0, Vec::len)
+    }
+}
+
+/// `count` distinct tags, as the JSON object a `Tags` member carries.
+fn distinct_tags(count: usize) -> Value {
+    Value::Object(
+        (0..count)
+            .map(|n| (format!("key-{n}"), Value::String(format!("value-{n}"))))
+            .collect(),
+    )
+}
+
+/// RULE at the create paths: the `Tags` a create stores are the new resource's whole tag
+/// set, so a create carrying more than `MAX_TAGS` tags is refused `ValidationException`
+/// (400) — the same refusal `TagResource` gives for the same resulting set — and stores
+/// nothing, while one at the ceiling is stored whole.
+///
+/// The table spans every create that accepts `Tags` and the count the rule generalises
+/// over: one tag, the published ceiling, one past it and well past it.
+#[tokio::test]
+async fn a_create_past_the_tag_ceiling_is_refused_and_stores_nothing() {
+    let router = router();
+    let scope = scope(&router, "create-ceiling").await;
+
+    // Rows: one tag, the published ceiling, one past it, well past it.
+    let rows: [(&str, usize); 4] = [
+        ("one tag", 1),
+        ("the published ceiling", MAX_TAGS),
+        ("one tag past the ceiling", MAX_TAGS + 1),
+        ("far past the ceiling", MAX_TAGS * 3),
+    ];
+
+    for create in TaggedCreate::ALL {
+        for (row, (label, count)) in rows.iter().enumerate() {
+            let case = format!("{}({label})", create.operation());
+            let before = create.stored(&router, &scope).await;
+            let tags = distinct_tags(*count);
+            let name = format!("ceiling-{row}");
+            let (status, answer) = call(
+                &router,
+                "POST",
+                create.path(),
+                Some(create.body(&scope, &name, &tags)),
+            )
+            .await;
+
+            if *count <= MAX_TAGS {
+                assert_eq!(
+                    status, 200,
+                    "case {case}: expected 200, got {status} {answer:?}"
+                );
+                let created_arn = create.created_arn(&answer);
+                assert!(
+                    !created_arn.is_empty(),
+                    "case {case}: expected the created resource's ARN, got {answer:?}"
+                );
+                let stored_tags = read_tags(&router, &created_arn).await;
+                assert_eq!(
+                    stored_tags,
+                    as_map(&tags),
+                    "case {case}: expected the {count} tags the create asked for, got \
+                     {stored_tags:?}"
+                );
+                let after = create.stored(&router, &scope).await;
+                assert_eq!(
+                    after,
+                    before + 1,
+                    "case {case}: expected {} resources stored, got {after}",
+                    before + 1
+                );
+            } else {
+                assert_eq!(
+                    status, 400,
+                    "case {case}: expected 400, got {status} {answer:?}"
+                );
+                assert_eq!(
+                    error_code(&answer),
+                    "ValidationException",
+                    "case {case}: expected ValidationException, got {answer:?}"
+                );
+                let expected_message = format!(
+                    "A resource may carry at most {MAX_TAGS} tags; this request would leave it \
+                     with {count}."
+                );
+                let actual_message = message(&answer);
+                assert_eq!(
+                    actual_message, expected_message,
+                    "case {case}: expected {expected_message:?}, got {actual_message:?}"
+                );
+                let after = create.stored(&router, &scope).await;
+                assert_eq!(
+                    after, before,
+                    "case {case}: a refused create stores nothing, expected {before} resources \
+                     stored, got {after}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE at the create paths' other bound: a tag key a create carries is at most
+/// `MAX_TAG_KEY_LENGTH` characters, so a key at that bound is stored and one past it is
+/// refused `ValidationException` (400) with nothing stored.
+///
+/// The table spans every create that accepts `Tags` and the key length the rule
+/// generalises over: one character, the published bound, one past it and well past it.
+#[tokio::test]
+async fn a_create_whose_tag_key_is_too_long_is_refused_and_stores_nothing() {
+    let router = router();
+    let scope = scope(&router, "create-key-length").await;
+
+    // Rows: one character, the published bound, one character past it, far past it.
+    let rows: [(&str, usize); 4] = [
+        ("one character", 1),
+        ("the published bound", MAX_TAG_KEY_LENGTH),
+        ("one character past the bound", MAX_TAG_KEY_LENGTH + 1),
+        ("far past the bound", MAX_TAG_KEY_LENGTH * 10),
+    ];
+
+    for create in TaggedCreate::ALL {
+        for (row, (label, length)) in rows.iter().enumerate() {
+            let case = format!("{}({label}, a key of {length} characters)", create.operation());
+            let before = create.stored(&router, &scope).await;
+            let tags = {
+                let key = "k".repeat(*length);
+                json!({ key: "v" })
+            };
+            let name = format!("key-length-{row}");
+            let (status, answer) = call(
+                &router,
+                "POST",
+                create.path(),
+                Some(create.body(&scope, &name, &tags)),
+            )
+            .await;
+
+            if *length <= MAX_TAG_KEY_LENGTH {
+                assert_eq!(
+                    status, 200,
+                    "case {case}: expected 200, got {status} {answer:?}"
+                );
+                let created_arn = create.created_arn(&answer);
+                let stored_tags = read_tags(&router, &created_arn).await;
+                assert_eq!(
+                    stored_tags,
+                    as_map(&tags),
+                    "case {case}: expected the tag the create asked for, got {stored_tags:?}"
+                );
+            } else {
+                assert_eq!(
+                    status, 400,
+                    "case {case}: expected 400, got {status} {answer:?}"
+                );
+                assert_eq!(
+                    error_code(&answer),
+                    "ValidationException",
+                    "case {case}: expected ValidationException, got {answer:?}"
+                );
+                let expected_message = format!(
+                    "A tag key may be at most {MAX_TAG_KEY_LENGTH} characters; this request \
+                     carries one of {length}."
+                );
+                let actual_message = message(&answer);
+                assert_eq!(
+                    actual_message, expected_message,
+                    "case {case}: expected {expected_message:?}, got {actual_message:?}"
+                );
+                let after = create.stored(&router, &scope).await;
+                assert_eq!(
+                    after, before,
+                    "case {case}: a refused create stores nothing, expected {before} resources \
+                     stored, got {after}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE, read from both ends: a resource a create left at the tag ceiling is one
+/// `TagResource` still accepts a re-tag of a key it already holds on — the contradiction
+/// an unchecked create produced, where `ListTagsForResource` reported a set `TagResource`
+/// then refused every call against.
+#[tokio::test]
+async fn a_resource_created_at_the_tag_ceiling_can_still_be_re_tagged() {
+    let router = router();
+    let tags = distinct_tags(MAX_TAGS);
+    let cluster = create_cluster(
+        &router,
+        json!({ "ClusterName": "created-at-the-ceiling", "Tags": tags }),
+    )
+    .await;
+    let cluster_arn = cluster["ClusterArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    let stored = read_tags(&router, &cluster_arn).await;
+    assert_eq!(
+        stored.len(),
+        MAX_TAGS,
+        "case the created cluster: expected {MAX_TAGS} tags, got {}",
+        stored.len()
+    );
+
+    // Re-tagging a key it already holds leaves it at the ceiling, so it is accepted.
+    let (status, answer) = tag(&router, &cluster_arn, &json!({ "key-0": "rewritten" })).await;
+    assert_eq!(
+        status, 200,
+        "case re-tag a key the cluster already holds: expected 200, got {status} {answer:?}"
+    );
+    let after = read_tags(&router, &cluster_arn).await;
+    assert_eq!(
+        after.get("key-0").map(String::as_str),
+        Some("rewritten"),
+        "case re-tag a key the cluster already holds: expected the new value, got {after:?}"
+    );
+    assert_eq!(
+        after.len(),
+        MAX_TAGS,
+        "case re-tag a key the cluster already holds: expected {MAX_TAGS} tags, got {}",
+        after.len()
+    );
+
+    // And one more key would push it past the ceiling, so it is refused.
+    let (status, answer) = tag(&router, &cluster_arn, &json!({ "one-too-many": "x" })).await;
+    assert_eq!(
+        status, 400,
+        "case one key past the ceiling: expected 400, got {status} {answer:?}"
+    );
+    let expected_message = format!(
+        "A resource may carry at most {MAX_TAGS} tags; this request would leave it with {}.",
+        MAX_TAGS + 1
+    );
+    let actual_message = message(&answer);
+    assert_eq!(
+        actual_message, expected_message,
+        "case one key past the ceiling: expected {expected_message:?}, got {actual_message:?}"
+    );
 }

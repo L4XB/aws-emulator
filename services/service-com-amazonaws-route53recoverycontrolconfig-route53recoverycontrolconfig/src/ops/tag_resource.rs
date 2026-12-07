@@ -183,18 +183,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A tag key is bounded here rather than by the model, which constrains the map's
         // values and not its keys — and before the store is reached, so an oversized key
-        // is refused on its INPUT without a lookup.
-        if let Some(length) = input
-            .tags
-            .keys()
-            .map(|key| key.chars().count())
-            .filter(|length| *length > crate::state::MAX_TAG_KEY_LENGTH)
-            .max()
+        // is refused on its INPUT without a lookup. The same bound the create paths apply
+        // to the `Tags` they store ([`crate::state::tag_keys_refusal`]).
+        if let Some(message) =
+            crate::state::tag_keys_refusal(input.tags.keys().map(String::as_str))
         {
-            return Err(TagResourceErrorModeled::ValidationException(ValidationException {
-                message: crate::state::tag_key_too_long_message(length),
-            })
-            .into());
+            return Err(
+                TagResourceErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
         }
 
         let mut guard = state.lock();
@@ -215,11 +212,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the refusal below leaves the resource exactly as it was.
         let mut merged = stored.clone();
         merged.extend(input.tags);
-        if merged.len() > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(TagResourceErrorModeled::ValidationException(ValidationException {
-                message: crate::state::too_many_tags_message(merged.len()),
-            })
-            .into());
+        if let Some(message) = crate::state::tag_count_refusal(merged.len()) {
+            return Err(
+                TagResourceErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
         }
         *stored = merged;
 

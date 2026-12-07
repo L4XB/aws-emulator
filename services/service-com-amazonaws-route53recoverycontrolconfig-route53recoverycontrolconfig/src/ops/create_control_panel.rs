@@ -9,6 +9,12 @@
 //! `RoutingControlCount` is COUNTED from the routing controls stored under this panel on
 //! every projection, so it is 0 here and tracks every later create and delete.
 //!
+//! The `Tags` this create stores are the new panel's whole tag set, so they are held to
+//! the same two bounds [`crate::ops::tag_resource`] holds a later tag call to — at most
+//! [`crate::state::MAX_TAGS_PER_RESOURCE`] tags, each key at most
+//! [`crate::state::MAX_TAG_KEY_LENGTH`] characters — and a request past either is
+//! `ValidationException` (400), refused before anything is stored.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -173,6 +179,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 CreateControlPanelErrorModeled::AccessDeniedException,
             )
         })?;
+
+        // The `Tags` a create stores are the whole tag set of the new resource, so the two
+        // bounds this crate applies to a tag set — the key length the model leaves
+        // unconstrained, and the number of tags one resource carries — are decided here
+        // from the request alone, before anything is stored. Without this a create could
+        // leave a resource past a ceiling its own tag path then refuses to cross.
+        if let Some(message) = crate::state::create_tags_refusal(input.tags.as_ref()) {
+            return Err(CreateControlPanelErrorModeled::ValidationException(
+                ValidationException { message },
+            )
+            .into());
+        }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateControlPanelErrorModeled::InternalServerException(

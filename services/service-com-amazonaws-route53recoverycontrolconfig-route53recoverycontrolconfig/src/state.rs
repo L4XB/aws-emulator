@@ -1615,6 +1615,45 @@ pub fn too_many_tags_message(resulting: usize) -> String {
     )
 }
 
+/// The `ValidationException$Message` a request's tag KEYS break [`MAX_TAG_KEY_LENGTH`]
+/// with, or `None` when every key is within it.
+///
+/// The longest offending key decides the number the refusal states, so the sentence is the
+/// same whichever order a map's keys arrive in.
+pub fn tag_keys_refusal<'a>(keys: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    keys.into_iter()
+        .map(|key| key.chars().count())
+        .filter(|length| *length > MAX_TAG_KEY_LENGTH)
+        .max()
+        .map(tag_key_too_long_message)
+}
+
+/// The `ValidationException$Message` a tag set of `resulting` tags breaks
+/// [`MAX_TAGS_PER_RESOURCE`] with, or `None` when it is within it.
+///
+/// `resulting` is the number of tags the resource would be left HOLDING, which is what the
+/// bound is on: the merge of the request's keys into the stored ones on the tag path, and
+/// the request's own map on a create path, where the resource starts out carrying nothing.
+pub fn tag_count_refusal(resulting: usize) -> Option<String> {
+    (resulting > MAX_TAGS_PER_RESOURCE).then(|| too_many_tags_message(resulting))
+}
+
+/// The `ValidationException$Message` a `Tags` member carried by a CREATE request breaks
+/// either tag bound with, or `None` when the set it would store is within both.
+///
+/// A create stores the request's map as the whole tag set of a new resource, so the set the
+/// resource would be left holding is that map itself and both bounds this crate applies —
+/// [`MAX_TAG_KEY_LENGTH`] and [`MAX_TAGS_PER_RESOURCE`] — are decided from the request
+/// alone, before anything is written. Applying them here is what keeps a created resource
+/// inside the same ceiling [`crate::ops::tag_resource`] refuses to cross afterwards, so no
+/// stored resource can be past a bound its own tag path would never let it reach.
+pub fn create_tags_refusal(
+    tags: Option<&std::collections::HashMap<String, String>>,
+) -> Option<String> {
+    let tags = tags?;
+    tag_keys_refusal(tags.keys().map(String::as_str)).or_else(|| tag_count_refusal(tags.len()))
+}
+
 /// The noun a request that resolved `arn` to no resource names the kind it looked for
 /// by, read from the ARN itself.
 ///

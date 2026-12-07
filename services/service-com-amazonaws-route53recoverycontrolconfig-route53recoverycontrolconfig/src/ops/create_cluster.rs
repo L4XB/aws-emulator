@@ -15,6 +15,12 @@
 //! `ClusterName` is a label and not an identity: two live clusters may carry the same
 //! name, each with its own ARN.
 //!
+//! The `Tags` this create stores are the new cluster's whole tag set, so they are held to
+//! the same two bounds [`crate::ops::tag_resource`] holds a later tag call to — at most
+//! [`crate::state::MAX_TAGS_PER_RESOURCE`] tags, each key at most
+//! [`crate::state::MAX_TAG_KEY_LENGTH`] characters — and a request past either is
+//! `ValidationException` (400), refused before anything is stored.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -201,6 +207,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             })
             .into());
+        }
+
+        // The `Tags` a create stores are the whole tag set of the new resource, so the two
+        // bounds this crate applies to a tag set — the key length the model leaves
+        // unconstrained, and the number of tags one resource carries — are decided here
+        // from the request alone, before anything is stored. Without this a create could
+        // leave a resource past a ceiling its own tag path then refuses to cross.
+        if let Some(message) = crate::state::create_tags_refusal(input.tags.as_ref()) {
+            return Err(
+                CreateClusterErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
         }
 
         // The request this `ClientToken` stands for, so a replay of the SAME request

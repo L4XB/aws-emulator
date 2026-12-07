@@ -335,7 +335,11 @@ async fn every_link_a_subscriber_is_handed_names_the_served_address_and_answers_
 /// The subscription ARNs the topic's own listing reports
 /// (`ListSubscriptionsByTopicResponse$Subscriptions`), which is what a client reads the effect
 /// of an unsubscribe and of a restoration off.
-async fn listed(emulator: &Emulator, topic: &str) -> Vec<String> {
+///
+/// `pub(crate)`: a sibling suite over this same harness reads the effect of the calls it makes
+/// off this one definition rather than a second copy of it
+/// (`authenticated_unsubscribe_protection.rs`).
+pub(crate) async fn listed(emulator: &Emulator, topic: &str) -> Vec<String> {
     let reported = sns(
         emulator,
         "ListSubscriptionsByTopic",

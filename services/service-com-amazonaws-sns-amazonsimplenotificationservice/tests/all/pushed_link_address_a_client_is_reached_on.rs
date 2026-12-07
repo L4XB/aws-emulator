@@ -138,7 +138,11 @@ const ROWS: &[Row] = &[
 ];
 
 /// The value of `member` in `document`, with a failing case for a document carrying none.
-fn member_of(case: &str, document: &Value, member: &str) -> String {
+///
+/// `pub(crate)`: a sibling suite that reads the same members out of the same delivered documents
+/// reads them through this one definition rather than a second copy of it
+/// (`authenticated_unsubscribe_protection.rs`).
+pub(crate) fn member_of(case: &str, document: &Value, member: &str) -> String {
     document[member]
         .as_str()
         .unwrap_or_else(|| {
@@ -149,7 +153,9 @@ fn member_of(case: &str, document: &Value, member: &str) -> String {
 
 /// The root element of the XML `document`, named `{namespace}local` the way an XML reader that
 /// resolves namespaces names it — which is what a client holding a link judges the answer by.
-fn root_element(document: &str) -> String {
+///
+/// `pub(crate)` for the reason [`member_of`] is.
+pub(crate) fn root_element(document: &str) -> String {
     let mut rest = document.trim_start();
     while let Some(after) = rest.strip_prefix("<?").or_else(|| rest.strip_prefix("<!")) {
         rest = match after.find('>') {
@@ -180,7 +186,11 @@ fn root_element(document: &str) -> String {
 /// topics does, so every POST is recorded on one queue and a phase reads its own by the TOPIC and
 /// the kind of document it names — leaving the rest in hand for a later phase rather than
 /// dropping it.
-struct Capture {
+///
+/// `pub(crate)`: a sibling suite whose rows likewise subscribe ONE endpoint to several topics
+/// observes the POSTs through this same collector
+/// (`authenticated_unsubscribe_protection.rs`).
+pub(crate) struct Capture {
     /// The queue the endpoint's handler records on.
     url: String,
     /// The path whose requests this row is about.
@@ -190,7 +200,7 @@ struct Capture {
 }
 
 impl Capture {
-    fn new(url: &str, path: &str) -> Self {
+    pub(crate) fn new(url: &str, path: &str) -> Self {
         Self {
             url: url.to_string(),
             path: path.to_string(),
@@ -200,14 +210,14 @@ impl Capture {
 
     /// Take whatever the endpoint has recorded right now, without waiting for anything to
     /// arrive.
-    async fn look(&mut self, emulator: &Emulator) {
+    pub(crate) async fn look(&mut self, emulator: &Emulator) {
         self.seen
             .extend(recorded_for(emulator, &self.url, &self.path, 0).await);
     }
 
     /// The first request recorded whose document is of `message_type` and names `topic`, looked
     /// for until it is there.
-    async fn until_posted(
+    pub(crate) async fn until_posted(
         &mut self,
         emulator: &Emulator,
         case: &str,
@@ -232,7 +242,7 @@ impl Capture {
     }
 
     /// Every request recorded so far whose document is of `message_type` and names `topic`.
-    fn posted(&self, case: &str, message_type: &str, topic: &str) -> Vec<Recorded> {
+    pub(crate) fn posted(&self, case: &str, message_type: &str, topic: &str) -> Vec<Recorded> {
         self.of_type(case, message_type)
             .into_iter()
             .filter(|recorded| {
@@ -244,7 +254,7 @@ impl Capture {
     /// Every request recorded so far whose document is of `message_type`, whichever topic it
     /// names: what the count of final cancellations across a row's two subscriptions is read
     /// off.
-    fn of_type(&self, case: &str, message_type: &str) -> Vec<Recorded> {
+    pub(crate) fn of_type(&self, case: &str, message_type: &str) -> Vec<Recorded> {
         self.seen
             .iter()
             .filter(|recorded| {

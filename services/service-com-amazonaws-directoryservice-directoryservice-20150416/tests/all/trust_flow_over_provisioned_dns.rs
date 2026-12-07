@@ -48,8 +48,9 @@ const TRUST_STATE_VERIFIED: &str = "Verified";
 
 /// The modelled error a call naming a relationship this service does not hold is refused
 /// with: `EntityDoesNotExistException` ("The specified entity could not be found", HTTP 400,
-/// members `Message` + `RequestId`).
-const ENTITY_DOES_NOT_EXIST: &str = "EntityDoesNotExistException";
+/// members `Message` + `RequestId`). `pub(crate)` because the sibling suite
+/// `polled_lifecycles` reads the end of a trust teardown off that same refusal CLASS.
+pub(crate) const ENTITY_DOES_NOT_EXIST: &str = "EntityDoesNotExistException";
 
 /// That refusal's whole message: the kind of entity, the id the REQUEST sent and "does not
 /// exist", closed with the suffix every refusal of this service carries — the id of the call

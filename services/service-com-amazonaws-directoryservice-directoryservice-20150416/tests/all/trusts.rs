@@ -60,21 +60,25 @@ const DEFAULT_SELECTIVE_AUTH: &str = "Disabled";
 
 /// The `TrustState` a trust carries between `CreateTrust` and the transition the clock
 /// owes: the first value of the modelled `TrustState` enum.
-const TRUST_STATE_CREATING: &str = "Creating";
+///
+/// This and the four states below are `pub(crate)` because the sibling suite
+/// `polled_lifecycles` waits on the same states when it drives the trust state machine
+/// through its clock-owed transitions, rather than naming them a second time.
+pub(crate) const TRUST_STATE_CREATING: &str = "Creating";
 
 /// The `TrustState` a trust reaches once that transition has fallen due.
-const TRUST_STATE_CREATED: &str = "Created";
+pub(crate) const TRUST_STATE_CREATED: &str = "Created";
 
 /// The `TrustState` a trust carries between `VerifyTrust` and the transition that call
 /// owes: the `Verifying` value of the modelled `TrustState` enum.
-const TRUST_STATE_VERIFYING: &str = "Verifying";
+pub(crate) const TRUST_STATE_VERIFYING: &str = "Verifying";
 
 /// The `TrustState` a verified trust settles on: the enum's `Verified` value.
-const TRUST_STATE_VERIFIED: &str = "Verified";
+pub(crate) const TRUST_STATE_VERIFIED: &str = "Verified";
 
 /// The `TrustState` a trust carries between `DeleteTrust` and the teardown falling due:
 /// the enum's `Deleting` value.
-const TRUST_STATE_DELETING: &str = "Deleting";
+pub(crate) const TRUST_STATE_DELETING: &str = "Deleting";
 
 /// The `TrustState` a torn-down trust settles on before it leaves the service: the enum's
 /// `Deleted` value.
@@ -94,8 +98,9 @@ const TRUST_IDS_GUARD: usize = 100;
 const FORWARDER_GUARD: usize = 50;
 
 /// A `TrustPassword` the modelled pattern `^(\p{LD}|\p{Punct}| )+$` admits, within its
-/// `length 1..128`.
-const TRUST_PASSWORD: &str = "Tru5t-P@ssword 1";
+/// `length 1..128`. `pub(crate)` for the sibling suite that establishes relationships with
+/// the same password (see [`TRUST_STATE_CREATING`]).
+pub(crate) const TRUST_PASSWORD: &str = "Tru5t-P@ssword 1";
 
 /// The modelled `TrustId` pattern, `^t-[0-9a-f]{10}$`, as an assertion.
 fn assert_trust_id(id: &str, case: &str) {

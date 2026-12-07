@@ -47,6 +47,8 @@ use crate::ops::types::{
 };
 mod ephemerides;
 mod contacts;
+mod dataflows;
+use dataflows::*;
 pub use contacts::*;
 pub use ephemerides::*;
 
@@ -1142,7 +1144,17 @@ pub fn new_uuid() -> String {
     digest.update(process_seed().to_be_bytes());
     digest.update(minted.to_be_bytes());
     digest.update(nanos.to_be_bytes());
-    let mut bytes = <[u8; 16]>::try_from(&digest.finalize()[..16]).expect("16 of 32 digest bytes");
+    uuid_of_digest(&digest.finalize())
+}
+
+/// The `Uuid`-shaped id a digest names: its first 16 bytes in the version-4 layout,
+/// rendered lowercase and hyphenated.
+///
+/// Written once because every id this service hands out is a digest rendered this way —
+/// the freshly minted ones ([`new_uuid`]) and the DERIVED ones ([`derived_uuid`]) — so
+/// both spell a `Uuid` the same.
+fn uuid_of_digest(digest: &[u8]) -> String {
+    let mut bytes = <[u8; 16]>::try_from(&digest[..16]).expect("16 digest bytes");
 
     // The version-4 layout: `4` in the high nibble of byte 6, `10` in the top two bits
     // of byte 8. Everything else stays as digested.
@@ -1158,6 +1170,29 @@ pub fn new_uuid() -> String {
         &hex[16..20],
         &hex[20..32]
     )
+}
+
+/// The `Uuid`-shaped id DERIVED from `parts`: the same parts always name the same id, and
+/// different parts name different ids.
+///
+/// For an id this service does not keep a record of because the thing it names is already
+/// determined by state it does keep — each part is one of those stored facts, so the id of
+/// such a thing is the same on every read, and a read of it changes nothing a later caller
+/// sees. An id MINTED for a resource the caller gets a record of is [`new_uuid`] instead.
+///
+/// Each part is digested behind its own length, so no two different part lists can digest
+/// to one id, and the digest is salted with this process's random seed
+/// ([`process_seed`]), so the id is no more guessable than a minted one.
+pub fn derived_uuid(parts: &[&str]) -> String {
+    use ::sha2::Digest as _;
+
+    let mut digest = ::sha2::Sha256::new();
+    digest.update(process_seed().to_be_bytes());
+    for part in parts {
+        digest.update((part.len() as u64).to_be_bytes());
+        digest.update(part.as_bytes());
+    }
+    uuid_of_digest(&digest.finalize())
 }
 
 /// `now` as a Smithy timestamp.
@@ -1733,9 +1768,9 @@ pub const TAGS_PARAMETER: &str = "tags";
 ///
 /// Source: the AWS tagging rules every taggable service shares ("the `aws:` prefix is
 /// reserved for AWS use … you can't edit or delete a tag with the `aws:` prefix"). The
-/// model cannot express it — `TagsMap` is a bare `map<String,String>` with no `length`
-/// or `pattern` trait (`smithy_query(query="shape", shape="TagsMap")`) — so the rule
-/// lives here, where every create of this service reaches it.
+/// model cannot express it — `TagsMap` states the length and the character class of a key
+/// and a value (`smithy_query(query="shape", shape="TagsMap")`), and `aws:owner` is
+/// inside both — so the rule lives here, where every create of this service reaches it.
 pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 
 /// Whether `key` is in the reserved [`RESERVED_TAG_KEY_PREFIX`] namespace, matched in
@@ -1761,11 +1796,33 @@ pub const MAX_TAG_VALUE_CHARS: usize = 256;
 /// The most tags one resource may carry, from the same rules.
 pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 
+/// The regular expression a tag KEY must match, as the model states it on `TagKey`
+/// (`smithy_query(query="shape", shape="TagsMap")`): letters, digits, a space and
+/// `+ - = . _ : / @`, and at least one of them.
+///
+/// It is the pattern a refusal of a key quotes, so the text states the rule the key failed
+/// rather than a paraphrase of it.
+pub const TAG_KEY_PATTERN: &str = "^[a-zA-Z0-9 _.:/=+@-]+$";
+
+/// The characters [`TAG_KEY_PATTERN`]'s class admits beside the letters and digits — the
+/// one place that class is written out, so the check and the pattern cannot drift.
+const TAG_PUNCTUATION: &str = " _.:/=+@-";
+
+/// Whether `text` is spelled entirely over the character class [`TAG_KEY_PATTERN`] admits
+/// (the class `TagValue`'s pattern admits as well, which differs only in admitting none of
+/// them at all).
+///
+/// How MANY characters a tag may carry is the length rules' business ([`TAG_KEY_CHARS`],
+/// [`MAX_TAG_VALUE_CHARS`]), so this answers only which characters it is spelled over.
+pub fn is_tag_text(text: &str) -> bool {
+    text.chars()
+        .all(|character| character.is_ascii_alphanumeric() || TAG_PUNCTUATION.contains(character))
+}
+
 /// Refuse a `tags` map AWS's platform-wide tagging rules do not allow, with the modelled
 /// `InvalidParameterException` (HTTP 431) naming the [`TAGS_PARAMETER`] member.
 ///
-/// `TagsMap` carries no constraint in the model, so the boundary validator lets every map
-/// through and this is the only gate: a tag map is checked HERE, before any id, ARN or
+/// The gate on the KEYS of a tag map: a tag map is checked HERE, before any id, ARN or
 /// record is minted, so a caller never holds a resource AWS would have refused to tag
 /// that way. Every create of this service that accepts tags calls it, as does
 /// `TagResource` (which additionally judges the MERGED map against the per-resource
@@ -1776,7 +1833,8 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 /// entries (a property of the map as a whole, so it is judged first — the request is
 /// refused however legal each entry is), a key in the reserved
 /// [`RESERVED_TAG_KEY_PREFIX`] namespace in any letter case ([`is_reserved_tag_key`]),
-/// a key outside [`TAG_KEY_CHARS`], or a value
+/// a key outside [`TAG_KEY_CHARS`], a key spelled outside the character class the model's
+/// pattern admits ([`is_tag_text`]), or a value
 /// longer than [`MAX_TAG_VALUE_CHARS`]. Lengths are counted in CHARACTERS rather than
 /// bytes, because that is the unit the rules are written in, and the entries are walked
 /// in key order so the same bad map is always refused for the same reason.
@@ -1821,6 +1879,15 @@ pub fn validate_tags(
                 format!(
                     "Tag key '{key}' at '{TAGS_PARAMETER}' is {key_chars} characters long; a \
                      tag key must be {min_key} to {max_key} characters."
+                ),
+            ));
+        }
+        if !is_tag_text(key) {
+            return Err(invalid_parameter(
+                TAGS_PARAMETER,
+                format!(
+                    "Tag key '{key}' at '{TAGS_PARAMETER}' must satisfy regular expression \
+                     pattern: {TAG_KEY_PATTERN}."
                 ),
             ));
         }
@@ -3642,127 +3709,6 @@ impl Default for ComAmazonawsGroundstationGroundstationState {
     }
 }
 
-/// What one end of a dataflow edge reports, before it is placed in the `Source` or the
-/// `Destination` the edge wired it to — the two shapes carry the same three facts about
-/// the config, under a region member each names differently.
-struct DataflowEnd {
-    config_type: String,
-    config_id: String,
-    config_details: Option<ConfigDetails>,
-    region: String,
-}
-
-/// One dataflow edge of `contact`'s pass as a `DataflowDetail`: its first `ConfigArn` is
-/// the dataflow's SOURCE and its second the DESTINATION (a `DataflowEdge` is a list of
-/// exactly two — `smithy_query(query="shape", shape="DataflowEdge")`).
-///
-/// Each end is described by the parameters THIS contact's pass is flown with
-/// ([`ComAmazonawsGroundstationGroundstationState::contact_config_data`]), so a config
-/// updated after the contact was scheduled does not move what it reports.
-///
-/// `errorMessage` carries nothing: no dataflow has run in this emulator, so none has
-/// failed.
-fn dataflow_detail(
-    state: &ComAmazonawsGroundstationGroundstationState,
-    contact: &Contact,
-    edge: &[String],
-) -> DataflowDetail {
-    let source = edge
-        .first()
-        .and_then(|arn| dataflow_end(state, contact, arn))
-        .map(|end| Source {
-            config_type: Some(end.config_type),
-            config_id: Some(end.config_id),
-            config_details: end.config_details,
-            dataflow_source_region: Some(end.region),
-        });
-    let destination = edge
-        .get(1)
-        .and_then(|arn| dataflow_end(state, contact, arn))
-        .map(|end| Destination {
-            config_type: Some(end.config_type),
-            config_id: Some(end.config_id),
-            config_details: end.config_details,
-            dataflow_destination_region: Some(end.region),
-        });
-    DataflowDetail {
-        source,
-        destination,
-        error_message: None,
-    }
-}
-
-/// The end of a dataflow the `ConfigArn` `arn` names, or `None` when `arn` addresses no
-/// config at all.
-///
-/// The type and the id are the ARN's own ([`config_arn_parts`]), so an edge is reported by
-/// the config it names rather than echoed back whole. The details are built from the
-/// parameters `contact`'s pass is flown with
-/// ([`ComAmazonawsGroundstationGroundstationState::contact_config_data`]) — the config's
-/// own until an update of it replaced them — for the
-/// three capability types `ConfigDetails` has a member for — "additional details for a
-/// `Config`, if type is `dataflow-endpoint` or `antenna-downlink-demod-decode`", plus
-/// `s3RecordingDetails` (`smithy_query(query="shape", shape="ConfigDetails")`) — and absent
-/// for every other type, which that union can say nothing about:
-///
-/// * `dataflow-endpoint`: the endpoint of this account the config names, as the dataflow
-///   endpoint group that holds it stored it; absent when no group holds one by that name,
-///   since there is then no endpoint to describe.
-/// * `antenna-downlink-demod-decode`: the output node the EDGE is wired to, which is the
-///   node segment of the ARN it named ([`config_arn_node`]); absent when the edge named the
-///   config as a whole.
-/// * `s3-recording`: the bucket the config records to, and the key template it records
-///   under — the config's own `prefix`, which is the template the keys of that recording
-///   are built from.
-///
-/// The region is where that end of the dataflow sits: a `dataflow-endpoint` config may
-/// place its endpoint in a region of its own (`dataflowEndpointRegion`), and every other
-/// end is at the region the contact itself was reserved in.
-fn dataflow_end(
-    state: &ComAmazonawsGroundstationGroundstationState,
-    contact: &Contact,
-    arn: &str,
-) -> Option<DataflowEnd> {
-    let (config_type, config_id) = config_arn_parts(arn)?;
-    let contact_region = contact.region.as_str();
-    let config_data = state.contact_config_data(contact, arn);
-
-    let config_details = match config_data {
-        Some(ConfigTypeData::dataflowEndpointConfig(endpoint_config)) => state
-            .dataflow_endpoint(&endpoint_config.dataflow_endpoint_name)
-            .map(ConfigDetails::endpointDetails),
-        Some(ConfigTypeData::antennaDownlinkDemodDecodeConfig(_)) => {
-            config_arn_node(arn).map(|output_node| {
-                ConfigDetails::antennaDemodDecodeDetails(AntennaDemodDecodeDetails {
-                    output_node: Some(output_node),
-                })
-            })
-        }
-        Some(ConfigTypeData::s3RecordingConfig(recording)) => {
-            Some(ConfigDetails::s3RecordingDetails(S3RecordingDetails {
-                bucket_arn: Some(recording.bucket_arn.clone()),
-                key_template: recording.prefix.clone(),
-            }))
-        }
-        _ => None,
-    };
-
-    let region = match config_data {
-        Some(ConfigTypeData::dataflowEndpointConfig(endpoint_config)) => endpoint_config
-            .dataflow_endpoint_region
-            .clone()
-            .unwrap_or_else(|| contact_region.to_string()),
-        _ => contact_region.to_string(),
-    };
-
-    Some(DataflowEnd {
-        config_type,
-        config_id,
-        config_details,
-        region,
-    })
-}
-
 /// The endpoint names the dataflow graph `edges` selects, in the order the graph names them
 /// and without repeats, where `config_data` is what resolves each end's `ConfigArn` to the
 /// parameters it is read with.
@@ -4495,10 +4441,10 @@ impl ComAmazonawsGroundstationGroundstationState {
     }
 
     /// The dataflows of `contact`'s pass, as a `DataflowList`: one entry per dataflow edge
-    /// of the graph it is flown through ([`Self::contact_dataflow_edges`]), each end
-    /// reported by the config that edge wired it to and placed in the contact's own region
-    /// unless the config names a region of its own ([`dataflow_detail`]). `None` when that
-    /// graph is no longer known at all.
+    /// of the graph it is flown through ([`Self::contact_dataflow_edges`]), each addressed
+    /// by the id of that dataflow and each end reported by the config that edge wired it to
+    /// and placed in the contact's own region unless the config names a region of its own
+    /// ([`dataflow_detail`]). `None` when that graph is no longer known at all.
     ///
     /// Shared by every read that reports a contact's dataflows, so two readers of one
     /// stored wiring cannot describe it differently.
@@ -4507,7 +4453,8 @@ impl ComAmazonawsGroundstationGroundstationState {
         Some(
             edges
                 .iter()
-                .map(|edge| dataflow_detail(self, contact, edge))
+                .enumerate()
+                .map(|(position, edge)| dataflow_detail(self, contact, position, edge))
                 .collect(),
         )
     }

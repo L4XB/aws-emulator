@@ -12,9 +12,10 @@
 //! resource of this account is refused with the tagging plane's own not-found refusal — the
 //! code `NotFoundException`, HTTP 434 and one fixed sentence
 //! ([`crate::tagging_not_found_refusal`] asserts it across the whole plane) — a list
-//! naming a key AWS's tagging rules do not let a caller hold is refused with
-//! `InvalidParameterException` (HTTP 431) naming the `tagKeys` member, and neither
-//! refusal removes anything.
+//! naming a key AWS's tagging rules do not let a caller hold is refused, by the request
+//! validator where the model states the rule the key breaks and by the operation itself as
+//! `InvalidParameterException` (HTTP 431) naming the `tagKeys` member where it does not,
+//! and neither refusal removes anything.
 //!
 //! Each suite asserts that rule over a TABLE rather than one recorded call: every taggable
 //! resource this service hands out (a config of each of the eight capability types, a
@@ -22,8 +23,8 @@
 //! crossed with removals differing along what the rule generalises over — how many keys a
 //! call names, whether the resource holds them, whether a key is repeated, what the key
 //! spells, and down to the empty map. The key rules are asserted on each published bound
-//! and one past it, in characters rather than bytes, and on both spellings of the reserved
-//! namespace.
+//! and one past it, on the characters the modelled pattern admits and one it does not, and
+//! on both spellings of the reserved namespace.
 //!
 //! The taggable-resource table, the tag plumbing and the response reader are
 //! [`crate::resource_tagging`]'s and [`crate::scheduling_loop`]'s, reused rather than
@@ -46,15 +47,16 @@ use crate::scheduling_loop::{
     ABSENT_MISSION_PROFILE_ARN, ABSENT_UUID, REGION, STATION,
 };
 use crate::tag_mutation_no_content::TAG_MUTATION_SUCCESS_STATUS;
+use crate::tag_rules::{assert_tag_rules_refusal, TagRefusal};
 
 /// The longest `tagKeys` list the model admits (`smithy_query(query="shape",
 /// shape="TagKeys")` — a list of `length` 0..500), and so the bound this suite asserts at
 /// and one past.
 const MAX_TAG_KEYS: usize = 500;
 
-/// A multi-byte character, for the rows that assert a key's length bound is counted in
-/// CHARACTERS and not in the bytes a UTF-8 encoding takes.
-const WIDE_CHAR: char = 'é';
+/// A character outside the set the modelled `TagKey` pattern admits
+/// (`^[a-zA-Z0-9 _.:/=+@-]+$`, `smithy_query(query="shape", shape="TagKeys")`).
+const OUTSIDE_THE_CHARACTER_SET: char = 'é';
 
 /// `value` as a query-string value: every byte outside the unreserved set is
 /// percent-encoded, which is what an SDK sends and what the server decodes — a bare `+`
@@ -411,46 +413,50 @@ async fn an_arn_that_names_no_resource_is_refused_by_the_removal() {
     );
 }
 
-/// The key lists the rules refuse, each row differing in WHAT it breaks, paired with the
-/// key of the same request that is the caller's to remove (so the refusal is shown to cost
-/// the whole call).
-fn illegal_key_lists() -> Vec<(String, Vec<String>)> {
+/// The key lists the rules refuse, each row differing in WHAT it breaks and in which of
+/// the two refusals that earns ([`TagRefusal`]).
+fn illegal_key_lists() -> Vec<(String, Vec<String>, TagRefusal)> {
     let (_, max_key) = TAG_KEY_CHARS;
     vec![
         (
             "a key in the reserved namespace".to_string(),
             vec![format!("{RESERVED_TAG_KEY_PREFIX}cloudformation:stack-name")],
+            TagRefusal::Parameter,
         ),
         (
             "the reserved prefix as the whole key".to_string(),
             vec![RESERVED_TAG_KEY_PREFIX.to_string()],
+            TagRefusal::Parameter,
         ),
         (
             "the reserved prefix spelled in upper case".to_string(),
             vec![format!("{}owner", RESERVED_TAG_KEY_PREFIX.to_uppercase())],
+            TagRefusal::Parameter,
         ),
         (
             "the reserved prefix spelled in mixed case".to_string(),
             vec!["Aws:createdBy".to_string()],
+            TagRefusal::Parameter,
         ),
         (
             "a reserved key beside a legal one".to_string(),
             vec!["mission".to_string(), "aws:createdBy".to_string()],
+            TagRefusal::Parameter,
         ),
         (
             format!("a key of {} characters, one past the ceiling", max_key + 1),
             vec![sized('k', max_key + 1)],
+            TagRefusal::RequestBody,
         ),
         (
             "a key far past the ceiling".to_string(),
             vec![sized('k', 300)],
+            TagRefusal::RequestBody,
         ),
         (
-            format!(
-                "a key of {} multi-byte characters, one past the ceiling",
-                max_key + 1
-            ),
-            vec![sized(WIDE_CHAR, max_key + 1)],
+            "a key spelled with a character the modelled set does not admit".to_string(),
+            vec![sized(OUTSIDE_THE_CHARACTER_SET, 4)],
+            TagRefusal::RequestBody,
         ),
     ]
 }
@@ -461,27 +467,11 @@ async fn a_removal_is_held_to_the_platform_tag_key_rules() {
     let target = fresh_config(&router, "tag key rules target").await;
     let held = seed(&router, "tag key rules", &target).await;
 
-    for (row, keys) in illegal_key_lists() {
+    for (row, keys, refusal) in illegal_key_lists() {
         let case = format!("UntagResource / {row}");
         let borrowed: Vec<&str> = keys.iter().map(String::as_str).collect();
         let refused = untag_resource(&router, &target, &borrowed).await;
-        assert_eq!(
-            refused.status, 431,
-            "case {case:?}: expected 431, got {} {}",
-            refused.status, refused.body
-        );
-        assert_eq!(
-            refused.error_code(),
-            "InvalidParameterException",
-            "case {case:?}: expected InvalidParameterException, got {}",
-            refused.body
-        );
-        assert_eq!(
-            refused.field("parameterName"),
-            &json!(TAG_KEYS_PARAMETER),
-            "case {case:?}: the refusal must name the tagKeys member, got {}",
-            refused.body
-        );
+        assert_tag_rules_refusal(&case, &refused, refusal, TAG_KEYS_PARAMETER);
 
         let after = list_tags(&router, &target).await;
         assert_eq!(
@@ -499,9 +489,9 @@ async fn a_key_the_rules_allow_is_removed_at_every_published_bound() {
     let (min_key, max_key) = TAG_KEY_CHARS;
 
     // Each row is a key the rules DO allow, including both ends of the published key
-    // length bound, a length counted in characters rather than bytes, and the near miss of
-    // the reserved namespace — assigned first, then removed, so the removal is asserted on
-    // a key the resource genuinely holds.
+    // length bound, the characters the modelled pattern admits, and the near miss of the
+    // reserved namespace — assigned first, then removed, so the removal is asserted on a
+    // key the resource genuinely holds.
     let legal: Vec<(String, String)> = vec![
         (
             format!("a key of {min_key} character, the floor"),
@@ -510,10 +500,6 @@ async fn a_key_the_rules_allow_is_removed_at_every_published_bound() {
         (
             format!("a key of {max_key} characters, the ceiling"),
             sized('k', max_key),
-        ),
-        (
-            format!("a key of {max_key} multi-byte characters, the ceiling"),
-            sized(WIDE_CHAR, max_key),
         ),
         (
             "a key that CONTAINS the reserved prefix without starting with it".to_string(),

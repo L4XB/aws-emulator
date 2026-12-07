@@ -14,14 +14,21 @@
 //! that the pairing rule is indifferent to: the same config at both ends, an end naming
 //! one output NODE of a config rather than the config whole, an illegal edge beside legal
 //! ones in a longer list, and the same graph arriving through `UpdateMissionProfile`.
+//!
+//! Because an entry of that graph is one dataflow of a contact, the last suite here
+//! asserts the OTHER side of the same rule: every dataflow a contact flown through such a
+//! graph reports is addressed by a `dataflowId` of its own, which every read of that
+//! contact answers the same.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::scheduling_loop::{
-    antenna_uplink_config_data, config_data_table, create_config, harness, send, Reply,
+    antenna_uplink_config_data, config_data_table, create_config, create_tracking_config, harness,
+    harness_with_engine, is_uuid, send, spectrum_config, stock_ground_stations, Reply,
+    RECORDING_BUCKET, STATION,
 };
 
 /// Every value of the model's `ConfigCapabilityType`.
@@ -560,5 +567,262 @@ async fn an_update_cannot_leave_a_profile_holding_a_graph_a_create_would_refuse(
         &accepted_graph,
         "case accepted-update: the stored graph must be the one the update carried, got {}",
         read.field("dataflowEdges")
+    );
+}
+
+/// One dataflow edge of the graph the `dataflowId` suite builds: what makes the row
+/// different from the others, and the `dataflowEdges` entry it sends.
+struct IdRow {
+    case: &'static str,
+    edge: Value,
+}
+
+/// The key prefix the `s3RecordingConfig` of that graph records under.
+const ID_RECORDING_PREFIX: &str = "data/{satellite_id}/{year}";
+
+/// Every `dataflowId` of `body`'s `dataflowList`, in the order the read reported them.
+///
+/// A dataflow that carried no id at all fails the read here rather than later, so an
+/// absent member is never mistaken for an id that differs.
+fn dataflow_ids(body: &Value, case: &str) -> Vec<String> {
+    body.get("dataflowList")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case}: dataflowList must be a list, got {body}"))
+        .iter()
+        .map(|detail| {
+            detail
+                .get("dataflowId")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| {
+                    panic!("case {case}: every dataflow carries a dataflowId, got {detail}")
+                })
+                .to_string()
+        })
+        .collect()
+}
+
+/// `DescribeContact`, asserting it answered.
+async fn describe_contact(router: &MultiServiceRouter, contact_id: &str, case: &str) -> Value {
+    let reply = send(router, "GET", &format!("/contact/{contact_id}"), None).await;
+    assert_eq!(
+        reply.status, 200,
+        "case {case}: DescribeContact expected 200, got {} {}",
+        reply.status, reply.body
+    );
+    reply.body
+}
+
+#[tokio::test]
+async fn every_dataflow_of_a_contacts_pass_is_addressed_by_a_uuid_of_its_own() {
+    let (router, engine) = harness_with_engine();
+    stock_ground_stations(&engine, STATION);
+
+    let (_, _, downlink_arn) = create_config(
+        &router,
+        "dataflow ids downlink",
+        json!({"antennaDownlinkConfig": {"spectrumConfig": spectrum_config(7812.5, 30.5)}}),
+        None,
+    )
+    .await;
+    let (_, _, demod_arn) = create_config(
+        &router,
+        "dataflow ids demod-decode",
+        json!({"antennaDownlinkDemodDecodeConfig": {
+            "spectrumConfig": spectrum_config(7820.5, 40.5),
+            "demodulationConfig": {"unvalidatedJSON": "{}"},
+            "decodeConfig": {"unvalidatedJSON": "{}"},
+        }}),
+        None,
+    )
+    .await;
+    // This router mounts no S3, so nothing is known about the bucket and the create
+    // proceeds — exactly as `crate::scheduling_loop` documents for `RECORDING_BUCKET`.
+    let (_, _, recording_arn) = create_config(
+        &router,
+        "dataflow ids recording",
+        json!({"s3RecordingConfig": {
+            "bucketArn": format!("arn:aws:s3:::{RECORDING_BUCKET}"),
+            "roleArn": format!(
+                "arn:aws:iam::{}:role/GroundStationS3Role",
+                engine::emulator_account_id()
+            ),
+            "prefix": ID_RECORDING_PREFIX,
+        }}),
+        None,
+    )
+    .await;
+    let tracking_arn = create_tracking_config(&router, "dataflow ids tracking").await;
+
+    // Rows differ along the capability the dataflow starts at, whether an end names the
+    // config whole or one output NODE of it, and whether an earlier edge of the same graph
+    // already wires the very same pair of ARNs.
+    let rows = [
+        IdRow {
+            case: "a raw downlink into a recording",
+            edge: json!([downlink_arn, recording_arn]),
+        },
+        IdRow {
+            case: "one output node of a demod-decode config into the same recording",
+            edge: json!([format!("{demod_arn}/{OUTPUT_NODE}"), recording_arn]),
+        },
+        IdRow {
+            case: "the first pair wired a second time",
+            edge: json!([downlink_arn, recording_arn]),
+        },
+    ];
+
+    let created = create_profile(
+        &router,
+        "dataflow ids",
+        &tracking_arn,
+        Value::Array(rows.iter().map(|row| row.edge.clone()).collect()),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "setup: a graph of dataflows must be accepted, got {} {}",
+        created.status, created.body
+    );
+    let profile_id = created.string("missionProfileId");
+    let profile = send(&router, "GET", &format!("/missionprofile/{profile_id}"), None).await;
+    assert_eq!(
+        profile.status, 200,
+        "setup: expected GetMissionProfile 200, got {} {}",
+        profile.status, profile.body
+    );
+    let profile_arn = profile.string("missionProfileArn");
+
+    // Two contacts flown through that ONE wiring, each at a window of its own, so the ids
+    // of a pass can be told apart from the ids of another pass through the same graph.
+    let first_start = 1_900_000_000_i64;
+    let mut per_contact: Vec<(String, Vec<String>)> = Vec::new();
+    for pass in 0..2_i64 {
+        let case = format!("pass {pass}");
+        let start = first_start + pass * 86_400;
+        let reserved = send(
+            &router,
+            "POST",
+            "/contact",
+            Some(json!({
+                "missionProfileArn": profile_arn,
+                "groundStation": STATION,
+                "startTime": start,
+                "endTime": start + 600,
+            })),
+        )
+        .await;
+        assert_eq!(
+            reserved.status, 200,
+            "case {case}: ReserveContact expected 200, got {} {}",
+            reserved.status, reserved.body
+        );
+        let contact_id = reserved.string("contactId");
+
+        let described = describe_contact(&router, &contact_id, &case).await;
+        let ids = dataflow_ids(&described, &case);
+        assert_eq!(
+            ids.len(),
+            rows.len(),
+            "case {case}: expected one dataflow per edge of the wiring ({}), got {ids:?}",
+            rows.len()
+        );
+
+        // Each dataflow is addressed by a `Uuid` of its own: spelled as the model requires,
+        // and distinct from every other dataflow of the same pass — including the edge that
+        // wires the same pair of configs a second time.
+        for (row, id) in rows.iter().zip(&ids) {
+            assert!(
+                is_uuid(id),
+                "case {case} / {}: a dataflowId must be a lowercase hyphenated uuid, got \
+                 {id:?}",
+                row.case
+            );
+        }
+        let distinct: BTreeSet<&String> = ids.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            ids.len(),
+            "case {case}: each dataflow of a pass takes an id of its own, got {ids:?}"
+        );
+
+        // A read reports those ids; it does not mint them. Reading again, and reading the
+        // contact's version, answers the very same ids.
+        let again = describe_contact(&router, &contact_id, &case).await;
+        assert_eq!(
+            dataflow_ids(&again, &case),
+            ids,
+            "case {case}: a second read must report the same dataflow ids, got {again}"
+        );
+        let version = send(
+            &router,
+            "GET",
+            &format!("/contact/{contact_id}/versions/1"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            version.status, 200,
+            "case {case}: DescribeContactVersion expected 200, got {} {}",
+            version.status, version.body
+        );
+        assert_eq!(
+            dataflow_ids(&version.body, &case),
+            ids,
+            "case {case}: the version of a contact reports the dataflow ids of its pass, got {}",
+            version.body
+        );
+
+        per_contact.push((contact_id, ids));
+    }
+
+    // Two passes through one wiring fly dataflows of their own, so no id names a dataflow
+    // of both.
+    let (first_contact, first_ids) = &per_contact[0];
+    let (second_contact, second_ids) = &per_contact[1];
+    let shared: Vec<&String> = first_ids
+        .iter()
+        .filter(|id| second_ids.contains(id))
+        .collect();
+    assert!(
+        shared.is_empty(),
+        "case two passes: contacts {first_contact} and {second_contact} are flown through one \
+         wiring but fly dataflows of their own, got shared ids {shared:?}"
+    );
+
+    // A wiring with no dataflow in it gives a contact no dataflow to address.
+    let bare_profile = create_profile(&router, "no dataflow ids", &tracking_arn, json!([])).await;
+    assert_eq!(
+        bare_profile.status, 200,
+        "case no edges: expected CreateMissionProfile 200, got {} {}",
+        bare_profile.status, bare_profile.body
+    );
+    let bare_id = bare_profile.string("missionProfileId");
+    let bare_read = send(&router, "GET", &format!("/missionprofile/{bare_id}"), None).await;
+    let bare_arn = bare_read.string("missionProfileArn");
+    let bare_start = first_start + 3 * 86_400;
+    let bare_contact = send(
+        &router,
+        "POST",
+        "/contact",
+        Some(json!({
+            "missionProfileArn": bare_arn,
+            "groundStation": STATION,
+            "startTime": bare_start,
+            "endTime": bare_start + 600,
+        })),
+    )
+    .await;
+    assert_eq!(
+        bare_contact.status, 200,
+        "case no edges: ReserveContact expected 200, got {} {}",
+        bare_contact.status, bare_contact.body
+    );
+    let bare_described =
+        describe_contact(&router, &bare_contact.string("contactId"), "no edges").await;
+    assert_eq!(
+        bare_described.get("dataflowList"),
+        Some(&json!([])),
+        "case no edges: a wiring with no dataflow leaves the contact nothing to address, got \
+         {bare_described}"
     );
 }

@@ -36,7 +36,7 @@ use crate::dataflow_endpoint_group_in_use_guard::group_holding;
 use crate::dataflow_endpoint_groups::{delete_group, get_group};
 use crate::minute_usage::{epoch, reserve_pass};
 use crate::mission_profile_deletion::{put_in_status, CONTACT_STATUSES};
-use crate::mission_profile_update_reach::{dataflows, version_dataflows};
+use crate::mission_profile_update_reach::{dataflows, version_dataflows, wiring};
 use crate::scheduling_loop::{
     create_config, create_tracking_config, harness_with_engine, send, spectrum_config,
     stock_ground_stations, REGION, STATION,
@@ -290,12 +290,14 @@ async fn an_update_of_a_config_does_not_move_the_parameters_of_contacts_already_
         let fresh = dataflows(&router, case, &fresh_id).await;
         if row.observable {
             assert_ne!(
-                fresh, before,
+                wiring(&fresh),
+                wiring(&before),
                 "case {case}: the update must be observable at all, got {fresh:?}"
             );
         } else {
             assert_eq!(
-                fresh, before,
+                wiring(&fresh),
+                wiring(&before),
                 "case {case}: an update that stores the parameters the config already holds \
                  moves nothing, got {fresh:?}"
             );
@@ -359,14 +361,16 @@ async fn whether_an_update_reaches_a_contact_is_decided_by_the_status_it_holds()
         .await;
         let fresh = dataflows(&router, status, &fresh_id).await;
         assert_ne!(
-            fresh, before,
+            wiring(&fresh),
+            wiring(&before),
             "case {status}: the update must be observable at all, got {fresh:?}"
         );
 
         let after = dataflows(&router, status, &contact_id).await;
         if TERMINAL_CONTACT_STATUSES.contains(status) {
             assert_eq!(
-                after, fresh,
+                wiring(&after),
+                wiring(&fresh),
                 "case {status}: a contact with no pass left to fly reads the config, so it \
                  must report the config's new parameters, got {after:?}"
             );
@@ -420,7 +424,8 @@ async fn each_contact_of_a_twice_updated_config_keeps_the_parameters_of_its_own_
     .await;
     let scheduled_second = dataflows(&router, "between", &between).await;
     assert_ne!(
-        scheduled_second, scheduled_first,
+        wiring(&scheduled_second),
+        wiring(&scheduled_first),
         "case between: the first update must be observable at all, got {scheduled_second:?}"
     );
 
@@ -442,7 +447,8 @@ async fn each_contact_of_a_twice_updated_config_keeps_the_parameters_of_its_own_
     .await;
     let scheduled_third = dataflows(&router, "after-all", &after_all).await;
     assert_ne!(
-        scheduled_third, scheduled_second,
+        wiring(&scheduled_third),
+        wiring(&scheduled_second),
         "case after-all: the second update must be observable at all, got {scheduled_third:?}"
     );
 

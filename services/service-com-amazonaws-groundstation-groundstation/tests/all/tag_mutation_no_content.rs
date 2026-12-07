@@ -20,9 +20,9 @@
 //! differing along what the rule generalises over:
 //!
 //! * every legal tag map of [`crate::tag_rules::legal_tag_maps`] — the empty map, keys and
-//!   values at each published bound, multi-byte spellings, the documented character set and
-//!   the per-resource tag ceiling — written and then removed again, each call made twice so
-//!   the status cannot depend on whether it changed anything;
+//!   values at each published bound, the documented character set and the per-resource tag
+//!   ceiling — written and then removed again, each call made twice so the status cannot
+//!   depend on whether it changed anything;
 //! * every taggable resource this service hands out (a config of each capability type, a
 //!   mission profile, a dataflow endpoint group, a contact, an ephemeris and an agent), so
 //!   the status belongs to the mutation and not to the kind of resource it addressed;

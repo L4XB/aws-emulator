@@ -174,6 +174,34 @@ pub(crate) async fn dataflows(
     described.body.get("dataflowList").cloned()
 }
 
+/// A reported `dataflowList` reduced to the WIRING it describes: every `dataflowId`
+/// dropped.
+///
+/// A `dataflowId` is "the UUID of the dataflow" (`smithy_query(query="shape",
+/// shape="DataflowDetail")`), and a dataflow belongs to the pass of ONE contact, so two
+/// contacts flown through the same wiring describe it identically while each addresses its
+/// own dataflows by ids of its own. A comparison BETWEEN two contacts is therefore a
+/// comparison of what each reports about the configs; the ids themselves are
+/// `crate::dataflow_edge_rules`' subject.
+///
+/// `pub(crate)`: `tests/all/config_update_reach.rs` compares the same two readers across
+/// contacts, so the reduction is written once.
+pub(crate) fn wiring(dataflows: &Option<Value>) -> Option<Value> {
+    let details = dataflows.as_ref()?.as_array()?;
+    Some(Value::Array(
+        details
+            .iter()
+            .map(|detail| {
+                let mut detail = detail.clone();
+                if let Some(members) = detail.as_object_mut() {
+                    members.remove("dataflowId");
+                }
+                detail
+            })
+            .collect(),
+    ))
+}
+
 /// The `dataflowList` `DescribeContactVersion` reports for the contact's FIRST version —
 /// the other reader of a contact's dataflows, which must describe the same wiring.
 pub(crate) async fn version_dataflows(
@@ -263,7 +291,8 @@ async fn an_update_that_rewires_a_profile_does_not_rewire_contacts_still_to_be_f
         .await;
         let rewired = dataflows(&router, status, &fresh_id).await;
         assert_ne!(
-            rewired, before,
+            wiring(&rewired),
+            wiring(&before),
             "case {status}: the rewiring must be observable at all, got {rewired:?}"
         );
 
@@ -271,7 +300,8 @@ async fn an_update_that_rewires_a_profile_does_not_rewire_contacts_still_to_be_f
         let version_after = version_dataflows(&router, status, &contact_id).await;
         if TERMINAL_CONTACT_STATUSES.contains(status) {
             assert_eq!(
-                after, rewired,
+                wiring(&after),
+                wiring(&rewired),
                 "case {status}: a contact with no pass left to fly reads its profile, so it \
                  must report the profile's new wiring, got {after:?}"
             );
@@ -437,7 +467,8 @@ async fn each_contact_of_a_twice_rewired_profile_keeps_the_wiring_of_its_own_res
     .await;
     let reserved_second = dataflows(&router, "between", &between).await;
     assert_ne!(
-        reserved_second, reserved_first,
+        wiring(&reserved_second),
+        wiring(&reserved_first),
         "case between: the first rewiring must be observable at all, got {reserved_second:?}"
     );
 

@@ -119,6 +119,7 @@ pub struct AntennaUplinkConfig {
 pub struct UplinkSpectrumConfig {
     pub center_frequency: Frequency,
     pub polarization: Option<String>,
+    pub bandwidth: Option<FrequencyBandwidth>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.groundstation#Eirp")]
@@ -232,6 +233,7 @@ pub struct DataflowDetail {
     pub source: Option<Source>,
     pub destination: Option<Destination>,
     pub error_message: Option<String>,
+    pub dataflow_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.groundstation#Source")]

@@ -52,7 +52,9 @@ use crate::scheduling_loop::{
     ABSENT_CONFIG_ARN, ABSENT_MISSION_PROFILE_ARN, ABSENT_UUID, REGION, STATION,
 };
 use crate::tag_mutation_no_content::TAG_MUTATION_SUCCESS_STATUS;
-use crate::tag_rules::{illegal_tag_maps, legal_tag_maps, tag_map};
+use crate::tag_rules::{
+    assert_tag_rules_refusal, illegal_tag_maps, legal_tag_maps, tag_map, TagRefusal,
+};
 
 /// `arn` as the ONE `{resourceArn}` path segment of `/tags/{resourceArn}`.
 ///
@@ -753,29 +755,13 @@ async fn an_assignment_is_held_to_the_platform_tag_rules_every_create_enforces()
     // and a length counted in characters rather than bytes — run here through
     // `TagResource` instead of through a create.
     let target = fresh_config(&router, "tag rules target").await;
-    for (row, tags) in illegal_tag_maps() {
+    for (row, tags, refusal) in illegal_tag_maps() {
         let case = format!("TagResource / {row}");
         let before = list_tags(&router, &target).await;
         let held = reported_tags(&case, &before);
 
         let refused = tag_resource_body(&router, &target, Some(&tags)).await;
-        assert_eq!(
-            refused.status, 431,
-            "case {case:?}: expected 431, got {} {}",
-            refused.status, refused.body
-        );
-        assert_eq!(
-            refused.error_code(),
-            "InvalidParameterException",
-            "case {case:?}: expected InvalidParameterException, got {}",
-            refused.body
-        );
-        assert_eq!(
-            refused.field("parameterName"),
-            &json!(TAGS_PARAMETER),
-            "case {case:?}: the refusal must name the tags member, got {}",
-            refused.body
-        );
+        assert_tag_rules_refusal(&case, &refused, refusal, TAGS_PARAMETER);
 
         let after = list_tags(&router, &target).await;
         assert_eq!(
@@ -852,22 +838,11 @@ async fn the_per_resource_tag_ceiling_is_judged_against_the_merged_map() {
     let mut one_more = Map::new();
     one_more.insert("one-too-many".to_string(), json!("v"));
     let refused = tag_resource_body(&router, &full, Some(&Value::Object(one_more))).await;
-    assert_eq!(
-        refused.status, 431,
-        "case one past the ceiling: expected 431, got {} {}",
-        refused.status, refused.body
-    );
-    assert_eq!(
-        refused.error_code(),
-        "InvalidParameterException",
-        "case one past the ceiling: expected InvalidParameterException, got {}",
-        refused.body
-    );
-    assert_eq!(
-        refused.field("parameterName"),
-        &json!(TAGS_PARAMETER),
-        "case one past the ceiling: the refusal must name the tags member, got {}",
-        refused.body
+    assert_tag_rules_refusal(
+        "one past the ceiling",
+        &refused,
+        TagRefusal::Parameter,
+        TAGS_PARAMETER,
     );
     let after = list_tags(&router, &full).await;
     assert_eq!(

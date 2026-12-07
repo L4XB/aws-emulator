@@ -7,17 +7,18 @@
 //! `RegisterAgent` takes a `tags` map (`smithy_query(query="operation",
 //! operation="RegisterAgent")`) and is a create, so it is held to the one rule every
 //! operation of this service that accepts a tag map is held to: a request whose `tags`
-//! map breaks the AWS tagging rules is refused with the modelled
-//! `InvalidParameterException` (HTTP 431) naming the `tags` member and registers NOTHING,
-//! while a map inside every bound is registered and reads back verbatim through the
+//! map breaks the AWS tagging rules registers NOTHING and is refused — as HTTP 400
+//! `BadRequestException` where the rule is one the model states on the tag shapes, and as
+//! the modelled `InvalidParameterException` (HTTP 431) naming the `tags` member where it is
+//! not — while a map inside every bound is registered and reads back verbatim through the
 //! resource's tag read.
 //!
 //! The rule is a property of the TAG MAP, not of the resource, so the rows are the very
 //! tables [`crate::tag_rules`] asserts over the other creates of this service — a
 //! reserved `aws:` key in each spelling, keys and values at and past their published
-//! bounds, counted in characters rather than bytes, and tag counts at and past the
-//! per-resource ceiling — rather than a second copy of them. The bounds themselves are
-//! the constants in `state`, each citing its source.
+//! bounds, the characters the modelled pattern admits and one it does not, and tag counts
+//! at and past the per-resource ceiling — rather than a second copy of them. The bounds
+//! themselves are the constants in `state`, each citing its source.
 
 use std::collections::BTreeMap;
 
@@ -27,7 +28,7 @@ use service_com_amazonaws_groundstation_groundstation::state::{service_state, TA
 use crate::agent_lifecycle::{capability_arn, get_configuration, register};
 use crate::resource_tagging::{agent_arn, list_tags, reported_tags};
 use crate::scheduling_loop::{harness_with_engine, is_uuid};
-use crate::tag_rules::{illegal_tag_maps, legal_tag_maps};
+use crate::tag_rules::{assert_tag_rules_refusal, illegal_tag_maps, legal_tag_maps};
 
 /// A `RegisterAgent` request carrying `tags` when the row names a map, with the required
 /// members of `AgentDetails` and `DiscoveryData` and the cpu-core member the service
@@ -86,37 +87,12 @@ fn expected_tags(case: &str, tags: &Value) -> BTreeMap<String, String> {
 async fn an_illegal_tag_map_is_refused_by_register_agent_and_registers_nothing() {
     let (router, engine) = harness_with_engine();
 
-    for (row, (label, tags)) in illegal_tag_maps().into_iter().enumerate() {
+    for (row, (label, tags, refusal)) in illegal_tag_maps().into_iter().enumerate() {
         let case = format!("RegisterAgent / {label}");
         let before = stored_agents(&engine);
         let reply = register(&router, registration(row, Some(&tags))).await;
 
-        assert_eq!(
-            reply.status, 431,
-            "case {case:?}: expected 431, got {} {}",
-            reply.status, reply.body
-        );
-        assert_eq!(
-            reply.error_code(),
-            "InvalidParameterException",
-            "case {case:?}: expected InvalidParameterException, got {}",
-            reply.body
-        );
-        assert_eq!(
-            reply.field("parameterName"),
-            &json!(TAGS_PARAMETER),
-            "case {case:?}: the refusal must name the tags member, got {}",
-            reply.body
-        );
-        assert!(
-            reply
-                .body
-                .get("message")
-                .and_then(Value::as_str)
-                .is_some_and(|message| !message.is_empty()),
-            "case {case:?}: the refusal must carry a message, got {}",
-            reply.body
-        );
+        assert_tag_rules_refusal(&case, &reply, refusal, TAGS_PARAMETER);
         assert!(
             reply.body.get("agentId").is_none(),
             "case {case:?}: a refused registration must mint no agentId, got {}",

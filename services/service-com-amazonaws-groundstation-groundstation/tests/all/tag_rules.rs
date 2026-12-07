@@ -6,18 +6,21 @@
 //! [`crate::scheduling_loop`]).
 //!
 //! One RULE, asserted over a table rather than one recorded request: a create carrying a
-//! `tags` map that breaks the AWS tagging rules is refused with the modelled
-//! `InvalidParameterException` (HTTP 431) naming the `tags` member, and NOTHING is
-//! stored — a key in the reserved `aws:` namespace (in any letter case), a key outside
-//! 1–128 characters, a value past 256 characters, or more than 50 tags on one resource.
-//! Its mirror: a map inside every one of those bounds is created and reads back verbatim
-//! through the resource's own Get/Describe.
+//! `tags` map that breaks the AWS tagging rules stores NOTHING and is refused — by this
+//! service's request validator, as HTTP 400 `BadRequestException`, where what a tag VALUE
+//! is spelled with or how long it is breaks what the model declares for it, and by the
+//! operation's own tagging rules, as the modelled `InvalidParameterException` (HTTP 431)
+//! naming the `tags` member, where a KEY is outside 1–128 characters or the character class
+//! a tag is spelled over, sits in the reserved `aws:` namespace (in any letter case), or the
+//! map carries more than 50 tags ([`TagRefusal`] states the split). Its mirror: a map inside
+//! every one of those bounds is created and reads back verbatim through the resource's own
+//! Get/Describe.
 //!
 //! The rule is a property of the TAG MAP, not of the resource, so both tables run
 //! against every create path of this service that takes tags — `CreateConfig`,
 //! `CreateMissionProfile`, `CreateDataflowEndpointGroup` and `ReserveContact` — and the
 //! rows vary what the rule generalises over: which reserved spelling, key length, value
-//! length, tag count, and whether a length is counted in characters or bytes.
+//! length, tag count, and which characters a key and a value are spelled over.
 //!
 //! The two tables are `pub(crate)`: `TagResource` assigns a tag map to an EXISTING
 //! resource and is held to the same rules, which `crate::resource_tagging` asserts over
@@ -28,8 +31,8 @@
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_groundstation_groundstation::state::{
-    service_state, MAX_TAGS_PER_RESOURCE, MAX_TAG_VALUE_CHARS, RESERVED_TAG_KEY_PREFIX,
-    TAGS_PARAMETER, TAG_KEY_CHARS,
+    service_state, BAD_REQUEST_ERROR_CODE, INVALID_REQUEST_BODY, MAX_TAGS_PER_RESOURCE,
+    MAX_TAG_VALUE_CHARS, RESERVED_TAG_KEY_PREFIX, TAGS_PARAMETER, TAG_KEY_CHARS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -39,9 +42,96 @@ use crate::scheduling_loop::{
     STATION,
 };
 
-/// A multi-byte character, for the rows that assert a length bound is counted in
-/// CHARACTERS and not in the bytes a UTF-8 encoding of them takes.
-const WIDE_CHAR: char = 'é';
+/// A character outside the set the modelled tag shapes admit.
+///
+/// Source: the `pattern` on `TagKey` and on `TagValue`, `^[a-zA-Z0-9 _.:/=+@-]+$` and
+/// `^[a-zA-Z0-9 _.:/=+@-]*$` (`smithy_query(query="shape", shape="TagsMap")`) — letters,
+/// digits, spaces and `+ - = . _ : / @`, and nothing else, so a tag spelled with this
+/// character breaks a rule the model states.
+const OUTSIDE_THE_CHARACTER_SET: char = 'é';
+
+/// A key spelled over every character the modelled pattern DOES admit, for the rows that
+/// assert the set is admitted whole rather than narrowed.
+const INSIDE_THE_CHARACTER_SET: &str = "cost center:dept/1 +=._-@";
+
+/// Which of this service's two refusals a tag map that breaks the rules earns.
+///
+/// `pub(crate)`: the suites that run the tables below through another operation
+/// (`crate::resource_tagging`, `crate::agent_registration_tags`) and the one that asserts
+/// the key rules of a removal (`crate::tag_removal`) judge a refusal the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TagRefusal {
+    /// The request validator refuses the body before any handler runs, as HTTP 400
+    /// `BadRequestException` with one fixed sentence (`state::INVALID_REQUEST_BODY`) — what
+    /// a tag VALUE outside the length or the character class the model declares for it, and
+    /// a `tagKeys` member outside its own declared bounds, earn.
+    RequestBody,
+    /// The operation's own tagging rules refuse it, as the modelled
+    /// `InvalidParameterException` (HTTP 431) naming the member at fault and stating the
+    /// rule it failed — what a tag KEY outside its length or the character class a tag is
+    /// spelled over, the reserved `aws:` namespace and the number of tags one resource may
+    /// carry earn.
+    Parameter,
+}
+
+/// Assert `reply` is the refusal `refusal` describes, naming `parameter` as the member at
+/// fault where the operation is the one refusing.
+pub(crate) fn assert_tag_rules_refusal(
+    case: &str,
+    reply: &Reply,
+    refusal: TagRefusal,
+    parameter: &str,
+) {
+    match refusal {
+        TagRefusal::RequestBody => {
+            assert_eq!(
+                reply.status, 400,
+                "case {case:?}: the request validator refuses the body 400, got {} {}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                reply.error_code(),
+                BAD_REQUEST_ERROR_CODE,
+                "case {case:?}: expected {BAD_REQUEST_ERROR_CODE}, got {}",
+                reply.body
+            );
+            assert_eq!(
+                reply.field("message"),
+                &json!(INVALID_REQUEST_BODY),
+                "case {case:?}: the validator states one fixed sentence, got {}",
+                reply.body
+            );
+        }
+        TagRefusal::Parameter => {
+            assert_eq!(
+                reply.status, 431,
+                "case {case:?}: expected 431, got {} {}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                reply.error_code(),
+                "InvalidParameterException",
+                "case {case:?}: expected InvalidParameterException, got {}",
+                reply.body
+            );
+            assert_eq!(
+                reply.field("parameterName"),
+                &json!(parameter),
+                "case {case:?}: the refusal must name the {parameter} member, got {}",
+                reply.body
+            );
+            assert!(
+                reply
+                    .body
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .is_some_and(|message| !message.is_empty()),
+                "case {case:?}: the refusal must carry a message, got {}",
+                reply.body
+            );
+        }
+    }
+}
 
 /// Which create path a row is sent to. The rule is the tag map's, so every row runs
 /// against all of them.
@@ -213,8 +303,9 @@ fn sized(fill: char, chars: usize) -> String {
     std::iter::repeat_n(fill, chars).collect()
 }
 
-/// The tag maps the rules refuse, each row differing in WHAT it breaks.
-pub(crate) fn illegal_tag_maps() -> Vec<(String, Value)> {
+/// The tag maps the rules refuse, each row differing in WHAT it breaks and in which of the
+/// two refusals that earns.
+pub(crate) fn illegal_tag_maps() -> Vec<(String, Value, TagRefusal)> {
     let (min_key, max_key) = TAG_KEY_CHARS;
     vec![
         (
@@ -223,10 +314,12 @@ pub(crate) fn illegal_tag_maps() -> Vec<(String, Value)> {
                 &format!("{RESERVED_TAG_KEY_PREFIX}cloudformation:stack-name"),
                 "demo",
             ),
+            TagRefusal::Parameter,
         ),
         (
             "the reserved prefix as the whole key".to_string(),
             one_tag(RESERVED_TAG_KEY_PREFIX, "x"),
+            TagRefusal::Parameter,
         ),
         (
             "the reserved prefix spelled in upper case".to_string(),
@@ -234,33 +327,42 @@ pub(crate) fn illegal_tag_maps() -> Vec<(String, Value)> {
                 &format!("{}owner", RESERVED_TAG_KEY_PREFIX.to_uppercase()),
                 "team",
             ),
+            TagRefusal::Parameter,
         ),
         (
             "the reserved prefix spelled in mixed case".to_string(),
             one_tag("Aws:createdBy", "cloudformation"),
+            TagRefusal::Parameter,
         ),
         (
             "a reserved key beside a legal one".to_string(),
             json!({"mission": "demo", "aws:createdBy": "cloudformation"}),
+            TagRefusal::Parameter,
         ),
         (
             format!("an empty key, below the floor of {min_key}"),
             one_tag("", "value"),
+            TagRefusal::Parameter,
         ),
         (
             format!("a key of {} characters, one past the ceiling", max_key + 1),
             one_tag(&sized('k', max_key + 1), "value"),
+            TagRefusal::Parameter,
         ),
         (
             "a key far past the ceiling".to_string(),
             one_tag(&sized('k', 300), "value"),
+            TagRefusal::Parameter,
         ),
         (
-            format!(
-                "a key of {} multi-byte characters, one past the ceiling",
-                max_key + 1
-            ),
-            one_tag(&sized(WIDE_CHAR, max_key + 1), "value"),
+            "a key spelled with a character the modelled set does not admit".to_string(),
+            one_tag(&sized(OUTSIDE_THE_CHARACTER_SET, 4), "value"),
+            TagRefusal::Parameter,
+        ),
+        (
+            "a value spelled with a character the modelled set does not admit".to_string(),
+            one_tag("charset", &sized(OUTSIDE_THE_CHARACTER_SET, 4)),
+            TagRefusal::RequestBody,
         ),
         (
             format!(
@@ -268,10 +370,12 @@ pub(crate) fn illegal_tag_maps() -> Vec<(String, Value)> {
                 MAX_TAG_VALUE_CHARS + 1
             ),
             one_tag("size", &sized('v', MAX_TAG_VALUE_CHARS + 1)),
+            TagRefusal::RequestBody,
         ),
         (
             "a value far past the ceiling".to_string(),
             one_tag("size", &sized('v', 400)),
+            TagRefusal::RequestBody,
         ),
         (
             format!(
@@ -279,16 +383,19 @@ pub(crate) fn illegal_tag_maps() -> Vec<(String, Value)> {
                 MAX_TAGS_PER_RESOURCE + 1
             ),
             tag_map(MAX_TAGS_PER_RESOURCE + 1),
+            TagRefusal::Parameter,
         ),
         (
             "far more tags than the ceiling".to_string(),
             tag_map(MAX_TAGS_PER_RESOURCE + 10),
+            TagRefusal::Parameter,
         ),
     ]
 }
 
-/// The tag maps the rules allow, including every published bound and the near misses of
-/// the reserved prefix. `None` is a request with no `tags` member at all.
+/// The tag maps the rules allow, including every published bound, the whole character set
+/// the modelled pattern admits and the near misses of the reserved prefix. `None` is a
+/// request with no `tags` member at all.
 pub(crate) fn legal_tag_maps() -> Vec<(String, Option<Value>)> {
     let (min_key, max_key) = TAG_KEY_CHARS;
     vec![
@@ -306,8 +413,8 @@ pub(crate) fn legal_tag_maps() -> Vec<(String, Option<Value>)> {
             Some(one_tag(&sized('k', max_key), "v")),
         ),
         (
-            format!("a key of {max_key} multi-byte characters, the ceiling"),
-            Some(one_tag(&sized(WIDE_CHAR, max_key), "v")),
+            "a key and a value over every character the modelled set admits".to_string(),
+            Some(one_tag(INSIDE_THE_CHARACTER_SET, "a b+c=d.e_f:g/h@i")),
         ),
         (
             format!("a value of {MAX_TAG_VALUE_CHARS} characters, the ceiling"),
@@ -333,38 +440,13 @@ async fn an_illegal_tag_map_is_refused_on_every_create_path_and_stores_nothing()
     let (router, engine) = harness_with_engine();
 
     for target in Target::ALL {
-        for (index, (row, tags)) in illegal_tag_maps().into_iter().enumerate() {
+        for (index, (row, tags, refusal)) in illegal_tag_maps().into_iter().enumerate() {
             let case = format!("{} / {row}", target.label());
             let before = stored_count(&engine, target);
             let name = format!("tag-refusal-{index}");
             let reply = create_tagged(&router, target, &name, Some(&tags), index).await;
 
-            assert_eq!(
-                reply.status, 431,
-                "case {case:?}: expected 431, got {} {}",
-                reply.status, reply.body
-            );
-            assert_eq!(
-                reply.error_code(),
-                "InvalidParameterException",
-                "case {case:?}: expected InvalidParameterException, got {}",
-                reply.body
-            );
-            assert_eq!(
-                reply.field("parameterName"),
-                &json!(TAGS_PARAMETER),
-                "case {case:?}: the refusal must name the tags member, got {}",
-                reply.body
-            );
-            assert!(
-                reply
-                    .body
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .is_some_and(|message| !message.is_empty()),
-                "case {case:?}: the refusal must carry a message, got {}",
-                reply.body
-            );
+            assert_tag_rules_refusal(&case, &reply, refusal, TAGS_PARAMETER);
             assert!(
                 reply.body.get(id_member(target)).is_none(),
                 "case {case:?}: a refused create must mint no id, got {}",

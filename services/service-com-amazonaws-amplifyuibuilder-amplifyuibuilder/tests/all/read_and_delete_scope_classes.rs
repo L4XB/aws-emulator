@@ -30,12 +30,16 @@
 //! nowhere.
 //!
 //! The rule is written down twice over — as code in the handlers, and as prose in the
-//! module doc of each file that states what a read or a delete addressed by the triple
-//! answers for an id it cannot resolve. The last case below holds every such statement to
-//! the wire: a statement must name both classes of the pair, state the predicate that
-//! decides which class an id falls in — WHERE the id resolves, never the scope the request
-//! addressed, which both classes get wrong — and pair each class with the status this run
-//! observed it being answered with.
+//! module doc of each file that states what a call addressed by the triple answers for an
+//! id it cannot resolve. The last case below holds every such statement to the wire: a
+//! statement must name both classes of the pair, state the predicate that decides which
+//! class an id falls in — WHERE the id resolves, never the scope the request addressed,
+//! which both classes get wrong — and pair each class, in the paragraph that names it,
+//! with the status this run observed that class being answered with.
+//!
+//! WHICH statements those are is not written down here: `miss_rule_prose_census` derives
+//! them from this crate's own handlers and suites, so a file that states the rule is held
+//! to it without anyone putting it on a list.
 //!
 //! Each suite in this crate carries its own request harness, so this one does too.
 
@@ -45,6 +49,8 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::miss_rule_prose_census::{module_doc_paragraphs, prose_copies, MissClass};
 
 /// A SigV4 credential scope naming this service: it is what routes a request here.
 const SIGNED_FOR_AMPLIFYUIBUILDER: &str = "AWS4-HMAC-SHA256 \
@@ -525,124 +531,33 @@ async fn an_id_that_resolves_nowhere_is_reported_absent_on_read_and_delete() {
     }
 }
 
-/// One of the two classes an id the service cannot resolve falls in, with the prose this
-/// crate's rule is stated in: the shape the class is reported as, and the predicate that
-/// decides membership of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MissClass {
-    WrongScope,
-    Absent,
-}
-
-impl MissClass {
-    const ALL: [Self; 2] = [Self::WrongScope, Self::Absent];
-
-    /// The modelled shape the class is reported as.
-    fn shape(self) -> &'static str {
-        match self {
-            Self::WrongScope => "InvalidParameterException",
-            Self::Absent => "ResourceNotFoundException",
-        }
-    }
-
-    /// The phrasings this crate's prose states membership of the class with — all of them
-    /// about WHERE the id resolves, which is what decides the class. A statement that
-    /// gives none of them describes the class by the scope the request addressed, which
-    /// the ids of BOTH classes fail to name a resource in, so it tells its reader that one
-    /// refusal answers every unresolvable id.
-    fn predicates(self) -> &'static [&'static str] {
-        match self {
-            Self::WrongScope => &[
-                "another app environment",
-                "different app environment",
-                "another app or environment",
-            ],
-            Self::Absent => &["anywhere", "nowhere"],
-        }
-    }
-}
-
-/// Every prose statement of the rule this suite holds to the wire: the module doc of the
-/// READ and the DELETE handler of each kind, and of each suite that states what a read or
-/// a delete answers for an id it cannot resolve. Every kind's pair of handlers must be
-/// here — `stated_copies_cover_every_kind` below is what holds this list to that.
-const STATED_COPIES: [(&str, &str); 9] = [
-    (
-        "src/ops/get_component.rs",
-        include_str!("../../src/ops/get_component.rs"),
-    ),
-    (
-        "src/ops/delete_component.rs",
-        include_str!("../../src/ops/delete_component.rs"),
-    ),
-    (
-        "src/ops/get_form.rs",
-        include_str!("../../src/ops/get_form.rs"),
-    ),
-    (
-        "src/ops/delete_form.rs",
-        include_str!("../../src/ops/delete_form.rs"),
-    ),
-    (
-        "src/ops/get_theme.rs",
-        include_str!("../../src/ops/get_theme.rs"),
-    ),
-    (
-        "src/ops/delete_theme.rs",
-        include_str!("../../src/ops/delete_theme.rs"),
-    ),
-    (
-        "tests/all/read_and_delete_scope_classes.rs",
-        include_str!("read_and_delete_scope_classes.rs"),
-    ),
-    (
-        "tests/all/theme_deletion.rs",
-        include_str!("theme_deletion.rs"),
-    ),
-    ("tests/all/form_delete.rs", include_str!("form_delete.rs")),
-];
-
-/// The census above states the rule for every kind addressed by the triple: the read and
-/// the delete handler of each one is in it, so a kind whose handlers nobody listed fails
-/// here rather than going unheld.
+/// The derived census states the rule for every kind addressed by the triple: the read and
+/// the delete handler of each one is in it, so a handler whose doc stops stating what it
+/// answers for an id it cannot resolve fails here rather than going unheld.
 #[test]
 fn stated_copies_cover_every_kind() {
+    let censused = prose_copies();
+    let paths: Vec<&str> = censused.iter().map(|(path, _)| path.as_str()).collect();
     for kind in Kind::ALL {
         for operation in ["get", "delete"] {
             let expected = format!("src/ops/{operation}_{}.rs", kind.stem());
             assert!(
-                STATED_COPIES.iter().any(|(path, _)| *path == expected),
+                paths.contains(&expected.as_str()),
                 "case {expected:?}: the {kind:?} {operation} handler states what it answers for \
                  an id it cannot resolve, so its module doc must be among the statements held to \
-                 the wire, got {:?}",
-                STATED_COPIES.map(|(path, _)| path)
+                 the wire, got {paths:?}"
             );
         }
     }
 }
 
-/// The SUMMARY of a file's module doc: its `//!` lines down to the first `//!` heading,
-/// which in a handler is where the generated contract of the modelled operation begins.
-/// The summary is the first prose a reader and an editor of the file meet, and so the one
-/// place a rule can be stated as something the service does not do.
-fn module_doc_summary(source: &str) -> String {
-    source
-        .lines()
-        .map(str::trim_start)
-        .filter(|line| line.starts_with("//!"))
-        .map(|line| line.trim_start_matches("//!").trim())
-        .take_while(|line| !line.starts_with("##"))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Every character offset at which `summary` writes `status` as an HTTP status — the
+/// Every character offset at which `paragraph` writes `status` as an HTTP status — the
 /// spellings this crate's prose uses, `HTTP 404`, `(404)` and a bare `404` in a table cell
 /// — and never the digits of a longer number that merely contains them.
-fn status_offsets(summary: &str, status: u16) -> Vec<usize> {
+fn status_offsets(paragraph: &str, status: u16) -> Vec<usize> {
     let digits = status.to_string();
-    let bytes = summary.as_bytes();
-    summary
+    let bytes = paragraph.as_bytes();
+    paragraph
         .match_indices(&digits)
         .filter(|(at, _)| {
             let before = at.checked_sub(1).and_then(|index| bytes.get(index)).copied();
@@ -654,17 +569,19 @@ fn status_offsets(summary: &str, status: u16) -> Vec<usize> {
         .collect()
 }
 
-/// The status `summary` writes nearest to the class named at `offset` — the status that
-/// statement pairs the class with.
+/// The status the PARAGRAPH naming a class writes nearest to it, at `offset` — the status
+/// that statement pairs the class with. The paragraph is the unit a pairing is stated in:
+/// a class named in one paragraph and a status written in another are two statements, not
+/// one pairing.
 ///
-/// `None` when the summary writes neither status (a statement that names the classes by
+/// `None` when the paragraph writes neither status (a paragraph that names the classes by
 /// shape alone pairs them with no status, and so contradicts none) or writes two of them
 /// equally near, which pairs the class with neither.
-fn paired_status(summary: &str, offset: usize, statuses: [u16; 2]) -> Option<u16> {
+fn paired_status(paragraph: &str, offset: usize, statuses: [u16; 2]) -> Option<u16> {
     let mut distances: Vec<(usize, u16)> = statuses
         .iter()
         .flat_map(|status| {
-            status_offsets(summary, *status)
+            status_offsets(paragraph, *status)
                 .into_iter()
                 .map(move |at| (at.abs_diff(offset), *status))
         })
@@ -678,6 +595,80 @@ fn paired_status(summary: &str, offset: usize, statuses: [u16; 2]) -> Option<u16
         return None;
     }
     Some(status)
+}
+
+/// The statuses this suite holds a statement to, in the order `MissClass::ALL` names the
+/// classes: the wrong-scope class's and the absent class's. The wire case below reads them
+/// off the run instead; the case that pins the pairing itself needs them as literals.
+const PAIRABLE_STATUSES: [u16; 2] = [400, 404];
+
+/// A pairing is read inside the PARAGRAPH that states it. The rows differ along what that
+/// generalises over: which class the paragraph pairs, whether it pairs it with its own
+/// status or the other's, whether it writes a status at all, and whether the status it
+/// would be paired with stands in another paragraph of the same doc.
+#[test]
+fn a_pairing_is_read_inside_the_paragraph_that_states_it() {
+    let rows: [(&str, &str, MissClass, Option<u16>); 5] = [
+        (
+            "the pair, each class beside its own status",
+            "//! An id another app environment owns answers the modelled\n\
+             //! `InvalidParameterException` (HTTP 400); an id that resolves nowhere answers\n\
+             //! the modelled `ResourceNotFoundException` (HTTP 404).\n",
+            MissClass::WrongScope,
+            Some(400),
+        ),
+        (
+            "the pair, each class beside its own status, read for the absent class",
+            "//! An id another app environment owns answers the modelled\n\
+             //! `InvalidParameterException` (HTTP 400); an id that resolves nowhere answers\n\
+             //! the modelled `ResourceNotFoundException` (HTTP 404).\n",
+            MissClass::Absent,
+            Some(404),
+        ),
+        (
+            "a class paired with the other class's status",
+            "//! An id that resolves nowhere answers the modelled\n\
+             //! `ResourceNotFoundException` (HTTP 400).\n",
+            MissClass::Absent,
+            Some(400),
+        ),
+        (
+            "a paragraph that names the class and no status",
+            "//! An id that resolves nowhere answers the modelled\n\
+             //! `ResourceNotFoundException`, carrying this service's not-found literal.\n",
+            MissClass::Absent,
+            None,
+        ),
+        (
+            "a class named in one paragraph, the statuses written in another",
+            "//! An id another app environment owns answers the modelled\n\
+             //! `InvalidParameterException` (HTTP 400), and an id that resolves nowhere the\n\
+             //! modelled `ResourceNotFoundException` (HTTP 404).\n\
+             //!\n\
+             //! `UpdateTheme` declares neither shape, so each is widened in: the absent case\n\
+             //! answers the `ResourceNotFoundException` its `GetTheme` sibling declares.\n",
+            MissClass::Absent,
+            None,
+        ),
+    ];
+
+    for (case, source, class, expected) in rows {
+        let paragraphs = module_doc_paragraphs(source);
+        let paragraph = paragraphs
+            .iter()
+            .rev()
+            .find(|paragraph| paragraph.contains(class.shape()))
+            .unwrap_or_else(|| panic!("case {case:?}: the doc must name the {class:?} class"));
+        let at = paragraph
+            .rfind(class.shape())
+            .expect("the paragraph names the class");
+        let paired = paired_status(paragraph, at, PAIRABLE_STATUSES);
+        assert_eq!(
+            paired, expected,
+            "case {case:?}: expected the {class:?} class to be paired with {expected:?}, got \
+             {paired:?} in {paragraph:?}"
+        );
+    }
 }
 
 /// Drive both classes of the pair through the READ and the DELETE of every kind and report
@@ -755,6 +746,9 @@ async fn status_of_each_class() -> [(MissClass, u16); 2] {
 /// names one class, or that describes a class by the scope the request addressed (which
 /// the ids of both classes fail to name a resource in), or that pairs a class with the
 /// other's status, is a contract no caller gets.
+///
+/// The statements are every one `miss_rule_prose_census` derives from this crate's
+/// handlers and suites, so adding a file that states the rule adds a row here.
 #[tokio::test]
 async fn every_stated_copy_of_the_miss_rule_is_the_rule_the_wire_answers() {
     let statuses = status_of_each_class().await;
@@ -766,8 +760,9 @@ async fn every_stated_copy_of_the_miss_rule_is_the_rule_the_wire_answers() {
     );
     let answered = statuses.map(|(_, status)| status);
 
-    for (path, source) in STATED_COPIES {
-        let summary = module_doc_summary(source);
+    for (path, source) in prose_copies() {
+        let paragraphs = module_doc_paragraphs(&source);
+        let summary = paragraphs.join(" ");
         assert!(
             !summary.is_empty(),
             "case {path:?}: expected a module doc stating what the operation answers for an id \
@@ -793,16 +788,19 @@ async fn every_stated_copy_of_the_miss_rule_is_the_rule_the_wire_answers() {
                 class.predicates()
             );
 
-            for (at, _) in summary.match_indices(class.shape()) {
-                let Some(paired) = paired_status(&summary, at, answered) else {
-                    continue;
-                };
-                assert_eq!(
-                    paired, status,
-                    "case {path:?}: the stated rule pairs the {class:?} class ({}) with HTTP \
-                     {paired}, but the emulator answers HTTP {status} for it, got {summary:?}",
-                    class.shape()
-                );
+            for paragraph in &paragraphs {
+                for (at, _) in paragraph.match_indices(class.shape()) {
+                    let Some(paired) = paired_status(paragraph, at, answered) else {
+                        continue;
+                    };
+                    assert_eq!(
+                        paired, status,
+                        "case {path:?}: the stated rule pairs the {class:?} class ({}) with HTTP \
+                         {paired}, but the emulator answers HTTP {status} for it, got \
+                         {paragraph:?}",
+                        class.shape()
+                    );
+                }
             }
         }
     }

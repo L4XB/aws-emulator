@@ -9,10 +9,10 @@
 //! — tells TWO failures apart by WHERE the id resolves, and the classification is per
 //! failure class, not per resource kind:
 //!
-//! | the id ...                                 | status | message                                              |
-//! |--------------------------------------------|--------|------------------------------------------------------|
-//! | resolves under another app environment     | 400    | contains "does not belong to that app or environment"|
-//! | resolves nowhere                           | 404    | "The item specified was not found"                   |
+//! | the id ...                                 | status | class                       | message                                              |
+//! |--------------------------------------------|--------|-----------------------------|------------------------------------------------------|
+//! | resolves under another app environment     | 400    | `InvalidParameterException` | contains "does not belong to that app or environment"|
+//! | resolves nowhere                           | 404    | `ResourceNotFoundException` | "The item specified was not found"                   |
 //!
 //! Each case is run over a TABLE: the rows differ in the resource KIND addressed, in
 //! which half of the (appId, environmentName) pair the request gets wrong, and in whether

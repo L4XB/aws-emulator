@@ -29,7 +29,8 @@
 //! BOTH statements to it: every prose copy must name both classes of the pair, because a
 //! copy that names one of them states a rule this service does not follow, and the two
 //! classes must then answer their own status on the same operation in the same run, so the
-//! pair cannot be read as one class.
+//! pair cannot be read as one class. WHICH files state it is not listed here:
+//! `miss_rule_prose_census` derives the copies from this crate's handlers and suites.
 //!
 //! Each suite in this crate carries its own request harness, so this one does too.
 
@@ -42,6 +43,8 @@ use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::state::{
 };
 use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::miss_rule_prose_census::{module_doc_summary, prose_copies};
 
 /// A SigV4 credential scope naming this service: it is what routes a request here.
 const SIGNED_FOR_AMPLIFYUIBUILDER: &str = "AWS4-HMAC-SHA256 \
@@ -554,90 +557,6 @@ async fn a_theme_addressed_in_its_own_scope_is_served() {
 const WRONG_SCOPE_STATUS: u16 = 400;
 const ABSENT_STATUS: u16 = 404;
 
-/// Every prose copy of the miss rule in this crate: the file it lives in, and that file's
-/// source.
-///
-/// A file is listed when its MODULE doc — the first prose a reader and an editor of the
-/// file meet — states what an operation addressed by (appId, environmentName, id) answers
-/// for an id it cannot resolve. A module doc that states another rule and leaves the
-/// refusal classes to the doc of the case that drives them (`form_update.rs`,
-/// `theme_lifecycle.rs`) states no copy of this rule and is not listed.
-const STATED_COPIES: [(&str, &str); 16] = [
-    ("tests/all/theme_update.rs", include_str!("theme_update.rs")),
-    (
-        "tests/all/theme_deletion.rs",
-        include_str!("theme_deletion.rs"),
-    ),
-    (
-        "tests/all/theme_scope_classes.rs",
-        include_str!("theme_scope_classes.rs"),
-    ),
-    (
-        "tests/all/read_and_delete_scope_classes.rs",
-        include_str!("read_and_delete_scope_classes.rs"),
-    ),
-    (
-        "tests/all/update_absent_id_refusal_class.rs",
-        include_str!("update_absent_id_refusal_class.rs"),
-    ),
-    ("tests/all/form_delete.rs", include_str!("form_delete.rs")),
-    (
-        "tests/all/component_refusals.rs",
-        include_str!("component_refusals.rs"),
-    ),
-    (
-        "src/ops/get_theme.rs",
-        include_str!("../../src/ops/get_theme.rs"),
-    ),
-    (
-        "src/ops/update_theme.rs",
-        include_str!("../../src/ops/update_theme.rs"),
-    ),
-    (
-        "src/ops/delete_theme.rs",
-        include_str!("../../src/ops/delete_theme.rs"),
-    ),
-    (
-        "src/ops/get_form.rs",
-        include_str!("../../src/ops/get_form.rs"),
-    ),
-    (
-        "src/ops/update_form.rs",
-        include_str!("../../src/ops/update_form.rs"),
-    ),
-    (
-        "src/ops/delete_form.rs",
-        include_str!("../../src/ops/delete_form.rs"),
-    ),
-    (
-        "src/ops/get_component.rs",
-        include_str!("../../src/ops/get_component.rs"),
-    ),
-    (
-        "src/ops/update_component.rs",
-        include_str!("../../src/ops/update_component.rs"),
-    ),
-    (
-        "src/ops/delete_component.rs",
-        include_str!("../../src/ops/delete_component.rs"),
-    ),
-];
-
-/// The SUMMARY of a file's module doc: its `//!` lines down to the first `//!` heading,
-/// which in a handler is where the generated contract of the modelled operation begins.
-/// The summary is what states the file's rule, and so the one place a rule can be stated
-/// as narrower than it is.
-fn module_doc_summary(source: &str) -> String {
-    source
-        .lines()
-        .map(str::trim_start)
-        .filter(|line| line.starts_with("//!"))
-        .map(|line| line.trim_start_matches("//!").trim())
-        .take_while(|line| !line.starts_with("##"))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// True when `summary` gives `status` as an HTTP status — the two spellings this crate's
 /// prose uses, `HTTP 404` and `(404)` — so a length bound or a count that happens to be
 /// three digits is not read as one.
@@ -646,8 +565,9 @@ fn names_status(summary: &str, status: u16) -> bool {
 }
 
 /// True when `summary` names a class of the pair, by the shape it is reported as or by the
-/// status it is answered with: `get_theme.rs` names the shapes and no status, and
-/// `component_refusals.rs` the statuses and no shape, and both state the pair.
+/// status it is answered with: `get_theme.rs` names the shapes and no status, while
+/// `codegen_job_scope.rs` writes its statuses in a table cell rather than in prose, and
+/// both state the pair.
 fn names_class(summary: &str, shape: &str, status: u16) -> bool {
     summary.contains(shape) || names_status(summary, status)
 }
@@ -655,10 +575,13 @@ fn names_class(summary: &str, shape: &str, status: u16) -> bool {
 /// Every prose copy of the rule names BOTH classes of the pair. A copy that names one of
 /// them tells its reader that one refusal answers every unresolvable id, which is a rule
 /// neither this service nor any case of this crate follows.
+///
+/// The copies are the ones `miss_rule_prose_census` derives from this crate's handlers and
+/// suites, so no file that states the rule can sit outside this case.
 #[test]
 fn every_stated_copy_of_the_miss_rule_names_both_classes() {
-    for (path, source) in STATED_COPIES {
-        let summary = module_doc_summary(source);
+    for (path, source) in prose_copies() {
+        let summary = module_doc_summary(&source);
         assert!(
             !summary.is_empty(),
             "case {path:?}: expected a module doc stating the rule, found none"

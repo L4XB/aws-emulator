@@ -11,10 +11,11 @@
 //!    is on live state: deleting the component that holds a name frees it, and it is
 //!    per app environment, so the same name is free in another one.
 //! 2. A component is addressed by (appId, environmentName, id), so an id that resolves
-//!    under ANOTHER app environment is a wrong-scope request (HTTP 400), told apart from
-//!    an id that names no component anywhere (HTTP 404). Every operation addressed that
-//!    way — `GetComponent`, `UpdateComponent`, `DeleteComponent` — answers the same two,
-//!    and neither refusal changes the store.
+//!    under ANOTHER app environment is a wrong-scope request (the modelled
+//!    `InvalidParameterException`, HTTP 400), told apart from an id that names no
+//!    component anywhere (the modelled `ResourceNotFoundException`, HTTP 404). Every
+//!    operation addressed that way — `GetComponent`, `UpdateComponent`,
+//!    `DeleteComponent` — answers the same two, and neither refusal changes the store.
 //! 3. No error response of one of this service's own modelled exceptions names its shape
 //!    on the wire: no `x-amzn-errortype` header and no `__type` / `code` / `Code` member,
 //!    so a client classifies the failure by status alone. The emulator's own signals keep

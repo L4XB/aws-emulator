@@ -17,7 +17,8 @@
 //! 3. `clientToken` is an `@idempotencyToken`: one token names one job.
 //! 4. An id naming no job ANYWHERE is the modelled `ResourceNotFoundException`
 //!    (HTTP 404), not an empty success. An id that resolves under another app
-//!    environment is the wrong-scope refusal instead — its own suite,
+//!    environment is the wrong-scope refusal instead — the modelled
+//!    `InvalidParameterException` (HTTP 400) — whose own suite is
 //!    `codegen_job_scope.rs`.
 
 use std::collections::BTreeSet;

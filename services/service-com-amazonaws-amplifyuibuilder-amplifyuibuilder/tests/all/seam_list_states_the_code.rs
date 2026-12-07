@@ -98,7 +98,7 @@ const SERVICE_PATH: &str = "src/service.rs";
 
 /// The module doc of a file: its `//!` lines, with that prefix removed, one per line.
 ///
-/// [`super::theme_scope_classes`]'s `module_doc_summary` collapses the same lines into one
+/// [`super::miss_rule_prose_census`]'s `module_doc_summary` collapses the same lines into one
 /// string, which a prose rule is matched against; the seam list is a LIST, so this rule
 /// needs the lines themselves — the header, its bullets and the blank line that ends them.
 fn module_doc(source: &str) -> Vec<String> {

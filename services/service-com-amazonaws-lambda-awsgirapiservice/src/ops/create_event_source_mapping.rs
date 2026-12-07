@@ -724,7 +724,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::excess_filters_refusal`]).
         if let Some(message) = crate::state::excess_filters_refusal(input.filter_criteria.as_ref())
         {
-            return Err(invalid_parameter(message.to_string()));
+            return Err(invalid_parameter(message));
         }
 
         // `BatchSize`'s own related setting, and the one source whose batching window the

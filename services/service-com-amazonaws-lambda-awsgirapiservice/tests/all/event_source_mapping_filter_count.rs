@@ -8,8 +8,9 @@
 //! (`smithy_query(query="shape", shape="FilterCriteria,FilterList")`, which declares a plain
 //! list of `Filter` and so no length bound of its own), and Lambda evaluates at most five of
 //! them for one mapping. A request whose criteria carry more filters than that is therefore
-//! refused `InvalidParameterValueException` (HTTP 400) with the fixed sentence stating the
-//! ceiling, and nothing is written: a refused create leaves no mapping at all and a refused
+//! refused `InvalidParameterValueException` (HTTP 400) with the sentence whose fixed text
+//! carries the quota in force and the number of patterns the request provided, and nothing is
+//! written: a refused create leaves no mapping at all and a refused
 //! update leaves the criteria the mapping already carried. A set at or under the ceiling is
 //! accepted, and an entry carrying no `Pattern` states no filter, so it does not count
 //! towards it — the same reading that makes criteria carrying only such entries no criteria
@@ -102,12 +103,18 @@ fn rows() -> Vec<Row> {
     rows
 }
 
-/// The sentence the refusal carries: fixed text stating the requirement and the ceiling,
-/// never the number of filters sent.
-const TOO_MANY_FILTERS_MESSAGE: &str = "Maximum number of filters in FilterCriteria is 5";
+/// The sentence the refusal carries: fixed text around the two counts it states — the quota
+/// in force on the member, and how many filter patterns the request provided.
+fn too_many_filters_message(provided: usize) -> String {
+    format!(
+        "Too many filter patterns, maximum allowed {CEILING} patterns, provided {provided} \
+         patterns."
+    )
+}
 
-/// Assert that `answer` is the modelled 400 carrying exactly that sentence.
-fn assert_refused(case: &str, operation: &str, answer: &Answer) {
+/// Assert that `answer` is the modelled 400 carrying exactly that sentence for a request that
+/// provided `provided` filter patterns.
+fn assert_refused(case: &str, operation: &str, answer: &Answer, provided: usize) {
     assert_eq!(
         answer.status,
         400,
@@ -120,12 +127,12 @@ fn assert_refused(case: &str, operation: &str, answer: &Answer) {
         code.contains(INVALID_PARAMETER),
         "case {case:?}: expected {INVALID_PARAMETER} from {operation}, got {code:?}"
     );
+    let expected = too_many_filters_message(provided);
     let message = refusal_message(answer);
     assert_eq!(
         message.as_deref(),
-        Some(TOO_MANY_FILTERS_MESSAGE),
-        "case {case:?}: expected {operation} to answer {TOO_MANY_FILTERS_MESSAGE:?}, got \
-         {message:?}"
+        Some(expected.as_str()),
+        "case {case:?}: expected {operation} to answer {expected:?}, got {message:?}"
     );
 }
 
@@ -166,7 +173,7 @@ async fn a_create_refuses_more_filters_than_a_mapping_may_hold() {
         .await;
 
         if row.refused {
-            assert_refused(case, "CreateEventSourceMapping", &created);
+            assert_refused(case, "CreateEventSourceMapping", &created, row.patterns);
             let listed = list_mappings(&router, &format!("FunctionName={function}")).await;
             assert_eq!(
                 listed.mappings().len(),
@@ -225,7 +232,7 @@ async fn an_update_refuses_more_filters_than_a_mapping_may_hold() {
         let updated = update_mapping(&router, &uuid, &json!({ "FilterCriteria": stated })).await;
 
         if row.refused {
-            assert_refused(case, "UpdateEventSourceMapping", &updated);
+            assert_refused(case, "UpdateEventSourceMapping", &updated, row.patterns);
             let held = held_criteria(&router, case, &uuid).await;
             assert_eq!(
                 held,

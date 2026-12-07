@@ -33,10 +33,13 @@
 //! have permissions to call Publish on SNS"
 //! ([`super::event_source_authorization::provided_role_refusal_message`]) — wholly fixed
 //! text naming the call and the service it would have been made to, and never the target —
-//! while a target of a kind that cannot be written is refused the sentence that quotes the
-//! configuration whole, the way the destination pair of an asynchronous-invocation
-//! configuration is ([`super::event_invoke_config::invalid_destination_config`]), and a
-//! destination the execution role may not write is refused a sentence that names its own ARN
+//! while a target of a kind that cannot be written is refused the sentence that states WHY
+//! the ARN is no dead-letter queue: the KIND of resource it is, which is the one thing a
+//! caller cannot read off the code alone ([`invalid_dead_letter_config`]). The destination
+//! pair of an asynchronous-invocation configuration is worded differently again, quoting the
+//! pair whole ([`super::event_invoke_config::invalid_destination_config`]), because what is
+//! refused there is the PAIR rather than one target; and a destination the execution role may
+//! not write is refused a sentence that names its own ARN
 //! ([`super::event_invoke_config::unwritable_destination`]). Distinct error classes, distinct
 //! spellings, each of them text a client compares exactly.
 //!
@@ -78,42 +81,61 @@ pub fn dead_letter_targets(dead_letter_config: Option<&DeadLetterConfig>) -> Vec
 /// configuration refuses it, before anything is persisted, rather than storing a delivery
 /// path that silently drops every failed invocation's event.
 ///
-/// The sentence is the one this service states for the SAME error class — an
-/// asynchronous-invocation target of a kind that cannot be written — with the structure the
-/// request carried quoted whole inside it
-/// ([`super::event_invoke_config::invalid_destination_config`], whose template is recorded
-/// behaviour): the fixed text around the rendering, and the rendering built from the request.
-/// So one error class is worded one way across the two members that name such a target.
+/// The sentence states WHY the ARN is no dead-letter queue — the KIND of resource it is — and
+/// nothing of the request: see [`invalid_dead_letter_target_message`].
 ///
 /// A READ of the request: it decides, and changes nothing. The caller refuses with the
 /// modelled `InvalidParameterValueException`.
 #[must_use]
 pub fn invalid_dead_letter_config(dead_letter_config: Option<&DeadLetterConfig>) -> Option<String> {
-    let config = dead_letter_config?;
     // The target the request STATES, in the one reading of a `DeadLetterConfig` this crate
     // has — which holds the empty string the member's pattern admits as no target at all, so
     // taking the dead-letter queue away is not judged as a target of anything.
-    dead_letter_targets(Some(config))
+    dead_letter_targets(dead_letter_config)
         .iter()
-        .any(|target| super::event_invoke_config::names_fifo_destination(target))
-        .then(|| {
-            format!(
-                "The provided dead letter config {} is invalid.",
-                rendered_dead_letter_config(config)
-            )
-        })
+        .find_map(|target| fifo_target_kind(target))
+        .map(invalid_dead_letter_target_message)
 }
 
-/// The `DeadLetterConfig` of a request as the refusal above quotes it: the structure's own
-/// name and the one member it has, in the lowerCamel spelling that member carries on the
-/// wire, holding the value the request sent — with a member the request did not state written
-/// as holding nothing, the way a destination slot's is
-/// ([`super::event_invoke_config::invalid_destination_config`]).
-fn rendered_dead_letter_config(config: &DeadLetterConfig) -> String {
-    format!(
-        "DeadLetterConfig(targetArn={})",
-        config.target_arn.as_deref().unwrap_or("null")
-    )
+/// How the refusal NAMES each kind of FIFO resource a dead-letter target can be: the ARN
+/// vendor field of the service that owns it ([`service_common::arn::vendor`]) beside the words
+/// the sentence uses for that service's FIFO resource.
+///
+/// The two services `DeadLetterConfig$TargetArn` enumerates — "an Amazon SQS queue or Amazon
+/// SNS topic" — are also the only two with a FIFO resource at all
+/// ([`super::event_invoke_config::names_fifo_destination`]), so this catalog has one row each.
+const FIFO_TARGET_KINDS: &[(&str, &str)] = &[("sqs", "FIFO SQS queue"), ("sns", "FIFO SNS topic")];
+
+/// The words the refusal names `target` with when it is a FIFO resource of a service that has
+/// one — and `None` for every target an event can be delivered to.
+///
+/// WHICH targets those are is not decided here: the reading this crate already has for an
+/// asynchronous-invocation target settles it
+/// ([`super::event_invoke_config::names_fifo_destination`]), so the two members that name such
+/// a target cannot drift apart on the decision, and this function only picks the row of
+/// [`FIFO_TARGET_KINDS`] whose service owns it.
+fn fifo_target_kind(target: &str) -> Option<&'static str> {
+    if !super::event_invoke_config::names_fifo_destination(target) {
+        return None;
+    }
+    let vendor = ::service_common::arn::parse(target)?.vendor;
+    FIFO_TARGET_KINDS
+        .iter()
+        .find(|(owner, _)| *owner == vendor)
+        .map(|(_, kind)| *kind)
+}
+
+/// The sentence a `DeadLetterConfig` naming a target of a kind no failed invocation's event
+/// can be delivered to is refused with: the lead-in, the KIND of resource the target is
+/// ([`FIFO_TARGET_KINDS`]), and what cannot be done with it.
+///
+/// Fixed text throughout — nothing of the REQUEST reaches it, not the ARN the caller sent and
+/// not the structure it arrived in — so a client compares it exactly; the one part that varies
+/// is which of the member's two services the target belongs to, because that is the reason the
+/// sentence exists to carry.
+#[must_use]
+pub fn invalid_dead_letter_target_message(kind: &str) -> String {
+    format!("Invalid dead letter queue ARN: {kind} is not supported for dead letter configuration")
 }
 
 /// The sentence Lambda refuses a `DeadLetterConfig` with, because the policies in force on
@@ -148,12 +170,24 @@ pub fn unwritable_dead_letter_target<Eng: Send + Sync + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{dead_letter_targets, invalid_dead_letter_config};
+    use super::{
+        dead_letter_targets, invalid_dead_letter_config, invalid_dead_letter_target_message,
+    };
     use crate::ops::types::DeadLetterConfig;
+
+    /// One row of the table below: the case, the configuration the request states — `None`
+    /// for a request stating none at all and `Some(None)` for one stating a structure with no
+    /// member — and the KIND the refusal names, `None` for a configuration the rule admits.
+    type Row = (
+        &'static str,
+        Option<Option<&'static str>>,
+        Option<&'static str>,
+    );
 
     /// RULE: an asynchronous-invocation dead-letter target is the STANDARD resource of the
     /// services the member enumerates, so a configuration naming a FIFO queue or FIFO topic
-    /// is refused and every other configuration is not.
+    /// is refused — with the sentence naming the KIND of resource that cannot carry such a
+    /// write — and every other configuration is not.
     ///
     /// The rows differ along what the rule generalises over: the service the target belongs
     /// to, whether its name carries the FIFO suffix, where in the name the suffix falls, the
@@ -161,72 +195,71 @@ mod tests {
     #[test]
     fn a_fifo_dead_letter_target_is_refused_and_a_standard_one_is_not() {
         // (case, the configuration — `None` for a request stating none at all and
-        // `Some(None)` for one stating a structure with no member — and whether it is refused)
-        let rows: [(&str, Option<Option<&str>>, bool); 11] = [
-            ("no configuration at all", None, false),
-            ("a configuration with no target member", Some(None), false),
-            ("the empty target the pattern admits", Some(Some("")), false),
+        // `Some(None)` for one stating a structure with no member — and the kind the refusal
+        // names, `None` for a configuration that is not refused)
+        let rows: [Row; 11] = [
+            ("no configuration at all", None, None),
+            ("a configuration with no target member", Some(None), None),
+            ("the empty target the pattern admits", Some(Some("")), None),
             // "an Amazon SQS queue or Amazon SNS topic", from
             // `smithy_query(query="doc", shape="DeadLetterConfig", member="TargetArn")`.
             (
                 "a standard queue",
                 Some(Some("arn:aws:sqs:us-east-1:000000000000:dead-letters")),
-                false,
+                None,
             ),
             (
                 "a standard topic",
                 Some(Some("arn:aws:sns:eu-west-1:000000000000:dead-letters")),
-                false,
+                None,
             ),
             (
                 "a FIFO queue",
                 Some(Some("arn:aws:sqs:us-east-1:000000000000:dead-letters.fifo")),
-                true,
+                Some("FIFO SQS queue"),
             ),
             (
                 "a FIFO topic",
                 Some(Some("arn:aws:sns:eu-west-1:000000000000:dead-letters.fifo")),
-                true,
+                Some("FIFO SNS topic"),
             ),
             (
                 "a FIFO queue of a partition of its own",
                 Some(Some("arn:aws-us-gov:sqs:us-gov-west-1:000000000000:dead-letters.fifo")),
-                true,
+                Some("FIFO SQS queue"),
             ),
             (
                 "a queue whose name carries the suffix in the middle",
                 Some(Some("arn:aws:sqs:us-east-1:000000000000:dead-letters.fifo.audit")),
-                false,
+                None,
             ),
             (
                 "a function, of a service with no FIFO resource",
                 Some(Some("arn:aws:lambda:us-east-1:000000000000:function:records.fifo")),
-                false,
+                None,
             ),
             (
                 "a value that is no ARN at all",
                 Some(Some("dead-letters.fifo")),
-                false,
+                None,
             ),
         ];
-        for (case, stated, refused) in rows {
+        for (case, stated, kind) in rows {
             let config = stated.map(|target| DeadLetterConfig {
                 target_arn: target.map(str::to_string),
             });
             let message = invalid_dead_letter_config(config.as_ref());
+            let expected = kind.map(invalid_dead_letter_target_message);
             assert_eq!(
-                message.is_some(),
-                refused,
-                "case {case:?}: expected a refusal: {refused}, got {message:?}"
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
             );
-            if let (Some(message), Some(Some(target))) = (message.as_deref(), stated) {
-                let expected = format!(
-                    "The provided dead letter config DeadLetterConfig(targetArn={target}) is \
-                     invalid."
-                );
-                assert_eq!(
-                    message, expected,
-                    "case {case:?}: expected {expected:?}, got {message:?}"
+            if let Some(message) = message.as_deref() {
+                assert!(
+                    stated
+                        .flatten()
+                        .is_none_or(|target| !message.contains(target)),
+                    "case {case:?}: the refusal states nothing of the request, got {message:?}"
                 );
             }
         }

@@ -459,7 +459,8 @@ pub use event_invoke_config::{
 /// them as `crate::state::…`.
 pub mod dead_letter_target;
 pub use dead_letter_target::{
-    dead_letter_targets, invalid_dead_letter_config, unwritable_dead_letter_target,
+    dead_letter_targets, invalid_dead_letter_config, invalid_dead_letter_target_message,
+    unwritable_dead_letter_target,
 };
 
 /// What the account's CONCURRENCY does with no client action at all — the series Lambda
@@ -2670,12 +2671,11 @@ pub use event_source_request::{
     document_db_database_name_refusal, event_source_arn_refusal, excess_filters_refusal,
     filter_criteria_refusal, invalid_parameters_message, names_fifo_queue,
     names_no_document_db_database, propagated_queue_read_failure, queue_batch_window_refusal,
-    queue_event_source_read_refusal, unrecognized_event_source, ABSENT_BROKER_MESSAGE,
-    ABSENT_MAPPING_FUNCTION_MESSAGE, DATABASE_NAME_MEMBER,
+    queue_event_source_read_refusal, too_many_filters_message, unrecognized_event_source,
+    ABSENT_BROKER_MESSAGE, ABSENT_MAPPING_FUNCTION_MESSAGE, DATABASE_NAME_MEMBER,
     DOCUMENT_DB_EVENT_SOURCE_CONFIG_MEMBER, FIFO_BATCHING_WINDOW_MESSAGE,
     INVALID_FILTER_PATTERN_MESSAGE, MAX_FILTER_CRITERIA_FILTERS,
     MAX_QUEUE_BATCH_SIZE_WITHOUT_WINDOW, QUEUE_BATCH_WINDOW_MESSAGE, QUEUE_SOURCE_READ_CALL,
-    TOO_MANY_FILTERS_MESSAGE,
 };
 
 /// Whether the SECRET an Amazon DocumentDB mapping authenticates to its cluster with is one

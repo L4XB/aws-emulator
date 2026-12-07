@@ -106,12 +106,17 @@ pub const MAX_FILTER_CRITERIA_FILTERS: usize = 5;
 /// The sentence a request whose `FilterCriteria` carry more filters than one mapping may hold
 /// is refused with.
 ///
-/// Entirely FIXED text: it states the ceiling ([`MAX_FILTER_CRITERIA_FILTERS`]) and the member
-/// it is a ceiling on, in the spelling the model gives that member, rather than the number of
-/// filters the request sent — the way this operation's other refusal of a value past a
-/// related setting's ceiling is worded ([`QUEUE_BATCH_WINDOW_MESSAGE`]) — so a caller compares
-/// it exactly.
-pub const TOO_MANY_FILTERS_MESSAGE: &str = "Maximum number of filters in FilterCriteria is 5";
+/// The text around the two counts is fixed and the counts are the variable parts: `allowed` is
+/// the quota in force on the member ([`MAX_FILTER_CRITERIA_FILTERS`]), which is adjustable, and
+/// `provided` is how many filter patterns the request carried — the half that tells an operator
+/// how far past the quota the request is, which a sentence stating the ceiling alone withholds.
+#[must_use]
+pub fn too_many_filters_message(allowed: usize, provided: usize) -> String {
+    format!(
+        "Too many filter patterns, maximum allowed {allowed} patterns, provided {provided} \
+         patterns."
+    )
+}
 
 /// Lambda's refusal of `criteria` carrying more filters than one mapping may hold —
 /// `None` for every set at or under [`MAX_FILTER_CRITERIA_FILTERS`], which includes criteria
@@ -120,15 +125,18 @@ pub const TOO_MANY_FILTERS_MESSAGE: &str = "Maximum number of filters in FilterC
 /// The filters counted are the ones the criteria actually carry a pattern for
 /// ([`super::event_source_filter::patterns_of`]), because those are the filters that decide
 /// anything: a `Filter` carrying no `Pattern` states no filter, which is also why criteria
-/// made only of such entries are read as no criteria at all.
+/// made only of such entries are read as no criteria at all. That same count is the one the
+/// refusal reports as provided ([`too_many_filters_message`]), so the number the sentence
+/// states is the number the quota was applied to.
 ///
 /// A READ of the request: it decides, and changes nothing. The caller refuses with the
 /// modelled `InvalidParameterValueException` and creates no mapping, which is what makes the
 /// refusal and the stored mapping the only two outcomes of such a request.
 #[must_use]
-pub fn excess_filters_refusal(criteria: Option<&FilterCriteria>) -> Option<&'static str> {
-    (super::event_source_filter::patterns_of(criteria).len() > MAX_FILTER_CRITERIA_FILTERS)
-        .then_some(TOO_MANY_FILTERS_MESSAGE)
+pub fn excess_filters_refusal(criteria: Option<&FilterCriteria>) -> Option<String> {
+    let provided = super::event_source_filter::patterns_of(criteria).len();
+    (provided > MAX_FILTER_CRITERIA_FILTERS)
+        .then(|| too_many_filters_message(MAX_FILTER_CRITERIA_FILTERS, provided))
 }
 
 /// The Smithy member names of the structure a DocumentDB mapping's own settings arrive in and
@@ -474,7 +482,7 @@ mod tests {
         absent_event_source_message, event_source_arn_refusal, excess_filters_refusal,
         filter_criteria_refusal, named_broker, queue_batch_window_refusal, ABSENT_BROKER_MESSAGE,
         FIFO_BATCHING_WINDOW_MESSAGE, INVALID_FILTER_PATTERN_MESSAGE,
-        MAX_FILTER_CRITERIA_FILTERS, QUEUE_BATCH_WINDOW_MESSAGE, TOO_MANY_FILTERS_MESSAGE,
+        too_many_filters_message, MAX_FILTER_CRITERIA_FILTERS, QUEUE_BATCH_WINDOW_MESSAGE,
     };
     use crate::ops::types::{Filter, FilterCriteria};
 
@@ -768,10 +776,11 @@ mod tests {
             (1..=cap + 1).map(|count| (format!("{count} filter(s)"), criteria(count), count > cap)),
         );
         for (case, criteria, expected) in rows {
+            let provided = crate::state::event_source_filter::patterns_of(criteria.as_ref()).len();
             let refusal = excess_filters_refusal(criteria.as_ref());
             assert_eq!(
                 refusal,
-                expected.then_some(TOO_MANY_FILTERS_MESSAGE),
+                expected.then(|| too_many_filters_message(cap, provided)),
                 "case {case:?}: expected a refusal: {expected}, got {refusal:?}"
             );
         }

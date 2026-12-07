@@ -13,7 +13,8 @@
 //! topic"). A `DeadLetterConfig` naming a FIFO queue or a FIFO topic — a resource of those two
 //! services whose name carries the `.fifo` suffix Amazon SQS and Amazon SNS require of a FIFO
 //! resource — is therefore refused `InvalidParameterValueException` (HTTP 400) with the
-//! configuration the request carried quoted whole, and nothing is written: a refused create
+//! sentence naming the KIND of resource that cannot carry a dead-letter write, and nothing is
+//! written: a refused create
 //! leaves no function at all, and a refused update leaves the stored target as it stood. A
 //! standard queue or topic is accepted, and so is a resource of a service with no FIFO variant
 //! whatever its name ends with.
@@ -51,11 +52,12 @@ const INVALID_PARAMETER: &str = "InvalidParameterValueException";
 const SEED_QUEUE: &str = "arn:aws:sqs:us-east-1:000000000000:dead-letters-seed";
 
 /// One row: the `TargetArn` the request states — `None` for a request stating no
-/// `DeadLetterConfig` at all — and whether the rule refuses it.
+/// `DeadLetterConfig` at all — and the KIND the refusal names, `None` for a target the rule
+/// admits.
 struct Row {
     case: &'static str,
     target: Option<&'static str>,
-    refused: bool,
+    refused_kind: Option<&'static str>,
 }
 
 /// The table: one row per way the rule can be exercised.
@@ -64,63 +66,62 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a FIFO queue",
             target: Some("arn:aws:sqs:us-east-1:000000000000:dead-letters.fifo"),
-            refused: true,
+            refused_kind: Some("FIFO SQS queue"),
         },
         Row {
             case: "a FIFO topic",
             target: Some("arn:aws:sns:us-east-1:000000000000:dead-letters.fifo"),
-            refused: true,
+            refused_kind: Some("FIFO SNS topic"),
         },
         Row {
             case: "a FIFO queue of a partition of its own",
             target: Some("arn:aws-us-gov:sqs:us-gov-west-1:000000000000:dead-letters.fifo"),
-            refused: true,
+            refused_kind: Some("FIFO SQS queue"),
         },
         Row {
             case: "a standard queue",
             target: Some("arn:aws:sqs:us-east-1:000000000000:dead-letters"),
-            refused: false,
+            refused_kind: None,
         },
         Row {
             case: "a standard topic",
             target: Some("arn:aws:sns:eu-west-1:000000000000:dead-letters"),
-            refused: false,
+            refused_kind: None,
         },
         Row {
             // Amazon SQS requires the suffix at the END of a FIFO queue's name, so a name
             // carrying it anywhere else is a standard queue.
             case: "a queue whose name carries the suffix in its middle",
             target: Some("arn:aws:sqs:us-east-1:000000000000:dead-letters.fifo.audit"),
-            refused: false,
+            refused_kind: None,
         },
         Row {
             // A service with no FIFO resource at all has no FIFO variant to be refused for,
             // whatever its resource is named.
             case: "a bucket whose name carries the suffix",
             target: Some("arn:aws:s3:::dead-letters.fifo"),
-            refused: false,
+            refused_kind: None,
         },
         Row {
             // "^(arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*)|()$" — the empty string the member's
             // pattern admits names no target at all.
             case: "the empty target the pattern admits",
             target: Some(""),
-            refused: false,
+            refused_kind: None,
         },
         Row {
             case: "no dead-letter configuration at all",
             target: None,
-            refused: false,
+            refused_kind: None,
         },
     ]
 }
 
-/// The sentence the refusal carries for a row: fixed text with the `DeadLetterConfig` the
-/// request stated quoted whole, its one member in the lowerCamel spelling it carries on the
-/// wire — the wording this service states for the same error class in its sibling member
-/// (`DestinationConfig`).
-fn expected_refusal(target: &str) -> String {
-    format!("The provided dead letter config DeadLetterConfig(targetArn={target}) is invalid.")
+/// The sentence the refusal carries: fixed text stating why the ARN is no dead-letter queue —
+/// the KIND of resource it is — and nothing of the request, neither the ARN the caller sent
+/// nor the structure it arrived in.
+fn expected_refusal(kind: &str) -> String {
+    format!("Invalid dead letter queue ARN: {kind} is not supported for dead letter configuration")
 }
 
 /// `CreateFunction` on `name`, stating the row's `DeadLetterConfig` when it has one.
@@ -178,8 +179,9 @@ async fn stored_target(router: &MultiServiceRouter, case: &str, name: &str) -> O
         .map(str::to_string)
 }
 
-/// Assert that `answer` is the modelled 400 carrying exactly the sentence the target earns.
-fn assert_refused(case: &str, operation: &str, answer: &Answer, target: &str) {
+/// Assert that `answer` is the modelled 400 carrying exactly the sentence the target's kind
+/// earns, and that the ARN the request sent is nowhere in it.
+fn assert_refused(case: &str, operation: &str, answer: &Answer, kind: &str, target: &str) {
     assert_eq!(
         answer.status,
         400,
@@ -192,12 +194,16 @@ fn assert_refused(case: &str, operation: &str, answer: &Answer, target: &str) {
         code.ends_with(INVALID_PARAMETER),
         "case {case:?}: expected {INVALID_PARAMETER} from {operation}, got {code:?}"
     );
-    let expected = expected_refusal(target);
+    let expected = expected_refusal(kind);
     let message = refusal_message(answer);
     assert_eq!(
         message.as_deref(),
         Some(expected.as_str()),
         "case {case:?}: expected {operation} to answer {expected:?}, got {message:?}"
+    );
+    assert!(
+        !expected.contains(target),
+        "case {case:?}: the refusal states nothing of the request, got {expected:?}"
     );
 }
 
@@ -213,9 +219,9 @@ async fn a_create_refuses_a_fifo_dead_letter_target_and_stores_nothing() {
         let function = format!("dlq-fifo-create-{index}");
         let answer = create_function_with(&router, &function, row.target).await;
 
-        if row.refused {
+        if let Some(kind) = row.refused_kind {
             let target = row.target.expect("a refused row names a target");
-            assert_refused(case, "CreateFunction", &answer, target);
+            assert_refused(case, "CreateFunction", &answer, kind, target);
             // The refusal is instead of the function, not beside it.
             let reading = call(
                 &router,
@@ -290,8 +296,8 @@ async fn an_update_refuses_a_fifo_dead_letter_target_and_changes_nothing() {
         )
         .await;
 
-        if row.refused {
-            assert_refused(case, "UpdateFunctionConfiguration", &answer, stated);
+        if let Some(kind) = row.refused_kind {
+            assert_refused(case, "UpdateFunctionConfiguration", &answer, kind, stated);
             let held = stored_target(&router, case, &function).await;
             assert_eq!(
                 held.as_deref(),

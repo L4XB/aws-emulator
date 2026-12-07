@@ -652,7 +652,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::excess_filters_refusal`]).
         if let Some(message) = crate::state::excess_filters_refusal(input.filter_criteria.as_ref())
         {
-            return Err(invalid_parameter(message.to_string()));
+            return Err(invalid_parameter(message));
         }
 
         // And the KEY those criteria are sealed under is held to exactly what the create's is:

@@ -642,14 +642,19 @@ pub struct DefaultBrandProfileAttribute {
 /// categories a profile starts with, and a value arrives with the request that sets
 /// one.
 ///
-/// PARTIAL: only the slots below are evidenced, and the service's own template holds
-/// more of them, so a profile created here carries fewer default attributes than the
-/// service seeds — which is what `attributesCreated` and the attribute list then
-/// report, because both are computed from this template rather than from a count of
-/// their own. Completing it is tracked by
-/// `issues/.../endusermessaging-createbrandprofile-attributescreated-undercounts-the-service-default-attribute.md`;
-/// a slot is added here only with the name, type and category the service's own
-/// answer gives it, never invented to reach a count.
+/// One table is the whole of the seed: `attributesCreated` counts it,
+/// `ListBrandProfileAttributes` pages it, and `GetBrandProfileAttribute` /
+/// `UpdateBrandProfileAttribute` / `DeleteBrandProfileAttribute` address each of its
+/// entries by name, so the count, the list and every per-name reader report one set by
+/// construction. A slot is added here only with the name, type and category the
+/// service's own answer gives it, and never invented to reach a count: a name nothing
+/// evidences would be a default attribute the service does not define, which every
+/// reader of a profile would then report and every writer could then address.
+/// `attributesCreated` therefore always equals this table's length rather than a
+/// number of its own, and one further default attribute the service's answer reports
+/// between `Sample Message 1` and `State` is left out because its name, type and
+/// category are not evidenced anywhere; completing it is tracked by
+/// `issues/.../endusermessaging-createbrandprofile-attributescreated-undercounts-the-service-default-attribute.md`.
 pub const DEFAULT_BRAND_PROFILE_ATTRIBUTES: &[DefaultBrandProfileAttribute] = &[
     DefaultBrandProfileAttribute {
         name: "Address Line 2",
@@ -685,6 +690,91 @@ pub const DEFAULT_BRAND_PROFILE_ATTRIBUTES: &[DefaultBrandProfileAttribute] = &[
         name: "Contact Email",
         attribute_type: "TEXT",
         category: "BUSINESS_CONTACT",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Contact First Name",
+        attribute_type: "TEXT",
+        category: "BUSINESS_CONTACT",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Contact Last Name",
+        attribute_type: "TEXT",
+        category: "BUSINESS_CONTACT",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Contact Phone",
+        attribute_type: "TEXT",
+        category: "BUSINESS_CONTACT",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Country",
+        attribute_type: "TEXT",
+        category: "BUSINESS_ADDRESS",
+    },
+    DefaultBrandProfileAttribute {
+        name: "DBA Name",
+        attribute_type: "TEXT",
+        category: "BUSINESS_IDENTITY",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Monthly Message Volume",
+        attribute_type: "TEXT",
+        category: "MESSAGING_USE_CASE",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Opt-In Description",
+        attribute_type: "TEXT",
+        category: "OPT_IN_CONSENT",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Opt-In Type",
+        attribute_type: "TEXT",
+        category: "OPT_IN_CONSENT",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Postal Code",
+        attribute_type: "TEXT",
+        category: "BUSINESS_ADDRESS",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Sample Message 1",
+        attribute_type: "TEXT",
+        category: "MESSAGE_CONTENT",
+    },
+    DefaultBrandProfileAttribute {
+        name: "State",
+        attribute_type: "TEXT",
+        category: "BUSINESS_ADDRESS",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Tax ID",
+        attribute_type: "TEXT",
+        category: "BUSINESS_IDENTITY",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Tax ID Country",
+        attribute_type: "TEXT",
+        category: "BUSINESS_IDENTITY",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Tax ID Type",
+        attribute_type: "TEXT",
+        category: "BUSINESS_IDENTITY",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Use Case Category",
+        attribute_type: "TEXT",
+        category: "MESSAGING_USE_CASE",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Use Case Description",
+        attribute_type: "TEXT",
+        category: "MESSAGING_USE_CASE",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Website",
+        attribute_type: "TEXT",
+        category: "BUSINESS_IDENTITY",
     },
 ];
 

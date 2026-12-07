@@ -49,11 +49,16 @@ use super::{
 /// `smithy_query(query="shape", shape="BrandProfileAttributeSummary")` gives the
 /// members each entry carries (`attributeName`, `attributeType`, `category`) and the
 /// constraints on them, and nothing in it lists the set — so the names are written
-/// out here rather than read from the crate's table, and the rows cover both forms
-/// `BrandProfileAttributeName`'s pattern admits for a default name (one word and
-/// several words separated by spaces) and every category the template classifies its
-/// attributes under.
-const SERVICE_DEFAULT_TEMPLATE: &[(&str, &str, &str)] = &[
+/// out here rather than read from the crate's table, and the rows cover every form
+/// `BrandProfileAttributeName`'s pattern admits for a default name (one word, several
+/// words separated by spaces, a hyphenated word, and a name ending in a digit) as well
+/// as every category the template classifies its attributes under.
+///
+/// One further default attribute the service's answer reports, between
+/// `Sample Message 1` and `State` in this order, is not written here: its name, type
+/// and category are not evidenced, and a row invented for it would assert a default
+/// attribute the service does not define.
+pub(crate) const SERVICE_DEFAULT_TEMPLATE: &[(&str, &str, &str)] = &[
     ("Address Line 2", "TEXT", "BUSINESS_ADDRESS"),
     ("Business Type", "TEXT", "BUSINESS_IDENTITY"),
     ("Business Vertical", "TEXT", "BUSINESS_IDENTITY"),
@@ -61,6 +66,23 @@ const SERVICE_DEFAULT_TEMPLATE: &[(&str, &str, &str)] = &[
     ("Company Address", "TEXT", "BUSINESS_ADDRESS"),
     ("Company Name", "TEXT", "BUSINESS_IDENTITY"),
     ("Contact Email", "TEXT", "BUSINESS_CONTACT"),
+    ("Contact First Name", "TEXT", "BUSINESS_CONTACT"),
+    ("Contact Last Name", "TEXT", "BUSINESS_CONTACT"),
+    ("Contact Phone", "TEXT", "BUSINESS_CONTACT"),
+    ("Country", "TEXT", "BUSINESS_ADDRESS"),
+    ("DBA Name", "TEXT", "BUSINESS_IDENTITY"),
+    ("Monthly Message Volume", "TEXT", "MESSAGING_USE_CASE"),
+    ("Opt-In Description", "TEXT", "OPT_IN_CONSENT"),
+    ("Opt-In Type", "TEXT", "OPT_IN_CONSENT"),
+    ("Postal Code", "TEXT", "BUSINESS_ADDRESS"),
+    ("Sample Message 1", "TEXT", "MESSAGE_CONTENT"),
+    ("State", "TEXT", "BUSINESS_ADDRESS"),
+    ("Tax ID", "TEXT", "BUSINESS_IDENTITY"),
+    ("Tax ID Country", "TEXT", "BUSINESS_IDENTITY"),
+    ("Tax ID Type", "TEXT", "BUSINESS_IDENTITY"),
+    ("Use Case Category", "TEXT", "MESSAGING_USE_CASE"),
+    ("Use Case Description", "TEXT", "MESSAGING_USE_CASE"),
+    ("Website", "TEXT", "BUSINESS_IDENTITY"),
 ];
 
 /// The `category` of one listed summary or one read attribute, which every seeded

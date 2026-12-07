@@ -61,6 +61,11 @@ use service_com_amazonaws_endusermessaging_endusermessaging::EmulatedService;
 #[path = "brand_profile_default_attributes/service_template.rs"]
 mod service_template;
 
+/// That the list pages back the WHOLE template rather than a part of it, and that
+/// every slot of it is reachable by its own name. Declared here for the same reason.
+#[path = "brand_profile_default_attributes/whole_template_pages_back.rs"]
+mod whole_template_pages_back;
+
 /// This service's sigv4 signing name, from the model (`OPERATIONS.md`, "Wire protocol").
 const SIGNING_NAME: &str = "end-user-messaging";
 

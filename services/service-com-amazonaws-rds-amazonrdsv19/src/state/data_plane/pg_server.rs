@@ -1569,6 +1569,9 @@ pub fn function_result_type(function: &str) -> Option<&'static str> {
         "inet_server_port" => Some("integer"),
         "current_setting" => Some("text"),
         "md5" => Some("text"),
+        // `repeat(string text, number integer) → text` (PostgreSQL, "String Functions and
+        // Operators").
+        "repeat" => Some("text"),
         "char_length" | "character_length" => Some("integer"),
         "length" | "octet_length" => Some("integer"),
         // `pg_has_role` answers a question about the role catalog, which this server serves
@@ -1743,7 +1746,7 @@ fn has_role_lookup(user: &str, role: &str) -> String {
 /// connection), so a statement that calls one is planned and run by the engine like any
 /// other — and so a function this list does not carry is refused as undefined rather than
 /// silently answered.
-pub const SERVER_FUNCTIONS: [(&str, i32); 18] = [
+pub const SERVER_FUNCTIONS: [(&str, i32); 19] = [
     ("pg_postmaster_start_time", 0),
     ("pg_is_in_recovery", 0),
     ("pg_backend_pid", 0),
@@ -1781,6 +1784,11 @@ pub const SERVER_FUNCTIONS: [(&str, i32); 18] = [
     // what each of them measures (see the registration in `super::sql_engine`).
     ("length", 1),
     ("octet_length", 1),
+    // `repeat(string, number)` — "Repeats string the specified number of times" (PostgreSQL,
+    // "String Functions and Operators"), and MySQL's `REPEAT(str, count)`, which repeats it the
+    // same way: the value is built by the engine's own call of it (see the registration in
+    // `super::sql_engine`).
+    ("repeat", 2),
     // `gen_random_uuid()`, the server's own UUID generator; see
     // [`GENERATED_UUID_FUNCTION`].
     (GENERATED_UUID_FUNCTION, 0),
@@ -1798,12 +1806,13 @@ pub const RELATION_SIZE_FUNCTIONS: [&str; 3] = [
 
 /// The server functions BOTH families define, under the same name and over the same values,
 /// so neither wire is refused one of them ([`is_postgres_only_function`]).
-const SHARED_FUNCTIONS: [&str; 5] = [
+const SHARED_FUNCTIONS: [&str; 6] = [
     "md5",
     "char_length",
     "character_length",
     "length",
     "octet_length",
+    "repeat",
 ];
 
 /// Whether `function` is one of [`SERVER_FUNCTIONS`].

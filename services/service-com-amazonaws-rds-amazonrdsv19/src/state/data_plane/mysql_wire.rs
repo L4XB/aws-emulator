@@ -1009,6 +1009,9 @@ pub fn statement_error(kind: EngineErrorKind) -> (u16, &'static str) {
         // `ER_UNKNOWN_ERROR`: the statement asked for more than this endpoint serves,
         // which is not one of the server's own numbered conditions.
         EngineErrorKind::LimitExceeded => (1105, "HY000"),
+        // `ER_DISK_FULL`: the server could not find room for what the statement would write,
+        // which for a DB instance is the storage it has allocated being full.
+        EngineErrorKind::DiskFull => (1021, "HY000"),
         EngineErrorKind::InsufficientPrivilege => (1227, "42000"),
         // `ER_OPTION_PREVENTS_STATEMENT`: the server's `read_only` setting permits no client
         // update, which is what a read-only endpoint's session is held to.

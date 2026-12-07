@@ -7,7 +7,7 @@ Issue-Key: rds.serverless-v2-open-connection-blocks-auto-pause|_sql_rows#18|Oper
 Issue-Key: rds.storage-autoscaling-triggers-on-usage-threshold|_fill_storage_with_retry#20|Timeout|time.sleep(15)
 Issue-Commit: 616e510b6c9fc5a742ae081415d2f4cf49efcb62
 
-# rds: 2 data-plane causes still open — an idle Aurora Serverless v2 session is severed by the core's own idle sweep, and no client can fill an instance's storage far enough for autoscaling to fire
+# rds: the storage a DB instance HAS is now its `AllocatedStorage`, so a client can fill it, read how full it is and have storage autoscaling raise it — the remainder of this bundle is re-filed
 
 > _Note: these two causes were filed with five others in
 > `20261123T041052Z-rds-7-net-new-causes-a-copied-snapshot.md`. The other five are fixed
@@ -15,6 +15,24 @@ Issue-Commit: 616e510b6c9fc5a742ae081415d2f4cf49efcb62
 > catalogue and the session time zone), so they moved to `issues/things-that-now-work/`;
 > these two still fail and are re-filed here so they are not recorded as working. Each
 > carries the Issue-Key of the recorded unit that still diverges._
+
+> _WHAT NOW WORKS (cause 2's capability, as its Fix paragraph below names it): the engine behind
+> a DB instance's endpoint is held to the storage the instance has allocated, that same storage
+> is what the published low-storage condition measures and what the instance publishes as the
+> `AWS/RDS` `FreeStorageSpace` series, a write with no room left is refused under PostgreSQL's
+> `disk_full` condition (`53100`), a raise — the autoscaling one or a `ModifyDBInstance` —
+> gives the instance's databases the room it bought, and the endpoint now serves the two
+> functions a client generates rows with (`generate_series`, `repeat`), neither of which it
+> served before. Driven end to end by
+> `services/service-com-amazonaws-rds-amazonrdsv19/tests/all/instance_storage_capacity.rs` and
+> `tests/all/engine_row_generators.rs`._
+>
+> _WHAT IS STILL OPEN, re-filed as
+> `issues/things-that-do-not-work/20261201T000000Z-rds-2-data-plane-remainders-the-cores-idle-sweep-severs-a-held-session-and-a-recorded-storage-fill-asks-for-gibibytes.md`
+> so neither is recorded as working: cause 1 whole (a vendor blocker in the read-only core), and
+> the part of cause 2 the recorded check still needs — a fill statement carrying the gibibytes of
+> a 20 GiB volume, which an emulator holding an instance's data in this process cannot store.
+> Both recorded units still diverge._
 
 ## Operation
 CreateDBCluster

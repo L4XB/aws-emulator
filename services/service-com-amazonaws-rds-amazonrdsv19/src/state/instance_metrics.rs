@@ -1,17 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The instance-level `AWS/RDS` series a DB instance publishes while it is serving: the
-//! CONNECTIONS it is holding, reported where a dashboard, an alarm or a client watching load
-//! reads them.
+//! CONNECTIONS it is holding and the STORAGE it has left, reported where a dashboard, an alarm or
+//! a client watching load reads them.
 //!
 //! No API operation of this service reports how many client connections a DB instance is serving,
-//! so the ONE place a client can watch that number is the
-//! [`DATABASE_CONNECTIONS_METRIC`] metric of the [`METRIC_NAMESPACE`] namespace, dimensioned by
-//! the instance's [`DB_INSTANCE_IDENTIFIER_DIMENSION`] — "the number of client network
-//! connections to the database instance", which Amazon RDS publishes for every DB instance it is
-//! running. Against an instance that publishes nothing an alarm over that series never leaves
-//! `INSUFFICIENT_DATA`, so no alarm action of it is ever fired and a client keyed on connection
-//! load — autoscaling, paging, a runbook — silently never triggers.
+//! or how much of its storage is still free, so the ONE place a client can watch either number is
+//! the [`METRIC_NAMESPACE`] namespace, dimensioned by the instance's
+//! [`DB_INSTANCE_IDENTIFIER_DIMENSION`]:
+//!
+//! * [`DATABASE_CONNECTIONS_METRIC`] — "the number of client network connections to the database
+//!   instance";
+//! * [`FREE_STORAGE_SPACE_METRIC`] — "the amount of available storage space", which Amazon RDS
+//!   publishes for every DB instance whose storage it provisions, and the one series a client
+//!   watching an instance run out of disk — or watching storage autoscaling work
+//!   ([`super::storage_autoscaling`]) — reads.
+//!
+//! Amazon RDS publishes both for every DB instance it is running. Against an instance that
+//! publishes nothing an alarm over either series never leaves `INSUFFICIENT_DATA`, so no alarm
+//! action of it is ever fired and a client keyed on connection or storage load — autoscaling,
+//! paging, a runbook — silently never triggers.
 //!
 //! # What one observation reads
 //!
@@ -22,6 +30,14 @@
 //! datapoint, and one that closes lowers it. An instance this emulator serves no engine wire for
 //! holds no session at all, and its series reads zero: the count of connections it is serving,
 //! which is what a reader of the series is asking for.
+//!
+//! The STORAGE observation is the other half of the one quantity the low-storage condition is
+//! decided on ([`super::storage_autoscaling::allocated_bytes_in_use`]): the instance's
+//! `AllocatedStorage` less what the engine behind its endpoint is holding of it, so the rows a
+//! client wrote are what the series falls by and a raise of the allocation is what it rises by.
+//! It is measured only for an instance whose datapoint is due, and only for one whose storage
+//! Amazon RDS provisions per instance — a member of a DB cluster reads and writes the cluster's
+//! own volume, whose storage that service manages and reports no such series for.
 //!
 //! Only an instance that is AVAILABLE ([`super::DB_INSTANCE_STATUS_AVAILABLE`]) publishes: one
 //! still being created, one stopped and one on its way out is not running a database to hold
@@ -56,11 +72,29 @@ pub const DATABASE_CONNECTIONS_METRIC: &str = "DatabaseConnections";
 /// `Count` in that vocabulary (`smithy_query(query="shape",shape="StandardUnit")`).
 pub const DATABASE_CONNECTIONS_UNIT: &str = "Count";
 
+/// The metric reporting how much of a DB instance's storage is still free: "the amount of
+/// available storage space".
+pub const FREE_STORAGE_SPACE_METRIC: &str = "FreeStorageSpace";
+
+/// The `StandardUnit` free storage is reported in: a number of bytes, which is `Bytes` in that
+/// vocabulary (`smithy_query(query="shape",shape="StandardUnit")`).
+pub const FREE_STORAGE_SPACE_UNIT: &str = "Bytes";
+
 /// The connections series of the DB instance `identifier`.
 #[must_use]
 pub fn database_connections_series(identifier: &str) -> cloudwatch::MetricKey {
     metric_publisher::series(
         DATABASE_CONNECTIONS_METRIC,
+        DB_INSTANCE_IDENTIFIER_DIMENSION,
+        identifier,
+    )
+}
+
+/// The free-storage series of the DB instance `identifier`.
+#[must_use]
+pub fn free_storage_space_series(identifier: &str) -> cloudwatch::MetricKey {
+    metric_publisher::series(
+        FREE_STORAGE_SPACE_METRIC,
         DB_INSTANCE_IDENTIFIER_DIMENSION,
         identifier,
     )
@@ -118,7 +152,7 @@ fn next_instance_metric_due_at(store: &RdsState, _now: Instant) -> Option<Instan
     // a modification applies in, a reboot, a start ([`metric_publisher::resumes_at`]). An
     // instance that is owed nothing at all owes no datapoint, so it must not hold the clock at
     // its shortest wait.
-    let coming_up = instance_connections(store)
+    let coming_up = instance_observations(store)
         .into_iter()
         .filter(|instance| !instance.publishing)
         .filter_map(|instance| instance.resumes_at)
@@ -129,7 +163,7 @@ fn next_instance_metric_due_at(store: &RdsState, _now: Instant) -> Option<Instan
 /// What one pass needs to know about one DB instance, read off the store before anything is
 /// written: no observation depends on the order the pass walks the store in.
 #[derive(Debug)]
-struct InstanceConnections {
+struct InstanceObservation {
     /// The instance's series key: its region and its immutable `DbiResourceId`.
     key: RegionalKey,
     /// The `DBInstanceIdentifier` the observation is dimensioned by, which is the identifier the
@@ -142,31 +176,62 @@ struct InstanceConnections {
     resumes_at: Option<Instant>,
     /// How many client sessions it is serving.
     connections: f64,
+    /// The `AllocatedStorage` whose free share this instance publishes, and `None` for one that
+    /// publishes no such series: an instance whose record carries no allocation, and a member of
+    /// a DB cluster, whose rows live in the cluster's own volume and whose storage that service
+    /// manages. Carried rather than measured here, because the measurement is the ENGINE's and
+    /// is taken only for an instance whose datapoint is actually due ([`free_storage_of`]).
+    allocated_storage: Option<i32>,
 }
 
-/// Every DB instance this store holds, with what one connection observation of it needs.
+/// Every DB instance this store holds, with what one observation of it needs.
 ///
 /// Walks the instances of each region this store keeps records for, which the region's own
 /// instance quota bounds, and reads nothing but the records and the live session registries.
-fn instance_connections(store: &RdsState) -> Vec<InstanceConnections> {
-    let mut instances: Vec<InstanceConnections> = Vec::new();
+fn instance_observations(store: &RdsState) -> Vec<InstanceObservation> {
+    let mut instances: Vec<InstanceObservation> = Vec::new();
     for region in metric_publisher::regions(store) {
         for instance in store.instances_in(&region) {
             let open = super::instance_connections::instance_open_sessions(
                 store,
                 &(instance.region.clone(), instance.identifier.clone()),
             );
-            instances.push(InstanceConnections {
+            instances.push(InstanceObservation {
                 key: (region.clone(), instance.dbi_resource_id.clone()),
                 identifier: instance.identifier.clone(),
                 publishing: instance.status == super::DB_INSTANCE_STATUS_AVAILABLE,
                 resumes_at: metric_publisher::resumes_at(instance.pending_status.as_ref()),
                 #[allow(clippy::cast_precision_loss)]
                 connections: open as f64,
+                allocated_storage: instance
+                    .db_cluster_identifier
+                    .is_none()
+                    .then_some(instance.allocated_storage)
+                    .flatten(),
             });
         }
     }
     instances
+}
+
+/// How many bytes of its storage the DB instance `instance` still has free, and `None` for one
+/// that publishes no such series.
+///
+/// The instance's `AllocatedStorage` less what it is USING of that allocation, which is the one
+/// quantity the low-storage condition is decided on
+/// ([`super::storage_autoscaling::allocated_bytes_in_use`]) — so the series a client watches and
+/// the condition Amazon RDS raises the storage on are read off the same storage.
+///
+/// Taken only for an instance whose datapoint is DUE: the measurement asks the engine behind the
+/// instance's endpoint for its page count, so a pass that owes nothing asks it nothing.
+fn free_storage_of(store: &RdsState, instance: &InstanceObservation) -> Option<f64> {
+    let allocated = instance.allocated_storage?;
+    let stored = store
+        .engine_endpoint(&(instance.key.0.clone(), instance.identifier.clone()))
+        .map_or(0, |endpoint| endpoint.database().stored_bytes());
+    let free = super::storage_autoscaling::free_allocated_bytes(allocated, stored);
+    #[allow(clippy::cast_precision_loss)]
+    Some(free as f64)
 }
 
 /// Publish the datapoint every instance-level series that is due is reported as.
@@ -191,7 +256,7 @@ fn publish_due_instance_metrics<Eng: Send + Sync + 'static>(engine: &Eng) {
         for region in metric_publisher::regions(&store) {
             store.settle_due_transitions(&region);
         }
-        let instances = instance_connections(&store);
+        let instances = instance_observations(&store);
         sync_series(&mut store, &instances, now, instant);
         due_datapoints(&mut store, &instances, instant)
     };
@@ -207,7 +272,7 @@ fn publish_due_instance_metrics<Eng: Send + Sync + 'static>(engine: &Eng) {
 /// stopped and started again keeps ONE series across both rather than restarting its run-up.
 fn sync_series(
     store: &mut RdsState,
-    instances: &[InstanceConnections],
+    instances: &[InstanceObservation],
     now: SystemTime,
     instant: Instant,
 ) {
@@ -232,12 +297,13 @@ fn sync_series(
 /// Take the datapoints every series that is due at `instant` is published as, and advance each of
 /// those series to its next datapoint.
 ///
-/// One observation per due instance. A pass with no room left leaves the clocks of the instances
-/// it did not reach where they are, so the next wake-up publishes their minutes intact
-/// ([`MAX_DATAPOINTS_PER_PASS`]).
+/// The instance's series share ONE schedule, so the connections it is holding and the storage it
+/// has left are stamped at the same minute — a reader correlating the two reads one instant.
+/// A pass with no room left leaves the clocks of the instances it did not reach where they are, so
+/// the next wake-up publishes their minutes intact ([`MAX_DATAPOINTS_PER_PASS`]).
 fn due_datapoints(
     store: &mut RdsState,
-    instances: &[InstanceConnections],
+    instances: &[InstanceObservation],
     instant: Instant,
 ) -> Vec<(cloudwatch::MetricKey, cloudwatch::StoredDatum)> {
     let mut published: Vec<(cloudwatch::MetricKey, cloudwatch::StoredDatum)> = Vec::new();
@@ -245,15 +311,20 @@ fn due_datapoints(
         if published.len() >= MAX_DATAPOINTS_PER_PASS {
             return published;
         }
-        let Some(series) = store
-            .instance_metrics
-            .series
-            .get_mut(&instance.key)
-            .filter(|series| series.is_due(instant))
-        else {
-            continue;
+        // The stamp is taken first and the series borrow released, so the storage measurement
+        // below — which asks the engine behind the instance's endpoint — runs only for an
+        // instance that really owes a datapoint.
+        let stamp = {
+            let Some(series) = store
+                .instance_metrics
+                .series
+                .get_mut(&instance.key)
+                .filter(|series| series.is_due(instant))
+            else {
+                continue;
+            };
+            series.advance(instant)
         };
-        let stamp = series.advance(instant);
         published.push((
             database_connections_series(&instance.identifier),
             metric_publisher::observation(
@@ -262,6 +333,16 @@ fn due_datapoints(
                 Some(DATABASE_CONNECTIONS_UNIT.to_string()),
             ),
         ));
+        if let Some(free) = free_storage_of(store, instance) {
+            published.push((
+                free_storage_space_series(&instance.identifier),
+                metric_publisher::observation(
+                    stamp,
+                    free,
+                    Some(FREE_STORAGE_SPACE_UNIT.to_string()),
+                ),
+            ));
+        }
     }
     published
 }

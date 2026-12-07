@@ -1635,6 +1635,9 @@ fn sqlstate(kind: EngineErrorKind) -> &'static str {
         // `program_limit_exceeded`: the statement asked for more than this endpoint
         // serves.
         EngineErrorKind::LimitExceeded => "54000",
+        // `disk_full`: the server could not find room for what the statement would write, which
+        // for a DB instance is the storage it has allocated being full.
+        EngineErrorKind::DiskFull => "53100",
         EngineErrorKind::InsufficientPrivilege => "42501",
         // `read_only_sql_transaction`: the statement would write on a session that serves
         // no writes.

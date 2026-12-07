@@ -29,10 +29,19 @@
 //! Server instance, whose data this process does not hold): nothing is using its storage here,
 //! so there is no low-storage condition to observe and its storage is never raised — the
 //! measurement is the engine's, and no number is invented in its place.
+//!
+//! THE STORAGE AN INSTANCE HAS is the other half of that condition, and it is the same storage:
+//! the engine behind an instance's endpoint is given the room its `AllocatedStorage` stands for
+//! in this process ([`ENGINE_BYTES_PER_ALLOCATED_GIB`],
+//! [`ComAmazonawsRdsAmazonrdsv19State::settle_instance_storage_capacity`]), a write past it is
+//! refused by the engine as a write past a provisioned volume is, and a raise gives its
+//! databases the room it bought. So the storage a client can fill over the wire and the storage
+//! this condition measures are one quantity, and a client that fills its database crosses the
+//! published threshold.
 
 use std::time::{Duration, Instant};
 
-use super::{ComAmazonawsRdsAmazonrdsv19State, RegionalKey};
+use super::{data_plane, ComAmazonawsRdsAmazonrdsv19State, RegionalKey};
 
 /// How much of its allocated storage an instance must have FREE to be clear of the
 /// low-storage condition: Amazon RDS starts a storage modification when free available space
@@ -59,6 +68,51 @@ pub const STORAGE_INCREMENT_SHARE: i32 = 10;
 /// One gibibyte in bytes, the unit `AllocatedStorage` counts in and the engine's measurement is
 /// converted from.
 const BYTES_PER_GIB: i64 = 1024 * 1024 * 1024;
+
+/// How many BYTES of this process's own storage stand for one gibibyte of a DB instance's
+/// `AllocatedStorage`.
+///
+/// An instance's storage is a volume RDS provisions in gibibytes; the storage it has HERE is the
+/// room its databases have in this process, which an emulator serving many instances at once
+/// cannot give in gibibytes. So the allocation is held at this scale: the engine behind an
+/// instance's endpoint is given [`engine_capacity_bytes`] of room
+/// ([`data_plane::sql_engine::InstanceDatabase::set_capacity_bytes`]), and that is the quantity a
+/// client's writes fill and the quantity the low-storage condition below is measured against —
+/// one storage, so the space a client can take up and the space the condition looks at cannot
+/// disagree.
+///
+/// CHOSEN, like the engine's other bounds: what it has to be is large enough for the data an
+/// instance of this emulator really holds and small enough that the published condition is
+/// reachable by a client writing over the wire.
+pub const ENGINE_BYTES_PER_ALLOCATED_GIB: i64 = 1024 * 1024;
+
+/// The storage a DB instance holding `allocated_gib` gibibytes HAS in this process, in bytes:
+/// its allocation at [`ENGINE_BYTES_PER_ALLOCATED_GIB`], never past what one database of this
+/// process's engine may grow to.
+#[must_use]
+pub fn engine_capacity_bytes(allocated_gib: i32) -> i64 {
+    i64::from(allocated_gib.max(0))
+        .saturating_mul(ENGINE_BYTES_PER_ALLOCATED_GIB)
+        .min(data_plane::sql_engine::MAX_CAPACITY_BYTES)
+}
+
+/// How many bytes OF ITS ALLOCATED STORAGE a DB instance whose engine has `stored_bytes` of data
+/// is using.
+///
+/// The storage the engine accounts for and the storage `AllocatedStorage` counts are the same
+/// storage at two scales ([`ENGINE_BYTES_PER_ALLOCATED_GIB`]), so what the engine has filled of
+/// the capacity it was given is what the instance has filled of its allocation — which is the
+/// quantity the condition below reads, in the unit the member is reported in.
+#[must_use]
+pub fn allocated_bytes_in_use(allocated_gib: i32, stored_bytes: i64) -> i64 {
+    let allocated = i64::from(allocated_gib.max(0)).saturating_mul(BYTES_PER_GIB);
+    let capacity = engine_capacity_bytes(allocated_gib);
+    if capacity <= 0 || allocated <= 0 {
+        return 0;
+    }
+    let filled = i128::from(stored_bytes.max(0)) * i128::from(allocated) / i128::from(capacity);
+    i64::try_from(filled.min(i128::from(allocated))).unwrap_or(allocated)
+}
 
 /// How far ABOVE the storage an instance has allocated its autoscaling ceiling has to sit, as a
 /// percentage of that allocation: the maximum storage threshold must be at least 10 percent above
@@ -101,7 +155,8 @@ pub fn check_max_allocated_storage(allocated_gib: i32, max_gib: i32) -> Result<(
 }
 
 /// How much of an instance's allocated storage is still FREE, as a share of it, given the
-/// `used_bytes` its engine has allocated.
+/// `used_bytes` of that allocation in use ([`allocated_bytes_in_use`], which reads the
+/// engine's own measurement in this unit).
 ///
 /// Zero for an instance using at least everything it has, and one for an empty one. An
 /// instance with no allocated storage at all has nothing free.
@@ -120,6 +175,22 @@ pub fn free_storage_share(allocated_gib: i32, used_bytes: i64) -> f64 {
 #[must_use]
 pub fn is_low_on_storage(allocated_gib: i32, used_bytes: i64) -> bool {
     free_storage_share(allocated_gib, used_bytes) < LOW_STORAGE_FREE_SHARE
+}
+
+/// How many bytes of its allocated storage an instance holding `stored_bytes` in its engine still
+/// has FREE: the allocation less what it is using of it ([`allocated_bytes_in_use`]), and never
+/// below nothing.
+///
+/// The quantity Amazon RDS publishes as a DB instance's free storage
+/// ([`super::instance_metrics::FREE_STORAGE_SPACE_METRIC`]), read off the same storage the
+/// low-storage condition above is decided on — so a client watching the series and the condition
+/// that raises the instance's storage are looking at one number.
+#[must_use]
+pub fn free_allocated_bytes(allocated_gib: i32, stored_bytes: i64) -> i64 {
+    let allocated = i64::from(allocated_gib.max(0)).saturating_mul(BYTES_PER_GIB);
+    allocated
+        .saturating_sub(allocated_bytes_in_use(allocated_gib, stored_bytes))
+        .max(0)
 }
 
 /// The `AllocatedStorage` a storage modification of an instance at `allocated_gib` raises it
@@ -211,7 +282,8 @@ pub struct ObservedStorage {
     pub allocated: i32,
     /// `MaxAllocatedStorage`, in GiB.
     pub max: i32,
-    /// How many bytes of that storage the engine has allocated.
+    /// How many bytes of that storage are in use, in the unit the allocation counts:
+    /// [`allocated_bytes_in_use`] of what the instance's engine holds.
     pub used_bytes: i64,
 }
 
@@ -225,8 +297,40 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     /// in flight is raised the moment the next one arrives — exactly as it would have been had
     /// a request been in flight all along.
     pub(super) fn settle_storage_autoscaling(&mut self, region: &str) {
+        self.settle_instance_storage_capacity(region);
         let observed = self.observed_storage(region);
         self.apply_storage_autoscaling(region, &observed, Instant::now());
+    }
+
+    /// Hold the engine behind each DB instance of `region` to the storage that instance HAS
+    /// ([`engine_capacity_bytes`]).
+    ///
+    /// The storage a client can fill is the storage the instance has allocated, so whichever
+    /// operation wrote that allocation — the create that provisioned the instance, a
+    /// modification that grew it, a restore, or a storage modification this module made due —
+    /// its engine is aimed at it here, in one place, rather than at each of those call sites.
+    /// Nothing is reported from this and nothing a caller can observe changes: it re-aims the
+    /// data plane at the record the control plane already holds.
+    ///
+    /// Only an instance whose engine serves storage OF ITS OWN is aimed. A member of a DB
+    /// cluster reads and writes the CLUSTER's volume — one database behind several doors — so
+    /// what bounds that storage is the cluster's, not one member's `AllocatedStorage` (which
+    /// Amazon RDS does not provision per member for an Aurora cluster at all).
+    fn settle_instance_storage_capacity(&self, region: &str) {
+        for instance in self.instances_in(region) {
+            if instance.db_cluster_identifier.is_some() {
+                continue;
+            }
+            let Some(allocated) = instance.allocated_storage else {
+                continue;
+            };
+            let key: RegionalKey = (region.to_string(), instance.identifier.clone());
+            if let Some(endpoint) = self.engine_endpoint(&key) {
+                endpoint
+                    .database()
+                    .set_capacity_bytes(engine_capacity_bytes(allocated));
+            }
+        }
     }
 
     /// What each instance of `region` that keeps autoscaling on HAS and is USING, read before
@@ -236,7 +340,13 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     /// the engine for its page count only for the instances that have autoscaling turned on at
     /// all: an instance with no `MaxAllocatedStorage`, or one already at it, is not measured —
     /// and neither is one this emulator serves no engine for, whose storage nothing here holds.
-    fn observed_storage(&self, region: &str) -> Vec<ObservedStorage> {
+    ///
+    /// `pub` for the same reason [`Self::apply_storage_autoscaling`] is: a suite that fills an
+    /// instance's storage over the wire reads the service's OWN observation of it rather than
+    /// recomputing one, and then drives the decision at an instant of its own — the published
+    /// five-minute window being a span no test can wait out.
+    #[must_use]
+    pub fn observed_storage(&self, region: &str) -> Vec<ObservedStorage> {
         self.instances_in(region)
             .into_iter()
             .filter_map(|instance| {
@@ -247,8 +357,9 @@ impl ComAmazonawsRdsAmazonrdsv19State {
                 }
                 let key: RegionalKey = (region.to_string(), instance.identifier.clone());
                 // The engine behind the instance's own endpoint is what accounts for the
-                // storage its data takes.
-                let used_bytes = self
+                // storage its data takes, in the bytes this process holds it in; what the
+                // condition reads is that same storage in the unit the allocation counts.
+                let stored_bytes = self
                     .engine_endpoint(&key)
                     .map(|endpoint| endpoint.database().stored_bytes())?;
                 Some(ObservedStorage {
@@ -256,7 +367,7 @@ impl ComAmazonawsRdsAmazonrdsv19State {
                     resource_id: instance.dbi_resource_id.clone(),
                     allocated,
                     max,
-                    used_bytes,
+                    used_bytes: allocated_bytes_in_use(allocated, stored_bytes),
                 })
             })
             .collect()
@@ -287,6 +398,14 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         for (key, target) in raised {
             if let Some(instance) = self.db_instances.get_mut(&key) {
                 instance.allocated_storage = Some(target);
+            }
+            // The raise is storage the instance HAS from this moment on, so the engine behind
+            // its endpoint is given that room now rather than on the next settle: the write
+            // that had nowhere to go is the next statement the client sends.
+            if let Some(endpoint) = self.engine_endpoint(&key) {
+                endpoint
+                    .database()
+                    .set_capacity_bytes(engine_capacity_bytes(target));
             }
         }
         // The clocks of the instances this store no longer holds go with them.
@@ -514,5 +633,60 @@ mod tests {
             Some(40),
             "case past the cooldown: the next raise is owed"
         );
+    }
+
+    /// RULE: the storage an instance HAS in this process is its `AllocatedStorage` at this
+    /// process's scale, bounded by what one of its databases may grow to, and what its engine
+    /// has filled OF that capacity is what it has filled of its allocation — so the share the
+    /// condition reads is the share the engine really holds, whatever the instance's size.
+    #[test]
+    fn the_storage_an_instance_has_here_is_its_allocation_at_this_processs_scale() {
+        // The sizes span what the rule generalises over: none allocated at all, the smallest
+        // allocation a record can carry, the ordinary one, one whose capacity lands exactly on
+        // the ceiling of one database, and two past it.
+        for allocated in [0, 1, 20, 64, 100, 65_536] {
+            let capacity = engine_capacity_bytes(allocated);
+            assert!(
+                capacity <= data_plane::sql_engine::MAX_CAPACITY_BYTES,
+                "case {allocated} GiB: the capacity stays inside what one database may grow \
+                 to, got {capacity}"
+            );
+            assert_eq!(
+                capacity,
+                (i64::from(allocated) * ENGINE_BYTES_PER_ALLOCATED_GIB)
+                    .min(data_plane::sql_engine::MAX_CAPACITY_BYTES),
+                "case {allocated} GiB: the capacity is the allocation at this process's scale"
+            );
+            if capacity <= 0 {
+                continue;
+            }
+            // Each share of the capacity the engine has filled is the same share of the
+            // allocation in use — which is what decides the published condition.
+            for (case, filled, low) in [
+                ("empty", 0, false),
+                ("half full", capacity / 2, false),
+                ("a fifth of it free", capacity - capacity / 5, false),
+                ("a twentieth of it free", capacity - capacity / 20, true),
+                ("completely full", capacity, true),
+            ] {
+                let used = allocated_bytes_in_use(allocated, filled);
+                let observed = is_low_on_storage(allocated, used);
+                assert_eq!(
+                    observed, low,
+                    "case {allocated} GiB {case}: {filled} of {capacity} engine bytes is \
+                     {used} of its allocation, expected low_on_storage {low}, got {observed} \
+                     (free share {})",
+                    free_storage_share(allocated, used)
+                );
+            }
+            // And nothing the engine reports can be read as more storage than the instance
+            // has: a capacity it has outgrown is still a full instance, not an overflowing one.
+            let allocation = i64::from(allocated) * BYTES_PER_GIB;
+            assert_eq!(
+                allocated_bytes_in_use(allocated, capacity * 4),
+                allocation,
+                "case {allocated} GiB past its capacity: the instance is using all it has"
+            );
+        }
     }
 }

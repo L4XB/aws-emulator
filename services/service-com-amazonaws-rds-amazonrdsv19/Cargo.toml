@@ -55,6 +55,13 @@ rusqlite = { version = "0.41", features = [
     "functions",
     "hooks",
     "limits",
+    # `series` is SQLite's own `generate_series` table-valued function, which is the
+    # set-returning function a PostgreSQL client generates rows with
+    # (`INSERT … SELECT … FROM generate_series(1, n)`): one reviewed module of the engine's own
+    # rather than a hand-written row generator. It turns on no further crate — `vtab` is
+    # `rusqlite`'s own code — and registers nothing else
+    # (`src/state/data_plane/sql_engine.rs`).
+    "series",
 ] }
 # `sqlparser` reads a statement as the TOKENS of its own dialect, which is how the wire
 # tells a server command (`SHOW`, `SET`) from a query and substitutes the session's values

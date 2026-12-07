@@ -33,6 +33,7 @@
 //!   can draw out of one statement is capped in rows and in bytes.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -116,6 +117,19 @@ pub const MAX_BOUND_PARAMETERS: i32 = 1_000;
 /// cannot grow the process without limit (16,384 pages of 4 KiB, 64 MiB per schema).
 const MAX_DATABASE_PAGES: i64 = 16_384;
 
+/// The LARGEST storage one database of an instance may grow to, in bytes:
+/// [`MAX_DATABASE_PAGES`] at the engine's page size.
+///
+/// Every per-instance capacity ([`InstanceDatabase::set_capacity_bytes`]) is held under this,
+/// so the storage an instance HAS in this process can never grow the process past the bound
+/// above however much storage the instance has allocated.
+pub const MAX_CAPACITY_BYTES: i64 = MAX_DATABASE_PAGES * PAGE_BYTES as i64;
+
+/// The SMALLEST capacity one database of an instance is held to, in pages: room for the
+/// server's own objects and a first table, so an instance whose capacity would round down to
+/// nothing still has a working database rather than one that refuses its first statement.
+const MIN_DATABASE_PAGES: i64 = 256;
+
 /// How many pages one step of an online backup copies; see
 /// [`InstanceDatabase::load_from`]. The copy is driven a step at a time rather than in one
 /// call so its deadline is checked between steps, which is the cancellation point a
@@ -141,9 +155,15 @@ const TEMP_STORE_MEMORY: i32 = 2;
 /// well below the engine's default rather than left to multiply.
 const MAX_PAGE_CACHE_KIB: i64 = -256;
 
-/// The schemas the page ceiling is applied to: the instance's own tables and the
-/// temporary database a sort or a materialised CTE spills into.
-const CAPPED_SCHEMAS: [&str; 2] = ["main", "temp"];
+/// The schema an instance's own stored data lives in, which is the one the instance's
+/// CAPACITY bounds ([`InstanceDatabase::set_capacity_bytes`]) and the one
+/// [`InstanceDatabase::stored_bytes`] measures.
+const STORED_SCHEMA: &str = "main";
+
+/// The schema a sort or a materialised CTE spills into. It holds no stored data — nothing a
+/// client reads back in a later statement — so it is bounded by this process's own ceiling
+/// rather than by the storage the instance has allocated.
+const SPILL_SCHEMA: &str = "temp";
 
 /// How many databases one DB instance's engine holds at once.
 ///
@@ -200,6 +220,10 @@ pub enum EngineErrorKind {
     /// The statement asked for more than this emulator's endpoint serves: a result set
     /// past its caps, or more session state than one session may hold.
     LimitExceeded,
+    /// The DB instance has no storage left for what the statement would write: the engine could
+    /// not give the relation more room inside the storage the instance has
+    /// ([`crate::state::storage_autoscaling`]).
+    DiskFull,
     /// The caller is not allowed to do this.
     InsufficientPrivilege,
     /// The statement would write and the session is on an endpoint that serves no writes:
@@ -592,10 +616,17 @@ pub struct InstanceDatabase {
     /// The CREDENTIALS the database users a session created authenticate with, which is what
     /// admits their logins; see [`super::engine_logins`].
     logins: Arc<super::engine_logins::LoginStore>,
+    /// How many PAGES each database of this instance may grow to: the storage the DB
+    /// instance HAS in this process ([`Self::set_capacity_bytes`]).
+    ///
+    /// An atomic rather than a field of [`Databases`] so the storage an instance has can be
+    /// re-aimed without waiting for the statement that is running on it: the control plane
+    /// writes it under no lock at all, and the ceiling is installed on the open connections
+    /// by the next statement that takes them ([`hold_the_databases_to`]).
+    capacity_pages: AtomicI64,
 }
 
 /// The databases one instance holds.
-#[derive(Default)]
 struct Databases {
     /// One connection per database name, keyed by the name as it was created: the SHARED
     /// database, which every session that is not inside a transaction reads and writes.
@@ -610,6 +641,22 @@ struct Databases {
     /// database a client created is there for every later session, and one a client
     /// dropped stays gone.
     seeded: bool,
+    /// The page ceiling currently INSTALLED on the connections above, which is what tells
+    /// [`hold_the_databases_to`] whether the capacity has moved since they were opened.
+    installed_pages: i64,
+}
+
+/// Written by hand rather than derived: a database of an instance whose storage nothing has
+/// aimed yet is held to this process's own ceiling, not to zero pages.
+impl Default for Databases {
+    fn default() -> Self {
+        Self {
+            open: BTreeMap::new(),
+            working: BTreeMap::new(),
+            seeded: false,
+            installed_pages: MAX_DATABASE_PAGES,
+        }
+    }
 }
 
 /// Written by hand rather than derived: a connection is not `Debug`, and what a reader
@@ -657,6 +704,7 @@ impl InstanceDatabase {
             volume,
             sequences: Arc::new(super::pg_sequences::SequenceStore::default()),
             logins: Arc::new(super::engine_logins::LoginStore::default()),
+            capacity_pages: AtomicI64::new(MAX_DATABASE_PAGES),
         })
     }
 
@@ -730,6 +778,10 @@ impl InstanceDatabase {
             return;
         }
         databases.seeded = true;
+        // The storage the instance has in this process, which the databases it comes with are
+        // opened under exactly as a database a client creates later is.
+        let capacity = self.capacity_pages.load(Ordering::Relaxed);
+        hold_the_databases_to(&mut databases, capacity);
         for name in names {
             if name.is_empty() || resolve(&databases.open, name).is_some() {
                 continue;
@@ -742,6 +794,7 @@ impl InstanceDatabase {
                 &self.transactions,
                 name,
                 self.backing(name).as_deref(),
+                capacity,
             ) {
                 Ok(conn) => {
                     databases.open.insert(name.clone(), conn);
@@ -970,6 +1023,7 @@ impl InstanceDatabase {
             &self.view,
             &self.transactions,
             self.volume.as_ref(),
+            self.capacity_pages.load(Ordering::Relaxed),
             session,
             database,
         )?;
@@ -1031,7 +1085,8 @@ impl InstanceDatabase {
         // exactly as the shared database does: the rows the transaction writes in its own
         // copy are the rows its commit carries over. PRIVATE: a session's working set is
         // nobody else's to read, so it is never opened on the cluster's volume.
-        let mut copy = open_confined_database(&self.view, None)?;
+        let mut copy =
+            open_confined_database(&self.view, None, self.capacity_pages.load(Ordering::Relaxed))?;
         session_transactions::record_changes_of(&mut copy, &key, &self.transactions)
             .map_err(unavailable)?;
         let conn = connection(
@@ -1039,6 +1094,7 @@ impl InstanceDatabase {
             &self.view,
             &self.transactions,
             self.volume.as_ref(),
+            self.capacity_pages.load(Ordering::Relaxed),
             &key,
         )?;
         let read_at = changes_mark(conn);
@@ -1108,7 +1164,8 @@ impl InstanceDatabase {
         };
         self.admit_another_copy()?;
         let deadline = Instant::now() + COPY_DEADLINE;
-        let mut fresh = open_confined_database(&self.view, None)?;
+        let mut fresh =
+            open_confined_database(&self.view, None, self.capacity_pages.load(Ordering::Relaxed))?;
         session_transactions::record_changes_of(&mut fresh, &key, &self.transactions)
             .map_err(unavailable)?;
         let pages = match databases.open.get(&key) {
@@ -1392,6 +1449,7 @@ impl InstanceDatabase {
                 &self.view,
                 &self.transactions,
                 self.volume.as_ref(),
+                self.capacity_pages.load(Ordering::Relaxed),
                 name,
             )?;
             // Where a row the transaction created came back at another row id, the
@@ -1459,6 +1517,7 @@ impl InstanceDatabase {
             &self.view,
             &self.transactions,
             self.volume.as_ref(),
+            self.capacity_pages.load(Ordering::Relaxed),
             Some(session),
             database,
         )
@@ -1499,6 +1558,7 @@ impl InstanceDatabase {
             &self.view,
             &self.transactions,
             self.volume.as_ref(),
+            self.capacity_pages.load(Ordering::Relaxed),
             Some(session),
             database,
         )?;
@@ -1587,12 +1647,18 @@ impl InstanceDatabase {
         // The databases the INSTANCE comes with are the ones the source had: a restored
         // instance that has already been handed a database must not seed another over it.
         destination.seeded = source.seeded;
+        // The storage the restored INSTANCE has is its own, not the source's: the copy below
+        // fills the destination's databases, and they are held to what this instance has
+        // allocated exactly as a database it creates afterwards is.
+        let capacity = self.capacity_pages.load(Ordering::Relaxed);
+        hold_the_databases_to(&mut destination, capacity);
         for (name, held) in &source.open {
             let mut copy = open_recorded_database(
                 &self.view,
                 &self.transactions,
                 name,
                 self.backing(name).as_deref(),
+                capacity,
             )?;
             // Emptied first, for the same reason: the page copy below replaces every page the
             // source HAS, and a source database that holds nothing at all has no page to
@@ -1636,11 +1702,14 @@ impl InstanceDatabase {
             return Ok(false);
         }
         admit_another_database(&databases)?;
+        let capacity = self.capacity_pages.load(Ordering::Relaxed);
+        hold_the_databases_to(&mut databases, capacity);
         let opened = open_recorded_database(
             &self.view,
             &self.transactions,
             name,
             self.backing(name).as_deref(),
+            capacity,
         )?;
         databases.open.insert(name.to_string(), opened);
         Ok(true)
@@ -1696,6 +1765,7 @@ impl InstanceDatabase {
                     &self.transactions,
                     name,
                     self.backing(name).as_deref(),
+                    self.capacity_pages.load(Ordering::Relaxed),
                 )?;
                 databases.open.entry(name.to_string()).or_insert(opened)
             }
@@ -1721,6 +1791,26 @@ impl InstanceDatabase {
         for session in self.transactions.open_sessions() {
             let _ = self.rollback_transaction(session);
         }
+    }
+
+    /// Hold each database of this instance to `bytes` of storage.
+    ///
+    /// This is the storage the DB instance HAS in this process: a database of it grows until
+    /// its pages come to this, and the write that would take it past is refused by the engine
+    /// exactly as a write past a provisioned volume is. The caller decides the figure from
+    /// the instance's own record ([`crate::state::storage_autoscaling`]), so the storage a
+    /// client can fill and the storage the low-storage condition is measured against are one
+    /// quantity — and raising what the instance has allocated gives its databases the room
+    /// the raise bought.
+    ///
+    /// Clamped to this process's own bounds ([`MIN_DATABASE_PAGES`], [`MAX_DATABASE_PAGES`]),
+    /// so no figure a record carries can grow the process past the ceiling above or leave an
+    /// instance a database it cannot write a first row to. Takes no lock: the connections a
+    /// statement is running on are re-aimed by that statement rather than waited for, so the
+    /// control plane never parks on the data plane.
+    pub fn set_capacity_bytes(&self, bytes: i64) {
+        let pages = (bytes / i64::from(PAGE_BYTES)).clamp(MIN_DATABASE_PAGES, MAX_DATABASE_PAGES);
+        self.capacity_pages.store(pages, Ordering::Relaxed);
     }
 
     /// How many BYTES the data this instance holds OCCUPIES, as the engine itself accounts for
@@ -1788,19 +1878,26 @@ fn admit_another_database(databases: &Databases) -> Result<(), EngineError> {
 /// DDL that created it), so opening on first use is what gives the instance's own
 /// databases — the one `DBName` named, the engine's default, a MySQL system schema — a
 /// database each without the engine having to be told their names when it starts.
+///
+/// Every statement of the instance comes through here, which is where the storage the
+/// instance HAS reaches its databases: `capacity_pages` is installed on the ones already
+/// open where it has moved since they were opened ([`hold_the_databases_to`]), and a database
+/// opened here is opened under it.
 fn connection<'a>(
     databases: &'a mut Databases,
     view: &Arc<Mutex<ServerView>>,
     transactions: &Arc<OpenTransactions>,
     volume: Option<&::service_common::cluster_sql_volumes::ClusterVolume>,
+    capacity_pages: i64,
     name: &str,
 ) -> Result<&'a mut Connection, EngineError> {
+    hold_the_databases_to(databases, capacity_pages);
     let key = resolve(&databases.open, name).unwrap_or_else(|| name.to_string());
     if !databases.open.contains_key(&key) {
         admit_another_database(databases)?;
         let backing = volume.map(|volume| volume.backing(&key));
         let opened =
-            open_recorded_database(view, transactions, &key, backing.as_deref())?;
+            open_recorded_database(view, transactions, &key, backing.as_deref(), capacity_pages)?;
         databases.open.insert(key.clone(), opened);
     }
     databases
@@ -1822,9 +1919,11 @@ fn connection_for<'a>(
     view: &Arc<Mutex<ServerView>>,
     transactions: &Arc<OpenTransactions>,
     volume: Option<&::service_common::cluster_sql_volumes::ClusterVolume>,
+    capacity_pages: i64,
     session: Option<u32>,
     name: &str,
 ) -> Result<&'a mut Connection, EngineError> {
+    hold_the_databases_to(databases, capacity_pages);
     let key = resolve(&databases.open, name).unwrap_or_else(|| name.to_string());
     if let Some(session) = session {
         if databases.working.contains_key(&(session, key.clone())) {
@@ -1836,7 +1935,7 @@ fn connection_for<'a>(
                 });
         }
     }
-    connection(databases, view, transactions, volume, &key)
+    connection(databases, view, transactions, volume, capacity_pages, &key)
 }
 
 /// One database of the instance, with the rows its connection changes reported to
@@ -1844,23 +1943,52 @@ fn connection_for<'a>(
 /// back.
 /// `backing` is where its pages live: the backing of this database in the DB cluster's own
 /// volume for an engine that serves a cluster's storage ([`InstanceDatabase::volume`]), and
-/// `None` for a database of this engine's own.
+/// `None` for a database of this engine's own. `capacity_pages` is how far it may grow; see
+/// [`open_confined_database`].
 fn open_recorded_database(
     view: &Arc<Mutex<ServerView>>,
     transactions: &Arc<OpenTransactions>,
     name: &str,
     backing: Option<&str>,
+    capacity_pages: i64,
 ) -> Result<Connection, EngineError> {
-    let mut conn = open_confined_database(view, backing)?;
+    let mut conn = open_confined_database(view, backing, capacity_pages)?;
     session_transactions::record_changes_of(&mut conn, name, transactions).map_err(unavailable)?;
     Ok(conn)
+}
+
+/// Install `pages` as the ceiling of every database this instance already holds, where that
+/// is not the ceiling they were opened under.
+///
+/// The storage a DB instance has can be RE-AIMED while its databases are open — a storage
+/// modification raises it ([`crate::state::storage_autoscaling`]) — and
+/// [`InstanceDatabase::set_capacity_bytes`] takes no lock, so this is where the new ceiling
+/// reaches the connections: on the next statement that takes them. An integer comparison on
+/// the statement path, and a pragma per database only when the capacity has actually moved.
+///
+/// Run with the confinement lifted for the span ([`Unconfined`]), because a pragma is engine
+/// configuration and no statement a client sends may reach one; a database whose pragma the
+/// engine refuses keeps the ceiling it had rather than failing the statement, and the engine
+/// will not lower one below the pages a database has already allocated.
+fn hold_the_databases_to(databases: &mut Databases, pages: i64) {
+    if databases.installed_pages == pages {
+        return;
+    }
+    databases.installed_pages = pages;
+    let Databases { open, working, .. } = databases;
+    for connection in open.values_mut().chain(working.values_mut()) {
+        let mut lifted = Unconfined::of(connection);
+        let _ = lifted
+            .connection()
+            .pragma_update(Some(STORED_SCHEMA), "max_page_count", pages);
+    }
 }
 
 /// Whether the engine can be started on this host at all: one database is opened under
 /// the bounds above and closed again, so a DB instance whose engine cannot run is refused
 /// at create time rather than publishing an endpoint nothing serves.
 fn probe_the_engine_starts(view: &Arc<Mutex<ServerView>>) -> Result<(), EngineError> {
-    drop(open_confined_database(view, None)?);
+    drop(open_confined_database(view, None, MAX_DATABASE_PAGES)?);
     Ok(())
 }
 
@@ -1976,9 +2104,12 @@ impl Drop for Unconfined<'_> {
 /// ([`::service_common::cluster_sql_volumes::open_backing`]), or `None` for a database of
 /// this engine's own. Either way the bounds, the confinement and the functions below are
 /// this connection's.
+/// `capacity_pages` is how far this database may GROW: the storage the DB instance it belongs
+/// to has in this process ([`InstanceDatabase::set_capacity_bytes`]).
 fn open_confined_database(
     view: &Arc<Mutex<ServerView>>,
     backing: Option<&str>,
+    capacity_pages: i64,
 ) -> Result<Connection, EngineError> {
     let mut conn =
         ::service_common::cluster_sql_volumes::open_backing(backing).map_err(unavailable)?;
@@ -1988,10 +2119,14 @@ fn open_confined_database(
         .map_err(unavailable)?;
     conn.pragma_update(None, "cache_size", MAX_PAGE_CACHE_KIB)
         .map_err(unavailable)?;
-    for schema in CAPPED_SCHEMAS {
-        conn.pragma_update(Some(schema), "max_page_count", MAX_DATABASE_PAGES)
-            .map_err(unavailable)?;
-    }
+    conn.pragma_update(
+        Some(STORED_SCHEMA),
+        "max_page_count",
+        capacity_pages.clamp(MIN_DATABASE_PAGES, MAX_DATABASE_PAGES),
+    )
+    .map_err(unavailable)?;
+    conn.pragma_update(Some(SPILL_SCHEMA), "max_page_count", MAX_DATABASE_PAGES)
+        .map_err(unavailable)?;
     for (limit, value) in [
         // No second database, ever: this also takes `VACUUM INTO` away, which the
         // engine implements by attaching its output file.
@@ -2010,6 +2145,15 @@ fn open_confined_database(
     ] {
         conn.set_db_config(config, enabled).map_err(unavailable)?;
     }
+    // `generate_series(start, stop [, step])`, the ONE table-valued function this endpoint
+    // serves: PostgreSQL's set-returning function of that name and signature, "generate a
+    // series of values from start to stop with a step size of step", which a client writing
+    // rows draws them from (`INSERT … SELECT … FROM generate_series(1, n)`). It is the engine's
+    // OWN module rather than registered code of this crate's, it reads nothing outside the
+    // statement — the series is its three arguments — and a series longer than a statement's
+    // budget is cut off by that budget like any other long statement. Installed before the
+    // authorizer, which admits reading it as it admits reading a table.
+    rusqlite::vtab::series::load_module(&conn).map_err(unavailable)?;
     // Installed LAST, so the settings above — themselves pragmas — are not refused
     // by it.
     conn.authorizer(Some(confine_to_the_instance))
@@ -2460,6 +2604,49 @@ fn register_server_functions(
     )
     .map_err(unavailable)?;
 
+    // `repeat(string, number)` — "Repeats string the specified number of times" on PostgreSQL,
+    // and `REPEAT(str, count)` with the same meaning on MySQL, which is how a client writes a
+    // value of a size it chooses (a payload row, a padded column) without sending those bytes.
+    // Both families answer the empty string for a count that is not positive, and NULL for a
+    // NULL argument. The SIZE is checked before the value is built, under the ceiling this
+    // endpoint serves one value under ([`value_ceiling_message`]): a count that would build a
+    // larger value is refused rather than allocated.
+    conn.create_scalar_function(
+        "repeat",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| {
+            let (ValueRef::Text(bytes) | ValueRef::Blob(bytes)) = context.get_raw(0) else {
+                return Ok(None);
+            };
+            let count = match context.get_raw(1) {
+                ValueRef::Integer(count) => count,
+                // The count is an integer on both families, so a floating-point argument is
+                // read as the whole number it names — the truncation an engine's own coercion
+                // makes, and a value no integer can hold saturates rather than wrapping.
+                #[allow(clippy::cast_possible_truncation)]
+                ValueRef::Real(count) => count.trunc() as i64,
+                ValueRef::Text(number) | ValueRef::Blob(number) => String::from_utf8_lossy(number)
+                    .trim()
+                    .parse::<i64>()
+                    .unwrap_or_default(),
+                ValueRef::Null => return Ok(None),
+            };
+            let times = usize::try_from(count.max(0)).unwrap_or_default();
+            // The size is measured on the text the value is BUILT from, so what is checked is
+            // the length of the answer and not of the argument's bytes.
+            let text = String::from_utf8_lossy(bytes);
+            let written = text.len().saturating_mul(times);
+            if written > usize::try_from(MAX_VALUE_BYTES).unwrap_or(usize::MAX) {
+                return Err(rusqlite::Error::UserFunctionError(
+                    value_ceiling_message().into(),
+                ));
+            }
+            Ok(Some(text.repeat(times)))
+        },
+    )
+    .map_err(unavailable)?;
+
     // `char_length(text)` / `character_length(text)` — the number of CHARACTERS in the
     // argument, which both families define under both names. The count is over the
     // argument's own characters, so a multi-byte character counts once, which is what
@@ -2840,6 +3027,11 @@ pub(super) fn from_engine(error: rusqlite::Error) -> EngineError {
     if let Some(refusal) = past_the_value_ceiling(&error) {
         return refusal;
     }
+    // The same for a write the instance has no storage left for: the store words it in terms of
+    // its own database file, and what is true of the instance is that its storage is full.
+    if let Some(refusal) = no_storage_left(&error) {
+        return refusal;
+    }
     // A statement the engine could not READ at all arrives as its own variant, carrying
     // the engine's bare message and where in the statement it stopped — which is what a
     // wire needs to word its own parse error. Classified by the failure inside it, so it
@@ -2878,21 +3070,58 @@ pub(super) fn from_engine(error: rusqlite::Error) -> EngineError {
 /// condition is the one each wire carries for a limit of the implementation
 /// ([`EngineErrorKind::LimitExceeded`] — PostgreSQL's `program_limit_exceeded`), worded the
 /// way this endpoint words the other bounds it holds a statement to.
+/// The FIXED part of the sentence a value past the ceiling this endpoint serves one under is
+/// refused with, which is what [`named_class`] reads the class off: the size itself is the
+/// variable part ([`value_ceiling_message`]).
+const VALUE_CEILING_SENTENCE: &str = "the value is larger than this emulator serves";
+
+/// What a value past the ceiling this endpoint serves one under is refused with: the sentence
+/// [`past_the_value_ceiling`] words that bound in, which the same bound checked BEFORE a value is
+/// built is refused with too ([`register_server_functions`]'s `repeat`) — one bound, one sentence.
+#[must_use]
+pub fn value_ceiling_message() -> String {
+    format!(
+        "{VALUE_CEILING_SENTENCE} ({} MiB)",
+        MAX_VALUE_BYTES / (1024 * 1024)
+    )
+}
+
 fn past_the_value_ceiling(error: &rusqlite::Error) -> Option<EngineError> {
     let failure = match error {
         rusqlite::Error::SqliteFailure(failure, _) => failure,
         rusqlite::Error::SqlInputError { error: failure, .. } => failure,
         _ => return None,
     };
-    (failure.code == rusqlite::ErrorCode::TooBig).then(|| {
-        EngineError::new(
-            EngineErrorKind::LimitExceeded,
-            format!(
-                "the value is larger than this emulator serves ({} MiB)",
-                MAX_VALUE_BYTES / (1024 * 1024)
-            ),
-        )
-    })
+    (failure.code == rusqlite::ErrorCode::TooBig)
+        .then(|| EngineError::new(EngineErrorKind::LimitExceeded, value_ceiling_message()))
+}
+
+/// What PostgreSQL tells a client whose write the server could not find room on disk for: the
+/// sentence it words that condition in, with the operating system's own message for a device with
+/// no room left.
+///
+/// PostgreSQL names the FILE it could not extend (`could not extend file "%s": %m`), which is a
+/// path inside its own data directory; this endpoint keeps a relation's rows in a store that has
+/// no such file, so the relation itself stands where the path would — the rest is PostgreSQL's
+/// own text, which is what a client reading the sentence branches on beside the condition.
+pub const NO_SPACE_LEFT: &str = "could not extend the relation: No space left on device";
+
+/// The refusal a write the DB INSTANCE HAS NO STORAGE LEFT for is reported as, or `None` for
+/// every other failure.
+///
+/// The store answers such a statement with a sentence about its own database file, which no
+/// client of either wire has the vocabulary for. What IS true is that the storage the instance has
+/// ([`InstanceDatabase::set_capacity_bytes`]) is full, which is a condition each engine carries
+/// its own — PostgreSQL's `disk_full`, MySQL's disk-full error — so it is reported as that, in
+/// PostgreSQL's own words for it ([`NO_SPACE_LEFT`]) and never in the store's.
+fn no_storage_left(error: &rusqlite::Error) -> Option<EngineError> {
+    let failure = match error {
+        rusqlite::Error::SqliteFailure(failure, _) => failure,
+        rusqlite::Error::SqlInputError { error: failure, .. } => failure,
+        _ => return None,
+    };
+    (failure.code == rusqlite::ErrorCode::DiskFull)
+        .then(|| EngineError::new(EngineErrorKind::DiskFull, NO_SPACE_LEFT.to_string()))
 }
 
 /// The class the engine's own SENTENCE names, for the conditions whose wording says which
@@ -2918,6 +3147,12 @@ fn named_class(message: &str) -> Option<EngineErrorKind> {
         || (message.starts_with("relation \"") && message.ends_with("\" does not exist"))
     {
         return Some(EngineErrorKind::UndefinedObject);
+    }
+    // The bound this endpoint holds ONE VALUE to, which a function that checks the size before
+    // building the value refuses with as well ([`value_ceiling_message`]). Matched on the fixed
+    // part of the sentence, so the class costs no allocation.
+    if message.starts_with(VALUE_CEILING_SENTENCE) {
+        return Some(EngineErrorKind::LimitExceeded);
     }
     match message {
         STATEMENT_TIMEOUT_CANCELLATION => Some(EngineErrorKind::Cancelled),
@@ -2951,6 +3186,7 @@ fn failure_kind(failure: &rusqlite::ffi::Error) -> EngineErrorKind {
             EngineErrorKind::InsufficientPrivilege
         }
         rusqlite::ErrorCode::TypeMismatch => EngineErrorKind::DataError,
+        rusqlite::ErrorCode::DiskFull => EngineErrorKind::DiskFull,
         rusqlite::ErrorCode::Unknown => EngineErrorKind::Syntax,
         _ => EngineErrorKind::Internal,
     }
@@ -2994,10 +3230,13 @@ fn engine_message(error: &rusqlite::Error) -> String {
 ///
 /// What that refuses, and why it matters: `ATTACH`/`DETACH` would make a host path visible
 /// to SQL (and `VACUUM INTO` is implemented by attaching its output file), `PRAGMA` reaches
-/// engine configuration including temp-file paths, and a virtual table is arbitrary
-/// registered code. None of them is something a PostgreSQL or MySQL client can ask for over
+/// engine configuration including temp-file paths, and DEFINING a virtual table is registering
+/// arbitrary code. None of them is something a PostgreSQL or MySQL client can ask for over
 /// its own wire anyway, so refusing them takes nothing away from the engine this plane
-/// emulates. The functions are an allow-list of their own
+/// emulates. READING the one table-valued function this endpoint serves —
+/// `generate_series`, the engine's own module, installed in
+/// [`open_confined_database`] — is admitted as reading a table is, because that is what a
+/// statement does with it. The functions are an allow-list of their own
 /// ([`::service_common::sqlite_confinement`]), which is where the host-reaching ones are
 /// named absent.
 fn confine_to_the_instance(context: AuthContext<'_>) -> Authorization {

@@ -109,18 +109,22 @@ const ENTITY_CHAIN: [&str; 3] = ["Face", "Head", "Person"];
 /// The labels a frame no object was located in is reported with, where it is drawn FLAT in one
 /// colour: the concepts of the published taxonomy's colour-and-composition category that the
 /// frame's own measured composition establishes. One colour family covers every pixel of a flat
-/// frame, so the single colour is established over all of it; what such a frame carries none of is
+/// frame, so the single colour is established over all of it, and no pixel of it differs from its
+/// neighbours, so the even, unbroken field is established over every pixel a step could be
+/// measured at. What such a frame carries none of is
 /// a boundary for content to recur across, and none of a step from one pixel to its neighbour
-/// either, so no grain of a surface is read in it. A colour's own name is still no
+/// gentler than one either, so no grain of a surface is read in it. A colour's own name is still no
 /// label of the frame.
-const FLAT_COMPOSITION: [&str; 1] = ["Monochrome"];
+const FLAT_COMPOSITION: [&str; 2] = ["Monochrome", "Plain"];
 
 /// The concepts a frame split evenly between two colours establishes above the default
-/// confidence floor: NONE of them. Each half is drawn flat, so the single boundary where the two
+/// confidence floor: the even, unbroken field alone. Each half is drawn flat, so the single
+/// boundary where the two
 /// colours meet is all the frame is divided by — next to no content for a repeat to be read in —
-/// nothing either side of it steps at all, so no grain of a surface is read there, and its two
+/// nothing either side of it steps at all, so no grain of a surface is read there while the even
+/// field covers nearly all of it, and its two
 /// colour families each cover only half of it, so no single colour family clears that floor.
-const SPLIT_COMPOSITION: [&str; 0] = [];
+const SPLIT_COMPOSITION: [&str; 1] = ["Plain"];
 
 /// The version of the label detection model the service answers with, which is the member's
 /// own documentation: "version number of the label detection model that was used to detect
@@ -866,9 +870,11 @@ async fn a_node_handler_analyses_an_image_through_the_sdk_the_runtime_supplies()
 
     // The frames drawn in COLOUR and nothing else: no object is located in either, so each is
     // answered by the concepts its own measured COMPOSITION establishes — a flat frame is the one
-    // colour family covering all of it, carrying no boundary for content to recur across and no
-    // step for the grain of a surface to be read in, and a frame split evenly between two
-    // colours carries one boundary where they meet, is flat either side of it and splits its
+    // colour family covering all of it and the even, unbroken field across it, carrying no
+    // boundary for content to recur across and no gentler step for the grain of a surface to be
+    // read in, and a frame split evenly between two
+    // colours carries one boundary where they meet, is flat either side of it, so the even field
+    // covers nearly all of it, and splits its
     // pixels between two colour families, neither of which covers enough of it to clear the floor
     // a request naming none is
     // narrowed to — and never by

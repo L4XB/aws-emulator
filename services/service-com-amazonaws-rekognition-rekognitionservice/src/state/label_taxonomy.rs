@@ -37,10 +37,10 @@
 //!
 //! * the person-description chain a face located by [`super::face_detection`]'s geometric
 //!   detector is reported through, and
-//! * the concepts that describe the COMPOSITION of a frame — how much of it is the surface of
-//!   one thing, whether its content repeats across it, whether one colour family
-//!   covers it — which the frame's own gradient and colour statistics establish
-//!   ([`super::label_detection`]).
+//! * the concepts that describe the COMPOSITION of a frame — how much of it carries no variation
+//!   at all, how much of it is the surface of one thing, whether its content repeats across it,
+//!   whether one colour family covers it — which the frame's own gradient and colour statistics
+//!   establish ([`super::label_detection`]).
 //!
 //! The composition concepts are entities of the published taxonomy in their own right and are
 //! named as such: the measurement that establishes one reads the frame's colours, but the name
@@ -66,16 +66,18 @@ pub const FACE: &str = "Face";
 pub const HEAD: &str = "Head";
 pub const PERSON: &str = "Person";
 
-/// The category of the labels that describe how a frame is composed — its surface, the repeat
-/// across it, the colour family covering it — which is the row the concepts measured off a
-/// frame's own gradient and colour statistics belong to.
+/// The category of the labels that describe how a frame is composed — the evenness of it, its
+/// surface, the repeat across it, the colour family covering it — which is the row the concepts
+/// measured off a frame's own gradient and colour statistics belong to.
 pub const COLORS_AND_COMPOSITION_CATEGORY: &str = "Colors and Visual Composition";
 
 /// The composition concepts this service can measure, each the top of its own branch of that
-/// category: a frame whose pixels differ by less than a boundary shows the grain of one
+/// category: a frame whose pixels do not differ from their neighbours at all is an even,
+/// unbroken field, a frame whose pixels differ by less than a boundary shows the grain of one
 /// surface, a frame whose parts carry
 /// the same content over again is a repeat, and a frame one colour family covers is drawn in
 /// that one colour.
+pub const PLAIN: &str = "Plain";
 pub const TEXTURE: &str = "Texture";
 pub const PATTERN: &str = "Pattern";
 pub const MONOCHROME: &str = "Monochrome";
@@ -91,7 +93,7 @@ struct Entity {
 
 /// The rows of the published taxonomy this service holds: one per entity it can measure, and
 /// one per ancestor those entities bring with them.
-const TAXONOMY: [Entity; 6] = [
+const TAXONOMY: [Entity; 7] = [
     Entity {
         name: FACE,
         category: PERSON_DESCRIPTION_CATEGORY,
@@ -105,6 +107,11 @@ const TAXONOMY: [Entity; 6] = [
     Entity {
         name: PERSON,
         category: PERSON_DESCRIPTION_CATEGORY,
+        parent: None,
+    },
+    Entity {
+        name: PLAIN,
+        category: COLORS_AND_COMPOSITION_CATEGORY,
         parent: None,
     },
     Entity {

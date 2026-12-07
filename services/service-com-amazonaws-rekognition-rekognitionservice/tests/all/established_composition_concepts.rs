@@ -12,11 +12,13 @@
 //! that divide the content said to recur, so a frame carrying no content for anything to recur in
 //! establishes none of the repeat and is reported by nothing for it; the single colour family is
 //! read off the share of the frame that family covers, so a frame drawn in one colour is the
-//! completest instance of it there is; and the grain of a surface is read off the share of the
+//! completest instance of it there is; the grain of a surface is read off the share of the
 //! frame whose
 //! step is there and is gentler than a boundary — which a frame drawn flat carries nowhere, no
-//! pixel of it differing from its neighbours, and which the frame's outermost ring, where a central
-//! difference has no pixel on one side, carries no reading of either.
+//! pixel of it differing from its neighbours; and the even, unbroken field is read off the share
+//! whose step is nothing at all, which is what a frame drawn flat does establish of itself. The
+//! frame's outermost ring, where a central
+//! difference has no pixel on one side, carries no reading of any of them.
 //! Two consequences a client observes, and the two this suite pins: a frame is reported by as
 //! many concepts as its own readings establish, each at its own measurement, so a cap over "the
 //! specified number of highest confidence labels" and a confidence floor both have a ranked,
@@ -42,11 +44,12 @@ use crate::face_collections::{bytes_image, call, harness, Reply};
 // The frames below are drawn with the kit the sibling measurement suite owns — a flat frame, a
 // banded one, a graded one, the encoder and the seeded draw — so one frame is drawn one way for
 // the whole crate.
-use crate::measured_labels_cover_every_frame::{encoded, flat, graded, striped, Draw};
+use crate::measured_labels_cover_every_frame::{encoded, flat, graded, striped, unbroken, Draw};
 
 /// The composition concepts this service reads off a frame, and the category the published
 /// label-category list puts them in, linked from the filters' own documentation ("To see a list of
 /// label categories, see …", `smithy_query(query="shape",shape="GeneralLabelsSettings")`).
+const PLAIN: &str = "Plain";
 const TEXTURE: &str = "Texture";
 const PATTERN: &str = "Pattern";
 const MONOCHROME: &str = "Monochrome";
@@ -63,6 +66,10 @@ const MAX_LABELS_LIMIT: i64 = 1_000;
 /// specified, the operation returns labels with a confidence values greater than or equal to 55
 /// percent".
 const DEFAULT_MIN_CONFIDENCE: f64 = 55.0;
+
+/// How far a reported percentage may sit from the one the test measured off the same pixels: the
+/// two are the same arithmetic, so only the single precision the wire carries separates them.
+const MEASURED_TOLERANCE: f64 = 0.05;
 
 // ---------------------------------------------------------------------------
 // Reading the answers
@@ -140,17 +147,22 @@ fn assert_shaped_concept(case: &str, label: &Value) {
 // What a flat frame establishes, and what it does not
 // ---------------------------------------------------------------------------
 
-/// One row of the flat-frame table: what was drawn and its bytes.
+/// One row of the flat-frame table: what was drawn, its bytes, and the share of it the even,
+/// unbroken field is established over — measured by the test off the same pixels the service
+/// reads.
 struct Flat {
     case: &'static str,
     bytes: Vec<u8>,
+    unbroken: f64,
 }
 
 impl Flat {
     fn drawn(case: &'static str, width: u32, height: u32, colour: [u8; 3], format: ImageFormat) -> Self {
+        let frame = flat(width, height, colour);
         Self {
             case,
-            bytes: encoded(&flat(width, height, colour), format),
+            bytes: encoded(&frame, format),
+            unbroken: unbroken(&frame),
         }
     }
 }
@@ -193,8 +205,9 @@ fn flat_frames() -> Vec<Flat> {
     ]
 }
 
-/// A frame drawn in one flat colour is reported by the ONE concept its pixels establish — the
-/// colour family covering every pixel of it — and by nothing beside it: such a frame carries no
+/// A frame drawn in one flat colour is reported by the TWO concepts its pixels establish — the
+/// colour family covering every pixel of it, and the even, unbroken field across the share of it a
+/// step could be measured in — and by nothing beside them: such a frame carries no
 /// boundary for content to recur across, so the repeat is established by no part of it, and no
 /// pixel of it differs from its neighbours, so there is no grain of a surface to read in it
 /// either. Read at
@@ -213,12 +226,19 @@ async fn a_flat_frame_is_reported_by_the_concepts_its_pixels_establish() {
             )
             .await,
         );
+        let expected: Vec<String> = if frame.unbroken > 0.0 {
+            vec![MONOCHROME.to_string(), PLAIN.to_string()]
+        } else {
+            // A frame too small for a step to be measured anywhere in it carries no reading of
+            // its evenness at all, which is no evidence of the concept.
+            vec![MONOCHROME.to_string()]
+        };
         assert_eq!(
             names(&labels),
-            vec![MONOCHROME.to_string()],
-            "case {case:?}: one colour family covers all of the frame, nothing in it steps at all \
-             and no step divides it, so the single colour is the one concept of it its pixels \
-             established, got {labels:?}"
+            expected,
+            "case {case:?}: one colour family covers all of the frame and no pixel of it steps at \
+             all, so the single colour and the even field across it are the concepts of it its \
+             pixels established, highest first, got {labels:?}"
         );
         for label in &labels {
             assert_shaped_concept(case, label);
@@ -228,6 +248,14 @@ async fn a_flat_frame_is_reported_by_the_concepts_its_pixels_establish() {
             PERCENT_MAX,
             "case {case:?}: one colour family covers every pixel of the frame, got {labels:?}"
         );
+        if frame.unbroken > 0.0 {
+            assert!(
+                (confidence(case, &labels[1]) - frame.unbroken).abs() <= MEASURED_TOLERANCE,
+                "case {case:?}: the even field is reported at the {} per cent of the frame the \
+                 test measured off the same pixels, got {labels:?}",
+                frame.unbroken
+            );
+        }
     }
 }
 
@@ -372,14 +400,15 @@ async fn each_concept_is_reported_where_the_readings_it_needs_establish_it() {
             vec![PATTERN, MONOCHROME],
         ),
         (
-            // Bands thirty rows deep are flat inside, where nothing steps at all, and only their
-            // few edges divide the frame: the little they divide is all the content a repeat
-            // could be read
-            // in, and the two distant tones split the frame between two colour families — so
-            // none of the three readings clears the floor a request naming none is narrowed to.
+            // Bands thirty rows deep are flat inside, where nothing steps at all, so the even
+            // field is read over nearly all of the frame, and only their few edges divide it: the
+            // little they divide is all the content a repeat could be read
+            // in, and the two distant tones split the frame between two colour families — so the
+            // evenness is the one reading of it that clears the floor a request naming none is
+            // narrowed to.
             "a coarsely banded frame",
             striped(120, 120, 30, 40, 215),
-            vec![],
+            vec![PLAIN],
         ),
     ];
     for (case, frame, expected) in cases {
@@ -405,8 +434,9 @@ async fn each_concept_is_reported_where_the_readings_it_needs_establish_it() {
     }
 }
 
-/// A frame too small for a step to be measured anywhere in it establishes neither the surface nor
-/// the repeat — both are read off its steps — and is reported by the colour reading that CAN be
+/// A frame too small for a step to be measured anywhere in it establishes neither the surface, the
+/// repeat nor the even field — all three are read off its steps — and is reported by the colour
+/// reading that CAN be
 /// taken off it: one colour family covers every pixel of a frame drawn in one colour, however few
 /// its pixels are. It is answered at 200 with the model named, because the frame was decoded and
 /// measured; a refusal is for an image that could not be read.
@@ -434,9 +464,9 @@ async fn a_frame_no_step_can_be_measured_in_is_reported_by_its_colour_reading_al
         assert_eq!(
             names(&labels),
             vec![MONOCHROME.to_string()],
-            "case {case:?}: no step could be measured in this frame, so neither the surface nor \
-             the repeat was established and the colour its pixels carry is all it is reported \
-             by, got {labels:?}"
+            "case {case:?}: no step could be measured in this frame, so neither the surface, the \
+             repeat nor the even field was established and the colour its pixels carry is all it \
+             is reported by, got {labels:?}"
         );
         assert_shaped_concept(case, &labels[0]);
         assert_eq!(
@@ -448,12 +478,13 @@ async fn a_frame_no_step_can_be_measured_in_is_reported_by_its_colour_reading_al
 }
 
 /// The invariant, swept over GENERATED flat frames: whatever colour and size a frame drawn in one
-/// colour comes out at, the answer holds the one colour family covering all of it and nothing
-/// beside it — never the repeat its pixels establish none of, and never the grain of a surface
-/// nothing in it shows. The seed of a failing case is named by its assertion, so the frame
+/// colour comes out at, the answer holds the one colour family covering all of it and the even,
+/// unbroken field measured across it, and nothing beside them — never the repeat its pixels
+/// establish none of, and never the grain of a surface nothing in it shows. The seed of a failing
+/// case is named by its assertion, so the frame
 /// that failed is drawn again from it.
 #[tokio::test]
-async fn a_swept_flat_frame_establishes_its_colour_alone() {
+async fn a_swept_flat_frame_establishes_its_colour_and_its_even_field() {
     let router = harness();
     for case in 0..12_u64 {
         let seed = 0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(case + 1);
@@ -463,7 +494,9 @@ async fn a_swept_flat_frame_establishes_its_colour_alone() {
         let height = 3 + u32::from(draw.next_byte() % 61);
         let drawn =
             format!("a frame of {width}x{height} drawn flat in {colour:?} from seed {seed}");
-        let bytes = encoded(&flat(width, height, colour), ImageFormat::Png);
+        let frame = flat(width, height, colour);
+        let even = unbroken(&frame);
+        let bytes = encoded(&frame, ImageFormat::Png);
         let labels = labels_of(
             &drawn,
             &detect(
@@ -474,9 +507,9 @@ async fn a_swept_flat_frame_establishes_its_colour_alone() {
         );
         assert_eq!(
             names(&labels),
-            vec![MONOCHROME.to_string()],
-            "case {drawn:?}: one flat colour establishes the colour family covering it, and no \
-             other concept, got {labels:?}"
+            vec![MONOCHROME.to_string(), PLAIN.to_string()],
+            "case {drawn:?}: one flat colour establishes the colour family covering it and the \
+             even field across it, and no other concept, got {labels:?}"
         );
         for label in &labels {
             assert_shaped_concept(&drawn, label);
@@ -485,6 +518,11 @@ async fn a_swept_flat_frame_establishes_its_colour_alone() {
             confidence(&drawn, &labels[0]),
             PERCENT_MAX,
             "case {drawn:?}: one colour family covers every pixel of the frame, got {labels:?}"
+        );
+        assert!(
+            (confidence(&drawn, &labels[1]) - even).abs() <= MEASURED_TOLERANCE,
+            "case {drawn:?}: the even field is reported at the {even} per cent of the frame the \
+             test measured off the same pixels, got {labels:?}"
         );
     }
 }

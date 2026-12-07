@@ -90,10 +90,11 @@ const COLORS_CATEGORY: &str = "Colors and Visual Composition";
 
 /// The composition concepts this service measures for a frame no object was located in, which
 /// the suite in `frame_composition_labels` is what pins the measurement of.
+const PLAIN: &str = "Plain";
 const TEXTURE: &str = "Texture";
 const PATTERN: &str = "Pattern";
 const MONOCHROME: &str = "Monochrome";
-const COMPOSITION_CONCEPTS: [&str; 3] = [TEXTURE, PATTERN, MONOCHROME];
+const COMPOSITION_CONCEPTS: [&str; 4] = [PLAIN, TEXTURE, PATTERN, MONOCHROME];
 
 /// The category the published taxonomy puts a reported name in.
 fn category_of(name: &str) -> &'static str {
@@ -339,7 +340,7 @@ fn assert_close(case: &str, what: &str, measured: f64, expected: f64) {
 /// One label per ENTITY measured in the image, with every ancestor it brings with it and an
 /// instance per measured face. A frame no face was located in is reported by the concepts its
 /// own composition establishes instead — a flat frame is the one colour family covering it and
-/// the unbroken surface measured across it — and never by the names of the colours covering it.
+/// the even, unbroken field measured across it — and never by the names of the colours covering it.
 /// The same answer whichever format the image was encoded in and however it was submitted.
 #[tokio::test]
 async fn labels_report_the_entities_measured_in_the_image() {
@@ -1605,10 +1606,11 @@ async fn an_unreadable_image_is_refused_with_the_error_for_why() {
 /// taxonomy puts above it, nearest first: a face is part of a head, which is part of a person,
 /// while each concept of a frame's own composition is the top of its own branch of the
 /// colour-and-composition category and so has none.
-const ANCESTORS: [(&str, &[&str]); 6] = [
+const ANCESTORS: [(&str, &[&str]); 7] = [
     (FACE, &[HEAD, PERSON]),
     (HEAD, &[PERSON]),
     (PERSON, &[]),
+    (PLAIN, &[]),
     (TEXTURE, &[]),
     (PATTERN, &[]),
     (MONOCHROME, &[]),
@@ -1622,10 +1624,11 @@ fn graded(width: u32, height: u32) -> GrayImage {
 }
 
 /// The concepts a frame drawn FLAT in one colour establishes: the one colour family covering
-/// every pixel of it, and nothing else. A frame carrying no boundary holds no content
+/// every pixel of it, and the even, unbroken field across the share of it a step could be
+/// measured in. A frame carrying no boundary holds no content
 /// for anything to recur in, so the repeat is established by no part of it, and a frame no pixel
 /// of which differs from its neighbours shows no grain for a surface to be read in either.
-const FLAT_COMPOSITION: [&str; 1] = [MONOCHROME];
+const FLAT_COMPOSITION: [&str; 2] = [MONOCHROME, PLAIN];
 
 /// One row of the vocabulary table: the frame the test drew, how it is submitted, which
 /// analyses are asked for, and the entities this service measures in it.
@@ -1670,11 +1673,12 @@ fn drawn_frames() -> Vec<Drawn> {
             features: None,
             // Each of the two colours is drawn flat, so only the one column where they meet
             // carries a boundary at all, and all the rest of the frame steps by nothing, which
-            // shows no grain of a surface; that single boundary leaves next to no content for a
+            // shows no grain of a surface but is the even field over nearly all of it; that
+            // single boundary leaves next to no content for a
             // repeat to be read in, which does not come
             // near the default floor of 55 percent; the larger of the two colour families covers
             // three fifths of the frame, which clears it.
-            reported: vec![MONOCHROME],
+            reported: vec![MONOCHROME, PLAIN],
         },
         Drawn {
             what: "a frame graded from dark to light",
@@ -1692,11 +1696,12 @@ fn drawn_frames() -> Vec<Drawn> {
             bytes: encode(&banded_tones(120, 120, &[40, 215, 40, 215]), ImageFormat::Png),
             staged_as: None,
             features: None,
-            // The inside of each band is flat, where nothing steps at all, the little of the
+            // The inside of each band is flat, where nothing steps at all, so the even field is
+            // read over nearly all of the frame; the little of the
             // frame their edges divide is all the content a repeat could be read in, and the two
-            // tones split the frame evenly between two families: none of its three readings
+            // tones split the frame evenly between two families, so neither of those readings
             // clears the floor.
-            reported: vec![],
+            reported: vec![PLAIN],
         },
         Drawn {
             what: "a frame no object was located in, with both analyses asked for",

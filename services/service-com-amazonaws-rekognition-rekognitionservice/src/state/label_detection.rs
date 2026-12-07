@@ -49,20 +49,31 @@
 //! else. Each concept is reported at the share of the FRAME its OWN reading establishes it over
 //! — never at a reading that belongs to a different concept — so a frame carrying none of what a
 //! concept is read off is not reported by it at all, while a frame that is a complete instance of
-//! one is reported by it at the cover measured for it. A frame is therefore named by as many
+//! one is reported by it at the cover measured for it. Each OUTCOME a reading has is a reading in
+//! its own right rather than the absence of one, so the picture a client most often submits — a
+//! valid frame with nothing much in it — is still named by several concepts at several
+//! measurements. A frame is therefore named by as many
 //! concepts as its pixels establish, each at its own measurement, which is what a cap over "the
 //! specified number of highest confidence labels" and a confidence floor have to narrow:
 //!
+//! * [`label_taxonomy::PLAIN`] — how much of the frame carries NO variation at all: the share of
+//!   its own pixels whose measured step is nothing, their neighbours differing from them in no
+//!   colour channel ([`Steps::unbroken`]). An even, unbroken field is what a frame shows where
+//!   nothing in it varies, so this is the reading a frame drawn in a single flat colour maxes out
+//!   and a frame every pixel of which departs from its neighbours carries none of; it is what
+//!   makes the simplest picture a client submits — a flat field, a plain backdrop — a frame of
+//!   SEVERAL scored concepts rather than one, since the colour family covering it and the
+//!   evenness across it are two different readings of it.
 //! * [`label_taxonomy::TEXTURE`] — how much of the frame shows the GRAIN of the surface of one
 //!   thing rather than the boundary between two: the share of the frame's own pixels at which a
 //!   step was measured, differed from its neighbours and was gentler, in every colour channel,
 //!   than a boundary between two things ([`BOUNDARY_GRADIENT`]). The grain is what a surface
 //!   SHOWS, so a step gentler than a boundary is this concept however fine it is, while a frame
 //!   every step of which is steep enough to divide it carries none of it — and neither does a
-//!   stretch its pixels do not differ across at all, which shows no more of a surface than a
-//!   blank frame does. A step is a central difference, so none is measured at the frame's
-//!   outermost ring, and a pixel nothing was measured at establishes neither a boundary nor a
-//!   surface: the reading covers the frame it is a reading OF, so a wide frame establishes its
+//!   stretch its pixels do not differ across at all, which is the evenness above rather than the
+//!   grain of a surface. A step is a central difference, so none is measured at the frame's
+//!   outermost ring, and a pixel nothing was measured at establishes none of the three step
+//!   readings: each covers the frame it is a reading OF, so a wide frame establishes its
 //!   grain more completely than a tiny one, and a frame too small for a step to be measured
 //!   anywhere in it carries no such reading at all.
 //! * [`label_taxonomy::PATTERN`] — how closely the parts of the frame hold the same content over
@@ -496,12 +507,14 @@ fn detected_labels(faces: &[FaceDetail], plane: &Plane, colors: Option<usize>) -
 // ---------------------------------------------------------------------------
 
 /// The composition concepts a frame's own statistics ESTABLISH, in the order they are measured:
-/// how much of it shows the grain of one surface, how much of it holds the same
+/// how much of it carries no variation at all, how much of it shows the grain of one surface, how
+/// much of it holds the same
 /// content over again, and
 /// how much of it is covered by one colour family.
 ///
 /// Each concept is reported at the share or agreement ITS OWN reading measures over the frame,
-/// and at nothing a reading of another concept measures: the grain is the share of the frame
+/// and at nothing a reading of another concept measures: the even field is the share of the frame
+/// measured not to step at all, the grain is the share
 /// measured to step, and to step gentler than a boundary, the repeat is its parts' agreement
 /// over the
 /// content its own
@@ -513,9 +526,13 @@ fn detected_labels(faces: &[FaceDetail], plane: &Plane, colors: Option<usize>) -
 /// establish has to clear is the request's own `MinConfidence` ([`narrowed`]) and never one this
 /// service keeps to itself.
 fn composition_entities(plane: &Plane) -> Vec<Measured> {
-    // One pass for the steps across the frame: both the grain and the repeat are read off it.
+    // One pass for the steps across the frame: the evenness, the grain and the repeat are all
+    // read off it.
     let steps = measured_steps(plane);
     let readings = [
+        // How much of the frame carries no variation at all: the pixels their own neighbours do
+        // not differ from, which is the even, unbroken field this concept names.
+        (label_taxonomy::PLAIN, steps.map(|steps| steps.unbroken)),
         // How much of the frame shows the grain of one surface rather than a boundary between
         // two, or nothing at all.
         (label_taxonomy::TEXTURE, steps.map(|steps| steps.surface)),
@@ -550,16 +567,18 @@ fn composition_entities(plane: &Plane) -> Vec<Measured> {
 }
 
 /// How the steps across a frame DIVIDE it: how much of the frame a boundary between two things
-/// runs through, and how much of it is the surface of ONE thing.
+/// runs through, how much of it is the surface of ONE thing, and how much of it carries no
+/// variation at all.
 ///
-/// Both are shares of the WHOLE frame, because each is a reading of that frame's own composition.
+/// Each is a share of the WHOLE frame, because each is a reading of that frame's own composition.
 /// A step is a central difference, so none is measured at the frame's outermost ring, and a pixel
-/// no step was measured at establishes neither a boundary nor a surface, which is why the two
-/// shares do not add up to the whole of the scale. A step of NOTHING establishes neither either:
-/// what the surface of one thing shows is its own GRAIN, so a pixel its neighbours do not differ
-/// from at all carries nothing of a surface to read — the frame shows no more there than a blank
-/// one does — while a step that IS there and is gentler than a boundary is grain within one
-/// surface however fine it is.
+/// nothing was measured at carries no reading of any of the three, which is why the shares do not
+/// add up to the whole of the scale. The three outcomes a measured step has are three readings of
+/// the frame rather than one reading and two silences: a step steeper than a boundary divides the
+/// frame, a step gentler than one is grain within a single surface however fine it is, and a step
+/// of NOTHING — a pixel its neighbours do not differ from in any channel — is the evenness of an
+/// unbroken field, which is the one thing the pixels of a frame drawn in a single flat colour do
+/// establish about it.
 #[derive(Debug, Clone, Copy)]
 struct Steps {
     /// The share of the frame a boundary runs through, as a percentage.
@@ -567,6 +586,9 @@ struct Steps {
     /// The share of the frame carrying a measured step gentler than a boundary — the grain of
     /// the surface of one thing, however fine or coarse — as a percentage.
     surface: f32,
+    /// The share of the frame carrying a measured step of nothing at all — the pixels their own
+    /// neighbours do not differ from, which is an even, unbroken field — as a percentage.
+    unbroken: f32,
 }
 
 /// The steps measured across a frame, or `None` for a frame too small for a step to be measured
@@ -576,22 +598,26 @@ fn measured_steps(plane: &Plane) -> Option<Steps> {
     let mut measured = 0_u64;
     let mut steep = 0_u64;
     let mut gentle = 0_u64;
+    let mut none = 0_u64;
     for index in region.inner_indices(plane) {
         measured += 1;
         let step = steepest_step(plane, index);
         if step > BOUNDARY_GRADIENT {
             steep += 1;
         } else if step > NO_STEP {
-            // A step gentler than a boundary is grain within one surface; a pixel its
-            // neighbours do not differ from carries no grain to read at all, so it is evidence
-            // of neither a boundary nor a surface.
+            // A step gentler than a boundary is grain within one surface.
             gentle += 1;
+        } else {
+            // A step of nothing: the frame does not vary here, which is the evenness of an
+            // unbroken field rather than the grain of a surface.
+            none += 1;
         }
     }
     let frame = plane.pixels() as f64;
     (measured > 0).then(|| Steps {
         divided: percent_of(steep as f64, frame),
         surface: percent_of(gentle as f64, frame),
+        unbroken: percent_of(none as f64, frame),
     })
 }
 

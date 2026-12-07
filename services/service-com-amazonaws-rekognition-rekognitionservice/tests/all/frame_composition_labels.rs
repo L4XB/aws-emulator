@@ -13,11 +13,12 @@
 //! boundary between two things, however smooth or coarse the grain within it; the repeat is how
 //! closely its parts hold the same tone over
 //! again, bounded by how much of it carries a boundary at all, because a repeat is content
-//! RECURRING; and the single colour is the share the colour family most of the frame carries
-//! covers. A frame carrying none of what a concept is read off therefore establishes none of it
+//! RECURRING; the single colour is the share the colour family most of the frame carries
+//! covers; and the even, unbroken field is the share of it carrying no measured step at all. A
+//! frame carrying none of what a concept is read off therefore establishes none of it
 //! and is not reported by it — a frame drawn in one flat colour carries no boundary for content
 //! to recur across, so its repeat is reported by nothing, while the one colour family covering it
-//! and the unbroken surface across it are both reported — while a frame that is a complete instance
+//! and the even field across it are both reported — while a frame that is a complete instance
 //! of a concept is reported by it at the whole of the scale, and a frame establishing several
 //! concepts is reported by each of them at its own measurement. What a reading did establish is
 //! reported at the share or agreement
@@ -46,6 +47,7 @@ use crate::face_detection::{harness_with_object_store, s3, Portrait, BUCKET};
 /// The composition concepts this service measures off a frame, and the category the published
 /// label-category list puts them in, linked from the filters' own documentation ("To see a list
 /// of label categories, see …", `smithy_query(query="shape",shape="GeneralLabelsSettings")`).
+const PLAIN: &str = "Plain";
 const TEXTURE: &str = "Texture";
 const PATTERN: &str = "Pattern";
 const MONOCHROME: &str = "Monochrome";
@@ -202,7 +204,7 @@ fn expected_category(name: &str) -> &'static str {
 /// The floor every concept of an answer narrowed by no `MinConfidence` of its own clears,
 /// where the name is one of the composition concepts.
 fn floor_of(name: &str) -> Option<f64> {
-    [TEXTURE, PATTERN, MONOCHROME]
+    [PLAIN, TEXTURE, PATTERN, MONOCHROME]
         .contains(&name)
         .then_some(DEFAULT_MIN_CONFIDENCE)
 }
@@ -238,7 +240,7 @@ fn assert_reported_well(case: &str, labels: &[Value]) {
         );
         assert!(
             PERSON_CHAIN.contains(&name.as_str())
-                || [TEXTURE, PATTERN, MONOCHROME].contains(&name.as_str()),
+                || [PLAIN, TEXTURE, PATTERN, MONOCHROME].contains(&name.as_str()),
             "case {case:?}: a reported label is named from the general-label taxonomy, \
              got {name:?}"
         );
@@ -308,11 +310,12 @@ struct Composed {
 /// measured all the same and left out of the answer by that floor, and a concept the frame
 /// establishes none of is not measured for it at all.
 fn composed_frames() -> Vec<Composed> {
-    // A frame drawn FLAT is covered by one colour family entirely, and nothing else is
-    // established of it: no step in it is steep enough to divide it, so there is no content for
-    // anything to recur in, and no pixel of it differs from its neighbours, so there is no grain
-    // of a surface to read in it either.
-    let flat_composition = vec![MONOCHROME];
+    // A frame drawn FLAT is covered by one colour family entirely and is an even, unbroken field
+    // wherever a step could be measured in it, and nothing else is established of it: no step in
+    // it is steep enough to divide it, so there is no content for anything to recur in, and no
+    // pixel of it differs from its neighbours, so there is no grain of a surface to read in it
+    // either.
+    let flat_composition = vec![MONOCHROME, PLAIN];
     vec![
         Composed {
             case: "a frame drawn flat in one chromatic colour",
@@ -348,9 +351,10 @@ fn composed_frames() -> Vec<Composed> {
             bytes: colour_bytes(&split(400, 50, 1, [20, 20, 20], [40, 180, 60]), ImageFormat::Png),
             // The speck leaves a hundredth of a part of the frame divided, which is next to no
             // content for a repeat, while the two fields on either side of it are flat, so no
-            // grain of a surface is read in them; the colour family it interrupts still covers all
+            // grain of a surface is read in them and the even field covers nearly all of the
+            // frame; the colour family it interrupts still covers all
             // but one of the frame's columns.
-            expected: vec![MONOCHROME],
+            expected: vec![MONOCHROME, PLAIN],
         },
         Composed {
             case: "a finely repeated frame, whose parts hold the same tone over again",
@@ -371,20 +375,22 @@ fn composed_frames() -> Vec<Composed> {
         Composed {
             case: "a coarsely banded frame, whose parts each hold a tone of their own",
             bytes: grey_bytes(&striped(120, 120, 30, 40, 215), ImageFormat::Png),
-            // The inside of each band is flat, where nothing steps at all, their few edges are
+            // The inside of each band is flat, where nothing steps at all, so the even field is
+            // read over nearly all of the frame; their few edges are
             // all the content a repeat could be read in, and the two tones split the frame evenly
-            // between two colour families: none of its three readings clears the
+            // between two colour families, so neither of those readings clears the
             // floor.
-            expected: vec![],
+            expected: vec![PLAIN],
         },
         Composed {
             case: "a frame split between two colours",
             bytes: colour_bytes(&split(100, 50, 40, [30, 60, 220], [220, 30, 30]), ImageFormat::Png),
             // Only the one column where the colours meet carries a boundary; all the rest of the
-            // frame is flat, so no grain of a surface is read in it, that boundary is next to
+            // frame is flat, so no grain of a surface is read in it and the even field covers
+            // nearly all of it, that boundary is next to
             // no content for a repeat, and the larger of the two colours covers three fifths of
             // the frame.
-            expected: vec![MONOCHROME],
+            expected: vec![MONOCHROME, PLAIN],
         },
     ]
 }
@@ -453,7 +459,7 @@ async fn a_frame_an_object_was_located_in_is_reported_by_that_object() {
             "case {case:?}: the located object and its ancestors are what the frame is \
              reported by, got {labels:?}"
         );
-        for concept in [TEXTURE, PATTERN, MONOCHROME] {
+        for concept in [PLAIN, TEXTURE, PATTERN, MONOCHROME] {
             assert!(
                 label_named(&labels, concept).is_none(),
                 "case {case:?}: an object was located, so the composition around it is not \

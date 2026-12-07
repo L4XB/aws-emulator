@@ -148,6 +148,19 @@ impl Emulator {
             .await
     }
 
+    /// `UpdateDataLakeDataset` for one triple — a PATCH, as the model's `http` trait binds
+    /// this operation.
+    async fn update_dataset(
+        &self,
+        instance_id: &str,
+        namespace: &str,
+        name: &str,
+        request: Value,
+    ) -> (u16, Value) {
+        self.send("PATCH", &dataset_path(instance_id, namespace, name), Some(request))
+            .await
+    }
+
     /// `DeleteDataLakeDataset` for one triple.
     async fn delete_dataset(&self, instance_id: &str, namespace: &str, name: &str) -> (u16, Value) {
         self.send("DELETE", &dataset_path(instance_id, namespace, name), None)
@@ -957,5 +970,240 @@ async fn an_absent_namespace_is_refused_with_one_sentence_whichever_operation_as
     assert_eq!(
         status, 200,
         "the namespace the first instance holds must be served, got {status} with {body}"
+    );
+}
+
+/// The body forms an `UpdateDataLakeDataset` request can take: `description` is its only
+/// member outside the addressing triple, and the model declares that member OPTIONAL with
+/// `DataLakeDatasetDescription` bounded `@length` 1..500 (source: the `description` member
+/// of `UpdateDataLakeDatasetRequest`,
+/// `smithy_query(query="operation", operation="UpdateDataLakeDataset", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`).
+/// What the body carries decides what a SERVED update writes, never which refusal an
+/// unserved one is answered.
+fn update_body_rows() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "a description the shape admits",
+            json!({ "description": "revised" }),
+        ),
+        ("no member outside the addressing triple", json!({})),
+        (
+            "a description at the modelled 500-character maximum",
+            json!({ "description": "d".repeat(500) }),
+        ),
+    ]
+}
+
+/// RULE: every instance-scoped call of this service decides the addressed INSTANCE before
+/// the addressed resource — the writes of a resource inside an instance as much as the
+/// reads — so an `instanceId` naming no instance of this account is answered the gateway's
+/// authorization refusal (403 `AccessDeniedException` carrying its one sentence, which names
+/// nothing of the resource the request addressed) and the call writes nothing; a resource
+/// family's own not-found sentence is reserved for a resource missing INSIDE an instance
+/// this account holds.
+///
+/// `UpdateDataLakeDataset` is the write driven here, over rows differing along the
+/// `instanceId` (both ends of the modelled `UUID` shape, a v4-shaped id nobody created, and
+/// the id of an instance this account held until its deletion settled), along the triple the
+/// request addresses — including the triple of a dataset a LIVE instance holds, so a refused
+/// update cannot be mistaken for one that landed on the dataset of another instance — and
+/// along the request body ([`update_body_rows`]). The served side is driven too: inside the
+/// live instance the same PATCH writes a description a later read reports, and the same PATCH
+/// at a triple that instance does not hold is the dataset family's own not-found sentence.
+#[tokio::test]
+async fn a_dataset_update_decides_the_instance_before_the_dataset_and_writes_nothing() {
+    let emulator = Emulator::new();
+
+    // An instance this account DOES hold, holding one dataset with a description: so the
+    // refusals below are about the instance each PATCH addressed, and so a refused PATCH
+    // that had reached a dataset would be visible as a changed record.
+    let live = emulator.create_instance("live").await;
+    let held_namespace = "default";
+    let held_name = "probe";
+    let (status, body) = emulator
+        .create_dataset(
+            &live,
+            held_namespace,
+            held_name,
+            json!({ "schema": minimal_schema(), "description": "the description as created" }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "the live instance's dataset must be created first, got {status} with {body}"
+    );
+    let before = dataset_of("the live instance's dataset", &body);
+
+    // One id of this account's own that stopped naming an instance: its deletion has
+    // SETTLED, so the store holds no instance under it any more.
+    let settled = emulator.create_instance("settled").await;
+    emulator
+        .delete_instance("an instance whose deletion settled", &settled)
+        .await;
+    emulator
+        .wait_until_deleted("an instance whose deletion settled", &settled)
+        .await;
+
+    // Rows differing along the id's value and along how it comes to name no instance.
+    let unknown_instances: Vec<(&str, String)> = vec![
+        (
+            "the lowest id the shape admits",
+            "00000000-0000-0000-0000-000000000000".to_string(),
+        ),
+        (
+            "a v4-shaped id nobody created",
+            "11111111-2222-4333-8444-555555555555".to_string(),
+        ),
+        (
+            "the highest id the shape admits",
+            "ffffffff-ffff-ffff-ffff-ffffffffffff".to_string(),
+        ),
+        ("an instance whose deletion settled", settled.clone()),
+    ];
+
+    // Triples differing along what the rest of the request names: the triple of the dataset
+    // the live instance holds, a namespace nobody ever created, and the other pre-defined
+    // namespace with the dataset name at its modelled 75-character maximum.
+    let triples: Vec<(&str, &str, String)> = vec![
+        (
+            "the triple of a dataset the live instance holds",
+            held_namespace,
+            held_name.to_string(),
+        ),
+        (
+            "a namespace nobody created",
+            "shipments",
+            "lines".to_string(),
+        ),
+        (
+            "the other pre-defined namespace and the longest name the shape admits",
+            "asc",
+            // 75 characters of `^[a-z0-9_]+$`: `DataLakeDatasetName`'s upper length bound.
+            format!("d{}", "_9".repeat(37)),
+        ),
+    ];
+
+    for (instance_case, instance_id) in &unknown_instances {
+        let expected = authorization_failure_sentence(instance_id);
+        for (triple_case, namespace, name) in &triples {
+            for (body_case, request) in update_body_rows() {
+                let case =
+                    format!("UpdateDataLakeDataset / {instance_case} / {triple_case} / {body_case}");
+                let (status, error_type, body) = emulator
+                    .send_detailed(
+                        "PATCH",
+                        &dataset_path(instance_id, namespace, name),
+                        Some(request),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 403,
+                    "case {case:?}: expected 403, got {status} with {body}"
+                );
+                let shape = error_shape(&case, &body);
+                assert!(
+                    shape.contains("AccessDeniedException"),
+                    "case {case:?}: expected an AccessDeniedException envelope, got {shape:?}"
+                );
+                // The header a restJson1 client resolves the error SHAPE from must name it
+                // too.
+                assert!(
+                    error_type
+                        .as_deref()
+                        .unwrap_or_default()
+                        .contains("AccessDeniedException"),
+                    "case {case:?}: expected an x-amzn-errortype naming AccessDeniedException, \
+                     got {error_type:?}"
+                );
+                let message = message_of(&case, &body);
+                assert_eq!(
+                    message, expected,
+                    "case {case:?}: expected the gateway's authorization sentence {expected:?}, \
+                     got {message:?}"
+                );
+                // The refusal is about the INSTANCE, so it states nothing about a dataset of
+                // a namespace of an instance that does not exist.
+                assert!(
+                    !message.contains(name.as_str()) && !message.contains(namespace),
+                    "case {case:?}: the gateway's sentence must name neither the dataset nor \
+                     its namespace, got {message:?}"
+                );
+            }
+        }
+    }
+
+    // None of the refused updates wrote anything: the dataset whose triple they addressed
+    // under an instance that does not exist is the record the create left, down to its
+    // `lastModifiedTime`.
+    let (status, body) = emulator.get_dataset(&live, held_namespace, held_name).await;
+    assert_eq!(
+        status, 200,
+        "the live instance's dataset must still be readable, got {status} with {body}"
+    );
+    assert_eq!(
+        dataset_of("the live instance's dataset after the refusals", &body),
+        before,
+        "the refused updates must leave the live instance's dataset untouched, got {body}"
+    );
+
+    // The other side of the rule, with the same PATCH: inside an instance this account
+    // holds, the update is SERVED and what it writes is what a later read reports.
+    let revised = "the description an update wrote";
+    let (status, body) = emulator
+        .update_dataset(
+            &live,
+            held_namespace,
+            held_name,
+            json!({ "description": revised }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "the update of a live instance's dataset expected 200, got {status} with {body}"
+    );
+    assert_eq!(
+        dataset_of("the served update", &body)
+            .get("description")
+            .and_then(Value::as_str),
+        Some(revised),
+        "the served update must report the description it wrote, got {body}"
+    );
+    let (status, body) = emulator.get_dataset(&live, held_namespace, held_name).await;
+    assert_eq!(
+        status, 200,
+        "the updated dataset must be readable, got {status} with {body}"
+    );
+    assert_eq!(
+        dataset_of("the read after the served update", &body)
+            .get("description")
+            .and_then(Value::as_str),
+        Some(revised),
+        "a read after the update must report the written description, got {body}"
+    );
+
+    // And inside that same instance, a triple its data lake does not hold is the dataset
+    // family's own not-found sentence — the answer the gateway's refusal above precedes.
+    let absent = "never_created";
+    let (status, body) = emulator
+        .update_dataset(
+            &live,
+            held_namespace,
+            absent,
+            json!({ "description": "no such dataset" }),
+        )
+        .await;
+    assert_eq!(
+        status, 404,
+        "an update at an absent dataset of a live instance expected 404, got {status} with {body}"
+    );
+    let case = "an absent dataset of a live instance";
+    assert!(
+        error_shape(case, &body).contains("ResourceNotFoundException"),
+        "case {case:?}: expected a ResourceNotFoundException envelope, got {body}"
+    );
+    assert_eq!(
+        message_of(case, &body),
+        format!("Dataset {absent} not exist in namespace {held_namespace}"),
+        "case {case:?}: expected the dataset family's not-found sentence, got {body}"
     );
 }

@@ -299,7 +299,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Inherited {
                 source,
                 admin_user_name,
-                kms_key_id: snapshot_kms_key_id,
                 subnet_ids: snapshot_subnet_ids,
                 vpc_security_group_ids: snapshot_vpc_security_group_ids,
             } = inherited_from_snapshot(&mut guard, &input.snapshot_arn)?;
@@ -307,8 +306,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(RestoreClusterFromSnapshotErrorModeled::ServiceQuotaExceededException)?;
             name_is_free(&guard, &cluster_name, &input.cluster_name)?;
             // Everything the request does not carry comes from the snapshot's record of the
-            // cluster it was taken from; the members `RestoreClusterFromSnapshot` models are
-            // the ones a restore may change.
+            // cluster it was taken from, EXCEPT where the member a restore models documents
+            // what the service uses when that member is absent: such a member takes its
+            // documented default, not the source's value. The members
+            // `RestoreClusterFromSnapshot` models are the ones a restore may change.
             let mut record = state::ClusterRecord {
                 cluster_name: cluster_name.clone(),
                 cluster_arn: cluster_arn.clone(),
@@ -333,7 +334,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 preferred_maintenance_window: source.preferred_maintenance_window,
                 preferred_backup_window: source.preferred_backup_window,
                 backup_retention_period: source.backup_retention_period,
-                kms_key_id: input.kms_key_id.unwrap_or(snapshot_kms_key_id),
+                // `RestoreClusterFromSnapshotInput$kmsKeyId` documents the absent case for
+                // itself — "If an encryption key is not specified here, Amazon DocumentDB
+                // uses the default encryption key that KMS creates for your account" — the
+                // same sentence `CreateClusterInput$kmsKeyId` carries, so a restore naming
+                // no key reports the account default rather than the source snapshot's key
+                // (the inheritance rule belongs to `CopyClusterSnapshotInput$kmsKeyId`).
+                kms_key_id: input
+                    .kms_key_id
+                    .unwrap_or_else(|| state::AWS_OWNED_KMS_KEY.to_string()),
                 shards: state::shards_for(source.shard_count, &create_time, &[]),
                 // Tags are the restore request's own, as its `tags` member is "the tag names
                 // to be assigned to the restored elastic cluster".
@@ -365,7 +374,6 @@ struct Inherited {
     /// The source cluster's configuration, as the snapshot captured it.
     source: crate::state::SourceClusterConfig,
     admin_user_name: String,
-    kms_key_id: String,
     subnet_ids: Vec<String>,
     vpc_security_group_ids: Vec<String>,
 }
@@ -400,7 +408,6 @@ fn inherited_from_snapshot(
     Ok(Inherited {
         source: snapshot.source_config.clone(),
         admin_user_name: snapshot.admin_user_name.clone(),
-        kms_key_id: snapshot.kms_key_id.clone(),
         subnet_ids: snapshot.subnet_ids.clone(),
         vpc_security_group_ids: snapshot.vpc_security_group_ids.clone(),
     })

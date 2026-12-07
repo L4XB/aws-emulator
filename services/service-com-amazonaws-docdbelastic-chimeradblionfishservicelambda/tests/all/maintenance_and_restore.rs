@@ -19,7 +19,8 @@
 //!   nothing; a cluster name already in use is refused as request validation and leaves
 //!   the cluster holding that name untouched; a restore under a free name yields a
 //!   distinct cluster carrying the source's configuration, with the members the request
-//!   overrides taking the request's values.
+//!   overrides taking the request's values — except where the member a restore models
+//!   documents its own absent case, which `kmsKeyId` does.
 //!
 //! Each suite asserts its rule over a TABLE whose rows differ along what the rule
 //! generalises over — which maintenance action, which opt-in type, the form of the
@@ -73,6 +74,15 @@ const CLUSTER_NOT_FOUND: &str = "Unable to find the cluster";
 
 /// The sentence the service answers when a snapshot cannot be found.
 const SNAPSHOT_NOT_FOUND: &str = "Unable to find the snapshot";
+
+/// The `kmsKeyId` a cluster minted without one reports.
+///
+/// Source: `RestoreClusterFromSnapshotInput$kmsKeyId` doc, the same sentence
+/// `CreateClusterInput$kmsKeyId` carries — "If an encryption key is not specified here,
+/// Amazon DocumentDB uses the default encryption key that KMS creates for your account"
+/// — which this service reports as this sentinel rather than as an account-specific key
+/// ARN.
+const ACCOUNT_DEFAULT_KMS_KEY: &str = "AWS_OWNED_KMS_KEY";
 
 /// The refusal of an `APPLY_ON` opt-in that carries no `applyOn`. Fixed text naming the
 /// two members.
@@ -835,10 +845,12 @@ async fn a_restored_cluster_is_a_new_cluster_built_from_the_snapshot() {
                 restored[member]
             );
         }
+        // `kmsKeyId` is NOT in this list: its own member documentation states what the
+        // service uses when the restore names no key — the account's default encryption
+        // key, not the source snapshot's — so it is asserted on its own below.
         for member in [
             "shardCapacity",
             "shardInstanceCount",
-            "kmsKeyId",
             "subnetIds",
             "vpcSecurityGroupIds",
         ] {
@@ -857,6 +869,20 @@ async fn a_restored_cluster_is_a_new_cluster_built_from_the_snapshot() {
                 restored[member]
             );
         }
+        // A restore that names no `kmsKeyId` reports the ACCOUNT DEFAULT key, which is
+        // what that member's own documentation states for its absent case — not the key
+        // the source snapshot carries (that is `CopyClusterSnapshot`'s rule).
+        let expected_key = case
+            .overrides
+            .get("kmsKeyId")
+            .and_then(Value::as_str)
+            .unwrap_or(ACCOUNT_DEFAULT_KMS_KEY);
+        assert_eq!(
+            restored["kmsKeyId"].as_str(),
+            Some(expected_key),
+            "case {label_of_case:?}: expected kmsKeyId {expected_key:?}, got {restored}"
+        );
+
         assert_eq!(
             restored["shards"].as_array().map(Vec::len),
             source["shardCount"].as_u64().map(|count| count as usize),

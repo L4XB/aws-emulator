@@ -10,8 +10,8 @@
 //! `DeleteRecommendationPreferences` removes a stored preference — and refuses with `InvalidParameterValueException` a request that breaks a preference
 //! rule this service applies — the resource types each preference member may be set for,
 //! the scope levels a resource type admits, the resource a resource-level scope must name,
-//! the scope levels the CALLER may create a preference at, and the well-formedness of the
-//! preference values themselves.
+//! the scope levels the CALLER may create a preference at, the caller role a preference's
+//! activation requires, and the well-formedness of the preference values themselves.
 //!
 //! ## Shape of an operation
 //!
@@ -232,18 +232,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused request stores nothing. The other three preference operations order
         // their refusals the same way.
         if let Some(reason) = request_rejection(&input) {
-            return Err(
-                PutRecommendationPreferencesErrorModeled::InvalidParameterValueException(
-                    InvalidParameterValueException {
-                        message: Some(reason),
-                    },
-                )
-                .into(),
-            );
+            return Err(invalid_parameter(reason));
         }
 
-        // Whether the caller manages an organization is AWS Organizations' own record, read
-        // before this service's store is locked (`crate::state::organization_membership`).
+        // Where the caller stands in an organization is AWS Organizations' own record, read
+        // before this service's store is locked (`crate::state::organization_membership`), and
+        // the one reading both role rules below are judged on.
         let membership = crate::state::organization_membership(&*self.engine);
         let mut guard = state.lock();
         // `scope`: "You can create recommendation preferences at the organization level (for
@@ -259,14 +253,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // admission judges the same role: no enrollment status makes an organization the caller
         // does not manage.
         if let Some(message) = membership.organization_scope_rejection(input.scope.as_ref()) {
-            return Err(
-                PutRecommendationPreferencesErrorModeled::InvalidParameterValueException(
-                    InvalidParameterValueException {
-                        message: Some(message.to_string()),
-                    },
-                )
-                .into(),
-            );
+            return Err(invalid_parameter(message.to_string()));
+        }
+
+        // `savingsEstimationMode`: "Only the account manager or delegated administrator of your
+        // organization can activate this preference" — the one preference member the model
+        // restricts by the caller's ROLE rather than by the resources it applies to. The
+        // preference activates the savings reported net of the PAYER's discounts, which are the
+        // organization's record and not a member account's, so a caller that belongs to an
+        // organization another account manages is refused the activating status rather than
+        // handed a preference the model says it cannot activate
+        // ([`crate::state::OrganizationMembership::savings_estimation_mode_rejection`], which
+        // carries both the role test and the wording). Judged beside the scope rule above, on
+        // the same organization reading and for the same reason: neither is a malformed
+        // request, and neither depends on what this service's store holds.
+        if let Some(message) =
+            membership.savings_estimation_mode_rejection(input.savings_estimation_mode.as_deref())
+        {
+            return Err(invalid_parameter(message.to_string()));
         }
 
         if !guard.enrollment.is_opted_in() {
@@ -318,6 +322,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(PutRecommendationPreferencesOutput {})
     }
+}
+
+/// The modelled 400 `InvalidParameterValueException` this operation refuses a request it will
+/// not store with; `message` is the service's own sentence for the rule the request broke, so
+/// every refusal of this operation is worded by the rule that judged it rather than here.
+fn invalid_parameter(message: String) -> PutRecommendationPreferencesError {
+    PutRecommendationPreferencesErrorModeled::InvalidParameterValueException(
+        InvalidParameterValueException {
+            message: Some(message),
+        },
+    )
+    .into()
 }
 
 /// The modelled refusal for a store already holding
@@ -375,7 +391,10 @@ fn request_rejection(input: &PutRecommendationPreferencesInput) -> Option<String
     // preference, which is how the sentence names it. A preference that applies to every
     // resource type is absent from the table — `savingsEstimationMode`, carried by every
     // effective-preferences shape in the model, and the status switch `inferredWorkloadTypes`,
-    // whose documentation describes only the Active/Inactive semantics of the feature.
+    // whose documentation describes only the Active/Inactive semantics of the feature. (What
+    // `savingsEstimationMode` IS restricted by is the caller's role rather than the resource,
+    // which is judged on the organization reading in `handle` rather than here, where no
+    // organization is read.)
     for (preference, is_set, supported, advised) in [
         (
             "EnhancedInfrastructureMetrics",

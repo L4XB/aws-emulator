@@ -22,23 +22,37 @@
 //!    type other than the one the request asks for: a resource-level preference is the
 //!    preference OF the resource its scope value names, so a scope naming some other type's
 //!    resource states a preference nothing can inherit.
+//! 5. The same refusal, for the ACTIVATING `savingsEstimationMode` sent by an account that
+//!    belongs to an organization ANOTHER account manages: "Only the account manager or
+//!    delegated administrator of your organization can activate this preference"
+//!    (`PutRecommendationPreferences$savingsEstimationMode`), so a member account of one is
+//!    refused the activating status, while the deactivating status, every other preference
+//!    member, and every caller that is the manager of the account it asks for — the
+//!    organization's management account, and a standalone account, which belongs to no
+//!    organization whose manager could be asked for — are honoured.
 //!
 //! Every call goes through the shared wire harness (`tests/all/harness.rs`), i.e. the same
 //! `MultiServiceRouter::dispatch` the emulator's front door uses, so what is asserted here
 //! is what a client sees.
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::{
     CUSTOMIZABLE_METRIC_HEADROOM_VALUES, CUSTOMIZABLE_METRIC_NAME_VALUES,
-    CUSTOMIZABLE_METRIC_THRESHOLD_VALUES,
+    CUSTOMIZABLE_METRIC_THRESHOLD_VALUES, SAVINGS_ESTIMATION_MODE_VALUES,
 };
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
     DEFAULT_LOOK_BACK_PERIOD, RESOURCE_ARN_SCOPE_RESOURCE_TYPE_MESSAGE,
+    SAVINGS_ESTIMATION_AFTER_DISCOUNTS,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
+use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    auto_scaling_group_arn, call, effective_for, emulator, error_code, instance_arn, opt_in,
+    auto_scaling_group_arn, call, effective_for, emulator, emulator_with_engine, error_code,
+    get_preferences, instance_arn, management_account_emulator, member_account_emulator, opt_in,
+    put_preference, scope_for,
 };
 
 /// The documented default utilization preferences, from
@@ -1115,5 +1129,212 @@ async fn put_refuses_a_resource_level_scope_naming_another_resource_types_resour
                 "case {case:?}: {resource_arn} must keep the documented default, got {effective}"
             );
         }
+    }
+}
+
+/// A harness helper that stands an emulator up in one organization standing.
+type EmulatorStandingAs = fn() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>);
+
+/// How an emulator is stood up for a row of the table below: the name of the standing its
+/// account has in an organization, and the harness helper that records it. The three standings
+/// an account can have are AWS Organizations' own reading of its roster, and no operation of
+/// THIS API writes any of them, so each is recorded into that service's store by the helper
+/// `tests/all/harness.rs` owns.
+const STANDINGS: &[(&str, EmulatorStandingAs)] = &[
+    // The standalone account every other row of this suite drives: it belongs to no
+    // organization.
+    ("no organization", emulator_with_engine),
+    // A member account of an organization ANOTHER account manages, which is neither that
+    // organization's management account nor its delegated administrator.
+    ("member of another account's organization", member_account_emulator),
+    // The management account of the organization it belongs to.
+    ("manages an organization", management_account_emulator),
+];
+
+/// The standing whose activation the model restricts, as [`STANDINGS`] names it.
+const MEMBER_OF_ANOTHER: &str = "member of another account's organization";
+
+/// The refusal the preference writer answers an activation the caller's role does not carry:
+/// the service's constant for the condition, which states what the caller cannot do and the
+/// account roles that can, and takes nothing from the request. Spelled out here rather than
+/// imported so the WORDING is what this suite pins.
+const SAVINGS_ESTIMATION_MODE_ACTIVATION_MESSAGE: &str =
+    "You can't activate the savings estimation mode preference. This might be because you \
+     aren't the account manager or delegated administrator of your organization.";
+
+/// The `ResourceType` values the table below sets the preference for. `savingsEstimationMode`
+/// is restricted to no resource type at all, so the role rule has to hold wherever the
+/// preference can be set; three of the model's `ResourceType` values are driven here — a
+/// compute, a storage and the idle-resource type — none of them the one the sentence or the
+/// resource-type tables above are stated about.
+const SAVINGS_ESTIMATION_RESOURCE_TYPES: &[&str] = &["Ec2Instance", "EbsVolume", "Idle"];
+
+/// A `SavingsEstimationMode` value that DEACTIVATES the preference: the model declares the
+/// activating status by name — "specify the `AfterDiscounts` status to activate the preference,
+/// or specify `BeforeDiscounts` to deactivate the preference" — so every other value of the
+/// enum deactivates it.
+fn deactivating_mode() -> &'static str {
+    SAVINGS_ESTIMATION_MODE_VALUES
+        .iter()
+        .find(|mode| **mode != SAVINGS_ESTIMATION_AFTER_DISCOUNTS)
+        .expect("the enum declares a status other than the activating one")
+}
+
+/// "Only the account manager or delegated administrator of your organization can activate this
+/// preference" (`PutRecommendationPreferences$savingsEstimationMode`): an account that belongs
+/// to an organization ANOTHER account manages is refused the ACTIVATING status with the
+/// modelled 400 `InvalidParameterValueException` and stores nothing, while the deactivating
+/// status, and every caller that is the manager of the account it asks for — the organization's
+/// management account, and a standalone account, which belongs to no organization whose manager
+/// could be asked for — are honoured and stored.
+///
+/// The table spans the three standings an account can have in an organization, crossed with
+/// every `SavingsEstimationMode` the model declares and with resource types the preference is
+/// settable for, so what is asserted is the rule rather than the one request that showed it.
+#[tokio::test]
+async fn only_the_manager_of_the_account_may_activate_the_savings_estimation_mode() {
+    for (standing, emulator_for) in STANDINGS {
+        for mode in SAVINGS_ESTIMATION_MODE_VALUES {
+            for resource_type in SAVINGS_ESTIMATION_RESOURCE_TYPES {
+                let activates = *mode == SAVINGS_ESTIMATION_AFTER_DISCOUNTS;
+                let refused = activates && *standing == MEMBER_OF_ANOTHER;
+                let case = format!(
+                    "{standing} setting savingsEstimationMode={mode} for {resource_type}"
+                );
+                let scope = scope_for(resource_type);
+                let request = json!({
+                    "resourceType": resource_type,
+                    "scope": scope,
+                    "savingsEstimationMode": mode,
+                });
+
+                // A fresh emulator per row, so what the read reports is this row's request
+                // alone — which is what proves a refused request wrote nothing.
+                let (router, _engine) = emulator_for();
+                opt_in(&router).await;
+
+                let (status, body) =
+                    call(&router, "PutRecommendationPreferences", request.clone()).await;
+                let read = get_preferences(&router, resource_type, Some(&scope)).await;
+                let details = read["recommendationPreferencesDetails"]
+                    .as_array()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: expected a list of details, got {read}")
+                    });
+
+                if refused {
+                    assert_eq!(
+                        status, 400,
+                        "case {case:?}: expected {request} to be refused, got {status}: {body}"
+                    );
+                    assert_eq!(
+                        error_code(&body),
+                        "InvalidParameterValueException",
+                        "case {case:?}: expected InvalidParameterValueException, got {body}"
+                    );
+                    assert_eq!(
+                        body["message"],
+                        json!(SAVINGS_ESTIMATION_MODE_ACTIVATION_MESSAGE),
+                        "case {case:?}: expected the service's sentence for the condition, got \
+                         {body}"
+                    );
+                    assert!(
+                        details.is_empty(),
+                        "case {case:?}: a refused request must store nothing, got {read}"
+                    );
+                    continue;
+                }
+
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected {request} to be accepted, got {status}: {body}"
+                );
+                assert_eq!(
+                    details,
+                    &vec![json!({
+                        "scope": scope,
+                        "resourceType": resource_type,
+                        "savingsEstimationMode": mode,
+                    })],
+                    "case {case:?}: expected the written preference read back, got {read}"
+                );
+            }
+        }
+    }
+}
+
+/// The refusal is the CALLER's role against the status it sends, so it does not depend on the
+/// scope the request carries: a member account's activation is refused at the account-level
+/// scope and with no scope at all alike, and neither stores a record.
+#[tokio::test]
+async fn a_member_accounts_activation_is_refused_at_every_scope_it_can_write() {
+    for scope in [None, Some(scope_for("EbsVolume"))] {
+        let case = format!("activation at scope {scope:?}");
+        let mut request = json!({
+            "resourceType": "EbsVolume",
+            "savingsEstimationMode": SAVINGS_ESTIMATION_AFTER_DISCOUNTS,
+        });
+        if let Some(scope) = &scope {
+            request["scope"] = scope.clone();
+        }
+
+        let (router, _engine) = member_account_emulator();
+        opt_in(&router).await;
+
+        let (status, body) = call(&router, "PutRecommendationPreferences", request.clone()).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected {request} to be refused, got {status}: {body}"
+        );
+        assert_eq!(
+            body["message"],
+            json!(SAVINGS_ESTIMATION_MODE_ACTIVATION_MESSAGE),
+            "case {case:?}: expected the service's sentence for the condition, got {body}"
+        );
+        let read = get_preferences(&router, "EbsVolume", scope.as_ref()).await;
+        assert_eq!(
+            read["recommendationPreferencesDetails"],
+            json!([]),
+            "case {case:?}: a refused request must store nothing, got {read}"
+        );
+    }
+}
+
+/// The restriction is that ONE member's activating status and nothing else: a member account of
+/// an organization it does not manage still writes every other preference the resource type
+/// admits, and the deactivating savings-estimation status beside them, and reads them all back.
+#[tokio::test]
+async fn a_member_account_still_writes_the_preferences_no_role_restricts() {
+    let (router, _engine) = member_account_emulator();
+    opt_in(&router).await;
+
+    let resource_type = "Ec2Instance";
+    let scope = scope_for(resource_type);
+    let deactivating = deactivating_mode();
+    let request = json!({
+        "resourceType": resource_type,
+        "scope": scope,
+        "savingsEstimationMode": deactivating,
+        "enhancedInfrastructureMetrics": "Active",
+        "inferredWorkloadTypes": "Inactive",
+        "lookBackPeriod": "DAYS_32",
+        "externalMetricsPreference": {"source": "Datadog"},
+    });
+    // `put_preference` asserts HTTP 200 and the modelled empty output body.
+    put_preference(&router, &request).await;
+
+    let read = get_preferences(&router, resource_type, Some(&scope)).await;
+    let stored = &read["recommendationPreferencesDetails"][0];
+    for member in [
+        "savingsEstimationMode",
+        "enhancedInfrastructureMetrics",
+        "inferredWorkloadTypes",
+        "lookBackPeriod",
+        "externalMetricsPreference",
+    ] {
+        assert_eq!(
+            stored[member], request[member],
+            "case {member:?}: expected the written preference read back, got {read}"
+        );
     }
 }

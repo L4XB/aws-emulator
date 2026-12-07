@@ -43,17 +43,41 @@ use ::service_com_amazonaws_organizations_awsorganizationsv20161128 as organizat
 /// ([`MAX_ANALYSED_INSTANCES`]).
 pub const MAX_ORGANIZATION_MEMBER_ACCOUNTS: usize = 2 * ENROLLMENT_STATUSES_MAX_PAGE_SIZE;
 
+/// Where the account this service answers for stands in the organization AWS Organizations
+/// records for it: the three cases that service's own reading of its roster has
+/// (`organizations::state::CallerMembership`), mirrored here so every role test of this crate
+/// takes ONE value rather than booleans that could disagree.
+///
+/// A mirror rather than that type itself, so this crate's own surface states the standings ITS
+/// rules are written against and a reader of them needs no second crate's API; the translation
+/// is one match in [`organization_membership`], the only place the foreign reading is taken. A
+/// delegated administrator is not a standing of its own here: AWS Organizations records one as a
+/// member account, which is where this crate counts it until that service's own record of
+/// delegated administrators is read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OrganizationStanding {
+    /// The account belongs to no organization — a standalone account, which answers for
+    /// itself alone and is the manager of its own account.
+    #[default]
+    NoOrganization,
+    /// The account belongs to an organization ANOTHER account manages: a member account,
+    /// which neither manages that organization nor is its delegated administrator.
+    MemberAccount,
+    /// The account is the management account of the organization it belongs to.
+    ManagementAccount,
+}
+
 /// The organization the account this emulator presents belongs to, as AWS Organizations
-/// records it: whether that account MANAGES one, and which accounts it holds besides it.
+/// records it: where that account STANDS in one, and which accounts it holds besides it.
 ///
 /// A snapshot, taken before this service's own store is locked, so the two stores are never
 /// held at once. Every surface whose answer depends on the caller's organization role decides
 /// it from this one value.
 #[derive(Debug, Clone, Default)]
 pub struct OrganizationMembership {
-    /// Whether the account this service answers for is the management account of the
-    /// organization AWS Organizations records for it.
-    manages_an_organization: bool,
+    /// Where the account this service answers for stands in the organization AWS Organizations
+    /// records for it.
+    standing: OrganizationStanding,
     /// The organization's member accounts other than the account this service answers for, in
     /// account-id order — which is also the order a page of them walks, so a page boundary a
     /// reader hands out stays where it was. At most [`MAX_ORGANIZATION_MEMBER_ACCOUNTS`] of
@@ -75,7 +99,20 @@ impl OrganizationMembership {
     /// operation taking the organization-wide `includeMemberAccounts` — judges the caller the
     /// same way.
     pub fn manages_an_organization(&self) -> bool {
-        self.manages_an_organization
+        self.standing == OrganizationStanding::ManagementAccount
+    }
+
+    /// Whether the account this service answers for belongs to an organization ANOTHER account
+    /// manages — a member account of one, which is neither its management account nor its
+    /// delegated administrator.
+    ///
+    /// The companion of [`Self::manages_an_organization`] for the restrictions the model states
+    /// the other way round: not "this surface needs an organization of your own", but "within
+    /// your organization, only its manager may do this". The two are different questions, and a
+    /// standalone account answers NO to both — it has no organization whose manager could be
+    /// asked for, and none whose manager it is not.
+    pub fn belongs_to_another_accounts_organization(&self) -> bool {
+        self.standing == OrganizationStanding::MemberAccount
     }
 
     /// The organization's member accounts other than the caller's own, in account-id order:
@@ -161,14 +198,59 @@ impl OrganizationMembership {
         (names_the_organization && !self.manages_an_organization())
             .then_some(INCLUDE_MEMBER_ACCOUNTS_MESSAGE)
     }
+
+    /// Why a `savingsEstimationMode` the preference writer carries cannot be honoured, or
+    /// `None` when it can.
+    ///
+    /// The member is the one preference whose model documentation restricts WHO may turn it on
+    /// rather than which resources it applies to: "Specify the `AfterDiscounts` status to
+    /// activate the preference, or specify `BeforeDiscounts` to deactivate the preference.
+    /// Only the account manager or delegated administrator of your organization can activate
+    /// this preference" (`PutRecommendationPreferences$savingsEstimationMode`). The preference
+    /// activates the savings reported net of the discounts the PAYER holds, which is the
+    /// organization's own record rather than a member account's, so an account that belongs to
+    /// an organization ANOTHER account manages
+    /// ([`Self::belongs_to_another_accounts_organization`]) is refused the ACTIVATING value —
+    /// with the writer's wording for the condition
+    /// ([`SAVINGS_ESTIMATION_MODE_ACTIVATION_MESSAGE`]) — rather than handed a preference the
+    /// model says it cannot activate and a reader would then answer net of discounts it does
+    /// not hold.
+    ///
+    /// The sentence restricts the activation within an ORGANIZATION ("of your organization"),
+    /// so it leaves alone a caller that is the manager of the account it asks for: the
+    /// organization's management account, and a standalone account, which belongs to no
+    /// organization whose manager could be asked for. The DEACTIVATING value is restricted
+    /// nowhere — it is what the service does for an account that sets no preference at all —
+    /// and is honoured for every caller.
+    pub fn savings_estimation_mode_rejection(
+        &self,
+        savings_estimation_mode: Option<&str>,
+    ) -> Option<&'static str> {
+        let activates = savings_estimation_mode == Some(SAVINGS_ESTIMATION_AFTER_DISCOUNTS);
+        (activates && self.belongs_to_another_accounts_organization())
+            .then_some(SAVINGS_ESTIMATION_MODE_ACTIVATION_MESSAGE)
+    }
 }
+
+/// What the preference writer answers a caller that cannot ACTIVATE the savings estimation
+/// mode preference: the condition the member states — "Only the account manager or delegated
+/// administrator of your organization can activate this preference"
+/// (`PutRecommendationPreferences$savingsEstimationMode`) — worded as this service words its
+/// other refusal for a caller whose organization role does not carry a surface
+/// ([`crate::ops::get_enrollment_statuses_for_organization::NOT_A_MANAGEMENT_ACCOUNT_MESSAGE`]):
+/// it states what the caller cannot do and the account roles that can, and takes nothing from
+/// the request.
+pub const SAVINGS_ESTIMATION_MODE_ACTIVATION_MESSAGE: &str =
+    "You can't activate the savings estimation mode preference. This might be because you \
+     aren't the account manager or delegated administrator of your organization.";
 
 /// The organization AWS Organizations records for the account this emulator presents.
 ///
-/// An emulator that does not hold the AWS Organizations store, one whose organization this
-/// account never created, and one where this account belongs to an organization ANOTHER
-/// account manages all read the same standalone membership: no organization managed and no
-/// member account — never an organization this service made up.
+/// An emulator that does not hold the AWS Organizations store and one whose account belongs to
+/// no organization read the same standalone membership — never an organization this service
+/// made up; an account that belongs to an organization ANOTHER account manages reads that
+/// standing and no member account, since a member account is answered none of the organization's
+/// roster.
 ///
 /// The roster READ is the organization's own account records minus its management account,
 /// whose enrollment is its own record rather than a member row, ordered by account id and
@@ -178,17 +260,35 @@ pub fn organization_membership<Eng: Send + Sync + 'static>(engine: &Eng) -> Orga
         return OrganizationMembership::default();
     };
     let roster = roster.lock();
-    // Which organization the CALLING account belongs to, and whether it manages it, is AWS
+    // Which organization the CALLING account belongs to, and where it stands in it, is AWS
     // Organizations' own reading of its roster
     // (`organizations::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_membership`),
     // so this takes that answer rather than deciding membership a second time here.
-    if roster.caller_membership() != organizations::state::CallerMembership::ManagementAccount {
-        return OrganizationMembership::default();
+    let standing = match roster.caller_membership() {
+        organizations::state::CallerMembership::NoOrganization => {
+            OrganizationStanding::NoOrganization
+        }
+        organizations::state::CallerMembership::MemberAccount => {
+            OrganizationStanding::MemberAccount
+        }
+        organizations::state::CallerMembership::ManagementAccount => {
+            OrganizationStanding::ManagementAccount
+        }
+    };
+    if standing != OrganizationStanding::ManagementAccount {
+        return OrganizationMembership {
+            standing,
+            member_account_ids: Vec::new(),
+        };
     }
-    let management_account = roster
-        .caller_organization()
-        .map(|organization| organization.master_account_id.clone())
-        .unwrap_or_default();
+    // The management account the roster is filtered against comes from the SAME organization
+    // record the standing above was read from, so the two cannot disagree: a reading that holds
+    // no organization holds no management account to filter by either, and takes the standalone
+    // membership rather than filtering the roster against an account id nothing names.
+    let Some(organization) = roster.caller_organization() else {
+        return OrganizationMembership::default();
+    };
+    let management_account = organization.master_account_id.clone();
     // The roster is keyed by account id in a sorted map, so taking the ids in iteration order
     // is account-id order; the ceiling stops the projection rather than growing with it.
     let member_account_ids: Vec<String> = roster
@@ -199,7 +299,7 @@ pub fn organization_membership<Eng: Send + Sync + 'static>(engine: &Eng) -> Orga
         .cloned()
         .collect();
     OrganizationMembership {
-        manages_an_organization: true,
+        standing,
         member_account_ids,
     }
 }

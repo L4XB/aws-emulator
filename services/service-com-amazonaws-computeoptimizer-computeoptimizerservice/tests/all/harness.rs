@@ -1198,6 +1198,34 @@ pub(crate) fn management_account_emulator() -> (MultiServiceRouter, Arc<engine::
     (router, engine)
 }
 
+/// Record that this account BELONGS to an organization ANOTHER account manages — a member
+/// account of one, which is neither its management account nor its delegated administrator.
+///
+/// No request of the one account this emulator presents can establish that — only the other
+/// organization's management account could invite it — so it is written into the AWS
+/// Organizations store that OWNS the record, the way that service's own suites write it. The ONE
+/// definition of this standing for the whole test crate, so no two suites can drift on what a
+/// member account of another account's organization looks like.
+pub(crate) fn join_another_accounts_organization(engine: &Arc<engine::InMemoryEngine>) {
+    use service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations;
+
+    let state = organizations::service_state(&**engine)
+        .expect("the engine bears the AWS Organizations store");
+    state
+        .lock()
+        .join_member_organization(organizations::DEFAULT_FEATURE_SET);
+}
+
+/// The emulator a suite needs to drive a MEMBER account: the same emulator as
+/// [`emulator_with_engine`], with this account recorded as belonging to an organization another
+/// account manages ([`join_another_accounts_organization`]) — the standing every surface served
+/// only to an organization's manager is refused for.
+pub(crate) fn member_account_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let (router, engine) = emulator_with_engine();
+    join_another_accounts_organization(&engine);
+    (router, engine)
+}
+
 /// Opt the account in, which every preference operation requires.
 pub(crate) async fn opt_in(router: &MultiServiceRouter) {
     let (status, body) = call(

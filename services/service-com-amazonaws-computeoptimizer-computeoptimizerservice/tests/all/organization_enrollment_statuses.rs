@@ -34,7 +34,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     call, call_organizations, emulator, emulator_with_engine, emulator_with_organizations,
-    error_code, record_organization, record_organization_accounts, ACCOUNT,
+    error_code, join_another_accounts_organization, record_organization,
+    record_organization_accounts, ACCOUNT,
 };
 
 /// The `lastUpdatedTimestamp` the recorded member accounts carry, in epoch seconds — the
@@ -1047,7 +1048,7 @@ async fn emulator_standing_as(row: &Recorded) -> (MultiServiceRouter, Arc<engine
     let (router, engine) = emulator_with_organizations();
     match row.standing {
         Standing::NoOrganization => {}
-        Standing::MemberOfAnother => join_an_organization(&engine),
+        Standing::MemberOfAnother => join_another_accounts_organization(&engine),
         Standing::Manages => {
             create_organization(&router).await;
             let members: Vec<String> = row.members.iter().map(|id| (*id).to_string()).collect();
@@ -1070,18 +1071,6 @@ async fn create_organization(router: &MultiServiceRouter) {
         body["Organization"]["MasterAccountId"], ACCOUNT,
         "the account this emulator presents is the organization's management account, got {body}"
     );
-}
-
-/// Record that this account BELONGS to an organization another account manages. No request of
-/// the one account this emulator presents can establish that — only the other organization's
-/// management account could invite it — so it is written into the AWS Organizations store the
-/// way that service's own suites write it.
-fn join_an_organization(engine: &Arc<engine::InMemoryEngine>) {
-    let state = organizations::service_state(&**engine)
-        .expect("the engine bears the AWS Organizations store");
-    state
-        .lock()
-        .join_member_organization(organizations::DEFAULT_FEATURE_SET);
 }
 
 /// The account ids AWS Organizations holds for this organization, in id order — the record this

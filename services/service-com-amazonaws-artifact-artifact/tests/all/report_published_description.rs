@@ -53,8 +53,10 @@ const ACCESSIBILITY_DESCRIPTION: &str =
 /// `ListReports` body for those reports, as the issues named in this file's header quote
 /// it. The accessibility-conformance rows carry that class's one published description,
 /// also recorded. Every row of the catalog is a report whose published identity a recording
-/// discloses (see `programme_reports` and `accessibility_reports` in `src/state.rs`), so
-/// every description named here is a published one.
+/// discloses (see `programme_reports`, `accessibility_reports` and `nda_reports` in
+/// `src/state.rs`); for the three rows of the class served under an accepted term the
+/// recording discloses the id and the version count only, so their description is the one
+/// the catalog states for the document that id names.
 const PUBLISHED: &[(&str, &str)] = &[
     (
         "report-073F0fUCdVVNKJrF",
@@ -80,6 +82,27 @@ const PUBLISHED: &[(&str, &str)] = &[
     (
         "report-7g5j2DTVeNXWx7St",
         ACCESSIBILITY_DESCRIPTION,
+    ),
+    (
+        "report-ACMviMe3x6fbaA9b",
+        "Independent service auditor's examination report on the AWS control environment \
+         relevant to a customer's internal control over financial reporting, covering the \
+         suitability of the design and the operating effectiveness of those controls over \
+         the reporting period.",
+    ),
+    (
+        "report-Cd8YrsCXl2dESBcz",
+        "Independent service auditor's examination report on the AWS control environment \
+         against the Trust Services criteria for security, availability and \
+         confidentiality, covering the suitability of the design and the operating \
+         effectiveness of those controls over the reporting period.",
+    ),
+    (
+        "report-Ci1od57vfDdFobb2",
+        "Attestation of Compliance issued by a qualified security assessor for the AWS \
+         services in scope of the Payment Card Industry Data Security Standard, with the \
+         summary of which requirements are the responsibility of AWS and which remain the \
+         customer's.",
     ),
 ];
 

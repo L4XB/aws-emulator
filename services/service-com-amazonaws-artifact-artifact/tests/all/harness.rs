@@ -214,9 +214,11 @@ pub fn a_gated_report() -> &'static Expected {
 ///
 /// The rows differ along everything the rules generalise over: report series, category and
 /// how many versions a report has (one, two, three and seven), and the width its published
-/// reporting period is stated at (none and three digits). The catalog holds both of
-/// the classes AWS publishes: one row per compliance programme, and one row per product
-/// evaluated for accessibility conformance (the `ACR` series).
+/// reporting period is stated at (none and three digits). The catalog holds every class AWS
+/// publishes: one row per compliance programme, one row per product evaluated for
+/// accessibility conformance (the `ACR` series), and the rows whose document is served only
+/// once the term governing it has been accepted — so the table spans both of
+/// `AcceptanceType`'s values.
 pub const CATALOG: &[Expected] = &[
     Expected {
         id: "report-073F0fUCdVVNKJrF",
@@ -267,6 +269,41 @@ pub const CATALOG: &[Expected] = &[
         acceptance_type: "PASSTHROUGH",
         period_fraction_digits: 3,
         period_width_is_recorded: true,
+        versions: &[1],
+    },
+    // The rows published under a term that has to be accepted first (`src/state/nda_reports.rs`).
+    // Their ids and version counts are the recorded catalog keys `report-ACMviMe3x6fbaA9b:3`,
+    // `report-Cd8YrsCXl2dESBcz:2` and `report-Ci1od57vfDdFobb2:1`; the recording discloses no
+    // member of those entries, so the titles, series and periods are the catalog's inference
+    // for the class, which is why their period width is not a recorded one.
+    Expected {
+        id: "report-ACMviMe3x6fbaA9b",
+        name: "AWS SOC 1 Type 2 Report",
+        series: "SOC 1",
+        category: "Certifications and Attestations",
+        acceptance_type: "EXPLICIT",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &[1, 2, 3],
+    },
+    Expected {
+        id: "report-Cd8YrsCXl2dESBcz",
+        name: "AWS SOC 2 Type 2 Security, Availability, and Confidentiality Report",
+        series: "SOC 2",
+        category: "Certifications and Attestations",
+        acceptance_type: "EXPLICIT",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &[1, 2],
+    },
+    Expected {
+        id: "report-Ci1od57vfDdFobb2",
+        name: "AWS PCI DSS Attestation of Compliance (AOC) and Responsibility Summary",
+        series: "PCI DSS",
+        category: "Certifications and Attestations",
+        acceptance_type: "EXPLICIT",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
         versions: &[1],
     },
 ];

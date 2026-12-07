@@ -6,7 +6,10 @@
 //! This class lives in its own file beside [`super::accessibility_reports`] for the same
 //! reason that one does: the two classes of the catalog are shaped differently, a programme
 //! publishing one document of its own while the accessibility-conformance class publishes
-//! one per evaluated product.
+//! one per evaluated product. The catalog's third class, the reports AWS serves only once
+//! the term governing them has been accepted, is seeded in [`super::nda_reports`]; the rows
+//! below and the accessibility-conformance ones are published for everyone, so they carry
+//! `AcceptanceType$PASSTHROUGH`, as the recorded entries for their ids do.
 //!
 //! # What may be in the catalog
 //!
@@ -27,7 +30,8 @@
 //! `report-5eevElBv6MyRmQsD`, each carrying the id, title and description AWS publishes it
 //! under. The reports of the accessibility-conformance class the same recording discloses
 //! are seeded in [`super::accessibility_reports`], the class that recording reports them
-//! in.
+//! in, and the ids it discloses for the class published under an accepted term are seeded in
+//! [`super::nda_reports`].
 //!
 //! The catalog is therefore smaller than AWS's own, and that is the point: what it holds is
 //! published reports and nothing else, so every entry `ListReports` enumerates resolves to a

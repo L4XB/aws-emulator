@@ -125,6 +125,10 @@ mod accessibility_reports;
 /// may be in the catalog at all.
 mod programme_reports;
 use programme_reports::SEED;
+/// The nondisclosure class of the published report catalog: the rows whose document AWS
+/// serves only once the term governing it has been accepted, which [`seed_catalog`]
+/// materialises beside [`SEED`].
+mod nda_reports;
 
 /// The Region this service is served in, and the one every ARN it mints names.
 ///
@@ -3409,14 +3413,17 @@ fn at(seconds: u64) -> SystemTime {
 }
 
 /// Build the catalog from every class the published inventory holds: the one row per
-/// compliance programme in [`SEED`] and the one row per evaluated product in
-/// [`accessibility_reports::ACCESSIBILITY_SEED`]. A report belongs to the catalog whatever
-/// class seeds it, so every one of them is materialised here and `ListReports` enumerates
-/// the union. Deterministic: the same records, keyed by `ReportId`, every time the state
-/// is constructed.
+/// compliance programme in [`SEED`], the one row per evaluated product in
+/// [`accessibility_reports::ACCESSIBILITY_SEED`], and the rows published under a term that
+/// has to be accepted first in [`nda_reports::NDA_SEED`]. A report belongs to the catalog
+/// whatever class seeds it, so every one of them is materialised here and `ListReports`
+/// enumerates the union — which is why the union spans both of `AcceptanceType`'s values
+/// rather than leaving one of its classes with nothing to list. Deterministic: the same
+/// records, keyed by `ReportId`, every time the state is constructed.
 fn seed_catalog() -> BTreeMap<String, Report> {
     SEED.iter()
         .chain(accessibility_reports::ACCESSIBILITY_SEED.iter())
+        .chain(nda_reports::NDA_SEED.iter())
         .map(|seed| {
             let report = Report {
                 term: Document::new(seed.term_object, term_document(seed).into_bytes()),

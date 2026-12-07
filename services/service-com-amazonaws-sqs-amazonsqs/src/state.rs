@@ -1345,6 +1345,13 @@ pub struct Queue {
     /// where the next receive's walk over the eligible groups starts (see
     /// [`Queue::delivery_order`]). `None` until a receive has handed anything over.
     pub group_cursor: Option<String>,
+    /// The message this queue last handed over, on a standard queue: where the next
+    /// receive's sample of the visible messages ENTERS their arrival order, so a backlog
+    /// larger than one receive may carry does not withhold the messages behind it (see
+    /// [`Queue::delivery_order`]). Held as the `MessageId`, because the positions of a
+    /// queue's messages move as messages are deleted out of it. `None` until a receive has
+    /// handed anything over.
+    pub delivery_cursor: Option<String>,
     /// What this queue's data-plane calls have contributed to the `AWS/SQS` counters and
     /// this service has not published yet — see [`Queue::count_traffic`]. Drained by the
     /// seam every request passes through, and bounded there.
@@ -1416,8 +1423,10 @@ impl Queue {
             // on it is accepted.
             purged_at: None,
             // No receive has handed anything over yet, so the first FIFO receive starts
-            // its walk at the oldest message group.
+            // its walk at the oldest message group, and the first receive of a standard
+            // queue samples from its oldest message.
             group_cursor: None,
+            delivery_cursor: None,
             // Nothing has been sent to, received from or deleted out of this queue yet, so
             // its counters have nothing to publish.
             counted_traffic: Vec::new(),
@@ -1702,7 +1711,21 @@ impl Queue {
     /// The indexes, in the order they are to be handed over, of at most `max` messages
     /// this queue may deliver at `now`.
     ///
-    /// A standard queue hands over whatever is visible, oldest first. A FIFO queue
+    /// A standard queue hands over a SAMPLE of what is visible, in arrival order. One
+    /// receive of such a queue "is the default behavior where a weighted random set of
+    /// machines is sampled on a `ReceiveMessage` call. Therefore, only the messages on the
+    /// sampled machines are returned ... If this happens, repeat the request" — so which
+    /// visible messages one call carries is the queue's to choose, and what the caller is
+    /// promised is that REPEATING the request reaches the others. A queue with no more
+    /// visible messages than one receive may carry hands over all of them, which is every
+    /// visible message in arrival order; past that bound the walk ENTERS that order after
+    /// the message the last delivery came from
+    /// ([`delivery_cursor`](Self::delivery_cursor)), wrapping around, so a backlog of
+    /// visible messages cannot withhold the ones behind it: a consumer that keeps polling a
+    /// queue it never deletes from is handed every message it holds, the ones that arrived
+    /// since included, instead of the same oldest `max` for ever.
+    ///
+    /// A FIFO queue
     /// hands over each message group's messages "one at a time, in strict order,
     /// ensuring that no two messages from the same group are processed simultaneously":
     /// the oldest message of a group that is not visible — because it is in flight with
@@ -1722,15 +1745,43 @@ impl Queue {
     /// again forever and never see the groups behind it.
     pub fn delivery_order(&self, now: SystemTime, max: usize) -> Vec<usize> {
         if !self.is_fifo() {
-            let mut taking: Vec<usize> = Vec::new();
-            for (index, message) in self.messages.iter().enumerate() {
-                if taking.len() >= max {
-                    break;
-                }
-                if message.visibility(now) == Visibility::Visible {
-                    taking.push(index);
-                }
+            let visible: Vec<usize> = self
+                .messages
+                .iter()
+                .enumerate()
+                .filter(|(_, message)| message.visibility(now) == Visibility::Visible)
+                .map(|(index, _)| index)
+                .collect();
+            // Everything visible fits in one hand-over, so the sample is all of it and
+            // there is nothing to rotate over.
+            if visible.len() <= max {
+                return visible;
             }
+            // Where this walk enters the arrival order: after the message the last
+            // delivery came from, which is the first visible message that arrived after
+            // it, and the oldest visible message once the walk has wrapped past the
+            // newest.
+            let entering = self
+                .delivery_cursor
+                .as_deref()
+                .and_then(|served| {
+                    let served = self
+                        .messages
+                        .iter()
+                        .position(|message| message.message_id == served)?;
+                    visible.iter().position(|index| *index > served)
+                })
+                .unwrap_or(0);
+            // At most `max` of them, and never one twice: the walk is bounded by how many
+            // visible messages there are, whatever a caller asks for.
+            let mut taking: Vec<usize> = (0..max.min(visible.len()))
+                .filter_map(|offset| visible.get((entering + offset) % visible.len()))
+                .copied()
+                .collect();
+            // Handed over in arrival order, as a queue whose whole backlog fits in one
+            // receive hands its messages over: the rotation decides WHICH of the visible
+            // messages this receive carries, not the order they reach the consumer in.
+            taking.sort_unstable();
             return taking;
         }
 
@@ -1792,6 +1843,19 @@ impl Queue {
         }
     }
 
+    /// Remember which message the delivery this receive is making came from, so the next
+    /// one samples the visible messages that arrived after it
+    /// ([`delivery_order`](Self::delivery_order)).
+    ///
+    /// Only a standard queue samples over messages; a FIFO queue rotates over message
+    /// GROUPS instead ([`record_delivered_group`](Self::record_delivered_group)), because
+    /// order inside a group is strict there.
+    pub fn record_delivered_message(&mut self, message_id: &str) {
+        if !self.is_fifo() {
+            self.delivery_cursor = Some(message_id.to_string());
+        }
+    }
+
     /// Hand the next batch this queue may deliver at `now` — at most `max` messages, in
     /// [`delivery_order`](Self::delivery_order) — to a consumer, and answer what was handed
     /// over.
@@ -1827,6 +1891,9 @@ impl Queue {
         // The message group the last of these deliveries came from, which is where the next
         // delivery's walk over the groups starts.
         let mut served_group: Option<String> = None;
+        // And the message the last of them came from, which is where the next receive of a
+        // standard queue enters the arrival order of what is visible then.
+        let mut served_message: Option<String> = None;
         for index in taking {
             // The handle is minted for a message this queue really holds, so an index it does
             // not hold costs nothing.
@@ -1849,6 +1916,7 @@ impl Queue {
             message.last_received_at = Some(now);
             message.invisible_until = Some(invisible_until);
             served_group = Some(message.group().to_string());
+            served_message = Some(message.message_id.clone());
             handed.push((
                 index,
                 DeliveredMessage {
@@ -1860,6 +1928,9 @@ impl Queue {
         }
         if let Some(group) = served_group {
             self.record_delivered_group(&group);
+        }
+        if let Some(message_id) = served_message {
+            self.record_delivered_message(&message_id);
         }
         for (_, delivered) in &handed {
             // Replaces the handle an earlier delivery minted for this message, so

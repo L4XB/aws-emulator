@@ -51,3 +51,52 @@ Actual (emulator): that window is never observed; the run ends in the check's ow
 6. events:PutEvents a fresh marker every 5 s and drain both queues.
    Expected: within a bounded settling period, a 30 s window passes in which each marker sent inside it reaches the surviving rule's queue and none reaches the deleted rule's queue.
    Actual: no such window is ever observed before the budget ends — the emulator never shows deletion stopping delivery.
+
+## Resolution
+
+Cause 1 is FIXED. Of the two halves the issue names as the hypothesis, the routing
+half was already served and is now pinned over a SERIES of publications rather than
+one; the OBSERVATION half was genuinely broken, in Amazon SQS rather than in
+EventBridge, and that is what this change fixes. The measurements that decide what
+remains are recorded here so the next reader does not re-file it.
+
+### What was broken: a receive that withheld every message behind the backlog
+
+A client that WATCHES a queue — publish a marker, read both queues, repeat, and
+delete nothing it has read — stopped being handed anything new as soon as the
+queue's visible backlog grew past what one `ReceiveMessage` carries: every receive
+answered with the same oldest `MaxNumberOfMessages` visible messages, so a message
+delivered afterwards was never handed over at all.
+
+`ReceiveMessage` of a standard queue hands over a SAMPLE of the messages visible at
+that instant and promises only that repeating the request reaches the others, so no
+visible message may be withheld behind an older backlog. `Queue::delivery_order`
+walked the queue from its head and stopped at the bound, remembering nothing about
+where the previous hand-over had reached; it now remembers the message each
+hand-over came from and, when more messages are visible than one receive may carry,
+enters the arrival order after it, wrapping around. A queue with no more visible
+messages than one receive carries hands over all of them, exactly as before, and a
+FIFO queue is untouched — order inside a message group is strict there.
+
+Pinned by `services/service-com-amazonaws-sqs-amazonsqs/tests/all/receive_samples_the_visible_backlog.rs`.
+
+### The routing half, pinned over a series
+
+`DeleteRule` removes the rule from the bus's `rules`, which is the very map
+`PutEvents` compiles its routing table from on every request, so no event published
+after the delete is matched by the deleted rule — independently of a sibling
+carrying the same `EventPattern` — and the surviving rule keeps delivering. Pinned
+over a series of publications, read back from both queues by a consumer that deletes
+nothing, by
+`services/service-com-amazonaws-eventbridge-awsevents/tests/all/deleted_rule_stops_delivering_over_a_series.rs`,
+beside the existing `tests/all/deleted_rule_stops_delivering.rs`.
+
+### What remains is the check's own wall clock
+
+The replayed check still ends in its own not-graded branch. Its final loop needs at
+least 40 s of wall clock after its earlier legs (a 30 s quiet window, held a further
+10 s), and no emulator latency shortens a window a client waits out: the emulator's
+whole share of that scenario — 24 publications and about 100 receives through the
+router — is 0.58 s, and nothing in it owes a clock-driven transition. The same shape
+was measured and recorded in
+`issues/things-that-now-work/20261202T075308Z-events-sqs-2-causes-the-bus-to-bus.md`.

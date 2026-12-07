@@ -1,0 +1,44 @@
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: apigateway.flush-caches-bypass-ttl
+Issue-Shape-Id: com.amazonaws.apigateway#BackplaneControlService
+Issue-Key: apigateway.flush-caches-bypass-ttl|_poll_for_stable_id#30|AssertionError|raise AssertionError(
+Issue-Commit: b579d4e78fb799425b3fab557e576b5ac0df230d
+
+# apigateway: the stage response-cache / FlushStageCache scenario reaches no verdict — no cache hit is ever observed on a caching-enabled method, and the flush-within-live-TTL contract is never graded
+
+> _Note: this issue was identified against the code base at commit `b579d4e78fb799425b3fab557e576b5ac0df230d`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+FlushStageCache
+
+## Description
+Cause 1 of 1: a deployed REGIONAL REST stage with a provisioned cache cluster and per-method caching enabled never demonstrably serves a request from its response cache, so FlushStageCache's invalidation-while-the-TTL-is-live contract (and the FlushStageAuthorizersCache legs that follow it) are never reached. Failing check: apigateway.flush-caches-bypass-ttl.
+
+AWS: Smithy (services/service-com-amazonaws-apigateway-backplanecontrolservice/smithy-model/com-amazonaws-apigateway-backplanecontrolservice.json): FlushStageCache = DELETE /restapis/{restApiId}/stages/{stageName}/cache/data, success code 202, errors BadRequestException(400)/ConflictException(409)/LimitExceededException(429)/NotFoundException(404)/TooManyRequestsException(429)/UnauthorizedException(401); FlushStageAuthorizersCache = DELETE /restapis/{restApiId}/stages/{stageName}/cache/authorizers, success code 202, same error set. MethodSetting$cachingEnabled is "whether responses should be cached and returned for requests" and MethodSetting$cacheTtlInSeconds is how long "the response will be cached", so on a stage whose cacheClusterStatus is AVAILABLE and whose method settings for the resource/verb enable caching with a non-zero TTL, repeated identical GETs inside that TTL are answered from the cache WITHOUT the integration being performed again — every one of them carries the same integration-mapped body, hence the same $context.requestId the first (cache-filling) call minted. FlushStageCache is accepted 202 immediately and then empties that cache, so after it the next request inside the still-live TTL reaches the integration again and a NEW body is cached; the cluster reports FLUSH_IN_PROGRESS and returns to AVAILABLE, and flushing the independent authorizer cache (FlushStageAuthorizersCache, accepted 202 back-to-back) leaves cacheClusterStatus AVAILABLE. A freshly created deployment/stage is served within seconds, so a client can exercise this whole sequence promptly.
+
+Emulator: the scenario never gets to the flush. After the control legs (the uncached MOCK backend answering two distinct $context.requestId values, then GetStage reporting cacheClusterStatus AVAILABLE and methodSettings "~1items/GET" with cachingEnabled=true and cacheTtlInSeconds=300), the check's remaining budget had collapsed to 1 s, and the single GET it could perform in that window returned a fresh id — no run of consecutive identical responses (i.e. no observed cache hit) was produced: `AssertionError: the cache never settled on one response for 5 consecutive GETs within 1s; last ids ['<one request id>']` (the id and the '1s' deadline are per-run values; the fixed text is "the cache never settled on one response for 5 consecutive GETs within …"). Consequently FlushStageCache's 202, the invalidation of the flushed entry while its 300 s TTL is still live, the cluster settling back to AVAILABLE, and the two back-to-back FlushStageAuthorizersCache 202s are all left ungraded. Hypothesis (neither the model nor the recording states this): the budget was consumed by the legs before it — the newly deployed stage's first served request through the execute-api data plane, which this run shows to be slow or unanswered for many other apigateway execute-api checks — and/or the caching plan is never in effect for the HTTP_PROXY GET even though GetStage reports caching on for that method, so every request re-invokes the integration and no run of identical responses can ever form.
+
+Why: a client that enables a stage cache to shield its backend, and that calls FlushStageCache to make a content change visible before the TTL expires, gets no evidence either path works against the emulator: the emulator either does not serve from the per-method cache the control plane says is enabled, or does not serve the stage quickly enough for any cache-behaviour sequence to be exercised, so caching, flushing and the FLUSH_IN_PROGRESS→AVAILABLE cluster transition are all unverifiable.
+
+Fix: the execute-api data plane's stage response-cache read/write path and the time-to-first-serve of a freshly deployed stage (the data plane's claim/serve path), together with the FlushStageCache handler and the stage cache-cluster status/flush-span state it writes.
+
+Traces: failing check apigateway.flush-caches-bypass-ttl. Code citations: services/service-com-amazonaws-apigateway-backplanecontrolservice/src/service/invoke.rs lines 2131-2152 (cache read on a non-reload plan) and 2382-2395 (cache write); src/ops/flush_stage_cache.rs lines 189-208; src/state.rs lines 804-828 (cache_cluster_status_at), 839-875 (cached_response/cache_response/flush_response_cache), 2522 (CACHE_CLUSTER_CREATE_SPAN = ZERO) and 2540-2541 (CACHE_CLUSTER_FLUSH_SPAN = 500 ms). No open issue covers the stage response cache or FlushStageCache; the nearest neighbours (20261127T214652Z-apigateway-7-net-new-execute-api-causes-sigv4.md, 20261206T154414Z-apigateway-execute-api-a-get-to-a-stage.md) are about other execute-api causes and do not carry this check.
+
+## Evidence
+Expected (AWS): with cacheClusterStatus AVAILABLE and methodSettings["~1items/GET"].cachingEnabled=true, cacheTtlInSeconds=300, repeated GETs to https://{api}.execute-api.{region}.amazonaws.com/prod/items inside the TTL all return the SAME body (same $context.requestId) because the integration is not performed again; FlushStageCache answers 202 Accepted (DELETE /restapis/{id}/stages/prod/cache/data), after which the next GET inside the still-live TTL returns a NEW id, the cluster reports FLUSH_IN_PROGRESS then AVAILABLE, and two back-to-back FlushStageAuthorizersCache calls (DELETE /restapis/{id}/stages/prod/cache/authorizers) each answer 202 and leave cacheClusterStatus AVAILABLE.
+
+Actual (emulator): no cache hit is ever observed; the check fails before FlushStageCache is called with
+  AssertionError: the cache never settled on one response for 5 consecutive GETs within 1s; last ids ['7f5ddc2c-857b-4dfc-9123-990e2a3021d6']
+raised from check_apigateway_flush_caches_bypass_ttl.py line 117 -> line 246 (_poll_for_stable_id). Fixed text of that assertion: "the cache never settled on one response for 5 consecutive GETs within <deadline>s; last ids <ids>"; the deadline (collapsed to 1 s by the budget already consumed) and the single request id are per-run values. The control legs before it succeeded: the uncached MOCK backend returned two distinct ids, cacheClusterStatus read AVAILABLE, and GetStage reported cachingEnabled=true with cacheTtlInSeconds=300 for ~1items/GET.
+
+## Steps to Reproduce
+1. CreateRestApi (REGIONAL) 'backend' with resource /count, GET MOCK integration, integration response template {"reqId": "$context.requestId"}; CreateDeployment + CreateStage 'b'. Confirm two GETs to {backend}/count return different reqId values.
+2. CreateRestApi (REGIONAL) 'front' with resource /items, GET method (authorizationType NONE) and an HTTP_PROXY integration whose uri is the backend stage URL; CreateDeployment, then CreateStage 'prod' with cacheClusterEnabled=true, cacheClusterSize='0.5'.
+3. Poll GetStage until cacheClusterStatus is AVAILABLE.
+4. UpdateStage with patchOperations replace /~1items/GET/caching/enabled=true and /~1items/GET/caching/ttlInSeconds=300; confirm GetStage reports methodSettings["~1items/GET"].cachingEnabled=true and cacheTtlInSeconds=300.
+5. GET {front}/items repeatedly: AWS returns the same reqId for consecutive requests inside the TTL (a cache hit). The emulator never produces such a run — and the preceding legs consume so much of the check's budget that only a single GET fits in the window that remains.
+6. Then FlushStageCache(restApiId, stageName='prod') must answer 202 and, inside the still-live 300 s TTL, the next GETs must settle on a NEW reqId; GetStage must settle back to AVAILABLE; FlushStageAuthorizersCache must answer 202 twice back-to-back without changing cacheClusterStatus. None of these is reached.
+
+Replay: apigateway.flush-caches-bypass-ttl

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListHandshakesForAccount
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListHandshakesForAccount`'s real behaviour. Implement it here — this is
+//! Reports "the recent handshakes that you have received", one page at a time. This is
 //! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListHandshakesForAccount::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! What this account has received are the invitations addressed to it
+//! ([`crate::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_invitations`]),
+//! each in the state it stands in as of this request — which is how a client learns the
+//! `HandshakeId` it answers with `AcceptHandshake`. The operation is documented "You can
+//! call this operation from any account in a organization" and takes no membership gate:
+//! an account that belongs to no organization yet is exactly the account an invitation to
+//! join is addressed to, so it reads its own invitations.
 //!
 //! ## Shape of an operation
 //!
@@ -179,18 +180,102 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListHandshakesForAccount` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListHandshakesForAccountErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListHandshakesForAccount"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // A filter selects on ONE member: "If you specify ActionType, you cannot also
+        // specify ParentHandshakeId" (`HandshakeFilter`), so a filter carrying both is
+        // refused with the `InvalidInputExceptionReason` the model names for exactly that
+        // rather than served by quietly picking one of the two.
+        let filter = input.filter.unwrap_or_default();
+        if filter.action_type.is_some() && filter.parent_handshake_id.is_some() {
+            return Err(invalid_input(
+                crate::state::MAX_FILTER_LIMIT_EXCEEDED_REASON,
+                crate::state::MAX_FILTER_LIMIT_EXCEEDED_MESSAGE,
+            ));
+        }
+
+        // A pure read: it reports the handshakes this account has received and writes
+        // nothing. A handshake nobody answered in time reports `EXPIRED` because its
+        // expiry has passed, which is derived from the instant this request is answered at
+        // rather than written into the store by the read ([`reported_as_of`]).
+        let now = ::std::time::SystemTime::now();
+        let store = state.lock();
+        let received: Vec<&crate::state::InvitationRecord> = store
+            .caller_invitations()
+            .into_iter()
+            .filter(|invitation| selected_by(&invitation.handshake, &filter))
+            .collect();
+
+        // The handshakes in id order: the stable sequence a `NextToken` resumes in.
+        let ordered: Vec<String> = received
+            .iter()
+            .map(|invitation| invitation.handshake.id.clone())
+            .collect();
+        let page = crate::state::page_of(&ordered, input.next_token.as_deref(), input.max_results)
+            .ok_or_else(|| {
+                invalid_input(
+                    crate::state::INVALID_NEXT_TOKEN_REASON,
+                    crate::state::INVALID_NEXT_TOKEN_MESSAGE,
+                )
+            })?;
+
+        let handshakes = page
+            .ids
+            .iter()
+            .filter_map(|id| {
+                received
+                    .iter()
+                    .find(|invitation| invitation.handshake.id == *id)
+            })
+            .map(|invitation| reported_as_of(&invitation.handshake, now))
+            .collect();
+        Ok(ListHandshakesForAccountOutput {
+            handshakes: Some(handshakes),
+            next_token: page.next_token,
+        })
     }
+}
+
+/// Whether `handshake` is one the request's filter selects.
+///
+/// Each member of `HandshakeFilter` is a selector, and a filter that names none selects
+/// every handshake: `ActionType` keeps the handshakes carrying that action, and
+/// `ParentHandshakeId` — "only used for handshake types that are a child of another type"
+/// — keeps the handshakes whose details name that handshake as their parent.
+fn selected_by(handshake: &crate::state::HandshakeRecord, filter: &HandshakeFilter) -> bool {
+    let action_selected = filter
+        .action_type
+        .as_deref()
+        .is_none_or(|action| handshake.action == action);
+    let parent_selected = filter.parent_handshake_id.as_deref().is_none_or(|parent| {
+        handshake.resources.iter().any(|resource| {
+            resource.resource_type == crate::state::HANDSHAKE_RESOURCE_PARENT_HANDSHAKE
+                && resource.value == parent
+        })
+    });
+    action_selected && parent_selected
+}
+
+/// The stored handshake as this request reports it: the record, with the state it stands
+/// in AS OF `now` ([`crate::state::HandshakeRecord::state_at`]).
+fn reported_as_of(
+    handshake: &crate::state::HandshakeRecord,
+    now: ::std::time::SystemTime,
+) -> Handshake {
+    Handshake {
+        state: Some(handshake.state_at(now).to_string()),
+        ..handshake.to_modelled()
+    }
+}
+
+/// Refuse the request with the modelled 400 `InvalidInputException`, carrying the
+/// `InvalidInputExceptionReason` the caller has to fix the request from.
+fn invalid_input(reason: &str, message: &str) -> ListHandshakesForAccountError {
+    ListHandshakesForAccountErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message.to_string()),
+        reason: Some(reason.to_string()),
+    })
+    .into()
 }

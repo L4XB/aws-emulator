@@ -104,10 +104,11 @@ pub(crate) fn build_member_router() -> (MultiServiceRouter, Arc<engine::InMemory
 /// an account belongs to at most one organization, so the membership it holds is replaced
 /// rather than added to.
 ///
-/// Written into that store rather than sent as a request, because no request this emulator
-/// can be sent establishes it: an account joins an organization it did not create by
-/// accepting an invitation, and only that organization's own management account can issue
-/// one, while the emulator presents a single account (`engine::emulator_account_id`).
+/// Written into that store rather than sent as a request because these suites are about the
+/// TOPOLOGY and not about the path into it; the REQUEST a client reaches the same topology
+/// with is `organizations:AcceptHandshake` on the invitation this account received, which
+/// the sibling suite `fms_management_account_gate_after_joining_by_invitation` drives over
+/// the wire.
 pub(crate) fn join_an_organization_managed_by_another_account(
     engine: &Arc<engine::InMemoryEngine>,
 ) {

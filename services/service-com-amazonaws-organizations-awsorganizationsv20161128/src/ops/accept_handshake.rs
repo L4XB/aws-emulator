@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AcceptHandshake
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AcceptHandshake`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Answers an invitation this account received by ACCEPTING it. This is the ONLY file to
+//! touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AcceptHandshake::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Only a member account can accept the following handshakes: Invitation to join
+//! (`INVITE`)" — so accepting the invitation an organization sent this account is what
+//! makes this account a MEMBER of that organization, whose management account is another
+//! account. That membership, and every refusal this answer can earn instead, is decided in
+//! one place for this whole service
+//! ([`crate::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State::accept_invitation`]),
+//! so `DescribeOrganization` reports exactly the organization this request joined.
+//!
+//! A handshake is answered by the party it was SENT to, so the handshakes this operation
+//! can answer are the invitations addressed to this account; a handshake of this
+//! organization that is awaiting ANOTHER party's answer — a responsibility transfer's,
+//! whose recipient is the other organization's management account — is refused for the
+//! party rather than answered here.
 //!
 //! ## Shape of an operation
 //!
@@ -224,18 +231,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AcceptHandshake` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AcceptHandshakeErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AcceptHandshake"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // `HandshakeId` carries the model's `@pattern ^h-[0-9a-z]{8,32}$`, so the
+        // framework's centralized request walk has already refused anything outside it
+        // before this handler runs: reaching here means the id is well formed, and whether
+        // it names a handshake this account may answer is the store's decision.
+        let handshake = state
+            .lock()
+            .accept_invitation(&input.handshake_id, ::std::time::SystemTime::now())
+            .map_err(|refusal| {
+                AcceptHandshakeError::from(match refusal {
+                    crate::state::InvitationRefusal::NotFound(error) => {
+                        AcceptHandshakeErrorModeled::HandshakeNotFoundException(error)
+                    }
+                    crate::state::InvitationRefusal::NotTheRecipient(error) => {
+                        AcceptHandshakeErrorModeled::AccessDeniedException(error)
+                    }
+                    crate::state::InvitationRefusal::AlreadyInState(error) => {
+                        AcceptHandshakeErrorModeled::HandshakeAlreadyInStateException(error)
+                    }
+                    crate::state::InvitationRefusal::InvalidTransition(error) => {
+                        AcceptHandshakeErrorModeled::InvalidHandshakeTransitionException(error)
+                    }
+                    crate::state::InvitationRefusal::AlreadyInAnOrganization(error) => {
+                        AcceptHandshakeErrorModeled::HandshakeConstraintViolationException(error)
+                    }
+                })
+            })?;
+
+        // The audit record for a state-changing call: who asked and what it moved — the
+        // access key id the caller presented and the handshake it answered, never the
+        // organization's own details.
+        ::tracing::info!(
+            operation = Self::NAME,
+            akid = %::engine::extract_akid(&ctx.parts().headers),
+            handshake_id = %handshake.id,
+            handshake_state = %handshake.state,
+            "handshake accepted"
+        );
+        Ok(AcceptHandshakeOutput {
+            handshake: Some(handshake.to_modelled()),
+        })
     }
 }

@@ -16,15 +16,16 @@
 //! plus one past it, pagination over the modelled `MaxResults` bounds plus one outside
 //! each, and "not in use" over every operation of the slice.
 //!
-//! Every case here starts from the store a freshly mounted control plane holds, which is
-//! EMPTY: Organizations is opt-in per account, so the account belongs to no organization
-//! until a request says otherwise. The create each case makes is what establishes the
-//! organization THIS account manages. The membership in an organization another account
-//! manages — which no request of the single account this emulator presents can establish,
-//! since only the OTHER organization's management account could invite it — is written
-//! into the store directly by [`member_router`]. What a mount records is asserted by the
-//! `mount_records_no_membership` suite, and what each topology answers by the
-//! `default_organization_membership` one.
+//! Every case here starts from the store a freshly mounted control plane holds, in which
+//! the account belongs to NO organization: Organizations is opt-in per account, so the
+//! account belongs to none until a request says otherwise. The create each case makes is
+//! what establishes the organization THIS account manages. The membership in an
+//! organization another account manages is reached by a REQUEST too — accepting the
+//! invitation this account received, which the `joining_an_organization_by_invitation`
+//! suite drives end to end — and is written straight into the store by [`member_router`],
+//! which is the topology those cases need rather than the path into it. What a mount
+//! records is asserted by the `mount_records_no_membership` suite, and what each topology
+//! answers by the `default_organization_membership` one.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -91,13 +92,12 @@ pub(crate) fn standalone_router() -> MultiServiceRouter {
 /// A router over the store of an account that belongs to an organization ANOTHER account
 /// manages, so the management account it reports is never the caller's own.
 ///
-/// The membership is written into the same store the handlers answer from, because no
-/// request this emulator can be sent establishes it: an account joins an organization it
-/// did not create by accepting an invitation, and only that organization's own management
-/// account can issue one, while the emulator presents a single account
-/// (`engine::emulator_account_id`). Mounting the service records nothing, so this is the
-/// one way a suite reaches the topology every management-account-only refusal is served
-/// in.
+/// The membership is written into the same store the handlers answer from, which is the
+/// shortest way to the TOPOLOGY these cases are about; the REQUEST a client reaches it
+/// with is `AcceptHandshake` on the invitation this account received, asserted end to end
+/// by the `joining_an_organization_by_invitation` suite. Mounting the service records no
+/// membership, so one or the other is how a suite reaches the topology every
+/// management-account-only refusal is served in.
 ///
 /// `pub(crate)` so a sibling suite asserts that topology over the same wire path.
 pub(crate) fn member_router() -> MultiServiceRouter {

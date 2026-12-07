@@ -157,11 +157,28 @@ impl HandshakeRecord {
 
     /// The party this handshake was SENT to: the one that is not the inviting
     /// organization. It is what decides whether a second invitation is a duplicate of
-    /// this one.
+    /// this one, and which party's answer it is awaiting.
     pub fn invited_party(&self) -> Option<&HandshakePartyRecord> {
         self.parties
             .iter()
             .find(|party| party.party_type != HANDSHAKE_PARTY_TYPE_ORGANIZATION)
+    }
+
+    /// The state this handshake stands in AS OF `now`: the state it was last answered
+    /// into, or `EXPIRED` once one still awaiting an answer has passed its
+    /// `ExpirationTimestamp` ("Timestamp when the handshake expires").
+    ///
+    /// The lapse is DERIVED rather than written, so reading a handshake changes nothing a
+    /// later caller sees: a handshake nobody answered in time is expired at the instant its
+    /// expiry passed, whether or not anything has looked at it since.
+    pub fn state_at(&self, now: ::std::time::SystemTime) -> &str {
+        let lapsed = ::aws_smithy_types::DateTime::from(now).secs()
+            > self.expiration_timestamp.secs();
+        if self.state == HANDSHAKE_STATE_REQUESTED && lapsed {
+            HANDSHAKE_STATE_EXPIRED
+        } else {
+            &self.state
+        }
     }
 }
 
@@ -488,11 +505,13 @@ pub const HANDSHAKE_RESOURCE_NOTES: &str = "NOTES";
 
 /// How long a handshake this service mints stays open for an answer.
 ///
-/// A CHOSEN span, of the 15 days AWS Organizations gives an invitation to be answered in:
-/// a handshake "awaiting a response from the recipient" has to stop waiting at some
-/// point, and the recipient of a transfer invitation is a management account outside this
-/// emulator, so the instant is recorded on the handshake rather than waited for.
-const HANDSHAKE_LIFETIME: ::std::time::Duration =
+/// The 15 days AWS Organizations gives an invitation to be answered in ("The invitation
+/// expires after 15 days", Organizations User Guide), which is the one lifetime every
+/// handshake this control plane mints carries: a handshake "awaiting a response from the
+/// recipient" has to stop waiting at some point, and the party that answers it is outside
+/// this emulator in one direction and the client itself in the other, so the instant is
+/// recorded on the handshake rather than waited for.
+pub const HANDSHAKE_LIFETIME: ::std::time::Duration =
     ::std::time::Duration::from_secs(15 * 24 * 60 * 60);
 
 /// How many INBOUND responsibility transfers this emulator stores for the organization.

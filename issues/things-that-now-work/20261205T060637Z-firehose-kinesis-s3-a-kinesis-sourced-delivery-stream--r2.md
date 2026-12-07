@@ -44,3 +44,51 @@ Actual: no answer to quote — the budget is exhausted before any of those effec
 5. Poll the bucket under `bad/` for a sustained window: the denied stream's record must never appear.
 6. `iam:PutRolePolicy` on the SAME role name, granting the full Kinesis action set on the source stream ARN (nothing recreated), then PutRecord again: the previously blocked stream must now deliver under `bad/`.
 7. Today none of steps 3-6 produces any observable effect and the check is killed at the harness cap.
+
+## Resolution
+
+The cause as stated — "a Kinesis-sourced delivery stream produces nothing observable" — does not
+hold in this tree, and nothing here re-words a refusal: no call of this scenario is refused.
+
+A `KinesisStreamAsSource` stream RETRIEVES its records under the role its
+`KinesisStreamSourceConfiguration` names, and what each retrieval may do is decided by the
+permissions in force on that role at the ATTEMPT. The retrieval lives in
+`services/service-com-amazonaws-firehose-firehose-20150804/src/state/kinesis_source.rs` (the source
+poll, driven by the one in-process delivery clock, which reads the Amazon Kinesis Data Streams store
+and buffers what each stream has not consumed); the authorization question it puts at every attempt
+and the report of a refused one live in
+`.../src/state/kinesis_source/source_read_authorization.rs` (the `Kinesis.AccessDenied` event into
+the log group and log stream the destination's `CloudWatchLoggingOptions` name, naming the first
+call the role may not make, the source stream and the role).
+
+All four beats of this scenario are driven end to end over the estate this report describes:
+
+- `core/router/tests/all/cfn_firehose_declared_source_grant_decides_the_retrieval.rs` — the stack
+  DECLARES one role short of the records read; it deploys, the sibling delivers under its prefix,
+  the short role's stream delivers nothing and reports `Kinesis.AccessDenied`, and a grant stated in
+  place delivers the record it never took. The whole suite answers in 7.9 s.
+- `services/service-com-amazonaws-firehose-firehose-20150804/tests/all/source_refusal_report_channel.rs`
+  (added with this report) — the same rule tabled over the CHANNEL the refusal is reported through:
+  the destination member carrying the Amazon S3 location, and `CloudWatchLoggingOptions` enabled,
+  disabled while still naming a group and a stream, and absent altogether. A row that enables no
+  logging reports nowhere and opens no log stream, retrieves exactly as little, and delivers the
+  records no attempt could take once the call is granted in place.
+- `.../tests/all/kinesis_source_read_refusal.rs`,
+  `core/router/tests/all/firehose_source_grant_is_every_policy_the_role_carries.rs`,
+  `core/router/tests/all/cfn_firehose_source_grant_forms_restore_each_retrieval.rs`,
+  `core/router/tests/all/cfn_deployed_firehose_under_permissioned_source_stack.rs` and
+  `core/router/tests/all/cfn_deployed_firehose_source_permission_repair.rs` — the same question
+  over which call the role is short of, how the permissions withhold it, and the form the later
+  grant takes.
+
+What the recorded check cannot do is OBSERVE it inside the replay harness's 60 s wall clock: each of
+its waits looks again only after a fixed `time.sleep(10)`, and the check additionally holds a 150 s
+absence window open on the denied stream's prefix, so it needs minutes whatever the emulator answers
+in. The spans this scenario is made of here — a Kinesis activation, a Firehose `CREATING`→`ACTIVE`
+span, a source poll, the authorization span and a zero-second buffer window — are each a span this
+tree states for its own reasons; compressing a clock-owed transition to nothing would make the
+transient status it exists to show unobservable. The earlier records of this same cause
+(`20261120T082455Z-firehose-kinesis-s3-the-cfn-deployed-kinesis-firehose.md`,
+`20261127T120636Z-firehose-kinesis-s3-2-net-new-causes-the.md`,
+`20261202T182922Z-firehose-kinesis-s3-a-kinesis-sourced-delivery-stream.md`) landed with the same
+finding.

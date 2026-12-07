@@ -42,37 +42,37 @@ use crate::destination_delivery_errors::{authorization, form_encode};
 const HOST: &str = "127.0.0.1:9297";
 
 /// The `DeliveryStreamType` of a stream fed by a Kinesis data stream.
-const KINESIS_STREAM_AS_SOURCE: &str = "KinesisStreamAsSource";
+pub(crate) const KINESIS_STREAM_AS_SOURCE: &str = "KinesisStreamAsSource";
 
 /// How long a status change, a delivery or a report is waited for before a row fails: far
 /// longer than the emulator's own spans, so a loaded machine does not fail a row the clock
 /// would have served.
-const DEADLINE: Duration = Duration::from_secs(30);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(30);
 
 /// How often a status, a listing or a log stream is read while waiting.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The bucket every row's destination delivers into.
-const BUCKET: &str = "firehose-source-read-refusal";
+pub(crate) const BUCKET: &str = "firehose-source-read-refusal";
 
 /// Another Kinesis data stream, so a row can grant the read set on a stream that is NOT the one
 /// it configures as its source.
 const OTHER_SOURCE: &str = "source-read-refusal-other";
 
 /// The Kinesis data stream every row configures as its source.
-const SOURCE: &str = "source-read-refusal";
+pub(crate) const SOURCE: &str = "source-read-refusal";
 
 /// The log group every row's `CloudWatchLoggingOptions` name.
-const LOG_GROUP: &str = "/aws/kinesisfirehose/source-read-refusal";
+pub(crate) const LOG_GROUP: &str = "/aws/kinesisfirehose/source-read-refusal";
 
 /// The `errorCode` a retrieval the source role may not make is reported under.
-const SOURCE_ACCESS_DENIED: &str = "Kinesis.AccessDenied";
+pub(crate) const SOURCE_ACCESS_DENIED: &str = "Kinesis.AccessDenied";
 
 /// The Kinesis Data Streams calls a retrieval from a source stream is made of, in the order the
 /// retrieval makes them: the read-only set access to a data stream is stated with (the
 /// `KinesisStreamReadPolicy` of the CloudFormation SAM policy templates). The create makes only
 /// the first of them, so a row withholding one of the two after it is created and reports.
-const READ_ACTIONS: [&str; 3] = [
+pub(crate) const READ_ACTIONS: [&str; 3] = [
     "kinesis:DescribeStream",
     "kinesis:GetShardIterator",
     "kinesis:GetRecords",
@@ -83,18 +83,23 @@ const READ_ACTIONS: [&str; 3] = [
 const S3_ACTIONS: [&str; 2] = ["s3:PutObject", "s3:GetBucketLocation"];
 
 /// The record every row's source holds once the streams are serving.
-const FIRST_RECORD: &[u8] = b"source-read-first\n";
+pub(crate) const FIRST_RECORD: &[u8] = b"source-read-first\n";
 
 /// The record published once the withheld permission has been granted in place.
 const AFTER_GRANT: &[u8] = b"source-read-after-grant\n";
 
 /// Firehose, Kinesis Data Streams, Amazon S3, IAM and CloudWatch Logs on one shared engine.
-struct Aws {
+///
+/// `pub(crate)` because the sibling suite
+/// [`crate::source_refusal_report_channel`] asks the same estate a different question — WHERE a
+/// refused retrieval is reported — and speaks the same wire rather than building a second
+/// encoder of its own.
+pub(crate) struct Aws {
     router: MultiServiceRouter,
 }
 
 impl Aws {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -163,7 +168,7 @@ impl Aws {
     }
 
     /// One Firehose operation.
-    async fn firehose(&self, operation: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn firehose(&self, operation: &str, body: Value) -> (u16, Value) {
         self.json_rpc("firehose", "Firehose_20150804", operation, body)
             .await
     }
@@ -175,7 +180,7 @@ impl Aws {
     }
 
     /// One CloudWatch Logs operation.
-    async fn logs(&self, operation: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn logs(&self, operation: &str, body: Value) -> (u16, Value) {
         self.json_rpc("logs", "Logs_20140328", operation, body).await
     }
 
@@ -207,7 +212,7 @@ impl Aws {
     }
 
     /// `PUT /<bucket>` — Amazon S3's `CreateBucket`, naming the Region this suite signs for.
-    async fn create_bucket(&self, bucket: &str) {
+    pub(crate) async fn create_bucket(&self, bucket: &str) {
         let payload = format!(
             "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
              <LocationConstraint>{REGION}</LocationConstraint></CreateBucketConfiguration>"
@@ -230,7 +235,7 @@ impl Aws {
 
     /// Every key the destination bucket holds under `prefix`, read through Amazon S3's own
     /// `ListObjectsV2`.
-    async fn keys_under(&self, prefix: &str) -> Vec<String> {
+    pub(crate) async fn keys_under(&self, prefix: &str) -> Vec<String> {
         let request = http::Request::builder()
             .method("GET")
             .uri(format!(
@@ -278,7 +283,7 @@ impl Aws {
     }
 
     /// Whether the destination holds an object under `prefix` carrying `payload`.
-    async fn delivered_under(&self, prefix: &str, payload: &[u8]) -> bool {
+    pub(crate) async fn delivered_under(&self, prefix: &str, payload: &[u8]) -> bool {
         self.objects_under(prefix)
             .await
             .iter()
@@ -287,7 +292,7 @@ impl Aws {
 
     /// Every event document the log stream `log_stream` of [`LOG_GROUP`] carries that names an
     /// `errorCode`, read back through CloudWatch Logs' own reader.
-    async fn reported_events(&self, log_stream: &str) -> Vec<Value> {
+    pub(crate) async fn reported_events(&self, log_stream: &str) -> Vec<Value> {
         let (status, answered) = self
             .logs(
                 "GetLogEvents",
@@ -314,7 +319,7 @@ impl Aws {
 
     /// Create the Kinesis data stream `name` with one shard and answer the `StreamARN` it
     /// reports once it is serving.
-    async fn create_source(&self, name: &str) -> String {
+    pub(crate) async fn create_source(&self, name: &str) -> String {
         let (status, answered) = self
             .kinesis("CreateStream", json!({ "StreamName": name, "ShardCount": 1 }))
             .await;
@@ -342,7 +347,7 @@ impl Aws {
 
     /// Create the role `name`, trusted by the Firehose service principal and carrying
     /// `document` as its one inline policy, and answer its ARN.
-    async fn create_role(&self, name: &str, document: &Value) -> String {
+    pub(crate) async fn create_role(&self, name: &str, document: &Value) -> String {
         let trust = json!({
             "Version": "2012-10-17",
             "Statement": [{
@@ -369,7 +374,7 @@ impl Aws {
 
     /// `PutRolePolicy` of the one inline policy the role `name` carries — how a row's grant is
     /// written, and how it is changed IN PLACE once the stream exists.
-    async fn put_role_policy(&self, name: &str, document: &Value) {
+    pub(crate) async fn put_role_policy(&self, name: &str, document: &Value) {
         self.iam(
             "PutRolePolicy",
             &[
@@ -423,7 +428,7 @@ impl Aws {
 
     /// Wait for the Firehose stream `name` to report `ACTIVE`, polling its own describe rather
     /// than waiting out the clock-owed span.
-    async fn await_active(&self, name: &str) {
+    pub(crate) async fn await_active(&self, name: &str) {
         let deadline = Instant::now() + DEADLINE;
         loop {
             let (status, answered) = self
@@ -445,7 +450,7 @@ impl Aws {
     }
 
     /// Publish one record to the source stream.
-    async fn put_to_source(&self, payload: &[u8]) {
+    pub(crate) async fn put_to_source(&self, payload: &[u8]) {
         let (status, answered) = self
             .kinesis(
                 "PutRecord",
@@ -472,13 +477,13 @@ fn holds(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// One statement of an identity-based policy document.
-fn statement(effect: &str, actions: &[&str], resource: &str) -> Value {
+pub(crate) fn statement(effect: &str, actions: &[&str], resource: &str) -> Value {
     json!({ "Effect": effect, "Action": actions, "Resource": resource })
 }
 
 /// An identity-based policy document over `statements`, with the destination's own Amazon S3
 /// writes always granted so that nothing but the source read is in question.
-fn document(statements: Vec<Value>) -> Value {
+pub(crate) fn document(statements: Vec<Value>) -> Value {
     let mut all = vec![statement(
         "Allow",
         &S3_ACTIONS,
@@ -489,7 +494,7 @@ fn document(statements: Vec<Value>) -> Value {
 }
 
 /// The grant a role allowing the WHOLE retrieval carries — what every row's repaired policy is.
-fn whole_read_set(source_arn: &str) -> Value {
+pub(crate) fn whole_read_set(source_arn: &str) -> Value {
     document(vec![statement("Allow", &READ_ACTIONS, source_arn)])
 }
 
@@ -581,7 +586,7 @@ fn rows() -> Vec<Row> {
 
 /// Poll `condition` until it holds, failing the case named by `case` and `what` once
 /// [`DEADLINE`] has passed.
-async fn wait_until<Condition, Fut>(case: &str, what: &str, mut condition: Condition)
+pub(crate) async fn wait_until<Condition, Fut>(case: &str, what: &str, mut condition: Condition)
 where
     Condition: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,

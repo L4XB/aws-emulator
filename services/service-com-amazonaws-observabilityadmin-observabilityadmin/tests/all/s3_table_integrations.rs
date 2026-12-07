@@ -65,7 +65,12 @@
 //! 11. a delete retires the account's integration at one endpoint and only that one: the
 //!     read is the 404 afterwards, the listing reports it no more, a create is served
 //!     again under the same fixed ARN, and a delete that retires nothing — a repeat, or
-//!     an `Arn` no record answers — is the modelled 404.
+//!     an `Arn` no record answers — is the modelled 404;
+//! 12. that retirement is DURABLE and complete: a delete that answered success leaves no
+//!     record and no ARN index entry behind, so EVERY operation that resolves the handle
+//!     afterwards — the read, the update, another delete and the listing — reports the
+//!     resource as absent, however often it is asked and however many create-and-delete
+//!     cycles the endpoint has been through.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_observabilityadmin_observabilityadmin::ops::types::INTEGRATION_STATUS_VALUES;
@@ -1755,4 +1760,243 @@ async fn a_dataset_integration_handle_is_the_accounts_well_known_arn() {
         ],
         "expected one integration per endpoint, differing only in the ARN's region, got {minted:?}"
     );
+}
+
+// =============================================================================
+// The dataset integration slice, rule 12 — a delete is durable
+// =============================================================================
+
+/// The `ResourceType` a dataset-integration refusal names the resource by: the
+/// resource's own API name, the noun `GetDatasetIntegration` and
+/// `DatasetIntegrationSummary` are named for
+/// (smithy_query(query="operation",operation="GetDatasetIntegration")). Written out here
+/// rather than read from the service, so these cases pin the value.
+const DATASET_RESOURCE_TYPE: &str = "DatasetIntegration";
+
+/// Every dataset-integration ARN the STORE itself still resolves: the ARN each stored
+/// record carries, and the keys of the ARN index a request's `Arn` is looked up in.
+///
+/// Both are read here because a delete has to drop both: a record left behind keeps the
+/// resource alive, and an index entry left behind leaves the handle pointing at a record
+/// that is no longer there.
+fn resolvable_dataset_arns(emulator: &Emulator) -> (Vec<String>, Vec<String>) {
+    let state = emulator
+        .engine
+        .state::<ComAmazonawsObservabilityadminObservabilityadminState>();
+    let store = state.lock();
+    (
+        store
+            .dataset_integrations
+            .values()
+            .map(|record| record.arn.clone())
+            .collect(),
+        store
+            .dataset_integration_arn_index
+            .keys()
+            .cloned()
+            .collect(),
+    )
+}
+
+/// Assert that `uri`, called for `arn` by a caller signed for `region`, is the modelled
+/// 404 every dataset-integration refusal carries: AWS's own fixed sentence, the requested
+/// ARN as `ResourceId` and the resource's API name as `ResourceType`.
+async fn assert_dataset_handle_absent(
+    emulator: &Emulator,
+    region: &str,
+    uri: &str,
+    body: &Value,
+    arn: &str,
+    case: &str,
+) {
+    let (status, response) = call(emulator, region, uri, body).await;
+    assert_eq!(
+        status, 404,
+        "case {case:?} ({uri} {arn}): expected 404, got {status} {response:?}"
+    );
+    assert_eq!(
+        error_code(&response),
+        "ResourceNotFoundException",
+        "case {case:?} ({uri}): expected ResourceNotFoundException, got {response:?}"
+    );
+    assert_eq!(
+        response.get("Message").and_then(Value::as_str),
+        Some(DATASET_NOT_FOUND_MESSAGE),
+        "case {case:?} ({uri}): expected the not-found sentence, got {response:?}"
+    );
+    assert_eq!(
+        response.get("ResourceId").and_then(Value::as_str),
+        Some(arn),
+        "case {case:?} ({uri}): expected the requested ARN as ResourceId, got {response:?}"
+    );
+    assert_eq!(
+        response.get("ResourceType").and_then(Value::as_str),
+        Some(DATASET_RESOURCE_TYPE),
+        "case {case:?} ({uri}): expected ResourceType {DATASET_RESOURCE_TYPE:?}, got {response:?}"
+    );
+}
+
+/// A delete that answered success is DURABLE: the record and the ARN index entry that
+/// resolved its handle are both gone, so every operation that resolves that handle —
+/// the read, the update, another delete — reports the resource as absent and the listing
+/// reports it no more, however often they are asked; only the endpoint the delete was
+/// signed for is affected, and that endpoint is free for a later create under the same
+/// fixed handle.
+#[tokio::test]
+async fn a_dataset_integration_delete_is_durable_for_every_reader_of_its_handle() {
+    // The rows differ along what the rule generalises over: the endpoint the integration
+    // was established at (the one varying field of its handle), the role the integration
+    // carried, and how many create-and-delete cycles that endpoint had already been
+    // through before the delete under test — an index entry a delete failed to drop would
+    // let a later read resolve a record the store no longer holds.
+    let rows: Vec<(&str, &str, &str, usize)> = vec![
+        (
+            "the home endpoint, deleted once",
+            HOME_REGION,
+            DATASET_ROLE_ARN,
+            1,
+        ),
+        (
+            "another endpoint, twice over, with a role under a path",
+            OTHER_REGION,
+            "arn:aws:iam::000000000000:role/service-role/CloudWatchDataset",
+            2,
+        ),
+        (
+            "an endpoint in another geography, three times over, with a role of another \
+             partition",
+            "ap-southeast-2",
+            "arn:aws-us-gov:iam::000000000000:role/CloudWatchDataset",
+            3,
+        ),
+        (
+            "the partition's first endpoint, deleted once",
+            "us-east-1",
+            DATASET_ROLE_ARN,
+            1,
+        ),
+    ];
+
+    for (case, region, role_arn, cycles) in rows {
+        let emulator = emulator();
+        // Another endpoint holds an integration throughout, so each refusal below is the
+        // handle failing to resolve rather than a store with nothing in it.
+        let survivor_region = if region == OTHER_REGION {
+            HOME_REGION
+        } else {
+            OTHER_REGION
+        };
+        let survivor = create_one_dataset(&emulator, survivor_region, case).await;
+
+        let arn = canonical_dataset_arn(region);
+        for cycle in 1..=cycles {
+            let (status, created) =
+                create_dataset(&emulator, region, &json!({ "RoleArn": role_arn })).await;
+            assert_eq!(
+                status, 201,
+                "case {case:?} cycle {cycle}: expected the modelled 201, got {status} {created:?}"
+            );
+            assert_eq!(
+                created_arn(&created),
+                arn,
+                "case {case:?} cycle {cycle}: expected the create to answer {arn}, got {created:?}"
+            );
+            let (status, read) = get_dataset(&emulator, region, &arn).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} cycle {cycle}: expected the integration to read back before the \
+                 delete, got {status} {read:?}"
+            );
+            let (status, deleted) = delete_dataset(&emulator, region, &arn).await;
+            assert_eq!(
+                status, 204,
+                "case {case:?} cycle {cycle}: expected the modelled 204, got {status} {deleted:?}"
+            );
+        }
+
+        // The store holds neither the record nor the index entry its handle resolved
+        // through: only the surviving endpoint's integration is left.
+        let (stored, indexed) = resolvable_dataset_arns(&emulator);
+        assert_eq!(
+            stored,
+            vec![survivor.clone()],
+            "case {case:?}: expected the delete to drop the record, leaving {survivor} alone, \
+             got {stored:?}"
+        );
+        assert_eq!(
+            indexed,
+            vec![survivor.clone()],
+            "case {case:?}: expected the delete to drop the ARN index entry, leaving {survivor} \
+             alone, got {indexed:?}"
+        );
+
+        // Every operation that resolves the handle reports the resource as absent, and
+        // asking a second time neither resurrects it nor changes the answer.
+        for round in 1..=2 {
+            for (reader, uri, body) in [
+                ("the read", "/GetDatasetIntegration", json!({ "Arn": arn })),
+                (
+                    "the update",
+                    "/UpdateDatasetIntegration",
+                    json!({ "Arn": arn, "RoleArn": role_arn }),
+                ),
+                (
+                    "a repeat of the delete",
+                    "/DeleteDatasetIntegration",
+                    json!({ "Arn": arn }),
+                ),
+            ] {
+                assert_dataset_handle_absent(
+                    &emulator,
+                    region,
+                    uri,
+                    &body,
+                    &arn,
+                    &format!("{case}: {reader}, round {round}"),
+                )
+                .await;
+            }
+            let (summaries, next) = list_datasets(&emulator, region, &json!({}), case).await;
+            assert!(
+                summaries.is_empty() && next.is_none(),
+                "case {case:?}: expected {region}'s listing to report nothing in round {round}, \
+                 got {summaries:?} with {next:?}"
+            );
+        }
+
+        // Nothing those calls did reached the endpoint that still holds an integration,
+        // and nothing they did put anything back into the store.
+        let (status, read) = get_dataset(&emulator, survivor_region, &survivor).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {survivor_region}'s integration to be untouched, got \
+             {status} {read:?}"
+        );
+        let (stored, indexed) = resolvable_dataset_arns(&emulator);
+        assert_eq!(
+            (stored, indexed),
+            (vec![survivor.clone()], vec![survivor.clone()]),
+            "case {case:?}: expected the refusals to leave the store as the delete left it"
+        );
+
+        // The endpoint is free again, under the same fixed handle the delete retired.
+        let (status, again) =
+            create_dataset(&emulator, region, &json!({ "RoleArn": role_arn })).await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected the endpoint to be free for a later create, got {status} \
+             {again:?}"
+        );
+        assert_eq!(
+            created_arn(&again),
+            arn,
+            "case {case:?}: expected the re-created integration to carry {arn}, got {again:?}"
+        );
+        let (status, read) = get_dataset(&emulator, region, &arn).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the re-created integration to read back, got {status} \
+             {read:?}"
+        );
+    }
 }

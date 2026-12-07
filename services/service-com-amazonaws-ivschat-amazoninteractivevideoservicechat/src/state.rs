@@ -37,14 +37,21 @@ pub mod log_destinations;
 /// modelled `ValidationException` that wording travels in.
 pub mod refusals;
 
+/// The amount a request sent at each of its members, which is what a `@length` refusal
+/// reports as found.
+pub mod supplied_lengths;
+
 pub use chat_tokens::{
     at_reported_precision, chat_token_claims, ChatSession, ChatToken, CHAT_TOKEN_MIN_LENGTH,
 };
 
 pub use refusals::{
-    check_range, field_validation_failed, member_path, missing_member_violation,
-    stated_validation_exception, violation_clause, FIELD_VALIDATION_FAILED,
+    check_attributes_payload, check_range, field_validation_failed, member_path,
+    missing_member_violation, request_member_constraint_failed, stated_validation_exception,
+    violation_clause, FIELD_VALIDATION_FAILED, MAX_ATTRIBUTES_PAYLOAD_BYTES,
 };
+
+pub use supplied_lengths::SuppliedSizes;
 
 /// `CreateRoom`/`UpdateRoom` default for `maximumMessageRatePerSecond`, from the model's
 /// own documentation of that member ("Maximum number of messages per second that can be
@@ -665,7 +672,10 @@ pub fn check_resource_arn(
 ) -> Result<(), ValidationException> {
     let violations: Vec<Violation> =
         validate(&TaggedResource { resource_arn }, &TAGGED_RESOURCE_SCHEMA);
-    match stated_validation_exception(operation, &violations) {
+    // The amount the request sent at the member, measured on the same shadow input the walk
+    // read, so a length clause made here states it exactly as one made at the boundary does.
+    let supplied = SuppliedSizes::of(&TaggedResource { resource_arn }, &TAGGED_RESOURCE_SCHEMA);
+    match stated_validation_exception(operation, &violations, &supplied) {
         None => Ok(()),
         Some(refused) => Err(refused),
     }

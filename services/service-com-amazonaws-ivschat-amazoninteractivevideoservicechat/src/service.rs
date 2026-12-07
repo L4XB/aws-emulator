@@ -197,8 +197,8 @@ where
             // `Sync`, and this future is. The protocol itself is.
             let refusal = {
                 let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
-                let (carried, violations) = refused_by::<O>(protocol, req);
-                validation_exception(protocol, O::NAME, &violations)
+                let (carried, violations, supplied) = refused_by::<O>(protocol, req);
+                validation_exception(protocol, O::NAME, &violations, &supplied)
                     .map(|(response, refused)| (response, refused, carried))
             };
             if let Some((response, refused, carried)) = refusal {
@@ -230,16 +230,19 @@ where
     }
 }
 
-/// Every violation that refuses `req` before `O`'s handler runs, and the input the request
-/// carried when the codec could read one: a `@required` member absent, or a value outside a
-/// constraint the model declares (`@length`, `@range`, `@pattern`, an enum's value set,
-/// `@uniqueItems`). Empty when the request satisfies the model, and empty for a failure that
-/// is NOT a refusal — a body the codec cannot read at all is a serialization failure, which
-/// the framework words per protocol.
+/// Every violation that refuses `req` before `O`'s handler runs, the input the request
+/// carried when the codec could read one, and the amount that input sent at each of its
+/// members: a `@required` member absent, or a value outside a constraint the model declares
+/// (`@length`, `@range`, `@pattern`, an enum's value set, `@uniqueItems`). Empty when the
+/// request satisfies the model, and empty for a failure that is NOT a refusal — a body the
+/// codec cannot read at all is a serialization failure, which the framework words per
+/// protocol.
 ///
 /// The input is handed back because the audit record of a refused call reports the parameters
 /// that call carried, and this is the one place they are read: the handler the record would
-/// otherwise be built from never runs.
+/// otherwise be built from never runs. The measured amounts are handed back because a
+/// `@length` refusal states what the request sent, which only the request itself says
+/// (`crate::state::SuppliedSizes`).
 ///
 /// Both classes come from the framework's own machinery (the protocol's deserializer and
 /// `constraints::validate` over the built input), which is the same pair the centralized
@@ -247,14 +250,25 @@ where
 fn refused_by<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &WireRequest,
-) -> (Option<O::Input>, Vec<Violation>) {
+) -> (
+    Option<O::Input>,
+    Vec<Violation>,
+    crate::state::SuppliedSizes,
+) {
     let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
-        return (None, Vec::new());
+        return (None, Vec::new(), crate::state::SuppliedSizes::default());
     };
     match <O::Input as DeserializableStruct>::deserialize(&mut *deserializer) {
         Ok(input) => {
             let violations = constraints::validate(&input, O::INPUT_SCHEMA);
-            (Some(input), violations)
+            // Measured only for a request that IS refused: a request the model accepts states
+            // no amount to anybody, so the happy path pays for no second walk.
+            let supplied = if violations.is_empty() {
+                crate::state::SuppliedSizes::default()
+            } else {
+                crate::state::SuppliedSizes::of(&input, O::INPUT_SCHEMA)
+            };
+            (Some(input), violations, supplied)
         }
         // Absence is found while READING the request and a bad value while walking what was
         // read; to a caller they are one refusal, so they are one here — exactly as
@@ -262,8 +276,9 @@ fn refused_by<O: Operation>(
         Err(SerdeError::MissingMember { member_name }) => (
             None,
             vec![crate::state::missing_member_violation(member_name)],
+            crate::state::SuppliedSizes::default(),
         ),
-        Err(_) => (None, Vec::new()),
+        Err(_) => (None, Vec::new(), crate::state::SuppliedSizes::default()),
     }
 }
 
@@ -280,8 +295,9 @@ fn validation_exception(
     protocol: &dyn ServerHttpProtocol,
     operation: &str,
     violations: &[Violation],
+    supplied: &crate::state::SuppliedSizes,
 ) -> Option<(WireResponse, crate::ops::types::ValidationException)> {
-    let refused = crate::state::stated_validation_exception(operation, violations)?;
+    let refused = crate::state::stated_validation_exception(operation, violations, supplied)?;
     protocol
         .serialize_error(
             &refused,

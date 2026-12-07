@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The three request-shaped rules this service answers by, driven end-to-end over the
+//! The request-shaped rules this service answers by, driven end-to-end over the
 //! router the production entrypoint serves:
 //!
 //! 1. a request naming a resource that does not exist is refused with
@@ -12,7 +12,13 @@
 //!    value in decimal form, while a value ON either bound is accepted and honoured;
 //! 3. the `/tags/{resourceArn}` trio accepts every ARN form this service's resources
 //!    carry — the published `@pattern`'s single-character resource-type class matches
-//!    none of them — and tags attach, list and untag per key.
+//!    none of them — and tags attach, list and untag per key;
+//! 4. a value past a member's modelled `@length` maximum is refused with a message stating
+//!    the amount the REQUEST sent at that member — a string's characters, a map's entries —
+//!    while a value ON the maximum is accepted;
+//! 5. the ceiling on an `attributes` map's whole payload — a constraint the model states in
+//!    prose rather than as a trait — is applied before the operation does any work, and
+//!    worded as a request member whose constraints the request failed.
 //!
 //! Every table row is a different input along what the rule generalises over (the
 //! operation, the member, the bound, the identifier, the tag set, its size and its keys),
@@ -27,7 +33,9 @@ use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_ivschat_amazoninteractivevideoservicechat::state::NO_CONTENT_SUCCESS_STATUS;
+use service_com_amazonaws_ivschat_amazoninteractivevideoservicechat::state::{
+    MAX_ATTRIBUTES_PAYLOAD_BYTES, NO_CONTENT_SUCCESS_STATUS,
+};
 
 /// The account every emulator ARN carries (`engine::EMULATOR_ACCOUNT_ID`).
 const ACCOUNT: &str = "000000000000";
@@ -999,4 +1007,510 @@ async fn the_tagging_operations_accept_an_ivschat_resource_arn_and_refuse_a_malf
         status, 200,
         "the room ARN still lists its tags, got {status} {listed}"
     );
+}
+
+// =============================================================================
+// Rule 4: the amount a `@length` refusal reports is the amount the request SENT
+// =============================================================================
+
+/// The message rule a maximum-length refusal follows: the operation, the member, the
+/// modelled bound and the amount the request sent at that member.
+fn max_length_message(operation: &str, member: &str, maximum: usize, found: usize) -> String {
+    format!("{operation}.{member} is required to have a maximum length of {maximum}, found {found}")
+}
+
+/// One request refused on a modelled `@length` maximum, and what the refusal must say about
+/// it.
+struct LengthCase {
+    case: &'static str,
+    operation: &'static str,
+    body: Value,
+    member: &'static str,
+    /// The maximum the model declares for the member
+    /// (`smithy_query(query="shape", shape="Reason,EventName,UserID,Tags,TagValue")`:
+    /// Reason 1..256, EventName 1..100, UserID 1..128, Tags 0..50, TagValue 0..256).
+    maximum: usize,
+    /// What the request sent at the member: characters for a string, entries for a map.
+    found: usize,
+    /// The value the request sent, when the member is `@sensitive`: no refusal may echo it.
+    withheld: Option<String>,
+}
+
+#[tokio::test]
+async fn a_length_refusal_reports_the_amount_the_request_sent() {
+    let emulator = Emulator::new();
+    let room = emulator.create_room(&json!({ "name": "lengths" })).await;
+    let arn = str_field(&room, "arn");
+    // A well-formed message id, so each row is refused for its one over-long member alone.
+    let message_id = "a".repeat(12);
+
+    // Rows differ in the operation, the member, the modelled bound, the width of the
+    // characters sent (one, two and four bytes each), how far past the bound the value goes,
+    // whether the member is `@sensitive`, and whether the member is a string or a map. The
+    // recorded divergence is row two: 257 characters that take 271 bytes.
+    let sensitive_user_id = "u".repeat(300);
+    let wide_user_id = "\u{00e9}".repeat(200);
+    let cases: Vec<LengthCase> = vec![
+        LengthCase {
+            case: "an ascii reason one character past its bound",
+            operation: "DeleteMessage",
+            body: json!({
+                "roomIdentifier": arn,
+                "id": message_id,
+                "reason": "r".repeat(257),
+            }),
+            member: "reason",
+            maximum: 256,
+            found: 257,
+            withheld: None,
+        },
+        LengthCase {
+            case: "a reason of 257 characters that encode to 271 bytes",
+            operation: "DeleteMessage",
+            body: json!({
+                "roomIdentifier": arn,
+                "id": message_id,
+                "reason": format!("{}{}", "r".repeat(243), "\u{00e9}".repeat(14)),
+            }),
+            member: "reason",
+            maximum: 256,
+            found: 257,
+            withheld: None,
+        },
+        LengthCase {
+            case: "a reason of four-byte characters far past its bound",
+            operation: "DisconnectUser",
+            body: json!({
+                "roomIdentifier": arn,
+                "userId": "viewer",
+                "reason": "\u{1f600}".repeat(300),
+            }),
+            member: "reason",
+            maximum: 256,
+            found: 300,
+            withheld: None,
+        },
+        LengthCase {
+            case: "an event name one character past its bound",
+            operation: "SendEvent",
+            body: json!({
+                "roomIdentifier": arn,
+                "eventName": "e".repeat(101),
+            }),
+            member: "eventName",
+            maximum: 100,
+            found: 101,
+            withheld: None,
+        },
+        LengthCase {
+            case: "an event name far past its bound",
+            operation: "SendEvent",
+            body: json!({
+                "roomIdentifier": arn,
+                "eventName": "e".repeat(400),
+            }),
+            member: "eventName",
+            maximum: 100,
+            found: 400,
+            withheld: None,
+        },
+        LengthCase {
+            case: "a sensitive user id past its bound",
+            operation: "CreateChatToken",
+            body: json!({ "roomIdentifier": arn, "userId": sensitive_user_id }),
+            member: "userId",
+            maximum: 128,
+            found: 300,
+            withheld: Some(sensitive_user_id.clone()),
+        },
+        LengthCase {
+            case: "a sensitive user id of two-byte characters past its bound",
+            operation: "CreateChatToken",
+            body: json!({ "roomIdentifier": arn, "userId": wide_user_id }),
+            member: "userId",
+            maximum: 128,
+            found: 200,
+            withheld: Some(wide_user_id.clone()),
+        },
+    ];
+
+    for LengthCase {
+        case,
+        operation,
+        body,
+        member,
+        maximum,
+        found,
+        withheld,
+    } in cases
+    {
+        let (status, answered) = emulator.post(operation, &body).await;
+        let expected = max_length_message(operation, member, maximum, found);
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a value past a modelled bound is refused, got {status} {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            "ValidationException",
+            "case {case:?}: expected the modelled error class, got {answered}"
+        );
+        assert_eq!(
+            error_message(&answered),
+            expected,
+            "case {case:?}: expected {expected:?}, got {answered}"
+        );
+        assert_eq!(
+            answered
+                .pointer("/Details/fieldList/0/message")
+                .and_then(Value::as_str),
+            Some(expected.as_str()),
+            "case {case:?}: the fieldList entry states the same sentence, got {answered}"
+        );
+        assert_eq!(
+            answered
+                .pointer("/Details/fieldList/0/name")
+                .and_then(Value::as_str),
+            Some(format!("{operation}.{member}").as_str()),
+            "case {case:?}: the fieldList entry names the member, got {answered}"
+        );
+        if let Some(withheld) = withheld {
+            assert!(
+                !answered.to_string().contains(&withheld),
+                "case {case:?}: a sensitive member's value is never echoed, got {answered}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_value_on_a_modelled_length_bound_is_accepted() {
+    let emulator = Emulator::new();
+    let room = emulator.create_room(&json!({ "name": "bounds" })).await;
+    let arn = str_field(&room, "arn");
+
+    // Each published maximum, sent exactly: the bound is the largest value accepted, not the
+    // first one refused. Rows differ in the operation and in the character width, so a
+    // value AWS accepts is not refused for the bytes it takes.
+    for (case, operation, body) in [
+        (
+            "a reason of exactly 256 ascii characters",
+            "DeleteMessage",
+            json!({
+                "roomIdentifier": arn,
+                "id": "a".repeat(12),
+                "reason": "r".repeat(256),
+            }),
+        ),
+        (
+            "a reason of exactly 256 two-byte characters",
+            "DeleteMessage",
+            json!({
+                "roomIdentifier": arn,
+                "id": "a".repeat(12),
+                "reason": "\u{00e9}".repeat(256),
+            }),
+        ),
+        (
+            "an event name of exactly 100 characters",
+            "SendEvent",
+            json!({ "roomIdentifier": arn, "eventName": "e".repeat(100) }),
+        ),
+        (
+            "a user id of exactly 128 four-byte characters",
+            "CreateChatToken",
+            json!({ "roomIdentifier": arn, "userId": "\u{1f600}".repeat(128) }),
+        ),
+    ] {
+        let (status, answered) = emulator.post(operation, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a value ON the modelled bound is accepted, got {status} {answered}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_collection_refusal_reports_the_entries_the_request_sent() {
+    let emulator = Emulator::new();
+    let room = emulator.create_room(&json!({ "name": "collections" })).await;
+    let arn = str_field(&room, "arn");
+
+    // A map past the modelled entry count reports the ENTRIES it carried, and an entry's own
+    // over-long value reports that value's characters — the same rule one level down.
+    let too_many: Value = Value::Object(
+        (0..51)
+            .map(|index| (format!("key{index:02}"), Value::String(index.to_string())))
+            .collect(),
+    );
+    let (status, answered) = emulator
+        .call(
+            "POST",
+            &format!("/tags/{}", encode_label(&arn)),
+            &json!({ "tags": too_many }).to_string(),
+        )
+        .await;
+    let expected = max_length_message("TagResource", "tags", 50, 51);
+    assert_eq!(
+        status, 400,
+        "a tag set past the modelled entry count is refused, got {status} {answered}"
+    );
+    assert_eq!(
+        error_message(&answered),
+        expected,
+        "expected {expected:?}, got {answered}"
+    );
+
+    let (status, answered) = emulator
+        .call(
+            "POST",
+            &format!("/tags/{}", encode_label(&arn)),
+            &json!({ "tags": { "env": "\u{00e9}".repeat(300) } }).to_string(),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "a tag value past its modelled bound is refused, got {status} {answered}"
+    );
+    assert!(
+        error_message(&answered).starts_with("TagResource.tags")
+            && error_message(&answered)
+                .ends_with("is required to have a maximum length of 256, found 300"),
+        "the refusal names the entry and the characters it carried, got {answered}"
+    );
+}
+
+// =============================================================================
+// Rule 5: the ceiling on an `attributes` map's whole payload is enforced
+// =============================================================================
+
+/// The ceiling this service applies to an `attributes` map's payload, in bytes of the
+/// document the map travels in. The model documents "1 KB total" for both attributes members
+/// (`smithy_query(query="doc", shape="SendEventRequest", member="attributes")`), and the
+/// recorded answers show the service carrying a payload of exactly this size and refusing one
+/// byte more, so this is the size the emulator refuses at. Read off the service crate, so the
+/// ceiling has one home.
+const ATTRIBUTES_CEILING_BYTES: usize = MAX_ATTRIBUTES_PAYLOAD_BYTES;
+
+/// The bytes a one-entry map adds around a one-character key and its value: `{"k":""}`.
+const ONE_ENTRY_FRAMING: usize = 8;
+
+/// The message rule a refusal of a request member whose DOCUMENTED constraints the request
+/// failed follows: the member it is about, then what that member failed.
+fn documented_constraint_message(member: &str, constraint: &str) -> String {
+    format!("Request member: {member} failed to satisfy the constraints: {constraint}")
+}
+
+/// The payload of an attributes map as the ceiling counts it: the bytes of the document the
+/// map travels in.
+fn attributes_payload_bytes(attributes: &Value) -> usize {
+    attributes.to_string().len()
+}
+
+/// Every operation of this service that takes an `attributes` map, with the rest of the
+/// request it needs and the member of a success answer that proves it was served.
+fn attributes_requests(arn: &str) -> Vec<(&'static str, Value, &'static str)> {
+    vec![
+        (
+            "SendEvent",
+            json!({ "roomIdentifier": arn, "eventName": "rendered" }),
+            "id",
+        ),
+        (
+            "CreateChatToken",
+            json!({ "roomIdentifier": arn, "userId": "viewer" }),
+            "token",
+        ),
+    ]
+}
+
+/// `request` with `attributes` attached.
+fn with_attributes(request: &Value, attributes: &Value) -> Value {
+    let mut body = request.clone();
+    body.as_object_mut()
+        .expect("a request body is an object")
+        .insert("attributes".to_string(), attributes.clone());
+    body
+}
+
+#[tokio::test]
+async fn an_attributes_payload_past_the_ceiling_is_refused() {
+    let emulator = Emulator::new();
+    let room = emulator.create_room(&json!({ "name": "attributes" })).await;
+    let arn = str_field(&room, "arn");
+
+    // Rows differ in how the payload is spread (one entry or many), in whether the keys or
+    // the values carry it, in the width of the characters, and in how far past the ceiling it
+    // lands — one byte included.
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "one entry one byte past the ceiling",
+            json!({ "k": "v".repeat(ATTRIBUTES_CEILING_BYTES - ONE_ENTRY_FRAMING + 1) }),
+        ),
+        (
+            "many entries summing past the ceiling",
+            Value::Object(
+                (0..64)
+                    .map(|index| (format!("key{index:02}"), Value::String("v".repeat(55))))
+                    .collect(),
+            ),
+        ),
+        (
+            "two-byte values summing past the ceiling",
+            json!({ "metadata": "\u{00e9}".repeat(2100) }),
+        ),
+        (
+            "the keys alone summing past the ceiling",
+            Value::Object(
+                (0..40)
+                    .map(|index| {
+                        (
+                            format!("{index:03}{}", "k".repeat(125)),
+                            Value::String(String::new()),
+                        )
+                    })
+                    .collect(),
+            ),
+        ),
+    ];
+
+    for (case, attributes) in rows {
+        let payload = attributes_payload_bytes(&attributes);
+        assert!(
+            payload > ATTRIBUTES_CEILING_BYTES,
+            "case {case:?}: this row must sit past the ceiling, it carries {payload} bytes"
+        );
+        for (operation, request, served) in attributes_requests(&arn) {
+            let (status, answered) = emulator
+                .post(operation, &with_attributes(&request, &attributes))
+                .await;
+            let expected = documented_constraint_message(
+                "attributes",
+                "attributes payload size exceeded",
+            );
+            assert_eq!(
+                status, 400,
+                "case {case:?} {operation}: {payload} bytes of attributes must be refused, got \
+                 {status} {answered}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                "ValidationException",
+                "case {case:?} {operation}: expected the modelled error class, got {answered}"
+            );
+            assert_eq!(
+                error_message(&answered),
+                expected,
+                "case {case:?} {operation}: expected {expected:?}, got {answered}"
+            );
+            assert_eq!(
+                answered.pointer("/Details/reason").and_then(Value::as_str),
+                Some("FIELD_VALIDATION_FAILED"),
+                "case {case:?} {operation}: expected the modelled reason, got {answered}"
+            );
+            assert_eq!(
+                answered
+                    .pointer("/Details/fieldList/0/name")
+                    .and_then(Value::as_str),
+                Some("attributes"),
+                "case {case:?} {operation}: the fieldList entry names the member, got {answered}"
+            );
+            assert_eq!(
+                answered
+                    .pointer("/Details/fieldList/0/message")
+                    .and_then(Value::as_str),
+                Some("attributes payload size exceeded"),
+                "case {case:?} {operation}: the fieldList entry states what the member failed, \
+                 got {answered}"
+            );
+            assert!(
+                answered.get(served).is_none(),
+                "case {case:?} {operation}: a refused call is served nothing, got {answered}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_attributes_payload_within_the_ceiling_is_served() {
+    let emulator = Emulator::new();
+    let room = emulator.create_room(&json!({ "name": "within" })).await;
+    let arn = str_field(&room, "arn");
+
+    // Rows differ the same way, on the carried side: a payload ON the ceiling is the most
+    // the member may carry, not the first size it may not.
+    let rows: Vec<(&str, Value)> = vec![
+        ("no attributes at all", json!({})),
+        (
+            "one entry exactly on the ceiling",
+            json!({ "k": "v".repeat(ATTRIBUTES_CEILING_BYTES - ONE_ENTRY_FRAMING) }),
+        ),
+        (
+            "many entries summing within the ceiling",
+            Value::Object(
+                (0..60)
+                    .map(|index| (format!("key{index:02}"), Value::String("v".repeat(55))))
+                    .collect(),
+            ),
+        ),
+        (
+            "two-byte values within the ceiling",
+            json!({ "metadata": "\u{00e9}".repeat(2000) }),
+        ),
+    ];
+
+    for (case, attributes) in rows {
+        let payload = attributes_payload_bytes(&attributes);
+        assert!(
+            payload <= ATTRIBUTES_CEILING_BYTES,
+            "case {case:?}: this row must sit within the ceiling, it carries {payload} bytes"
+        );
+        for (operation, request, served) in attributes_requests(&arn) {
+            let (status, answered) = emulator
+                .post(operation, &with_attributes(&request, &attributes))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} {operation}: {payload} bytes of attributes are within the \
+                 ceiling, got {status} {answered}"
+            );
+            assert!(
+                answered
+                    .get(served)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.is_empty()),
+                "case {case:?} {operation}: a served call answers its {served}, got {answered}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_oversized_attributes_payload_is_refused_before_the_room_is_resolved() {
+    let emulator = Emulator::new();
+    // The ceiling is an INPUT constraint, so it is applied before the operation does any
+    // work — including before the room the request names is looked up, which a request
+    // naming no room at all is what shows.
+    let absent = absent_room_arn("neverexisted");
+    let oversized = json!({ "k": "v".repeat(ATTRIBUTES_CEILING_BYTES) });
+    for (operation, request, _) in attributes_requests(&absent) {
+        let (status, answered) = emulator
+            .post(operation, &with_attributes(&request, &oversized))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {operation}: the input is refused before the room is resolved, got {status} \
+             {answered}"
+        );
+        assert_eq!(
+            error_message(&answered),
+            documented_constraint_message("attributes", "attributes payload size exceeded"),
+            "case {operation}: expected the refusal of the request member, got {answered}"
+        );
+        assert_ne!(
+            error_message(&answered),
+            not_found_message(&absent),
+            "case {operation}: the refusal is about the input, not about the room"
+        );
+    }
 }

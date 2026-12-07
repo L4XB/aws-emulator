@@ -149,7 +149,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         // Modeled constraints are already refused BEFORE this handler runs, so reaching
         // here means `roomIdentifier` and `eventName` satisfy their modelled bounds and
-        // patterns.
+        // patterns. `attributes` carries no modelled bound: the ceiling on the metadata it
+        // may hold is one the model documents in prose, so this operation checks it here,
+        // before any work, which is where AWS applies it.
+        crate::state::check_attributes_payload("attributes", input.attributes.iter().flatten())
+            .map_err(SendEventErrorModeled::ValidationException)?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // Unreachable in this emulator: the router builds one `InMemoryEngine` and
             // hands it to every service. An engine this service cannot read its state

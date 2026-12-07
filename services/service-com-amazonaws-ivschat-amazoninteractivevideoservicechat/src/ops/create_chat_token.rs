@@ -170,11 +170,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         // Modeled constraints are already refused BEFORE this handler runs, so reaching
-        // here means `roomIdentifier` and `userId` satisfy their modelled bounds. Two
+        // here means `roomIdentifier` and `userId` satisfy their modelled bounds. Three
         // things are checked below: the capability VALUES (the generated input carries
-        // them as plain strings) and `sessionDurationInMinutes`' modelled range, whose
+        // them as plain strings), `sessionDurationInMinutes`' modelled range, whose
         // refusal this operation words itself (see `skip_validation` on
-        // `CreateChatTokenInput`).
+        // `CreateChatTokenInput`), and the ceiling on what `attributes` may hold, which the
+        // model documents in prose rather than declaring as a bound.
+        crate::state::check_attributes_payload("attributes", input.attributes.iter().flatten())
+            .map_err(CreateChatTokenErrorModeled::ValidationException)?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // Unreachable in this emulator: the router builds one `InMemoryEngine` and
             // hands it to every service. An engine this service cannot read its state

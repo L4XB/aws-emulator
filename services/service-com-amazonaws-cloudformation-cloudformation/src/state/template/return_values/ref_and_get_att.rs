@@ -74,6 +74,11 @@ use crate::state::provisioner::sagemaker_resources as sagemaker;
 // beside the arms that provision those types, so the identity this catalogue computes for one
 // of them and the one those arms address it by cannot be built differently.
 use crate::state::provisioner::ram_resource_sharing as ram;
+// The Amazon Connect Cases types' own names, ARN forms, addressing properties and published
+// attributes, which live beside the arms that provision those types, so the identity this
+// catalogue computes for one of them and the one those arms address it by cannot be built
+// differently.
+use crate::state::provisioner::cases_resources as cases;
 
 /// What `Ref` returns for a resource of this type, and what `Fn::GetAtt` reads off it.
 ///
@@ -4164,6 +4169,37 @@ pub(crate) fn return_values(
                 );
             }
             (name.to_string(), attributes)
+        }
+        // Amazon Connect Cases' own control plane: the case domain an `AWS::Cases::Domain`
+        // declares, the template, the case and the related item beneath it. Each type's `Ref`
+        // returns the ARN that service minted for the resource — the type's primary identifier
+        // — and `Fn::GetAtt` reads that ARN beside the identifier it is built around (a
+        // domain's status among them).
+        //
+        // That service MINTS every one of those identifiers: each create takes the identifiers
+        // of the resources ABOVE the one it makes and no identifier of its own, and answers the
+        // id it assigned with the ARN built around it. So the values here are STAND-INS of
+        // those forms, over the parents the declaration names, which `super::provisioning`
+        // re-points at what the create really answered
+        // ([`super::provisioner::Provisioner::CasesResource`]).
+        other if cases::resource_of(other).is_some() => {
+            let mut parent = |property: &str| {
+                properties
+                    .get(property)
+                    .and_then(|value| text(value, scope, 0, budget))
+                    .unwrap_or_default()
+            };
+            cases::stand_in_return_values(
+                other,
+                region,
+                &generated_uuid(resource_type, name),
+                &parent(cases::DOMAIN_ID_PROPERTY),
+                &parent(cases::CASE_ID_PROPERTY),
+                // The one published value that is neither the ARN nor the identifier it is
+                // built around: the STATUS a domain is in, which is that service's own to
+                // report.
+                &service_assigned_document(name, cases::DOMAIN_STATUS_ATTRIBUTE),
+            )
         }
         // "Ref returns the name"; Fn::GetAtt: Name, WorkloadIdentityArn. A workload
         // identity is named, not id'd: `CreateWorkloadIdentity` takes a `name`

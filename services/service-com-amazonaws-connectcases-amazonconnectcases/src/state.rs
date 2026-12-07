@@ -378,6 +378,10 @@ pub const AUDIT_EVENT_CASE_UPDATED: &str = "Case.Updated";
 /// records. One of `AUDIT_EVENT_TYPE_VALUES`.
 pub const AUDIT_EVENT_RELATED_ITEM_CREATED: &str = "RelatedItem.Created";
 
+/// `AuditEventType` of the event the removal of a related item from a case
+/// records. One of `AUDIT_EVENT_TYPE_VALUES`.
+pub const AUDIT_EVENT_RELATED_ITEM_DELETED: &str = "RelatedItem.Deleted";
+
 /// A Cases domain and everything scoped to it.
 #[derive(Debug, Clone)]
 pub struct Domain {

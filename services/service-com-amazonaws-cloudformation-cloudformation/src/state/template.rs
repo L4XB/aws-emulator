@@ -2980,6 +2980,14 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             | BEDROCK_PROMPT
             | BEDROCK_FLOW_ALIAS
             | APIGATEWAYV2_API
+            // An Amazon Connect Cases TEMPLATE is one more: `UpdateTemplate` takes the
+            // `domainId` and the `templateId` that service minted together with a new `name`,
+            // the template being identified by the ARN built around that id — so renaming one
+            // is a modification of the template rather than another template. (A case DOMAIN
+            // is NOT one of them: that service publishes no update of a domain at all, so a
+            // declaration that renames one asks for a domain this stack can only make by
+            // creating it.)
+            | crate::state::provisioner::cases_resources::CASES_TEMPLATE
             | APIGATEWAYV2_AUTHORIZER
             // An API Gateway v2 VPC LINK is one more: `UpdateVpcLink` takes a `VpcLinkId`
             // together with a new `Name` — the link being identified by the id that service
@@ -3369,6 +3377,12 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The Amazon Connect Customer Profiles domain, publishing the read-only values that
     // service reports for it.
     CUSTOMER_PROFILES_DOMAIN,
+    // The four Amazon Connect Cases resources, each publishing the ARN that service minted
+    // for it and the identifier that ARN is built around (the domain its status beside them).
+    crate::state::provisioner::cases_resources::CASES_DOMAIN,
+    crate::state::provisioner::cases_resources::CASES_TEMPLATE,
+    crate::state::provisioner::cases_resources::CASES_CASE,
+    crate::state::provisioner::cases_resources::CASES_RELATED_ITEM,
     // The Recycle Bin retention rule, publishing the ARN and the identifier that service
     // mints for it and the lock state it keeps.
     RBIN_RULE,

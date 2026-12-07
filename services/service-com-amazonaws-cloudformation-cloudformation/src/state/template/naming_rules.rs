@@ -663,6 +663,15 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // Smithy model), which a generated name is already inside — letters, digits and the
         // hyphen are all admitted — but may be longer than.
         CUSTOMER_PROFILES_DOMAIN => rules(64, Characters::AsGenerated),
+        // Amazon Connect Cases `CreateDomain.name` (`DomainName`) and
+        // `CreateTemplate.name` (`TemplateName`): each `@length(min: 1, max: 100)` with
+        // pattern `^.*[\S]$` (that service's own Smithy model), which a generated name is
+        // already inside — it ends in a character that is not whitespace — but may be longer
+        // than. (A case and a related item declare no name at all, so neither has a rule here.)
+        crate::state::provisioner::cases_resources::CASES_DOMAIN
+        | crate::state::provisioner::cases_resources::CASES_TEMPLATE => {
+            rules(100, Characters::AsGenerated)
+        }
         // Amplify UI Builder `CreateComponent.componentToCreate.name` (`ComponentName`),
         // `CreateForm.formToCreate.name` (`FormName`) and `CreateTheme.themeToCreate.name`
         // (`ThemeName`): each `@length(min: 1, max: 255)` with no pattern (that service's own

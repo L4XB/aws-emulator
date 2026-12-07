@@ -1036,6 +1036,23 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // `UpdateTemplate` reconfigures the template a stack created and `UpdateCase`
+            // rewrites a case's field values, each by the identifiers the resource's own ARN
+            // carries — so a changed declaration of one of those properties is applied to the
+            // resource rather than replacing it. A DOMAIN and a RELATED ITEM have no such
+            // call at all, which is why a changed declaration of either replaces the resource
+            // ([`super::super::template::replacement_properties`]).
+            // BOXED for the reason the other heavy arms of this match are.
+            Self::CasesResource(resource_kind) => {
+                Box::pin(cases_resources::update_cases_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                ))
+                .await
+            }
             // `UpdateConnectorProfile` re-configures the connector profile the stack created, by
             // the name Amazon AppFlow holds it under, taking the connection mode and the whole
             // `connectorProfileConfig` — so a changed declaration of one of those is applied to

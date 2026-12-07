@@ -1262,6 +1262,18 @@ impl Provisioner {
             Self::CustomerProfilesDomain => {
                 describe_customer_profiles_domain(ctx, region, physical_resource_id).await
             }
+            // Amazon Connect Cases' own read of each resource a stack declares in it, by the
+            // identifiers the ARN it was created under carries. Boxed for the reason the other
+            // heavy arms of this match are.
+            Self::CasesResource(resource_kind) => {
+                Box::pin(cases_resources::describe_cases_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                ))
+                .await
+            }
             // Amazon AppFlow's own read of the connector profile, by the name the stack
             // published for it. Boxed for the reason the other heavy arms of this match are.
             Self::AppFlowConnectorProfile => {

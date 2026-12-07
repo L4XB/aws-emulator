@@ -524,6 +524,17 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // Amazon Keyspaces (for Apache Cassandra)
     "AWS::Cassandra::Keyspace",
     "AWS::Cassandra::Table",
+    // Amazon Connect Cases. The case DOMAIN is the container every other resource of that
+    // service hangs off, and the template, the case and the related item each live beneath
+    // it; all four are created in the owning service
+    // (`super::provisioner::cases_resources`) by its own `CreateDomain`, `CreateTemplate`,
+    // `CreateCase` and `CreateRelatedItem`. The namespace's other published types have no
+    // entry yet — a catalogued type with no provisioner deploys as declared-only, which
+    // would report a stack resource nothing created.
+    crate::state::provisioner::cases_resources::CASES_DOMAIN,
+    crate::state::provisioner::cases_resources::CASES_TEMPLATE,
+    crate::state::provisioner::cases_resources::CASES_CASE,
+    crate::state::provisioner::cases_resources::CASES_RELATED_ITEM,
     // AWS Cost Explorer
     "AWS::CE::AnomalyMonitor",
     "AWS::CE::AnomalySubscription",

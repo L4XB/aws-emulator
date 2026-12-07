@@ -2064,6 +2064,16 @@ pub(super) enum Provisioner {
     /// two instants that service recorded, the status of its rule-based matching configuration
     /// and the usage statistics it counts) are read off its own report of the domain.
     CustomerProfilesDomain,
+    /// `AWS::Cases::Domain`, `AWS::Cases::Template`, `AWS::Cases::Case` and
+    /// `AWS::Cases::RelatedItem`: the case domain Amazon Connect Cases' own `CreateDomain`
+    /// makes, the template `CreateTemplate` makes in it, the case `CreateCase` makes from
+    /// that template and the item `CreateRelatedItem` associates with that case. That
+    /// service MINTS the ARN of each — every create takes the identifiers of the resources
+    /// ABOVE it and no identifier of its own — and that ARN is the type's primary identifier
+    /// and what its `Ref` returns, so it is the resource's physical id, with the identifiers
+    /// every later call takes read back off it. Which resource it is travels with the
+    /// variant ([`cases_resources::Resource`]).
+    CasesResource(cases_resources::Resource),
     /// `AWS::NeptuneGraph::Graph`: the Neptune Analytics graph that service's own
     /// `CreateGraph` makes under the name the template states, `UpdateGraph` reconfigures and
     /// `DeleteGraph` removes. That service MINTS the `id` the type publishes
@@ -3558,6 +3568,18 @@ impl Provisioner {
             Self::CustomerProfilesDomain => {
                 delete_customer_profiles_domain(ctx, region, physical_resource_id).await
             }
+            // Each delete addresses the Amazon Connect Cases resource by the identifiers its
+            // own ARN carries — this resource's physical id. Boxed, as the arms that reach a
+            // service through another of this emulator's own are.
+            Self::CasesResource(resource_kind) => {
+                Box::pin(cases_resources::delete_cases_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // The delete addresses the data integration by the ARN Amazon AppIntegrations
             // built around the id it minted, which is this resource's physical id.
             Self::AppIntegrationsDataIntegration => {
@@ -3871,6 +3893,13 @@ mod mwaa_environments;
 /// `AWS::CustomerProfiles::Domain` declares, created in the service that owns it so a client's
 /// own reads and the domain's data plane resolve the name the stack publishes.
 mod customer_profiles_domains;
+/// The Amazon Connect Cases arms: the case domain an `AWS::Cases::Domain` declares, the
+/// template, the case and the related item beneath it, each created in the service that owns it
+/// so a client's own `GetDomain`, `GetTemplate`, `GetCase` and related-item search resolve the
+/// ARNs the stack publishes. Visible to the rest of this service's state because the type
+/// names, the attributes each type publishes and the dispatch they key live beside the arms
+/// that provision the resources.
+pub(in crate::state) mod cases_resources;
 /// The Recycle Bin RETENTION RULE arms: the rule an `AWS::Rbin::Rule` declares, created in the
 /// service that owns it so a client's own reads resolve the identity the stack publishes.
 /// Visible to the rest of this service's state because the LOCK STATE a declaration asks for

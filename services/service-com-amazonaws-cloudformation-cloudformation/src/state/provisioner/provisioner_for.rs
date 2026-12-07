@@ -504,6 +504,11 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
                 appstream_resources::resource_of(resource_type)
                     .map(Provisioner::AppStreamResource)
             })
+            // The four Amazon Connect Cases types are catalogued beside their own arms the
+            // same way ([`cases_resources`]).
+            .or_else(|| {
+                cases_resources::resource_of(resource_type).map(Provisioner::CasesResource)
+            })
             // The five AWS Service Catalog CONSTRAINT types are catalogued beside their own
             // arms the same way ([`service_catalog_constraints`]).
             .or_else(|| {

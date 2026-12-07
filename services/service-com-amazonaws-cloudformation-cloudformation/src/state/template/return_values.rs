@@ -850,6 +850,15 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // compute a stand-in for before the resource exists.
         KINESISVIDEO_STREAM | KINESISVIDEO_SIGNALING_CHANNEL => KINESISVIDEO_ATTRIBUTES,
         CUSTOMER_PROFILES_DOMAIN => CUSTOMER_PROFILES_DOMAIN_ATTRIBUTES,
+        // Each Amazon Connect Cases resource publishes the ARN that service minted for it and
+        // the identifier that ARN is built around — a domain its status beside them — the
+        // catalogue living beside the arms that read each off that service's own answer.
+        other
+            if crate::state::provisioner::cases_resources::attribute_names(other).is_some() =>
+        {
+            crate::state::provisioner::cases_resources::attribute_names(other)
+                .unwrap_or_default()
+        }
         "AWS::BedrockAgentCore::Memory" => &["MemoryArn", "MemoryId"],
         "AWS::BedrockAgentCore::Runtime" => {
             &["AgentRuntimeArn", "AgentRuntimeId", "AgentRuntimeVersion"]
@@ -1241,6 +1250,13 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // NOT: every part of each one's identity is a value its own declaration states, so
         // [`composite_identity`] computes it.)
         || resource_type == crate::state::provisioner::ecs_task_sets::ECS_TASK_SET
+        // Every Amazon Connect Cases type is one more: that service MINTS the ARN of a case
+        // domain, of a template, of a case and of a related item — each create takes the
+        // identifiers of the resources ABOVE it and no identifier of its own — and the ARN is
+        // the type's primary identifier, which is what its `Ref` returns. The `Name` a domain
+        // or a template declares is only what the resource is called, and a case and a related
+        // item declare no name at all, so no naming rule could compute any of those ARNs.
+        || crate::state::provisioner::cases_resources::resource_of(resource_type).is_some()
         // A State Manager association is one more: `CreateAssociation` takes no identifier
         // for the association — the `Name` a declaration states names the DOCUMENT the
         // association applies, and Systems Manager would refuse it as an association id —

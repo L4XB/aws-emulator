@@ -1572,6 +1572,24 @@ impl Provisioner {
             Self::CustomerProfilesDomain => {
                 create_customer_profiles_domain(ctx, region, resource, propagated).await
             }
+            // None of the four `AWS::Cases::*` types publishes a `Tags` property but the CASE,
+            // whose `CreateCase` takes a `MutableTags` map of its own — so a case a stack
+            // creates carries the tags CloudFormation gives it beside the ones the declaration
+            // asks for, while a domain, a template and a related item take none (their creates
+            // carry no tag member at all). BOXED, for the reason the other heavy arms of this
+            // match are: the call's future is the owning service's whole handler, and holding
+            // one of those inline in this match's state machine is what takes a deployment past
+            // the thread's stack.
+            Self::CasesResource(resource_kind) => {
+                Box::pin(cases_resources::create_cases_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // `AWS::AppIntegrations::DataIntegration` publishes `Tags`, and
             // `CreateDataIntegration` takes a `TagMap` of its own, so a data integration a
             // stack creates carries the tags CloudFormation gives it beside the ones the

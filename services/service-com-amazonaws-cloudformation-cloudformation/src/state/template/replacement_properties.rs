@@ -53,6 +53,37 @@ pub fn replacement_deletes_first(resource_type: &str) -> bool {
 /// stating one of them differently asks for a different resource.
 pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
     match resource_type {
+        // An Amazon Connect Cases TEMPLATE keeps the DOMAIN it lives in: every call of that
+        // service on a template binds the domain as its URI label beside the template's own
+        // id, so a declaration naming another domain asks for a DIFFERENT template.
+        // `UpdateTemplate` takes every other property of the type.
+        crate::state::provisioner::cases_resources::CASES_TEMPLATE => {
+            &[crate::state::provisioner::cases_resources::DOMAIN_ID_PROPERTY]
+        }
+        // A CASE keeps the domain it lives in for the same reason, and the TEMPLATE it was
+        // created from besides: `UpdateCase` takes a case's field values and the entity that
+        // performed the edit and nothing else
+        // (`smithy_query(query="operation",operation="UpdateCase")`), so a declaration
+        // restating the template, or the tag set only its create carries, asks for a different
+        // case. (The type declares no name of its own, so [`name_is_create_only`] has nothing
+        // to catch here.)
+        crate::state::provisioner::cases_resources::CASES_CASE => &[
+            crate::state::provisioner::cases_resources::DOMAIN_ID_PROPERTY,
+            "Tags",
+            crate::state::provisioner::cases_resources::TEMPLATE_ID_PROPERTY,
+        ],
+        // A RELATED ITEM keeps everything its association fixed: that service publishes no
+        // call that re-points or re-words an item that exists, so a declaration restating the
+        // case it hangs off, its type, its content or the entity that associated it asks for a
+        // DIFFERENT item, which CloudFormation replaces. (It declares no name of its own
+        // either.)
+        crate::state::provisioner::cases_resources::CASES_RELATED_ITEM => &[
+            crate::state::provisioner::cases_resources::CASE_ID_PROPERTY,
+            "Content",
+            crate::state::provisioner::cases_resources::DOMAIN_ID_PROPERTY,
+            "PerformedBy",
+            "Type",
+        ],
         // An Application Insights application IS the monitoring of one resource group: that
         // group is what the application is keyed by, every call on one takes it, and
         // `UpdateApplication` carries no member for it — so a declaration naming another group

@@ -26,6 +26,8 @@
 //!   data-lake dataset the flow comes to read, in progress from that write and settling to
 //!   SUCCEEDED when the clock owes it — and a source this service holds no data at begins
 //!   none;
+//! * a run is begun by a WRITE and by nothing else, so no reporting call begins one however
+//!   often a client polls it — not even once the data its flow's source names has appeared;
 //! * a dataset an end names by identifier is resolved against the data lake of the INSTANCE
 //!   the call addresses, so an identifier naming a dataset of another instance's lake
 //!   resolves to nothing — no `datasetId` on that end and no run over it — exactly as an
@@ -2198,5 +2200,164 @@ async fn a_dataset_end_resolves_only_within_the_instance_the_call_addresses() {
         emulator.stored_instance_run_count(&other),
         1,
         "a flow of another instance must not add runs to the instance that owns the dataset"
+    );
+}
+
+/// RULE: a run is begun by a WRITE that points a flow at data this service already holds, so
+/// no REPORTING call begins one: a read of the flow, of its runs, or of the data it reads
+/// leaves the instance's run population exactly as the last write left it, however often a
+/// client polls while it waits — the only thing a read may materialise is the terminal status
+/// the clock already owed a run that had begun.
+///
+/// The rows are the reads a waiting client makes, each `@readonly` in this service's model
+/// (`smithy_query(query="operation", operation="ListDataIntegrationFlowExecutions,\
+/// GetDataLakeDataset,ListDataIntegrationFlows")`), and they are polled over twice, so a call
+/// that begins a run on the first look and one that begins it on a later look both fail here.
+#[tokio::test]
+async fn a_reporting_call_begins_no_run_however_often_a_client_polls_it() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    emulator.given_namespace(&instance_id, "warehouse").await;
+
+    // A flow written over a dataset identifier the lake holds nothing under yet, so the write
+    // begins no run at all: from here on, every call made is a chance to begin one wrongly.
+    let identifier = format!(
+        "arn:aws:scn:{REGION}:{ACCOUNT}:instance/{instance_id}/namespaces/warehouse/datasets/\
+         orders"
+    );
+    let (status, body) = emulator
+        .create_flow(
+            &instance_id,
+            "orders-flow",
+            flow_request(vec![dataset_source("orders", &identifier)]),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"a flow over a dataset the lake does not hold yet\": CreateDataIntegrationFlow \
+         expected 200, got {status} with {body}"
+    );
+
+    // The dataset the flow's source names now exists, by exactly that identifier — so the data
+    // a run would read is there and the only thing that has not happened is a write pointing
+    // the flow at it. Creating an empty dataset is a write to the LAKE, not to the flow.
+    let orders = emulator
+        .given_dataset(&instance_id, "warehouse", "orders")
+        .await;
+    assert_eq!(
+        orders, identifier,
+        "case \"the dataset the flow's source names\": the create must mint the ARN that source \
+         named, got {orders}"
+    );
+    assert_eq!(
+        emulator.stored_instance_run_count(&instance_id),
+        0,
+        "case \"the dataset the flow's source names\": nothing has written the flow, so it holds \
+         no run yet"
+    );
+
+    let flow_executions = format!(
+        "/api-data/data-integration/instance/{instance_id}/data-integration-flows/orders-flow/\
+         executions"
+    );
+    // An `executionId` of the modelled UUID form that no run of this flow is held under.
+    let unheld_run = execution_id(7);
+    let rows: Vec<(&str, String, u16)> = vec![
+        ("the flow's run listing", flow_executions.clone(), 200),
+        (
+            "the flow's run listing, one page at a time",
+            format!("{flow_executions}?maxResults=1"),
+            200,
+        ),
+        (
+            "a single-run read of an id the flow holds no run under",
+            format!("{flow_executions}/{unheld_run}"),
+            404,
+        ),
+        (
+            "the flow read",
+            format!(
+                "/api/data-integration/instance/{instance_id}/data-integration-flows/orders-flow"
+            ),
+            200,
+        ),
+        (
+            "the instance's flow listing",
+            format!("/api/data-integration/instance/{instance_id}/data-integration-flows"),
+            200,
+        ),
+        (
+            "the read of the dataset the flow reads",
+            format!("/api/datalake/instance/{instance_id}/namespaces/warehouse/datasets/orders"),
+            200,
+        ),
+    ];
+
+    for round in 1..=2 {
+        for (case, path, expected_status) in &rows {
+            let (status, body) = emulator.send("GET", path, None).await;
+            assert_eq!(
+                status, *expected_status,
+                "case {case:?} (look {round}): expected {expected_status}, got {status} with \
+                 {body}"
+            );
+            assert_eq!(
+                emulator.stored_instance_run_count(&instance_id),
+                0,
+                "case {case:?} (look {round}): a reporting call must begin no run, and the last \
+                 write began none; it answered {body}"
+            );
+        }
+    }
+
+    // The WRITE that points the flow at that data is what begins the run it owes, which is what
+    // makes the reads above a real test of the invariant rather than of a dead plane.
+    let (status, body) = emulator
+        .update_flow(
+            &instance_id,
+            "orders-flow",
+            json!({ "sources": [dataset_source("orders", &orders)] }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"the write that pointed the flow at the dataset\": UpdateDataIntegrationFlow \
+         expected 200, got {status} with {body}"
+    );
+    let begun = emulator.stored_runs(&instance_id, "orders-flow");
+    assert_eq!(
+        run_datasets(&begun),
+        vec![orders.clone()],
+        "case \"the write that pointed the flow at the dataset\": that write must begin one run \
+         over the dataset, got {begun:?}"
+    );
+    for record in &begun {
+        assert_begun_run("the write that pointed the flow at the dataset", record);
+    }
+    let begun_ids = emulator.listed_ids(&instance_id, "orders-flow", "").await;
+
+    // Polled over again now that a run exists: a read may let the clock settle that run, but it
+    // may neither begin another nor replace the one that began.
+    for round in 1..=2 {
+        for (case, path, expected_status) in &rows {
+            let (status, body) = emulator.send("GET", path, None).await;
+            assert_eq!(
+                status, *expected_status,
+                "case {case:?} (look {round}, after the write): expected {expected_status}, got \
+                 {status} with {body}"
+            );
+            assert_eq!(
+                emulator.stored_instance_run_count(&instance_id),
+                1,
+                "case {case:?} (look {round}, after the write): a reporting call must leave the \
+                 run population the write left; it answered {body}"
+            );
+        }
+    }
+    let listed_again = emulator.listed_ids(&instance_id, "orders-flow", "").await;
+    assert_eq!(
+        listed_again, begun_ids,
+        "case \"the runs a client polls\": the runs a client reads must stay the runs the write \
+         began, got {listed_again:?}"
     );
 }

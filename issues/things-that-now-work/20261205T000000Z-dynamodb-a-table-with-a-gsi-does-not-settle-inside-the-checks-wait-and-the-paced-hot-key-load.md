@@ -12,6 +12,30 @@ Issue-Commit: 16991b722
 
 # dynamodb: a table with a secondary index still does not settle inside the checks' wait, and the paced hot-key load still runs out its budget (2 causes)
 
+> _Resolution: the behaviour both causes ask for is present, and is now pinned end to end by
+> `tests/all/index_bearing_table_capacity_arms.rs` over four table shapes — the two checks' own
+> shape included: a `CreateTable` that declares its secondary indexes answers `CREATING` with
+> every GSI `IndexStatus` `CREATING` and no `Backfilling` member, a client that polls
+> `DescribeTable` finds the table `ACTIVE` with every one of those indexes `ACTIVE` inside one
+> transition span, the table and its index then serve `PutItem`/`GetItem`/`Query`, and each
+> write's `INDEXES` arms follow the item and what the write changes in each index rather than how
+> many items the table already holds (the per-index ladder the two checks exist to grade).
+> What the three checks still fail on is not an answer this emulator gives. With every request
+> logged at this service's dispatch AND at the router's claim hook through a replay, the two
+> index checks' COMPLETE request stream is `CreateTable` (200, `CREATING`, the GSI `CREATING`) and,
+> 8–9 ms later, the cleanup `DeleteTable` (400 `ResourceInUseException`, because it lands inside
+> the creation span): no `DescribeTable` is ever sent — not refused, not unclaimed — so
+> `_wait_active` raises before one poll of its loop, and no answer can change those two messages.
+> For the paced hot-key check, the emulator serves the whole probe correctly and at the offered
+> rate (a 25 × 1 KB `BatchWriteItem` in 4 ms; 2,509 items/s sustained inside the hot arm; the
+> distributed arm admitted whole; the hot arm's batches handing back `UnprocessedItems` and its
+> single-item probes refused `ProvisionedThroughputExceededException`), but the probe's own
+> client-side pacing — 3.95 s warm-up, 20.02 s quiesce, 10.12 s arm, 20.0 s quiesce, 10.0 s arm,
+> measured twice — needs ≈64 s before any emulator work is counted, against the harness's 60 s
+> cap, so no arm result can be reported from inside the budget whatever this emulator does. The
+> only emulator-side time in that budget is the 3.0 s the first `DescribeTable` poll waits out the
+> creation span, which is one span and cannot close a 4 s gap._
+
 > _Provenance: these are causes 1 and 3 of
 > `issues/things-that-now-work/20261129T190000Z-dynamodb-a-table-with-a-gsi-does-not-settle-inside-the-suites-wait-and-one-batchwriteitem-shape.md`
 > (itself a re-filing of causes 4 and 5 of `20261111T170613Z`). That report's cause 2 — one

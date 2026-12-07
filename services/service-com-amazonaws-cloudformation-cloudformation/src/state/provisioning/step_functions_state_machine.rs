@@ -350,17 +350,19 @@ pub(super) async fn delete(
 
 /// Whether Step Functions has finished removing a deleted state machine.
 ///
-/// `DeleteStateMachine` "is an asynchronous operation. It sets the state machine's status to
-/// DELETING and begins the deletion process", and how long the record then stands is that
-/// service's own business: "a state machine is deleted only when all its executions are
-/// completed", and for an Express machine "the deletion happens eventually (usually in less
-/// than a minute)". So the stack's own work on this resource is done once that service
-/// reports the deletion as BEGUN — the status it set — and the stack does not hold a
-/// deployment open for a span the owning service never bounded. A resource it no longer
-/// answers for is gone too, which is the same read.
+/// The question is the one every other type's arm answers: does the service that OWNS the
+/// resource still hold it? A removal is finished when that service no longer answers for the
+/// record — `DescribeStateMachine` refuses the ARN with its own does-not-exist error — and it
+/// is still PENDING for as long as that read answers, in whatever status it reports.
 ///
-/// What is still PENDING is a machine the delete has not reached at all: one reported
-/// `ACTIVE`, which says the deletion has not begun.
+/// `DeleteStateMachine` "is an asynchronous operation. It sets the state machine's status to
+/// DELETING and begins the deletion process", and a record in that status is one the deletion
+/// has STARTED on and not one it has finished: it is still described, it still holds its name
+/// against a redeployment, and a client cannot tell it from a machine that was never deleted
+/// by reading it. Settling the stack's resource on that status would report a resource
+/// `DELETE_COMPLETE` while the service that owns it still serves it, so a teardown a client
+/// confirmed through CloudFormation would leave a state machine behind. A machine reported
+/// `ACTIVE` is the same answer read earlier: the deletion has not reached it yet.
 pub(super) async fn removal(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -369,14 +371,14 @@ pub(super) async fn removal(
     let Some(machine) = described(ctx, region, physical_resource_id).await? else {
         return Ok(Removal::Gone);
     };
+    // The status that read reports, which is what the deployment reports the resource as
+    // waiting in; a read that answers without one is a record that service still holds all
+    // the same, and the deletion it is waiting for is the one it was asked for.
     let status = machine
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or(STATUS_DELETING);
-    match status == STATUS_DELETING {
-        true => Ok(Removal::Gone),
-        false => Ok(Removal::Pending(status.to_string())),
-    }
+    Ok(Removal::Pending(status.to_string()))
 }
 
 /// The state machine's configuration as Step Functions reports it, for drift detection. One

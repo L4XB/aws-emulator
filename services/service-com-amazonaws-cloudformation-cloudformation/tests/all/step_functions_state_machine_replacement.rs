@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use crate::stack_lifecycle::{
     call, create_stack, describe_stack, member, router, wait_for_the_transition, xml_text, REGION,
 };
+use crate::stack_owned_secret_teardown::poll_to_terminal;
 use service_com_amazonaws_cloudformation_cloudformation::state::status;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -220,13 +221,15 @@ async fn a_state_machine_whose_type_changes_is_replaced_and_the_stack_completes(
             code, 200,
             "case {case:?}: expected UpdateStack to succeed, got {code} {body}"
         );
-        wait_for_the_transition().await;
-        let reported = status_of(&router, stack).await;
+        // An update that REPLACED the machine is not finished while Step Functions still
+        // holds the machine it superseded, so this waits for the CONDITION — the stack
+        // reporting a status that is no longer in progress — rather than for one span.
+        let settled = poll_to_terminal(&router, case, stack).await;
+        let reported = xml_text(&settled, "StackStatus").unwrap_or_default();
         assert_eq!(
             reported,
             status::UPDATE_COMPLETE,
-            "case {case:?}: expected the update to complete, got {reported:?} (body {:?})",
-            describe_stack(&router, stack).await.1
+            "case {case:?}: expected the update to complete, got {reported:?} (body {settled:?})"
         );
 
         // The handle the stack publishes: a new one for a replacement, the same one for a

@@ -14,12 +14,12 @@
 //!    that declaration's value, except those three, which are CloudFormation's to set
 //!    whatever a declaration spells;
 //! 2. a stack's deletion REMOVES the resource from the service that owns it, so once the
-//!    deletion the stack started has gone through, that service holds nothing under the
-//!    handle the stack published: every read of it is refused with that service's own
-//!    does-not-exist error, which for a state machine is HTTP 400
-//!    `StateMachineDoesNotExist` carrying `State Machine Does Not Exist:
-//!    '<stateMachineArn>'`. The stack reaches `DELETE_COMPLETE` once that deletion has
-//!    BEGUN, because how long the record then stands is the owning service's own span.
+//!    stack reports the deletion finished, that service holds nothing under the handle the
+//!    stack published: every read of it is refused with that service's own does-not-exist
+//!    error, which for a state machine is HTTP 400 `StateMachineDoesNotExist` carrying `State
+//!    Machine Does Not Exist: '<stateMachineArn>'`. `DELETE_COMPLETE` is the stack saying the
+//!    owning service no longer holds the resource, which `stack_teardown_removes_its_state_machine`
+//!    is the suite that pins.
 //!
 //! A leaked state machine would fail the second rule in a way a client sees: it still answers
 //! `DescribeStateMachine` as `ACTIVE`, it still holds its name against a redeployment, and an
@@ -409,12 +409,8 @@ async fn a_stacks_state_machine_carries_its_provenance_tags_and_goes_with_the_st
     // and a start against it are each refused with that service's own does-not-exist error,
     // naming the ARN the request asked about.
     //
-    // The stack's own work is done once that service reports the deletion as BEGUN, and how
-    // long the record then stands is the OWNING service's span: "a state machine is deleted
-    // only when all its executions are completed", and an Express machine's deletion "happens
-    // eventually (usually in less than a minute)". So each read is taken until the refusal is
-    // the does-not-exist one, which is what says the record has gone — a wait for the
-    // CONDITION and never for a span of this suite's own.
+    // Each read is taken until the refusal is the does-not-exist one, which is what says the
+    // record has gone — a wait for the CONDITION and never for a span of this suite's own.
     for (row, arn) in &published {
         let case = row.case;
         for operation in ["DescribeStateMachine", "StartExecution"] {
@@ -446,10 +442,9 @@ const DELETION_POLL_PAUSE: std::time::Duration = std::time::Duration::from_milli
 /// Call `operation` on `arn` until Step Functions no longer answers for the record, and
 /// answer `(the status, the body)` it then gave.
 ///
-/// A deletion that has BEGUN is what the stack waited for, so the record may still be there:
-/// a read of it answers 200 reporting `DELETING`, and a start against it is refused with that
-/// in-progress code. Either way the read that says the record has GONE is the next one, and
-/// this waits for it.
+/// A record the stack reported deleted is one that service no longer holds, so the first read
+/// is already the refusal; the loop is what makes the assertion about the ANSWER rather than
+/// about the moment it was taken.
 async fn refused_as_missing(
     router: &MultiServiceRouter,
     case: &str,

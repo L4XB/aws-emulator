@@ -1104,17 +1104,14 @@ async fn reading_a_room_does_not_change_what_a_later_caller_sees() {
     }
 }
 
-/// Whether `token` is rendered the way this service renders an issued chat token: the
-/// `.`-separated parts of an encrypted token's compact serialization, each part in the
-/// URL-safe base64 alphabet without padding, which is what a value carried verbatim in the
-/// chat connection's URL query has to be.
-fn is_compact_serialization(token: &str) -> bool {
-    let parts: Vec<&str> = token.split('.').collect();
-    parts.len() > 1
-        && parts.iter().all(|part| {
-            part.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        })
+/// Whether `token` is rendered the way this service renders an issued chat token: ONE run in
+/// the URL-safe base64 alphabet without padding and with no separator of any kind, which is
+/// what an encrypted value carried verbatim in the chat connection's URL query has to be.
+fn is_one_opaque_run(token: &str) -> bool {
+    !token.is_empty()
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 /// `time` as whole seconds since the Unix epoch, so a sealed instant can be compared with
@@ -1223,8 +1220,8 @@ async fn create_chat_token_issues_encrypted_material_carrying_the_session() {
             token.len()
         );
         assert!(
-            is_compact_serialization(&token),
-            "case {case:?}: expected the URL-safe, '.'-separated rendering, got {token}"
+            is_one_opaque_run(&token),
+            "case {case:?}: expected one URL-safe opaque run, got {token}"
         );
         let distinct: BTreeSet<char> = token.chars().collect();
         assert!(
@@ -1329,18 +1326,17 @@ async fn consecutive_chat_tokens_are_unpredictable_from_one_another() {
                 earlier, token,
                 "case mint {mint}: two identical calls must not answer the same token"
             );
-            // The header and the claim set's own member name are the same for every token;
-            // what carries material is the sealed session inside the claim set, and that must
-            // differ from its first characters.
-            let shared = sealed_session(&earlier)
+            // Every character of an issued token is sealed material, so two tokens for one
+            // identical request must differ from the very first one.
+            let shared = earlier
                 .chars()
-                .zip(sealed_session(&token).chars())
+                .zip(token.chars())
                 .take_while(|(left, right)| left == right)
                 .count();
             assert!(
                 shared < 8,
-                "case mint {mint}: expected tokens whose sealed material differs from its \
-                 first characters, got {shared} shared leading characters between {earlier} \
+                "case mint {mint}: expected tokens whose material differs from its first \
+                 characters, got {shared} shared leading characters between {earlier} \
                  and {token}"
             );
             assert_eq!(
@@ -1352,30 +1348,11 @@ async fn consecutive_chat_tokens_are_unpredictable_from_one_another() {
     }
 }
 
-/// How many `.`-separated parts the compact serialization of the issued token has: the
-/// header, the claim set and the signature — the three-part compact form clients of a token
-/// split on `.` (RFC 7515 §3.1, RFC 7519 §3 state that form; the operation's own
-/// documentation is what makes the token one a participant carries in the chat connection's
-/// URL).
-const COMPACT_SERIALIZATION_PARTS: usize = 3;
-
-/// The sealed material an issued token carries: the longest string in its claim set — the
-/// claim the session is sealed into, which is an order of magnitude longer than any other —
-/// read back with the same base64url coder the service rendered it through.
-fn sealed_session(token: &str) -> String {
-    let part = token.split('.').nth(1).unwrap_or_default();
-    let decoded = service_common::jwt::decode_base64url(part).unwrap_or_default();
-    let claim_set: Value = serde_json::from_slice(&decoded).unwrap_or(Value::Null);
-    claim_set
-        .as_object()
-        .map(|members| {
-            members
-                .values()
-                .filter_map(Value::as_str)
-                .max_by_key(|value| value.len())
-                .unwrap_or_default()
-                .to_string()
-        })
+/// The bytes an issued token renders, read back with the SAME base64url coder the service
+/// rendered them through: the whole value is one sealed envelope, so there is no part of it
+/// to pick out.
+fn rendered_bytes(token: &str) -> Vec<u8> {
+    base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, token)
         .unwrap_or_default()
 }
 
@@ -1387,14 +1364,15 @@ fn needs_no_url_escaping(value: &str) -> bool {
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
 }
 
-/// THE RULE UNDER TEST: the token `CreateChatToken` issues is the value a participant
-/// carries verbatim as the `token` query parameter of the WebSocket chat connection it
-/// "establish[es] ... to a room", and clients read such a token by splitting it on `.`, so
-/// the issued value is the compact serialization of an encrypted token — `.`-separated
-/// parts, each in the URL-safe base64 alphabet with no padding — and therefore contains no
-/// character a URL query would have to escape, whatever the session it carries.
+/// THE RULE UNDER TEST: the token `CreateChatToken` issues is "the issued client token,
+/// encrypted", whose "encryption keys are owned by Amazon IVS Chat and never used directly
+/// by your application", and the participant carries it verbatim as the `token` query
+/// parameter of the WebSocket chat connection it "establish[es] ... to a room" — so the
+/// issued value is ONE opaque run in the URL-safe base64 alphabet without padding: no
+/// separator a client can split it on, nothing in it that decodes to a readable document,
+/// and no character a URL query would have to escape, whatever the session it carries.
 #[tokio::test]
-async fn an_issued_chat_token_is_url_safe_and_segmented_whatever_it_carries() {
+async fn an_issued_chat_token_is_one_opaque_url_safe_run_whatever_it_carries() {
     let emulator = Emulator::new();
     let room = emulator
         .create_room(&json!({ "name": "token-rendering" }))
@@ -1408,17 +1386,21 @@ async fn an_issued_chat_token_is_url_safe_and_segmented_whatever_it_carries() {
         ("the smallest session", json!({ "userId": "a" })),
         (
             "every modelled capability",
-            json!({ "userId": "bob", "capabilities": CAPABILITIES }),
+            json!({ "userId": "bob-the-participant", "capabilities": CAPABILITIES }),
         ),
         (
             "the shortest session duration",
-            json!({ "userId": "carol", "sessionDurationInMinutes": 1 }),
+            json!({ "userId": "carol-the-participant", "sessionDurationInMinutes": 1 }),
         ),
         (
             "attributes whose own values are not URL-safe",
             json!({
-                "userId": "dave",
-                "attributes": { "sig": "a+b/c=", "note": "x y&z?#", "emoji": "héllo ☃" }
+                "userId": "dave-the-participant",
+                "attributes": {
+                    "signature": "a+b/c=d+e/f=",
+                    "note": "x y&z?# and more",
+                    "emoji": "héllo ☃ héllo ☃"
+                }
             }),
         ),
         (
@@ -1426,12 +1408,13 @@ async fn an_issued_chat_token_is_url_safe_and_segmented_whatever_it_carries() {
             json!({
                 "userId": "u".repeat(128),
                 "capabilities": [CAPABILITIES[CAPABILITIES.len() - 1]],
-                "attributes": { "bio": "x".repeat(900) }
+                "attributes": { "biography": "x".repeat(900) }
             }),
         ),
     ];
 
-    let mut headers = BTreeSet::new();
+    let minted = cases.len();
+    let mut leading = BTreeSet::new();
     for (case, extra) in cases {
         let mut request = extra.clone();
         request["roomIdentifier"] = json!(arn);
@@ -1442,66 +1425,65 @@ async fn an_issued_chat_token_is_url_safe_and_segmented_whatever_it_carries() {
         );
         let token = str_field(&body, "token");
 
-        let parts: Vec<&str> = token.split('.').collect();
-        assert_eq!(
-            parts.len(),
-            COMPACT_SERIALIZATION_PARTS,
-            "case {case:?}: expected {COMPACT_SERIALIZATION_PARTS} '.'-separated parts, got {} \
-             in {token}",
-            parts.len()
+        assert!(
+            is_one_opaque_run(&token),
+            "case {case:?}: expected one run in the URL-safe base64 alphabet without padding, \
+             got {token}"
         );
-        for (index, part) in parts.iter().enumerate() {
-            assert!(
-                part.bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
-                "case {case:?}: part {index} must be URL-safe base64 without padding, got \
-                 {part:?} in {token}"
-            );
-        }
+        assert!(
+            !token.contains('.'),
+            "case {case:?}: expected no separator a client could split the token on, got {token}"
+        );
         assert!(
             needs_no_url_escaping(&token),
             "case {case:?}: the token must carry no character a URL query escapes, got {token}"
         );
 
-        // A client that splits the token reads its header and claim set as JSON, whatever
-        // the session it was issued for.
-        for (member, part) in [("header", parts[0]), ("claim set", parts[1])] {
-            let decoded = service_common::jwt::decode_base64url(part).unwrap_or_else(|| {
-                panic!("case {case:?}: the {member} must be base64url, got {part}")
-            });
-            let document: Value = serde_json::from_slice(&decoded).unwrap_or(Value::Null);
+        // Nothing a client decodes out of the value is a readable document: not the whole
+        // run, and not any leading stretch of it.
+        let bytes = rendered_bytes(&token);
+        assert!(
+            bytes.len() > 16,
+            "case {case:?}: expected the value to render an envelope, got {} bytes from {token}",
+            bytes.len()
+        );
+        for width in [bytes.len(), bytes.len() / 2, 12] {
+            let document = serde_json::from_slice::<Value>(&bytes[..width]);
             assert!(
-                document.is_object(),
-                "case {case:?}: expected the {member} to decode to a JSON object, got {document}"
+                document.is_err(),
+                "case {case:?}: expected no readable document in the first {width} bytes, got \
+                 {document:?}"
             );
         }
-        // And what it reads there says nothing about the session: the claim set carries the
-        // sealed material, not what the request supplied. Checked on an id long enough that
-        // finding it in base64 material would not be chance.
-        let user = str_field(&request, "userId");
-        let claim_set = String::from_utf8(
-            service_common::jwt::decode_base64url(parts[1]).unwrap_or_default(),
-        )
-        .unwrap_or_default();
-        if user.len() >= 4 {
-            assert!(
-                !claim_set.contains(&user),
-                "case {case:?}: expected the user id to be readable only by the service, got \
-                 it in {claim_set}"
-            );
+        // And what the request supplied is readable nowhere in it — neither in the rendering
+        // nor in the bytes it renders. Checked on the runs long enough that finding one in
+        // base64 material would not be chance.
+        let carried = String::from_utf8_lossy(&bytes).to_string();
+        let mut secrets = vec![str_field(&request, "userId")];
+        secrets.extend(requested_map(&request, "attributes").into_values());
+        secrets.retain(|secret| secret.len() >= 8);
+        for secret in secrets {
+            for (where_, haystack) in [("the token", &token), ("its bytes", &carried)] {
+                assert!(
+                    !haystack.contains(&secret),
+                    "case {case:?}: expected {secret:?} to be readable only by the service, got \
+                     it in {where_}: {haystack}"
+                );
+            }
         }
 
         // What the rule is FOR: the token travels verbatim in the connection's query and
         // comes back out of it byte for byte, so what the participant presents is what the
         // service issued.
         let url = format!("wss://chat.example.test/?token={token}");
-        let carried = url
+        let carried_in_url = url
             .split_once("?token=")
             .map(|(_, value)| value.to_string())
             .unwrap_or_default();
         assert_eq!(
-            carried, token,
-            "case {case:?}: the query parameter must carry the token unchanged, got {carried}"
+            carried_in_url, token,
+            "case {case:?}: the query parameter must carry the token unchanged, got \
+             {carried_in_url}"
         );
 
         // And it is still the session sealed: the rendering changed the characters, not what
@@ -1521,16 +1503,16 @@ async fn an_issued_chat_token_is_url_safe_and_segmented_whatever_it_carries() {
              material, got {} in {token}",
             token.len()
         );
-        headers.insert(parts[0].to_string());
+        leading.insert(token.chars().take(16).collect::<String>());
     }
 
-    // The leading part says how the token is sealed, so every token this service issues
-    // carries the same one — a client that reads it is not told something different per call.
+    // The value carries no fixed preamble at all: a token begins in sealed material, so no
+    // two of them share the run a client would read as a header.
     assert_eq!(
-        headers.len(),
-        1,
-        "case the table as a whole: expected one leading part across every session, got \
-         {headers:?}"
+        leading.len(),
+        minted,
+        "case the table as a whole: expected every one of the {minted} tokens to begin in its \
+         own sealed material, got {leading:?}"
     );
 }
 

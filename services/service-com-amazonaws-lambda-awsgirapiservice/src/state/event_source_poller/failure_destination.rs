@@ -459,7 +459,12 @@ async fn send_to_queue(
 /// The prefix comes back ready for a key to be appended to it, with exactly one separator
 /// between every segment it names and one at its end, so two spellings of the same place name
 /// the same prefix and no key carries an empty segment.
-fn bucket_and_prefix(resource: &str) -> (&str, String) {
+///
+/// `pub(crate)` because this is the ONE reading of a bucket destination this crate has: the
+/// records of a completed ASYNCHRONOUS invocation are written to such a destination too
+/// ([`crate::state::async_completion_delivery`]), so one ARN names one place whichever kind of
+/// record Lambda writes there.
+pub(crate) fn bucket_and_prefix(resource: &str) -> (&str, String) {
     let (bucket, prefix) = resource.split_once('/').unwrap_or((resource, ""));
     let segments: Vec<&str> = prefix
         .split('/')

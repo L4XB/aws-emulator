@@ -65,12 +65,20 @@
 //! caller chose.
 //!
 //! The destinations reached are the ones that seam binds a request for: an Amazon SQS queue,
-//! an Amazon SNS topic, an Amazon EventBridge event bus and a Lambda function — which is
-//! every kind `DeadLetterConfig$TargetArn` ("an Amazon SQS queue or Amazon SNS topic") names,
-//! and every kind `DestinationConfig` names but the Amazon S3 bucket. A destination of any
+//! an Amazon SNS topic, an Amazon EventBridge event bus, a Lambda function and an Amazon S3
+//! bucket — which is every kind `DeadLetterConfig$TargetArn` ("an Amazon SQS queue or Amazon
+//! SNS topic") names, and every kind `DestinationConfig` names. A destination of any
 //! other service is reported as a delivery that could not be made, naming the destination,
 //! rather than counted as delivered — and metered as nothing, because no delivery was
 //! attempted for it to have failed ([`Undeliverable`]).
+//!
+//! A BUCKET takes the record as ONE OBJECT of it ([`put_record_object`]), because that is the
+//! write that service has: the destination's own ARN says which bucket and, after a `/`, which
+//! place inside it, and the key below that is the invocation record's own
+//! ([`record_object_key_suffix`]) — the same reading of a bucket destination the records of a
+//! discarded event-source batch are written by
+//! ([`super::event_source_poller::failure_destination`]), so one ARN names one place whichever
+//! kind of record Lambda writes there.
 //!
 //! ## What bounds a destination that is itself a function
 //!
@@ -380,7 +388,8 @@ type NotDelivered = String;
 ///
 /// Which call is made follows from the SERVICE the destination's ARN names, because a
 /// destination is a resource Lambda writes to with that service's own write: a message to a
-/// queue, an event to a bus, an asynchronous invocation of a function.
+/// queue, an event to a bus, an asynchronous invocation of a function, one object of a
+/// bucket.
 ///
 /// One destination is WITHHELD: a Lambda function that is the function this completion is of.
 /// Delivering to it would queue another event for the same function for every event it
@@ -408,12 +417,87 @@ async fn deliver(
         "sns" => publish_to_topic(completion, destination, body, &[]).await,
         "events" => put_to_bus(completion, destination, body).await,
         "lambda" => invoke_function(completion, destination, body).await,
+        "s3" => put_record_object(completion, destination, body).await,
         other => Err(Undeliverable::Unsupported(format!(
             "this emulator binds no request to {other} for a destination, so the record was \
              not delivered to {destination}"
         ))),
     }
 }
+
+/// `PutObject` the record as ONE object of the bucket the destination names.
+///
+/// A bucket is the one destination kind whose write takes a KEY, so the destination's ARN
+/// carries two things: the bucket, which is its resource field, and — after a `/` — the place
+/// inside that bucket every record of it sits under, read by the one reading of a bucket
+/// destination this crate has
+/// ([`super::event_source_poller::failure_destination::bucket_and_prefix`]). Below that place
+/// the key is the record's own ([`record_object_key_suffix`]).
+///
+/// Made through the same seam every other delivery here is, so the write is signed as the
+/// function's own execution role: a bucket that role may not write is a record that does not
+/// reach it, and the failure is metered exactly as a queue's refusal is.
+async fn put_record_object(
+    completion: &Completion<'_>,
+    destination: &str,
+    body: &str,
+) -> Result<(), Undeliverable> {
+    let parsed = ::service_common::arn::parse(destination).ok_or_else(|| {
+        Undeliverable::Refused(format!("{destination} is no bucket ARN"))
+    })?;
+    let (bucket, prefix) =
+        super::event_source_poller::failure_destination::bucket_and_prefix(parsed.resource);
+    let key = format!(
+        "{prefix}{suffix}",
+        suffix = record_object_key_suffix(completion, SystemTime::now())
+    );
+    let input = ::serde_json::json!({
+        "Bucket": bucket,
+        "Key": key,
+        "Body": ::base64::Engine::encode(
+            &::base64::engine::general_purpose::STANDARD,
+            body.as_bytes(),
+        ),
+        "ContentType": RECORD_MEDIA_TYPE,
+    });
+    called(completion, "s3", "PutObject", parsed.region, &input.to_string()).await
+}
+
+/// The media type the invocation record is stored under in a bucket destination, which is what
+/// a later read of the object reports: the record is a JSON document.
+const RECORD_MEDIA_TYPE: &str = "application/json";
+
+/// What the key of the object holding ONE asynchronous invocation's record carries BELOW the
+/// prefix its destination names.
+///
+/// AWS's own naming convention for these objects, which is what a client reading them lists
+/// by: `aws/lambda/async/<function name>/YYYY/MM/DD/YYYY-MM-DDTHH.MM.SS-<uuid>`. It is the
+/// layout the record of a discarded event-source batch takes
+/// ([`super::event_source_poller::failure_destination`]) with the ASYNCHRONOUS invocations of
+/// one function in place of the mapping and the shard, so every record Lambda writes to a
+/// bucket sits under `aws/lambda` and the records of one function's asynchronous events are
+/// one listable place. Everything that varies in it is known about the completion — the
+/// function the event was for and the instant the record was made, written once as the date
+/// path a reader asks a day of records for and once as the second the record was made at —
+/// and the last segment ends in an id of this object's own, so one key belongs to one write
+/// and two events completed in the same second are two objects rather than one overwriting the
+/// other.
+fn record_object_key_suffix(completion: &Completion<'_>, at: SystemTime) -> String {
+    let at = ::chrono::DateTime::<::chrono::Utc>::from(at);
+    format!(
+        "{RECORD_KEY_ROOT}/{function}/{date}/{second}-{distinct}",
+        function = completion.invocation.function_name,
+        date = at.format("%Y/%m/%d"),
+        second = at.format("%Y-%m-%dT%H.%M.%S"),
+        distinct = ::uuid::Uuid::new_v4(),
+    )
+}
+
+/// The fixed path the key of every such object begins with, below the prefix the destination
+/// itself names: the records a bucket destination holds are Lambda's own, so they sit in a
+/// place of Lambda's own naming rather than loose among the caller's objects, and the records
+/// of ASYNCHRONOUS invocations sit in their own place under it.
+const RECORD_KEY_ROOT: &str = "aws/lambda/async";
 
 /// Write the event itself to the dead-letter target `target` names.
 ///

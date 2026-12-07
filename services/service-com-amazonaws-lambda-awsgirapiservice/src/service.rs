@@ -360,6 +360,13 @@ const REPORTED_ENUM_ORDERS: &[&[&str]] = &[
     // `lambda-recursion-config-loop-value-outside-enum-rejected` carries for a
     // `RecursiveLoop` outside its value set.
     &["Terminate", "Allow"],
+    // com.amazonaws.lambda#S3ObjectStorageMode (`COPY | REFERENCE` in the model), reported by
+    // AWS as below. Source: the answer the corpus unit
+    // `lambda__s3.create-function-unknown-s3-object-storage-mode-rejected` carries for a
+    // code location's `S3ObjectStorageMode` outside its value set. Every member targeting
+    // that enum — a function's `Code` on both writes and a layer version's content — is
+    // stated alike, which is what matching a row by its value SET is for.
+    &["REFERENCE", "COPY"],
 ];
 
 /// `allowed` in the order this service reports that enum in, or in the order the model

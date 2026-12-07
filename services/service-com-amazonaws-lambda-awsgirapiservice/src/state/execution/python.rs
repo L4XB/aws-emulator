@@ -292,7 +292,8 @@ impl MountedFiles {
 /// What is here is the interpreter's own machinery (the import system, the exception and
 /// object model support, the bytecode and codec support) and the arithmetic, text,
 /// hashing and data-structure modules the frozen standard library needs for a handler to
-/// `import json`, `datetime`, `decimal`, `hashlib`, `base64`, `random`, `re` or `uuid` —
+/// `import json`, `datetime`, `decimal`, `hashlib`, `base64`, `random`, `re`, `uuid` or
+/// `xml.etree.ElementTree` —
 /// none of which reaches outside this process.
 ///
 /// Deliberately absent, so that each stays unregistered: `_socket`, `_ssl`, `select`,
@@ -371,6 +372,14 @@ const ALLOWED_NATIVE_MODULES: &[&str] = &[
     "math",
     "unicodedata",
     "zlib",
+    // The XML parser the standard library's own XML half is written over: `pyexpat` is what
+    // `xml.parsers.expat` IS, and `xml.etree.ElementTree`, `xml.sax` and `xml.dom.minidom`
+    // all parse through it — so a handler that reads an XML document (an Amazon S3 or Amazon
+    // SNS error body, a feed, a configuration file) with the standard library needs it
+    // registered. Parsing text reaches nothing outside this process: the module holds a
+    // parser over the bytes the guest hands it and opens no file, resolves no entity from a
+    // host path and starts no thread.
+    "pyexpat",
 ];
 
 /// The modules this emulator SUPPLIES in place of ones it does not register: the host

@@ -124,11 +124,25 @@ pub const NO_SUCH_VERSION_MESSAGE: &str =
 /// id may be ([`version_id_is_well_formed`]).
 pub const VERSION_ID_CHARS: usize = 32;
 
-/// The most characters a version id may carry: `ObjectVersionId` is a plain string in the
-/// model (`smithy_query(query="shape",shape="ObjectVersionId")` reports no length), and S3
-/// documents a version id of "no more than 1,024 bytes" (Amazon S3 User Guide, *Using
-/// versioning in S3 buckets*), so a longer token cannot be one.
-pub const MAX_VERSION_ID_CHARS: usize = 1024;
+/// The WIDTH the published ceiling on a version id states: `ObjectVersionId` is a plain
+/// string in the model (`smithy_query(query="shape",shape="ObjectVersionId")` reports no
+/// length), and S3 documents a version id of "no more than 1,024 bytes" (Amazon S3 User
+/// Guide, *Using versioning in S3 buckets*).
+pub const VERSION_ID_WIDTH_CEILING: usize = 1_024;
+
+/// The most characters a version id may carry: S3 holds a token SHORTER than the published
+/// ceiling ([`VERSION_ID_WIDTH_CEILING`]), so the ceiling itself is over it and no token
+/// that wide — or wider — can be a version id of anything.
+///
+/// RECORDED behaviour: a `versionId` of exactly [`VERSION_ID_WIDTH_CEILING`] characters is
+/// refused as a malformed ARGUMENT ([`INVALID_VERSION_ID_MESSAGE`]) rather than reported as
+/// an absent version, which is what a Lambda code location pinning such a token relays
+/// (corpus `simparity-behavioral-aws-v1`, check
+/// `lambda__s3.publish-layer-s3-object-version-over-1024-chars-rejected`, where
+/// `PublishLayerVersion` over such a location answers `InvalidParameterValueException`
+/// naming S3's `InvalidArgument`). The bound is the one the ceiling states, exactly as every
+/// other published ceiling this workspace holds a value against.
+pub const MAX_VERSION_ID_CHARS: usize = VERSION_ID_WIDTH_CEILING - 1;
 
 /// The characters a version id is drawn from, beside the ASCII alphanumerics.
 ///

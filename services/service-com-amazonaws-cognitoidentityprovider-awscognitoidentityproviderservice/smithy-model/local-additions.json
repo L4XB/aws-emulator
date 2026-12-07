@@ -338,6 +338,10 @@
         "client_credentials": {
           "target": "smithy.api#Unit",
           "traits": { "smithy.api#enumValue": "client_credentials" }
+        },
+        "jwt_bearer": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "jwt_bearer" }
         }
       }
     },

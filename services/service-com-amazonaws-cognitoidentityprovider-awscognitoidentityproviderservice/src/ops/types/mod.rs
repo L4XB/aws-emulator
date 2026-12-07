@@ -179,7 +179,11 @@ pub mod ui_customization_wire;
 /// on the wire is wider than the snapshot declares, for the same reason and from
 /// the same overlay model. Not `@generated` either.
 pub mod client_auth_flow_wire;
-/// One name for the whole set of declarations the two modules above generate from
+/// The OAuth grant types an app client may be configured for, whose value set on
+/// the wire is wider than the snapshot declares, for the same reason and from the
+/// same overlay model. Not `@generated` either.
+pub mod oauth_grant_wire;
+/// One name for the whole set of declarations the modules above generate from
 /// that overlay model.
 pub mod local_additions;
 /// The account-level limit the two limit operations answer with, declared from the
@@ -464,6 +468,8 @@ pub use tag_resource_types::*;
 pub use client_auth_flow_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use limit_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use oauth_grant_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use ui_customization_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

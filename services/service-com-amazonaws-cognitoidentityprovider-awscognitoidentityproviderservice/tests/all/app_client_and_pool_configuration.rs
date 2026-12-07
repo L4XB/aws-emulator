@@ -233,9 +233,11 @@ async fn described_pool(router: &MultiServiceRouter, user_pool_id: &str) -> Valu
 // AllowedOAuthFlows combinations
 // ---------------------------------------------------------------------------
 
-/// Every `OAuthFlowType` value (`smithy_query(query="shape",shape="OAuthFlowType")`:
-/// code | implicit | client_credentials) and the machine-to-machine one among
-/// them.
+/// The `OAuthFlowType` values the published model snapshot declares
+/// (`smithy_query(query="shape",shape="OAuthFlowType")`: code | implicit |
+/// client_credentials) and the machine-to-machine one among them. The grant this
+/// crate's overlay model declares beside them is `oauth_grant_value_set.rs`'s
+/// table; the combination rule below is judged over these three.
 const OAUTH_FLOWS: [&str; 3] = ["code", "implicit", "client_credentials"];
 
 /// The message a refused `AllowedOAuthFlows` combination carries.

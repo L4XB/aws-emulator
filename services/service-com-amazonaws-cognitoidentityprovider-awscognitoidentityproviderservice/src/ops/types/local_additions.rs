@@ -3,8 +3,10 @@
 //! One name for everything this crate declares from its OWN overlay model rather
 //! than from the published model snapshot: the `CSSUrl` a rendered hosted UI
 //! customization publishes its stored style sheet at
-//! ([`super::ui_customization_wire`]) and the machine-to-machine authentication
-//! flow `GetClientToken` requires ([`super::client_auth_flow_wire`]).
+//! ([`super::ui_customization_wire`]), the machine-to-machine authentication
+//! flow `GetClientToken` requires ([`super::client_auth_flow_wire`]) and the
+//! OAuth grant types an app client may be configured for
+//! ([`super::oauth_grant_wire`]).
 //!
 //! Each is declared in its own module beside the rendered types, because each
 //! belongs with the shapes it is reached through; this module is where a reader
@@ -14,4 +16,5 @@
 #![allow(unused_imports)]
 
 pub use super::client_auth_flow_wire::*;
+pub use super::oauth_grant_wire::*;
 pub use super::ui_customization_wire::*;

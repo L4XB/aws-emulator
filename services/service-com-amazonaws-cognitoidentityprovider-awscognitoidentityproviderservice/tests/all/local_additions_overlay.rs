@@ -6,9 +6,9 @@
 //! RULE under test: `smithy-model/local-additions.json` restates what the snapshot declares
 //! EXACTLY — the same type, the same constraint traits, the same member targets, the same
 //! enum values — and differs from it only where AWS's own wire does and
-//! `smithy-model/LOCAL-ADDITIONS.md` says so: one member on the hosted UI customization and
-//! one value on the app client's authentication-flow type, which the snapshot declares
-//! nowhere. Those
+//! `smithy-model/LOCAL-ADDITIONS.md` says so: one member on the hosted UI customization, one
+//! value on the app client's authentication-flow type and one value on its OAuth grant type,
+//! which the snapshot declares nowhere. Those
 //! restatements are what the
 //! framework's validating walk enforces for the shapes declared from them, so a bound
 //! dropped, mistyped or renamed here — or a member the next snapshot adds and the overlay
@@ -46,8 +46,9 @@ const OVERLAY: &str = include_str!(concat!(
 ));
 
 /// The shapes a local declaration adds to, each with the one member or enum value it adds:
-/// the locator a rendered hosted UI customization publishes its stored style sheet at, and
-/// the machine-to-machine authentication flow `GetClientToken`'s own documentation requires.
+/// the locator a rendered hosted UI customization publishes its stored style sheet at, the
+/// machine-to-machine authentication flow `GetClientToken`'s own documentation requires, and
+/// the OAuth grant an app-client refusal enumerates beside the three the snapshot declares.
 const RESTATED_WITH_LOCAL_MEMBERS: &[(&str, &str)] = &[
     (
         "com.amazonaws.cognitoidentityprovider#UICustomizationType",
@@ -56,6 +57,10 @@ const RESTATED_WITH_LOCAL_MEMBERS: &[(&str, &str)] = &[
     (
         "com.amazonaws.cognitoidentityprovider#ExplicitAuthFlowsType",
         "ALLOW_CLIENT_TOKEN_AUTH",
+    ),
+    (
+        "com.amazonaws.cognitoidentityprovider#OAuthFlowType",
+        "jwt_bearer",
     ),
 ];
 

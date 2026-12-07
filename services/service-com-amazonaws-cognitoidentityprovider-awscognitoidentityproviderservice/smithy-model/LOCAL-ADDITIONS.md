@@ -7,9 +7,8 @@ time by `#[smithy_macros::smithy]`, so an edit there would be invisible to a
 reader of the crate's source and lost on the next refresh of the snapshot.
 
 Two things this service carries on the wire differ from that snapshot: a member
-a recorded response carries that a shape's member list lacks, and a value a
-modelled operation's own documentation requires that an enumerated type's value
-list lacks. Each shape concerned is declared in this crate's own source instead, from a
+a recorded response carries that a shape's member list lacks, and values a
+modelled operation accepts that an enumerated type's value list lacks. Each shape concerned is declared in this crate's own source instead, from a
 small overlay model beside the snapshot
 (`local-additions.json`), so the declaration is generated the same way every
 modelled shape is — one member list, one set of constraint traits, no
@@ -76,6 +75,30 @@ an enumerated type's value set, by
   and a value no declaration names is still refused by the framework's own enum
   constraint.
 
+## `OAuthFlowType.jwt_bearer`
+
+- **What AWS does**: `AllowedOAuthFlows` carries "the OAuth grant types that you
+  want your app client to generate for clients in managed login authentication"
+  (`CreateUserPoolClient.AllowedOAuthFlows`), and the endpoint refuses a value
+  outside the admitted set by enumerating that set — the enumeration an app-client
+  write answers with names FOUR grants, the three the snapshot declares and the
+  JWT-bearer assertion grant `jwt_bearer`.
+- **What the snapshot declares**: `OAuthFlowType` with `code`, `implicit` and
+  `client_credentials` only, so taken literally the endpoint would refuse a grant
+  it accepts as naming a value that does not exist, and every refusal of an
+  unadmitted value would misreport the admitted set to the caller that reads it.
+- **Where it is declared**: `local-additions.json` restates `OAuthFlowType` with
+  every value the snapshot declares plus that one — beside the
+  `CreateUserPoolClientRequest` and `UpdateUserPoolClientRequest` it already
+  restates for `ExplicitAuthFlowsType`, which are the two inputs that reach it —
+  and `src/ops/types/oauth_grant_wire.rs` carries the value list this crate states
+  the admissible set from, so the set the framework validates against and the set
+  a refusal names are one set. `OAuthFlowsType` keeps the snapshot's own
+  `@length 0..3`.
+- **What still refuses**: the documented exclusivity of the machine-to-machine
+  grant — "you must add `client_credentials` as the only allowed OAuth flow" — and
+  a value no declaration names, which the framework's own enum constraint refuses.
+
 ## What else is in the overlay
 
 Only the shapes those member lists target, and only as much of each as codegen
@@ -91,7 +114,8 @@ Rust type, generated from the snapshot in `src/ops/types/shared_types.rs`.
 `tests/all/hosted_ui_css_locator.rs`, `tests/all/hosted_ui_asset_domain.rs` and
 `tests/all/hosted_ui_asset_endpoint.rs` pin the CSS locator on the wire;
 `tests/all/explicit_auth_flows.rs` pins the admitted flow set and the exclusivity
-rule, and `tests/all/stated_enum_value_set_order.rs` pins the set a refusal
+rule, `tests/all/oauth_grant_value_set.rs` pins the admitted OAuth grant set and
+the set an app-client refusal states, and `tests/all/stated_enum_value_set_order.rs` pins the set a refusal
 states. If the snapshot is ever refreshed WITH
 either addition, the local declaration should give way to the modelled one:
 delete the local file and its overlay entry and let the rendered module declare

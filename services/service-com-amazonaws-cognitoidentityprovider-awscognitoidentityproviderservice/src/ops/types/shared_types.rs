@@ -1235,8 +1235,12 @@ pub const LOG_LEVEL_VALUES: &[&str] = &["ERROR", "INFO"];
 pub const MESSAGE_ACTION_TYPE_VALUES: &[&str] = &["RESEND", "SUPPRESS"];
 
 
-/// The values `OAuthFlowType` accepts on the wire.
-pub const O_AUTH_FLOW_TYPE_VALUES: &[&str] = &["client_credentials", "code", "implicit"];
+// The values `OAuthFlowType` accepts on the wire are NOT listed here: the
+// endpoint admits one more grant than this snapshot declares (`jwt_bearer`, the
+// JWT-bearer assertion grant a refusal of an unadmitted value enumerates beside
+// the other three), so the set is declared in `oauth_grant_wire.rs` beside this
+// crate's overlay model (`smithy-model/local-additions.json`, see
+// `smithy-model/LOCAL-ADDITIONS.md`).
 
 
 /// The values `OAuthTokenTypeType` accepts on the wire.

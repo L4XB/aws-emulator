@@ -337,6 +337,49 @@ pub fn video_job_concurrency_limit_message() -> String {
 /// wording for the whole family, since the rule is one.
 pub const VIDEO_JOB_NOT_FOUND_MESSAGE: &str = "Could not find JobId";
 
+/// The fixed text an operation that narrows a TEXT analysis to areas of the frame refuses a
+/// region of interest stated as a POLYGON with, naming the operation it refused.
+///
+/// `RegionOfInterest` models both a `BoundingBox` and a `Polygon` member — it is the one shape
+/// every region of this API is stated by, including the areas a stream processor watches, which
+/// are stated by polygons — but the filters of a text analysis state a region as a RECTANGLE:
+/// `RegionsOfInterest` "uses a `BoundingBox` object to set the region of the screen"
+/// (`smithy_query(query="shape",shape="StartTextDetectionFilters")`, and the same sentence on
+/// `DetectTextFilters`). A region that states a polygon is therefore a parameter the operation
+/// does not support, which is the condition `InvalidParameterException` — "input parameter
+/// violated a constraint" — is modelled for.
+///
+/// The operation's own name is the sentence's one variable part, taken from the operation that
+/// refused the request and not from the request: the rest is fixed text, so it names neither
+/// which region of the list carried the polygon nor any coordinate of it.
+pub fn polygon_region_of_interest_unsupported(api: &str) -> InvalidParameterException {
+    InvalidParameterException::with_message(format!(
+        "The {api} API does not support polygons as a region of interest, only rectangles are \
+         currently supported"
+    ))
+}
+
+/// The fixed text a region of interest that states NO bounding box is refused with.
+///
+/// The box is what states the area a region narrows the analysis to —
+/// `Filters.RegionsOfInterest` "uses a `BoundingBox` object to set the region of the screen" —
+/// and the member is optional in the shape (`RegionOfInterest` models both of its members
+/// optional, since it is the one shape every region of this API is stated by), so a region
+/// leaving it out, or stating it as the null that carries no coordinate, passes every modelled
+/// constraint and is refused by the operation as the parameter it is: the condition
+/// `InvalidParameterException` is modelled for.
+///
+/// The sentence interpolates nothing — not which region of the list it was, and not the member
+/// path — so every refusal of this condition carries it byte for byte.
+pub const REGION_OF_INTEREST_WITHOUT_BOUNDING_BOX_MESSAGE: &str =
+    "Region of Interest cannot contain null as value for Bounding Box.";
+
+/// A `RegionsOfInterest` entry that states no bounding box; see
+/// [`REGION_OF_INTEREST_WITHOUT_BOUNDING_BOX_MESSAGE`].
+pub fn region_of_interest_without_bounding_box() -> InvalidParameterException {
+    InvalidParameterException::with_message(REGION_OF_INTEREST_WITHOUT_BOUNDING_BOX_MESSAGE)
+}
+
 /// The fixed text a project policy document that is not a policy at all is refused with.
 ///
 /// It is the `Message` a recorded AWS `PutProjectPolicy` refusal of an unparseable document

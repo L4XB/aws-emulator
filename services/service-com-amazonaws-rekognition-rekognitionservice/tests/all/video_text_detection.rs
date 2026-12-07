@@ -28,10 +28,15 @@
 //! Each test asserts that rule over a TABLE whose rows differ along what the rule generalises
 //! over: which object the video names (bucket, key, prefix depth, extension, and whether its
 //! bytes are a container this process reads), which filter members the start states and at what
-//! values, how many regions of interest it names and whether each is a box or a polygon, which
+//! values, how many regions of interest it names and where each box sits, which
 //! optional members each call carries, how many results a page is cut from, which member a
 //! reused token differs in, how an identifier fails to name a job, how a pagination token fails
 //! to name a position, and how an unreachable video is unreachable.
+//!
+//! A region of interest stated as a POLYGON, and one that states no box at all, are not regions
+//! this analysis can be narrowed to and are refused; that rule, and the regions it admits, are
+//! asserted by [`crate::text_detection_region_shape`], so every start here states its regions by
+//! their boxes.
 //!
 //! WHAT A FINISHED JOB REPORTS: which words a frame shows, and which lines they belong to, is
 //! the text-detection model's reading of the pictures and no such model runs in this process,
@@ -375,27 +380,6 @@ fn boxed_region(position: usize, geometry: [f64; 4]) -> (Value, Vec<(String, Str
     )
 }
 
-/// One region of interest named by its POLYGON, as a request states it, and the stated members the
-/// job records for it at `position`. A region that names no box leaves those leaves off the
-/// record, so a polygon region records only its own points.
-fn polygon_region(position: usize, points: &[(f64, f64)]) -> (Value, Vec<(String, String)>) {
-    let at = format!("Filters.RegionsOfInterest.{position}");
-    let mut members = Vec::new();
-    for (index, (x, y)) in points.iter().enumerate() {
-        members.push((format!("{at}.Polygon.{}.X", index + 1), stated(*x)));
-        members.push((format!("{at}.Polygon.{}.Y", index + 1), stated(*y)));
-    }
-    (
-        json!({
-            "Polygon": points
-                .iter()
-                .map(|(x, y)| json!({ "X": x, "Y": y }))
-                .collect::<Vec<Value>>(),
-        }),
-        members,
-    )
-}
-
 /// `Filters` holding `word` and `regions`, and every stated member the job records for it, in the
 /// order the record holds them: the word filter's leaves first, then the regions, region by
 /// region. A half the caller states nothing for is left out of the request.
@@ -457,7 +441,7 @@ fn report_cases() -> Vec<ReportCase> {
         word_filter(Some(80.0), Some(0.0625), None),
         vec![
             boxed_region(1, [1.0, 1.0, 0.0, 0.0]),
-            polygon_region(2, &[(0.0, 0.0), (0.5, 0.25), (0.75, 1.0)]),
+            boxed_region(2, [0.125, 0.0625, 0.75, 0.25]),
         ],
     );
 
@@ -503,7 +487,7 @@ fn report_cases() -> Vec<ReportCase> {
             measured_container: false,
         },
         ReportCase {
-            case: "two regions, the second named by a polygon rather than a box",
+            case: "two regions, each named by a box of its own",
             key: CLIP_KEY.to_string(),
             filters: Some(mixed_filters),
             expected: mixed_expected,
@@ -930,10 +914,12 @@ async fn a_reused_client_request_token_answers_with_the_same_job() {
             same_request: false,
         },
         TokenCase {
-            case: "a region named by a polygon rather than by its box",
+            case: "one region added beyond the two the token committed",
             request: differing(|body| {
-                body["Filters"]["RegionsOfInterest"][1] =
-                    polygon_region(2, &[(0.0, 0.0), (0.5, 0.5)]).0
+                body["Filters"]["RegionsOfInterest"]
+                    .as_array_mut()
+                    .expect("a list")
+                    .push(boxed_region(3, [0.0625, 0.0625, 0.25, 0.25]).0);
             }),
             same_request: false,
         },

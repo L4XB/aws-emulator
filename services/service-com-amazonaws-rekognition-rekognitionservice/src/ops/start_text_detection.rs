@@ -200,6 +200,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // What the request ASKS FOR is settled before anything is resolved for it: a region of
+        // interest this analysis cannot be narrowed to is refused here, so the answer is the
+        // parameter that is wrong and not whatever the object store would have said about the
+        // video ([`refused_region`]).
+        if let Some(refusal) = refused_region(Self::NAME, &input) {
+            return Err(refusal);
+        }
+
         // Starting a stored-video analysis is one sequence for the whole `Start…` family —
         // the token it may already have committed, the object store's answer about the video,
         // the ceiling on running jobs, then the job record — so it is run from
@@ -284,16 +292,67 @@ fn analysis_parameters(
     parameters
 }
 
+/// The modelled refusal of a `Filters.RegionsOfInterest` entry this analysis cannot be narrowed
+/// to, or `None` when every region the request named is one it can.
+///
+/// A text analysis is narrowed to RECTANGLES, one per region: `Filters.RegionsOfInterest` "uses
+/// a `BoundingBox` object to set the region of the screen"
+/// (`smithy_query(query="shape",shape="StartTextDetectionFilters")`), while the
+/// `RegionOfInterest` shape the list is of models both a `BoundingBox` and a `Polygon` member,
+/// because it is the one shape every region of this API is stated by — the areas a stream
+/// processor watches are stated by polygons. Both members are optional in the shape, so neither
+/// a region stated by a polygon nor a region that states no box at all violates a modelled
+/// constraint, and the operation's own validation is what refuses them:
+///
+/// * a region that STATES a polygon asks for an area that is not a rectangle, which this
+///   operation does not support — whether it states a box beside it or not, and whatever points
+///   the polygon carries;
+/// * a region that states NO box has nothing to narrow the analysis to, since the box is what
+///   states the area: its `BoundingBox` is left out, or stated as the null that carries not one
+///   coordinate of a rectangle.
+///
+/// Each is answered with `InvalidParameterException` — "input parameter violated a constraint" —
+/// worded for the condition by
+/// [`crate::state::modeled_error::polygon_region_of_interest_unsupported`] and
+/// [`crate::state::modeled_error::region_of_interest_without_bounding_box`]. The unsupported
+/// region is reported first: that a region is not a rectangle at all is the more basic of the
+/// two, and a polygon region naming no box is refused for the polygon it states rather than for
+/// the box it does not.
+fn refused_region(api: &str, input: &StartTextDetectionInput) -> Option<StartTextDetectionError> {
+    let regions = input
+        .filters
+        .as_ref()
+        .and_then(|filters| filters.regions_of_interest.as_deref())
+        .unwrap_or_default();
+    let refusal = if regions.iter().any(|region| region.polygon.is_some()) {
+        crate::state::modeled_error::polygon_region_of_interest_unsupported(api)
+    } else if regions.iter().any(|region| {
+        region.bounding_box.as_ref().is_none_or(|area| {
+            [area.width, area.height, area.left, area.top]
+                .iter()
+                .all(Option::is_none)
+        })
+    }) {
+        crate::state::modeled_error::region_of_interest_without_bounding_box()
+    } else {
+        return None;
+    };
+    Some(StartTextDetectionErrorModeled::InvalidParameterException(refusal).into())
+}
+
 /// The regions of the frame a start narrows its analysis to, flattened leaf by leaf: for each
-/// region, its position in the list and then each coordinate of the box or of the polygon
-/// `RegionOfInterest` states it by (`smithy_query(query="shape",shape="RegionOfInterest")`
-/// models the two).
+/// region, its position in the list and then each coordinate of the box
+/// `RegionOfInterest` states it by (`smithy_query(query="shape",shape="RegionOfInterest")`).
+/// The shape's other member states a region by a polygon, which this analysis does not support
+/// and [`refused_region`] has already refused, so a region that reaches the record is one stated
+/// by its box.
 ///
 /// Flattened rather than joined into one value, for the reason
 /// [`crate::state::video_jobs::list_members`] states for a list of scalars: two requests
 /// differing in how many regions they name, in the order they name them or in any one
 /// coordinate are two different requests, which a joined rendering would let compare equal. A
-/// region that states no box, and a point that states no coordinate, state that leaf as absent.
+/// coordinate the box states none of is stated as absent, the way every member the request left
+/// out is.
 fn region_members(
     regions: Option<&[RegionOfInterest]>,
 ) -> Vec<crate::state::video_analysis::StatedMember> {
@@ -314,20 +373,6 @@ fn region_members(
                 format!("{at}.{leaf}"),
                 value.map(|value| value.to_string()),
             ));
-        }
-        for (point_index, point) in region
-            .polygon
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-        {
-            for (leaf, value) in [("X", point.x), ("Y", point.y)] {
-                members.push((
-                    format!("{at}.Polygon.{}.{leaf}", point_index + 1),
-                    value.map(|value| value.to_string()),
-                ));
-            }
         }
     }
     members

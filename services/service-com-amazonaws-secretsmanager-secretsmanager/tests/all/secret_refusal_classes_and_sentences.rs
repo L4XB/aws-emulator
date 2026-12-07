@@ -88,8 +88,9 @@ const NOT_FOUND: &str = "ResourceNotFoundException";
 /// The modelled code for a pagination token the service cannot resume from.
 const INVALID_TOKEN: &str = "InvalidNextTokenException";
 
-/// The published maximum of `NextTokenType` (`@length` 1..4096, this service's Smithy
-/// model): the longest pagination token any paginated member carries.
+/// The published bounds of `NextTokenType` (`@length` 1..4096, this service's Smithy
+/// model): the lengths a pagination token any paginated member carries may be sent at.
+const NEXT_TOKEN_MIN: usize = 1;
 const NEXT_TOKEN_MAX: usize = 4096;
 
 /// The published maximum of `SecretIdType` (`@length` 1..2048, this service's Smithy
@@ -938,15 +939,22 @@ fn count_clause(member: &str, held: &[&str], maximum: usize) -> String {
     )
 }
 
-/// `rendered` as a clause of this service quotes a value: as sent while it is inside
-/// [`ECHO_BOUND`] characters, and that bounded prefix followed by [`ELISION`] when it is
-/// longer.
-fn echoed_value(rendered: &str) -> String {
-    if rendered.chars().count() <= ECHO_BOUND {
+/// `rendered` as a clause of this service quotes a value: as sent while it fits inside
+/// [`ECHO_BOUND`] bytes, and the longest prefix that does — on a character boundary, so a
+/// multi-byte value is never cut in half — followed by [`ELISION`] when it does not.
+///
+/// `pub(crate)` because the suite that walks a pagination token's declared length
+/// ([`crate::secret_pagination_token_length`]) states the same echo, and one rendering here
+/// is what keeps the two from disagreeing about where a value is cut.
+pub(crate) fn echoed_value(rendered: &str) -> String {
+    if rendered.len() <= ECHO_BOUND {
         return rendered.to_string();
     }
-    let prefix: String = rendered.chars().take(ECHO_BOUND).collect();
-    format!("{prefix}{ELISION}")
+    let mut end = ECHO_BOUND;
+    while !rendered.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{ELISION}", &rendered[..end])
 }
 
 #[tokio::test]
@@ -2239,27 +2247,30 @@ async fn a_listing_filter_value_outside_its_declared_set_is_the_constraint_refus
     }
 }
 
-/// THE RULE: a pagination token the service cannot resume from is refused as an invalid
-/// pagination token — the class every paginated operation of this service models — whatever
-/// its length: a continuation token is opaque to the client, so the length its shape declares
-/// describes the tokens the service ISSUES rather than a rule a caller can break.
+/// THE RULE: the `@length` bound a pagination-token member declares is checked like every
+/// other declared rule, before the token is read — so a token outside it is the constraint
+/// refusal naming the member, the value as sent and the bound it broke, while the
+/// invalid-pagination-token class every paginated operation of this service models answers a
+/// token INSIDE that bound which names no page the read can resume from.
 ///
-/// The rows run over every operation that pages, over both sides of the published ceiling and
-/// the published floor, and over a token that is well sized but names nothing.
+/// The rows run over every operation that pages and over the published floor and ceiling of
+/// `NextTokenType` from either side: inside the bound, at each bound, one past the maximum,
+/// far past it, and the empty value below the minimum.
 #[tokio::test]
-async fn a_pagination_token_the_service_cannot_resume_from_is_an_invalid_token() {
+async fn a_pagination_tokens_declared_length_is_checked_before_the_token_is_read() {
     let router = emulator();
     create(&router, "tokens", "setup").await;
     let name_filter = json!([{"Key": "name", "Values": ["tokens"]}]);
-    // The lengths a fabricated token is sent at: inside the published bound, exactly at it,
-    // one past it, far past it, and the empty value below the published floor.
+    // The lengths a fabricated token is sent at, with the refusal each earns: a token the
+    // bound admits is one the read cannot resume from, and one outside the bound never
+    // reaches the read at all.
     let lengths: Vec<usize> = vec![
-        1,
+        NEXT_TOKEN_MIN,
         NEXT_TOKEN_MAX / 2,
         NEXT_TOKEN_MAX,
         NEXT_TOKEN_MAX + 1,
         NEXT_TOKEN_MAX * 2,
-        0,
+        NEXT_TOKEN_MIN - 1,
     ];
     // (the operation, the members it carries beside the token)
     let paginated: &[(&str, Value)] = &[
@@ -2271,19 +2282,43 @@ async fn a_pagination_token_the_service_cannot_resume_from_is_an_invalid_token()
     for (operation, members) in paginated {
         for length in &lengths {
             let case = format!("{operation} with a {length}-character token");
+            let sent = run("Q", *length);
             let mut body = members.clone();
             body.as_object_mut()
                 .expect("a request body is an object")
-                .insert("NextToken".to_string(), json!(run("Q", *length)));
+                .insert("NextToken".to_string(), json!(sent.clone()));
             let answered = err(&router, operation, body, &case).await;
-            refused(
-                &case,
-                answered,
-                INVALID_TOKEN,
-                INVALID_NEXT_TOKEN_MESSAGE,
-            );
+            let (code, message) = expected_token_refusal(&sent);
+            refused(&case, answered, code, &message);
         }
     }
+}
+
+/// The refusal a `NextToken` of `sent` earns: the constraint clause stating the bound it
+/// broke when it is outside `NextTokenType`'s published `@length`, and the modelled
+/// invalid-token refusal when the bound admits it and no page can be resumed from it.
+fn expected_token_refusal(sent: &str) -> (&'static str, String) {
+    let length = sent.chars().count();
+    if length < NEXT_TOKEN_MIN {
+        return (
+            CONSTRAINT,
+            one_violation(&format!(
+                "Value '{sent}' at 'nextToken' failed to satisfy constraint: Member must have \
+                 length greater than or equal to {NEXT_TOKEN_MIN}"
+            )),
+        );
+    }
+    if length > NEXT_TOKEN_MAX {
+        return (
+            CONSTRAINT,
+            one_violation(&format!(
+                "Value '{}' at 'nextToken' failed to satisfy constraint: Member must have \
+                 length less than or equal to {NEXT_TOKEN_MAX}",
+                echoed_value(sent)
+            )),
+        );
+    }
+    (INVALID_TOKEN, INVALID_NEXT_TOKEN_MESSAGE.to_string())
 }
 
 /// THE RULE: a `SecretId` is read before anything is looked up — an identifier at or past

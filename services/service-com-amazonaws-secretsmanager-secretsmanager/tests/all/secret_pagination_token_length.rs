@@ -1,27 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a paginated read answers for a continuation token it did not mint, at every
-//! length such a token can be sent at.
+//! What a paginated read answers for a continuation token at every length such a token can
+//! be sent at.
 //!
-//! The rule: a continuation token is OPAQUE to the client — the service mints it, the
-//! client hands it back unchanged and reads nothing out of it — so the length its shape
-//! declares (`NextTokenType`, `@length` 1..4096, this service's Smithy model) describes
-//! the tokens the service ISSUES rather than a rule a caller can break. A value the
-//! service cannot resume from is therefore the invalid-token refusal every paginated
-//! operation of this model declares (`InvalidNextTokenException`, HTTP 400), carrying the
-//! one fixed sentence, whatever its length — and a refusal changes nothing a later caller
-//! sees, so the same read still serves the same secrets afterwards.
+//! The rule: the `@length` bound a member declares is checked against the value the request
+//! carried before the handler reads it, and a value outside it is the constraint refusal
+//! (HTTP 400, `ValidationException`) stating the member, the value as submitted and the bound
+//! it broke — `NextToken` included, since it targets a shape that declares one
+//! (`NextTokenType`, `@length` 1..4096, this service's Smithy model). The invalid-token class
+//! every paginated operation of this model declares (`InvalidNextTokenException`, HTTP 400)
+//! answers the other case: a token the bound ADMITS that names no page the read can resume
+//! from. A refusal changes nothing a later caller sees, so the same read still serves the same
+//! secrets afterwards.
 //!
-//! The rows differ along what the rule generalises over: the operation that pages (all
-//! four this model declares a token on), the length of the token relative to each
-//! published bound (inside it, at each bound, one past the maximum, far past it, and the
-//! empty value below the minimum), and the characters the token is built from. The last
-//! table is the other half of the rule: a token this service DID mint still resumes the
-//! page it names.
+//! The rows differ along what the rule generalises over: the operation that pages (all four
+//! this model declares a token on), the length of the token relative to each published bound
+//! (inside it, at each bound, one past the maximum, far past it, and the empty value below the
+//! minimum), and the characters the token is built from — including a multi-byte one, where the
+//! bound counts characters while the clause's echo is held to a character boundary. The last
+//! table is the other half of the rule: a token this service DID mint still resumes the page it
+//! names.
 
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+// How a clause of this service echoes a rejected value is stated once, where this service's
+// other refusal sentences are asserted.
+use crate::secret_refusal_classes_and_sentences::echoed_value;
 use service_com_amazonaws_secretsmanager_secretsmanager::state::INVALID_NEXT_TOKEN_MESSAGE;
 use service_com_amazonaws_secretsmanager_secretsmanager::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -33,9 +38,12 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/us-west-2/secretsmanager/aws4_request, \
      SignedHeaders=host;x-amz-date, Signature=deadbeef";
 
-/// The modelled code a pagination token this service cannot resume from is refused under
-/// (`InvalidNextTokenException`, this service's Smithy model).
+/// The modelled code a pagination token the bound admits but this service cannot resume from
+/// is refused under (`InvalidNextTokenException`, this service's Smithy model).
 const INVALID_TOKEN: &str = "InvalidNextTokenException";
+
+/// The code a value outside a rule the model declares is refused under.
+const CONSTRAINT: &str = "ValidationException";
 
 /// The published bounds of `NextTokenType` (`@length` 1..4096, this service's Smithy
 /// model): the length every member carrying a continuation token is declared with.
@@ -108,10 +116,39 @@ async fn create(router: &MultiServiceRouter, name: &str, case: &str) {
     .await;
 }
 
+/// The refusal a `NextToken` carrying `sent` earns: the constraint clause stating the bound
+/// it broke when it is outside the published `@length`, and the modelled invalid-token
+/// refusal when the bound admits it and no page can be resumed from it.
+fn expected_refusal(sent: &str) -> (&'static str, String) {
+    // `@length` on a string counts CHARACTERS, which is what the shape declares a bound on.
+    let length = sent.chars().count();
+    if length < NEXT_TOKEN_MIN {
+        return (
+            CONSTRAINT,
+            format!(
+                "1 validation error detected: Value '{sent}' at 'nextToken' failed to satisfy \
+                 constraint: Member must have length greater than or equal to {NEXT_TOKEN_MIN}"
+            ),
+        );
+    }
+    if length > NEXT_TOKEN_MAX {
+        return (
+            CONSTRAINT,
+            format!(
+                "1 validation error detected: Value '{}' at 'nextToken' failed to satisfy \
+                 constraint: Member must have length less than or equal to {NEXT_TOKEN_MAX}",
+                echoed_value(sent)
+            ),
+        );
+    }
+    (INVALID_TOKEN, INVALID_NEXT_TOKEN_MESSAGE.to_string())
+}
+
 /// Assert one whole refusal of a paginated read: the status, the error shape, and the
-/// sentence under the member every error shape of this model declares — a refusal the
-/// boundary stated has to read like one a handler stated.
-fn refused_as_an_invalid_token(case: &str, status: u16, parsed: &Value) {
+/// sentence — stated in the member the refusing shape declares it in, which is `Message` for
+/// an error shape of this model and the lowercase `message` for the constraint report, whose
+/// shape this model does not declare.
+fn refused_as(case: &str, status: u16, parsed: &Value, code: &str, message: &str) {
     assert_eq!(
         status, 400,
         "case {case:?}: expected HTTP 400, got {status} with body {parsed}"
@@ -120,20 +157,24 @@ fn refused_as_an_invalid_token(case: &str, status: u16, parsed: &Value) {
         .get("__type")
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("case {case:?}: no __type in error body {parsed}"));
-    let code = raw.rsplit(['#', '/']).next().unwrap_or(raw);
+    let actual = raw.rsplit(['#', '/']).next().unwrap_or(raw);
     assert_eq!(
-        code, INVALID_TOKEN,
-        "case {case:?}: expected {INVALID_TOKEN}, got {code} in {parsed}"
+        actual, code,
+        "case {case:?}: expected {code}, got {actual} in {parsed}"
     );
+    let (stated, withheld) = if code == CONSTRAINT {
+        ("message", "Message")
+    } else {
+        ("Message", "message")
+    };
     assert_eq!(
-        parsed.get("Message").and_then(Value::as_str),
-        Some(INVALID_NEXT_TOKEN_MESSAGE),
-        "case {case:?}: expected the sentence under Message to be \
-         {INVALID_NEXT_TOKEN_MESSAGE:?}, got {parsed}"
+        parsed.get(stated).and_then(Value::as_str),
+        Some(message),
+        "case {case:?}: expected the sentence under {stated} to be {message:?}, got {parsed}"
     );
     assert!(
-        parsed.get("message").is_none(),
-        "case {case:?}: expected the sentence under Message alone, got {parsed}"
+        parsed.get(withheld).is_none(),
+        "case {case:?}: expected the sentence under {stated} alone, got {parsed}"
     );
 }
 
@@ -180,7 +221,7 @@ async fn batch_read_names(router: &MultiServiceRouter, case: &str) -> Vec<String
 }
 
 #[tokio::test]
-async fn a_fabricated_token_of_any_length_is_an_invalid_token() {
+async fn a_token_outside_the_declared_length_is_refused_for_that_length() {
     let router = emulator();
     create(&router, SECRET, "setup").await;
     let served = batch_read_names(&router, "before any refusal").await;
@@ -210,12 +251,14 @@ async fn a_fabricated_token_of_any_length_is_an_invalid_token() {
         for unit in units {
             for length in &lengths {
                 let case = format!("{operation} with a {length}-character {unit:?} token");
+                let sent = unit.repeat(*length);
                 let mut body = members.clone();
                 body.as_object_mut()
                     .expect("a request body is an object")
-                    .insert("NextToken".to_string(), json!(unit.repeat(*length)));
+                    .insert("NextToken".to_string(), json!(sent.clone()));
                 let (status, parsed) = call(&router, operation, &body).await;
-                refused_as_an_invalid_token(&case, status, &parsed);
+                let (code, message) = expected_refusal(&sent);
+                refused_as(&case, status, &parsed, code, &message);
             }
         }
     }
@@ -233,9 +276,9 @@ async fn a_fabricated_token_of_any_length_is_an_invalid_token() {
 
 #[tokio::test]
 async fn a_token_this_service_minted_still_resumes_its_page() {
-    // The other half of the rule: setting a token's length aside must not make a token the
-    // service ISSUED unreadable. Both reads that page over a selection are walked one
-    // entry at a time, so every page but the last hands back a token that has to resume.
+    // The other half of the rule: holding a token to its declared length must not make a
+    // token the service ISSUED unreadable. Both reads that page over a selection are walked
+    // one entry at a time, so every page but the last hands back a token that has to resume.
     let router = emulator();
     let expected: Vec<String> = (0..3).map(|index| format!("paged-{index:02}")).collect();
     for name in &expected {

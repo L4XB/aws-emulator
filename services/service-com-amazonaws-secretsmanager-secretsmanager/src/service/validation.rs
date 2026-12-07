@@ -8,8 +8,8 @@
 //! has them ([`crate::service`] owns that seam). The envelope over those clauses, each clause
 //! itself, the `@pattern` rendering and the grouping of a constraint a list's ELEMENTS broke
 //! are the SHARED ones ([`service_common::validation_message`]), so this service cannot word
-//! one constraint differently from the next; what lives here is only the six choices that
-//! are this service's own, and the first four are made by handing the violations through
+//! one constraint differently from the next; what lives here is only the five choices that
+//! are this service's own, and the first three are made by handing the violations through
 //! before that shared rendering runs:
 //!
 //! * a rejected value is echoed only up to [`MAX_ECHOED_VALUE`] bytes, and a longer one
@@ -35,14 +35,12 @@
 //!   itself ([`STATED_GRAMMARS`]), states that operation's own modelled refusal instead of a
 //!   constraint clause \u2014 as does a `SecretId` past the size a `SecretId` may be
 //!   ([`crate::state::SECRET_ID_TOO_LONG_MESSAGE`]);
-//! * a PAGINATION TOKEN outside the length its shape declares is not a constraint failure at
-//!   all ([`next_token_outside_the_declared_length`]): a continuation token is opaque to the
-//!   client, so its length is no rule a caller can be held to, and a value this service
-//!   cannot resume from is the invalid-token refusal every paginated operation of this model
-//!   declares ([`INVALID_TOKEN_CODE`], [`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]) whatever
-//!   its length — the same answer the paginated handlers give a token INSIDE that length that
-//!   resumes nothing ([`crate::state::decode_next_token`]). Its clause is set aside, so a
-//!   request that broke another rule beside it still reads as that rule's refusal;
+//!   A PAGINATION TOKEN is in none of those tables: the length its shape declares is a rule
+//!   of the member like any other, so a token outside it keeps the shared constraint clause,
+//!   and the invalid-token refusal every paginated operation of this model declares
+//!   ([`INVALID_TOKEN_CODE`], [`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]) is the answer for
+//!   a token INSIDE that length this service cannot resume from
+//!   ([`crate::state::decode_next_token`]) — a refusal a handler states, never the boundary;
 //! * a constraint one of a LIST member's elements broke is stated at that member, carrying
 //!   the element shape's whole declared constraint set ([`element_set`]) and the list the
 //!   REQUEST held there, where the framework reports the offending element alone and the one
@@ -180,35 +178,15 @@ const NAME_PATH: &str = "name";
 /// addressed to one secret carries.
 const SECRET_ID_PATH: &str = "secretId";
 
-/// The member path a pagination token is reported at, as the framework spells a top-level
-/// member (lowerCamel).
-///
-/// Every member of this model that carries a continuation token is named that and sits
-/// directly on its operation's input (`BatchGetSecretValueRequest$NextToken`,
-/// `ListSecretsRequest$NextToken`, `ListSecretVersionIdsRequest$NextToken`,
-/// `ListResourcePoliciesRequest$NextToken`, all targeting `NextTokenType` — this service's
-/// Smithy model), so the rule below is the TOKEN's and holds at every read that pages.
-const NEXT_TOKEN_PATH: &str = "nextToken";
-
 /// The code a pagination token this service cannot resume from is refused under
 /// (`InvalidNextTokenException`, HTTP 400, "The `NextToken` value is invalid." — this
 /// service's Smithy model), which every operation that carries a token models.
-const INVALID_TOKEN_CODE: &str = "InvalidNextTokenException";
-
-/// Whether `violation` is a pagination token outside the LENGTH its shape declares.
 ///
-/// A continuation token is opaque: the service mints it, the client hands it back unchanged
-/// and reads nothing out of it, so the bound the shape declares describes what this service
-/// ISSUES rather than a rule the caller can break. A value outside it is simply one no page
-/// can be resumed from, which is the invalid-token refusal — at either end of the bound, since
-/// neither end is a contract with the client.
-fn next_token_outside_the_declared_length(violation: &Violation) -> bool {
-    violation.path == NEXT_TOKEN_PATH
-        && matches!(
-            violation.kind,
-            ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
-        )
-}
+/// A HANDLER's refusal: it is the answer for a token the boundary admitted — one inside the
+/// length `NextTokenType` declares — that names no page this read can resume from. The length
+/// itself is a rule of the member like every other, so a token outside it never reaches a
+/// handler and is stated as the constraint it broke.
+const INVALID_TOKEN_CODE: &str = "InvalidNextTokenException";
 
 /// Whether `violation` is a `SecretId` past the size a `SecretId` may be.
 ///
@@ -308,11 +286,10 @@ const STATED_MAXIMUMS: &[StatedMaximum] = &[
         code: PARAMETER_CODE,
         message: crate::state::filter_value_too_long_message,
     },
-    // A pagination token is deliberately absent from this table: its length is not a rule a
-    // caller is held to at all, so a token outside the declared bound is set aside before
-    // this table is consulted and answered as the invalid token it is
-    // ([`next_token_outside_the_declared_length`]) rather than as one operation's own stated
-    // maximum.
+    // A pagination token is deliberately absent from this table: the length `NextTokenType`
+    // declares is a rule the MODEL states about the member, so a token outside it keeps the
+    // shared constraint clause — which names the member and the bound it broke — rather than
+    // one operation's own stated maximum.
 ];
 
 /// The sentence a document past [`crate::state::RESOURCE_POLICY_CHARS`] is refused with,
@@ -580,34 +557,9 @@ pub(super) fn reword_quoting(
     lists: impl FnOnce() -> HashMap<String, String>,
     leaves: impl FnOnce() -> Vec<(String, String)>,
 ) -> Option<Refused> {
-    let Refusal::Invalid(found) = refusal else {
+    let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    // A pagination token outside the length its shape declares is set aside before anything
-    // else is read: that length describes the tokens this service ISSUES, not a rule a client
-    // can break, so such a value is an invalid token and never a constraint clause
-    // ([`next_token_outside_the_declared_length`]). Only when nothing ELSE was broken is the
-    // request refused for the token — a request that also broke a rule of its own is stated
-    // as that rule's refusal, exactly as it would be with no token in it. The rest of this
-    // walk reads the violations as they were FOUND unless one was set aside, so a refusal
-    // with no token in it copies nothing.
-    let kept: Option<Vec<Violation>> = found
-        .iter()
-        .any(next_token_outside_the_declared_length)
-        .then(|| {
-            found
-                .iter()
-                .filter(|violation| !next_token_outside_the_declared_length(violation))
-                .cloned()
-                .collect()
-        });
-    if kept.as_ref().is_some_and(Vec::is_empty) {
-        return Some(Refused {
-            code: INVALID_TOKEN_CODE.to_string(),
-            message: crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-        });
-    }
-    let violations: &[Violation] = kept.as_deref().unwrap_or(found);
     // A documented limit this service enforces itself is answered with the operation's own
     // modelled error and the sentence stating that limit ([`STATED_MAXIMUMS`]), never with
     // the shared constraint clause: the clause carries a code the operation does not model
@@ -1222,26 +1174,31 @@ mod tests {
         }
     }
 
-    /// RULE: a pagination token outside the length its shape declares is the invalid-token
-    /// refusal, never a constraint clause — the length describes the tokens this service
-    /// issues rather than a rule a client can break — and the token's clause is set aside, so
-    /// a request that broke a rule of its own beside it still reads as that rule's refusal.
+    /// RULE: the `@length` bound a pagination-token member declares is a rule of that member
+    /// like every other, so a token outside it is the shared constraint clause naming the
+    /// member, the value as sent and the bound it broke — never one of this service's own
+    /// stated refusals, and never the invalid-token refusal, which answers a token the
+    /// boundary ADMITTED that resumes nothing.
     ///
     /// The rows run over both ends of the declared bound, over every operation that pages
     /// (and over the seam that does not know which one it is), and over a token beside
-    /// another broken rule.
+    /// another broken rule, where both clauses are stated.
     #[test]
-    fn a_pagination_token_outside_the_declared_length_is_an_invalid_token() {
+    fn a_pagination_token_outside_the_declared_length_states_the_constraint_it_broke() {
         // Both ends of `NextTokenType`'s `@length` 1..4096 (this service's Smithy model), as
-        // the walk reports each.
+        // the walk reports each, beside the clause each earns.
         let outside = [
             (
                 "a token past the declared maximum",
                 violation("nextToken", ViolationKind::MaxLength(4096), Some("QQQQ")),
+                "Value 'QQQQ' at 'nextToken' failed to satisfy constraint: Member must have \
+                 length less than or equal to 4096",
             ),
             (
                 "a token below the declared minimum",
                 violation("nextToken", ViolationKind::MinLength(1), Some("")),
+                "Value '' at 'nextToken' failed to satisfy constraint: Member must have length \
+                 greater than or equal to 1",
             ),
         ];
         for operation in [
@@ -1250,45 +1207,45 @@ mod tests {
             "ListSecretVersionIds",
             "ListResourcePolicies",
         ] {
-            for (case, broken) in outside.clone() {
+            for (case, broken, clause) in outside.clone() {
                 let stated = answered(operation, broken);
+                let expected = format!("1 validation error detected: {clause}");
                 assert_eq!(
                     (stated.code.as_str(), stated.message.as_str()),
-                    (INVALID_TOKEN_CODE, crate::state::INVALID_NEXT_TOKEN_MESSAGE),
-                    "case {case:?} at {operation}: expected the invalid-token refusal, got \
-                     {stated:?}"
+                    (CONSTRAINT_CODE, expected.as_str()),
+                    "case {case:?} at {operation}: expected the constraint clause, got {stated:?}"
                 );
             }
         }
         // The seam that is handed the violations with no operation to name states the same
-        // refusal: which token a read cannot resume from is not a property of the operation.
-        for (case, broken) in outside.clone() {
+        // clause: a bound the model declares belongs to the member, not to the operation.
+        for (case, broken, clause) in outside.clone() {
             let stated = reword(&Refusal::Invalid(vec![broken]))
                 .expect("a token outside the declared length is worded");
+            let expected = format!("1 validation error detected: {clause}");
             assert_eq!(
                 (stated.code.as_str(), stated.message.as_str()),
-                (INVALID_TOKEN_CODE, crate::state::INVALID_NEXT_TOKEN_MESSAGE),
-                "case {case:?} with no operation named: expected the invalid-token refusal, \
-                 got {stated:?}"
+                (CONSTRAINT_CODE, expected.as_str()),
+                "case {case:?} with no operation named: expected the constraint clause, got \
+                 {stated:?}"
             );
         }
-        // Beside another broken rule the request is stated as THAT rule's refusal: the
-        // token's clause is set aside rather than answered over the rest.
-        for (case, broken) in outside {
+        // Beside another broken rule the report counts both: the token's clause is one of the
+        // request's violations rather than a reading that replaces them.
+        for (case, broken, clause) in outside {
             let stated = reword(&Refusal::Invalid(vec![
                 broken,
                 violation("description", ViolationKind::MaxLength(2048), Some("d")),
             ]))
             .expect("a request with another broken rule is worded");
+            let expected = format!(
+                "2 validation errors detected: {clause}; Value 'd' at 'description' failed to \
+                 satisfy constraint: Member must have length less than or equal to 2048"
+            );
             assert_eq!(
                 (stated.code.as_str(), stated.message.as_str()),
-                (
-                    CONSTRAINT_CODE,
-                    "1 validation error detected: Value 'd' at 'description' failed to satisfy \
-                     constraint: Member must have length less than or equal to 2048"
-                ),
-                "case {case:?} beside another broken rule: expected the other rule's clause \
-                 alone, got {stated:?}"
+                (CONSTRAINT_CODE, expected.as_str()),
+                "case {case:?} beside another broken rule: expected both clauses, got {stated:?}"
             );
         }
     }

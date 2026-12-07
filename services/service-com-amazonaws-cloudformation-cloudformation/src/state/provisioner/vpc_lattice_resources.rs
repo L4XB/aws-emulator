@@ -33,6 +33,12 @@
 //!   (`ipResource: {ipAddress}`, `arnResource: {arn}`, `dnsResource: {domainName,
 //!   ipAddressType}`) — so [`configuration_definition`] lifts each flat value into the
 //!   member that carries it.
+//!
+//! None of those creates leaves the resource ready: each answers it `CREATE_IN_PROGRESS`, and
+//! in that status nothing reaches the resource — so each one's creation is held open until
+//! that service reports it `ACTIVE` ([`vpc_lattice_resource_readiness`]), and the values the
+//! stack publishes for a resource that only has them once it is up are read then
+//! ([`vpc_lattice_resource_ready_attributes`]).
 
 use super::*;
 
@@ -119,6 +125,36 @@ const NAME_PROPERTY: &str = "Name";
 /// creates reports.
 const ID_MEMBER: &str = "id";
 const ARN_MEMBER: &str = "arn";
+
+/// The member every one of those reads reports the resource's own lifecycle status in, and the
+/// instant each records the resource at
+/// (`smithy_query(query="operation",operation="GetResourceGateway,GetResourceConfiguration,GetServiceNetworkResourceAssociation,GetServiceNetworkVpcAssociation")`).
+const STATUS_MEMBER: &str = "status";
+const CREATED_AT_MEMBER: &str = "createdAt";
+
+/// The status each of those four status enums documents the resource as being IN USE in, and
+/// the suffix of the ones that report a move that cannot be completed (`CREATE_FAILED`,
+/// `UPDATE_FAILED`, `DELETE_FAILED`): a resource in one of those is not coming up, so waiting
+/// it out would report a resource as created that is not.
+const ACTIVE_STATUS: &str = "ACTIVE";
+const FAILED_STATUS_SUFFIX: &str = "_FAILED";
+
+/// The values the service-network/VPC association publishes BESIDE its identity, as
+/// `(attribute, member)` pairs: the two its type's published set carries over the other
+/// three's ([`super::super::template::VPCLATTICE_VPC_ASSOCIATION_ATTRIBUTES`]), read off that
+/// service's own report of the association where it comes up, and the `Id` beside them so one
+/// read answers every value that report carries.
+const VPC_ASSOCIATION_REPORTED_ATTRIBUTES: &[(&str, &str)] = &[
+    (
+        super::super::template::VPCLATTICE_CREATED_AT_ATTRIBUTE,
+        CREATED_AT_MEMBER,
+    ),
+    (super::super::template::VPCLATTICE_ID_ATTRIBUTE, ID_MEMBER),
+    (
+        super::super::template::VPCLATTICE_STATUS_ATTRIBUTE,
+        STATUS_MEMBER,
+    ),
+];
 
 /// How a name is derived for a resource whose declaration states none, and how long that
 /// name is.
@@ -233,6 +269,21 @@ pub(super) async fn create_vpc_lattice_resource(
         });
     }
     let mut attributes = BTreeMap::new();
+    if resource_kind == Resource::VpcAssociation {
+        // The two values this type publishes beside its identity are that service's own
+        // report of the association, and the create answers neither as the resource
+        // publishes it — it answers no instant at all, and the status it answers is the one
+        // the association is still coming up in. So they are read off that service's report
+        // right away, which is what keeps the record from carrying the stand-in the naming
+        // rules computed for a value they cannot compute, and read again once that service
+        // reports the association `ACTIVE`
+        // ([`vpc_lattice_resource_ready_attributes`]).
+        if let Some(reported) =
+            read_vpc_lattice_resource(ctx, region, resource_kind, &arn).await?
+        {
+            attributes = reported_attributes(&reported, VPC_ASSOCIATION_REPORTED_ATTRIBUTES);
+        }
+    }
     attributes.insert(
         super::super::template::VPCLATTICE_ARN_ATTRIBUTE.to_string(),
         arn.clone(),
@@ -366,12 +417,33 @@ pub(super) async fn describe_vpc_lattice_resource(
     resource_kind: Resource,
     physical_resource_id: &str,
 ) -> Result<Option<Value>, Refusal> {
+    Ok(
+        read_vpc_lattice_resource(ctx, region, resource_kind, physical_resource_id)
+            .await?
+            .map(|answered| {
+                reported_as_properties(&answered, reported_members(resource_kind))
+            }),
+    )
+}
+
+/// That service's own read of one of the four, by the ARN that is the resource's physical id;
+/// `None` for one it no longer holds (`ResourceNotFoundException`, judged on the CODE and
+/// never on a message that carries the request's own values).
+///
+/// The ONE read of a resource of this family, so the drift comparison, the wait for the
+/// resource to come up and the values the stack publishes for it all judge the same answer.
+async fn read_vpc_lattice_resource(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource_kind: Resource,
+    physical_resource_id: &str,
+) -> Result<Option<Value>, Refusal> {
     let uri = format!(
         "{}/{}",
         collection_uri(resource_kind),
         percent_encoded(physical_resource_id)
     );
-    let answered = match call_rest_json_named(
+    match call_rest_json_named(
         ctx,
         VPC_LATTICE_SIGNING_NAME,
         region,
@@ -382,14 +454,109 @@ pub(super) async fn describe_vpc_lattice_resource(
     )
     .await
     {
-        Ok(document) => document,
-        Err(refusal) if refusal.code == VPC_LATTICE_RESOURCE_NOT_FOUND => return Ok(None),
-        Err(refusal) => return Err(refusal),
-    };
-    Ok(Some(reported_as_properties(
-        &answered,
-        reported_members(resource_kind),
-    )))
+        Ok(document) => Ok(Some(document)),
+        Err(refusal) if refusal.code == VPC_LATTICE_RESOURCE_NOT_FOUND => Ok(None),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// Whether Amazon VPC Lattice reports the resource this stack created in the status it serves
+/// in.
+///
+/// Every one of the four creates answers the resource `CREATE_IN_PROGRESS` — the first value
+/// of each of their status enums (`ResourceGatewayStatus`, `ResourceConfigurationStatus`,
+/// `ServiceNetworkResourceAssociationStatus`, `ServiceNetworkVpcAssociationStatus`), each
+/// documenting `ACTIVE` as the one the resource IS in use in — and in it the resource carries
+/// no traffic: nothing reaches a resource through a gateway that is still being opened, and
+/// no client of a service network reaches a configuration whose association is still being
+/// made. So the resource's creation is finished once that service reports it `ACTIVE`, and a
+/// resource it reports in one of the FAILED statuses is not coming up at all, which fails the
+/// resource with this provider's own account of one that did not stabilise rather than waiting
+/// the window out.
+pub(super) async fn vpc_lattice_resource_readiness(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource_kind: Resource,
+    physical_resource_id: &str,
+) -> Result<Readiness, Refusal> {
+    let reported = read_vpc_lattice_resource(ctx, region, resource_kind, physical_resource_id)
+        .await?
+        .ok_or_else(|| Refusal {
+            code: VPC_LATTICE_RESOURCE_NOT_FOUND.to_string(),
+            message: format!(
+                "Amazon VPC Lattice no longer holds {physical_resource_id}, the resource this \
+                 stack created"
+            ),
+        })?;
+    let status = reported_text(&reported, STATUS_MEMBER).unwrap_or_default();
+    if status == ACTIVE_STATUS {
+        return Ok(Readiness::Ready);
+    }
+    if status.ends_with(FAILED_STATUS_SUFFIX) {
+        return Ok(Readiness::Failed(
+            super::lifecycle_progress::unstabilised_reason(
+                resource_type_name(resource_kind),
+                physical_resource_id,
+                failure_member(resource_kind)
+                    .and_then(|member| reported_text(&reported, member))
+                    .as_deref(),
+            ),
+        ));
+    }
+    Ok(Readiness::Pending(status))
+}
+
+/// The attributes the owning service publishes for the resource now that it reports it
+/// `ACTIVE`.
+///
+/// Only the service-network/VPC association has any: the instant that service recorded it at
+/// and the status it reports it in are the two values that type publishes beside its identity
+/// ([`super::super::template::VPCLATTICE_VPC_ASSOCIATION_ATTRIBUTES`] catalogues them), and
+/// the create's own answer could carry neither as the resource publishes them — it answers no
+/// instant at all, and the status it answers is the one the association was still coming up
+/// in. The other three publish their identity and nothing else, which their creates already
+/// answered, so nothing is read for them.
+pub(super) async fn vpc_lattice_resource_ready_attributes(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource_kind: Resource,
+    physical_resource_id: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    if resource_kind != Resource::VpcAssociation {
+        return Ok(BTreeMap::new());
+    }
+    Ok(
+        read_vpc_lattice_resource(ctx, region, resource_kind, physical_resource_id)
+            .await?
+            .map(|association| {
+                reported_attributes(&association, VPC_ASSOCIATION_REPORTED_ATTRIBUTES)
+            })
+            .unwrap_or_default(),
+    )
+}
+
+/// The resource-type name one of the four is declared as, for the report a resource that did
+/// not stabilise carries.
+fn resource_type_name(resource_kind: Resource) -> &'static str {
+    match resource_kind {
+        Resource::Gateway => VPCLATTICE_RESOURCE_GATEWAY,
+        Resource::Configuration => VPCLATTICE_RESOURCE_CONFIGURATION,
+        Resource::ConfigurationAssociation => VPCLATTICE_SERVICE_NETWORK_RESOURCE_ASSOCIATION,
+        Resource::VpcAssociation => VPCLATTICE_SERVICE_NETWORK_VPC_ASSOCIATION,
+    }
+}
+
+/// The member one of those reads states WHY the resource is in the status it settled in, where
+/// the read reports one at all: a configuration and a resource association report a
+/// `failureReason`, a VPC association a `failureMessage`, and `GetResourceGateway` reports no
+/// such member — so a gateway that settled elsewhere leaves the report nothing to state and is
+/// given no invented reason.
+fn failure_member(resource_kind: Resource) -> Option<&'static str> {
+    match resource_kind {
+        Resource::Gateway => None,
+        Resource::Configuration | Resource::ConfigurationAssociation => Some("failureReason"),
+        Resource::VpcAssociation => Some("failureMessage"),
+    }
 }
 
 /// Which of the four a resource type is, or `None` for a type that is none of them — which

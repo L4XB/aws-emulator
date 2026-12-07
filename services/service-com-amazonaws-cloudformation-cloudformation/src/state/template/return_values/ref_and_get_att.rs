@@ -2979,26 +2979,36 @@ pub(crate) fn return_values(
         // here are STAND-INS of those forms, which `super::provisioning` re-points at what
         // each create really answered
         // ([`super::provisioner::vpc_lattice_resources`]).
+        //
+        // The VPC association publishes two values BESIDE that identity — the instant that
+        // service recorded it at and the status it reports it in — and neither is a value
+        // these rules could compute: each carries the stand-in every service-assigned value
+        // carries here ([`service_assigned_document`]) until that service's own report of the
+        // association replaces it, where the resource comes up.
         VPCLATTICE_RESOURCE_GATEWAY
         | VPCLATTICE_RESOURCE_CONFIGURATION
         | VPCLATTICE_SERVICE_NETWORK_RESOURCE_ASSOCIATION
         | VPCLATTICE_SERVICE_NETWORK_VPC_ASSOCIATION => {
-            let (path, prefix) = match resource_type {
+            let (path, prefix, published) = match resource_type {
                 VPCLATTICE_RESOURCE_GATEWAY => (
                     VPCLATTICE_RESOURCE_GATEWAY_PATH,
                     VPCLATTICE_RESOURCE_GATEWAY_ID_PREFIX,
+                    VPCLATTICE_RESOURCE_ACCESS_ATTRIBUTES,
                 ),
                 VPCLATTICE_RESOURCE_CONFIGURATION => (
                     VPCLATTICE_RESOURCE_CONFIGURATION_PATH,
                     VPCLATTICE_RESOURCE_CONFIGURATION_ID_PREFIX,
+                    VPCLATTICE_RESOURCE_ACCESS_ATTRIBUTES,
                 ),
                 VPCLATTICE_SERVICE_NETWORK_RESOURCE_ASSOCIATION => (
                     VPCLATTICE_RESOURCE_ASSOCIATION_PATH,
                     VPCLATTICE_RESOURCE_ASSOCIATION_ID_PREFIX,
+                    VPCLATTICE_RESOURCE_ACCESS_ATTRIBUTES,
                 ),
                 _ => (
                     VPCLATTICE_VPC_ASSOCIATION_PATH,
                     VPCLATTICE_VPC_ASSOCIATION_ID_PREFIX,
+                    VPCLATTICE_VPC_ASSOCIATION_ATTRIBUTES,
                 ),
             };
             let id = generated_service_id(prefix, name, VPCLATTICE_ID_CHARACTERS);
@@ -3009,6 +3019,14 @@ pub(crate) fn return_values(
             );
             attributes.insert(VPCLATTICE_ARN_ATTRIBUTE.to_string(), arn.clone());
             attributes.insert(VPCLATTICE_ID_ATTRIBUTE.to_string(), id);
+            for attribute in published.iter().filter(|attribute| {
+                **attribute != VPCLATTICE_ARN_ATTRIBUTE && **attribute != VPCLATTICE_ID_ATTRIBUTE
+            }) {
+                attributes.insert(
+                    (*attribute).to_string(),
+                    service_assigned_document(name, attribute),
+                );
+            }
             (arn, attributes)
         }
         // CloudWatch Application Signals' own control plane: the service level objective an

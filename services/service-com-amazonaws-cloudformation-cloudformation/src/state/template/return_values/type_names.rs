@@ -3020,6 +3020,11 @@ pub const MEMORYDB_SUBNET_GROUP_SEGMENT: &str = "subnetgroup";
 /// for the two types above: every one of those creates takes a name or a pair of identifiers
 /// and answers the `rgw-`/`rcfg-`/`snra-`/`snva-` id it drew with the ARN built around it, so
 /// no naming rule could compute either and [`identity_is_service_assigned`] names all four.
+///
+/// The VPC association publishes two more read-only values of its own — the instant that
+/// service recorded it at and the status it reports it in
+/// ([`VPCLATTICE_VPC_ASSOCIATION_ATTRIBUTES`]) — which is why its published set is its own
+/// while the other three share one.
 pub const VPCLATTICE_RESOURCE_GATEWAY: &str = "AWS::VpcLattice::ResourceGateway";
 pub const VPCLATTICE_RESOURCE_CONFIGURATION: &str = "AWS::VpcLattice::ResourceConfiguration";
 pub const VPCLATTICE_SERVICE_NETWORK_RESOURCE_ASSOCIATION: &str =
@@ -3043,15 +3048,36 @@ pub(super) const VPCLATTICE_RESOURCE_CONFIGURATION_ID_PREFIX: &str = "rcfg";
 pub(super) const VPCLATTICE_RESOURCE_ASSOCIATION_ID_PREFIX: &str = "snra";
 pub(super) const VPCLATTICE_VPC_ASSOCIATION_ID_PREFIX: &str = "snva";
 
-/// Every `Fn::GetAtt` attribute each of those four types publishes, in the sorted order a
-/// resource's own attribute map holds them in: the ARN that service minted and the id inside
-/// it, which are the two read-only values each create answers the resource's identity in.
-pub(super) const VPCLATTICE_RESOURCE_ACCESS_ATTRIBUTES: &[&str] = &["Arn", "Id"];
+/// Every `Fn::GetAtt` attribute the resource gateway, the resource configuration and the
+/// service-network/RESOURCE association publish, in the sorted order a resource's own
+/// attribute map holds them in: the ARN that service minted and the id inside it, which are
+/// the two read-only values each create answers the resource's identity in.
+pub(super) const VPCLATTICE_RESOURCE_ACCESS_ATTRIBUTES: &[&str] =
+    &[VPCLATTICE_ARN_ATTRIBUTE, VPCLATTICE_ID_ATTRIBUTE];
 
-/// The two attributes by name, so the arms that compute them and the provisioner that
-/// re-points them at what the create really answered cannot spell them differently.
+/// Every `Fn::GetAtt` attribute the service-network/VPC association publishes, which is that
+/// same pair BESIDE two further read-only values of its own: the instant Amazon VPC Lattice
+/// recorded the association at and the `ServiceNetworkVpcAssociationStatus` it reports it in,
+/// both of which `GetServiceNetworkVpcAssociation` answers
+/// (`smithy_query(query="operation",operation="GetServiceNetworkVpcAssociation")`).
+///
+/// Neither follows from the declaration — each is that service's own report of the
+/// association, read off it where the resource comes up
+/// ([`super::super::provisioner`]) — which is why they are published for this type and for
+/// none of the other three, whose read-only values are just the identity.
+pub(super) const VPCLATTICE_VPC_ASSOCIATION_ATTRIBUTES: &[&str] = &[
+    VPCLATTICE_ARN_ATTRIBUTE,
+    VPCLATTICE_CREATED_AT_ATTRIBUTE,
+    VPCLATTICE_ID_ATTRIBUTE,
+    VPCLATTICE_STATUS_ATTRIBUTE,
+];
+
+/// Those attributes by name, so the arms that compute them and the provisioner that re-points
+/// them at what the owning service really answered cannot spell them differently.
 pub const VPCLATTICE_ARN_ATTRIBUTE: &str = "Arn";
 pub const VPCLATTICE_ID_ATTRIBUTE: &str = "Id";
+pub const VPCLATTICE_CREATED_AT_ATTRIBUTE: &str = "CreatedAt";
+pub const VPCLATTICE_STATUS_ATTRIBUTE: &str = "Status";
 
 /// The `AWS::<cloudFormationName>::<Resource>` types of the two Amazon GameLift Servers
 /// resources a template ships game code as. The middle segment is that model's own

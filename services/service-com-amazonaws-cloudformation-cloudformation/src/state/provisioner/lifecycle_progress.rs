@@ -563,6 +563,21 @@ impl Provisioner {
             Self::MskCluster | Self::MskServerlessCluster => {
                 msk_cluster_readiness(ctx, region, physical_resource_id).await
             }
+            // Every one of the four Amazon VPC Lattice RESOURCE-ACCESS creates answers the
+            // resource `CREATE_IN_PROGRESS`, and in that status nothing reaches it: no
+            // resource is reached through a gateway still being opened, and no client of a
+            // service network reaches a configuration whose association is still being made.
+            // So each is held open until that service reports the resource `ACTIVE`
+            // ([`vpc_lattice_resources::vpc_lattice_resource_readiness`]).
+            Self::VpcLatticeResource(kind) => {
+                vpc_lattice_resources::vpc_lattice_resource_readiness(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                )
+                .await
+            }
             _ => Ok(Readiness::Ready),
         }
     }
@@ -826,6 +841,22 @@ impl Provisioner {
                     resource_kind,
                     physical_resource_id,
                 ))
+                .await
+            }
+            // A service-network/VPC association publishes the instant Amazon VPC Lattice
+            // recorded it at and the status it reports it in, and the create's answer carries
+            // neither as the resource publishes them — it answers no instant at all, and the
+            // status it answers is the one the association was still coming up in — so both
+            // are read off that service's own report of the association once it reports it
+            // `ACTIVE`. The other three of the family publish their identity and nothing
+            // else, which their creates already answered.
+            Self::VpcLatticeResource(kind) => {
+                vpc_lattice_resources::vpc_lattice_resource_ready_attributes(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                )
                 .await
             }
             _ => Ok(BTreeMap::new()),

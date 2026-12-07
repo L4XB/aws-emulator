@@ -633,11 +633,16 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         SMSVOICE_REGISTRATION_ATTACHMENT => SMSVOICE_REGISTRATION_ATTACHMENT_ATTRIBUTES,
         // Each Amazon VPC Lattice RESOURCE-ACCESS type publishes the ARN that service minted
         // and the id inside it, which are the two return values these naming rules compute a
-        // stand-in for before the resource exists.
+        // stand-in for before the resource exists. The VPC association publishes two more:
+        // the instant that service recorded it at and the status it reports it in, neither of
+        // which these rules compute — each reaches the resource off that service's own report
+        // of the association.
         VPCLATTICE_RESOURCE_GATEWAY
         | VPCLATTICE_RESOURCE_CONFIGURATION
-        | VPCLATTICE_SERVICE_NETWORK_RESOURCE_ASSOCIATION
-        | VPCLATTICE_SERVICE_NETWORK_VPC_ASSOCIATION => VPCLATTICE_RESOURCE_ACCESS_ATTRIBUTES,
+        | VPCLATTICE_SERVICE_NETWORK_RESOURCE_ASSOCIATION => {
+            VPCLATTICE_RESOURCE_ACCESS_ATTRIBUTES
+        }
+        VPCLATTICE_SERVICE_NETWORK_VPC_ASSOCIATION => VPCLATTICE_VPC_ASSOCIATION_ATTRIBUTES,
         // An AWS HealthLake FHIR data store publishes the four read-only values its own
         // "Return values" section names, and a data transformation profile the five its own
         // does; only each resource's ARN and the id inside it, and the version and target

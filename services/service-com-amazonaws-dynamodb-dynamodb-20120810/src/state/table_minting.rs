@@ -100,6 +100,7 @@ pub fn mint_table(minted: MintedTable) -> Table {
         name,
         // Nothing has been charged against a table nobody has used yet.
         pending_consumed: consumed_capacity_metrics::Pending::default(),
+        pending_throttle_events: throttle_event_metrics::Pending::default(),
         // Minted once, and echoed by every later description of this table.
         id: new_table_id(),
         region,

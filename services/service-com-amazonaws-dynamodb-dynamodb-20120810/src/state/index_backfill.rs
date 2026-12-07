@@ -58,9 +58,12 @@ impl IndexBackfill {
     /// Reading those items takes one span more than the table's own update, so an index
     /// added to a table that already holds items is still being built when the table
     /// reports itself settled, exactly as a client that waits for the TABLE and then looks
-    /// at the index sees. An index added to a table holding none has nothing to read, so
-    /// its reading is over the moment it is added and its build ends with the table's own
-    /// update ([`Self::settled_at`]).
+    /// at the index sees — and exactly as the operation documents it: "After the index
+    /// begins backfilling, you can use UpdateTable to perform other operations"
+    /// (`UpdateTable`), which is a phase that exists only because the index is still
+    /// building while the table is `ACTIVE` again. An index added to a table holding none
+    /// has nothing to read, so its reading is over the moment it is added and its build ends
+    /// with the table's own update ([`Self::settled_at`]).
     ///
     /// WHY THIS SPAN. AWS publishes no duration for an index build — it takes as long as
     /// the data takes — so what is modelled is the ORDER a client observes, in the

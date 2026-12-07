@@ -839,10 +839,12 @@ async fn a_table_that_cannot_be_backed_up_is_refused() {
 
     // Rows differ in why the table is not one to catalogue: it was never created, it was
     // created and deleted, and it is still being created. The backup path acts on a table
-    // whose creation has FINISHED and whose deletion has not started, so each of the three
-    // is the `TableNotFoundException` this operation models — "A source table with the
-    // name TableName does not currently exist" — and none is a conflict a caller would
-    // retry in place.
+    // whose creation has FINISHED and whose deletion has not started, and the refusal says
+    // WHICH of the two it is: a table this endpoint holds none of is the
+    // `TableNotFoundException` this operation models — "A source table with the name
+    // TableName does not currently exist" — while one still inside its `CREATING` span is
+    // the `TableInUseException` it models for exactly that state, the conflict a caller
+    // retries in place.
     ok(
         &router,
         "CreateTable",
@@ -873,7 +875,7 @@ async fn a_table_that_cannot_be_backed_up_is_refused() {
     for (case, table, expected) in [
         ("a table that was never created", "Absent", "TableNotFoundException"),
         ("a table that was deleted", "Removed", "TableNotFoundException"),
-        ("a table that is still being created", "Creating", "TableNotFoundException"),
+        ("a table that is still being created", "Creating", "TableInUseException"),
     ] {
         let (status, body) = call(
             &router,

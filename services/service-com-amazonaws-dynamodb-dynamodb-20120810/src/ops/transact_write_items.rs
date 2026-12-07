@@ -620,7 +620,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(transactional_draw)
                 .fold(0.0_f64, f64::max);
             if let Err(throttle) = store
-                .active_table(&region, table_name, now)
+                .active_table_mut(&region, table_name, now)
                 .map_err(lift)?
                 .write_admits(draw, now)
             {

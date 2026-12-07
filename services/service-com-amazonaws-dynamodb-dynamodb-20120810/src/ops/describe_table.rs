@@ -14,9 +14,12 @@
 //! later than one [`crate::state::STATUS_TRANSITION`] — and reports the status the clock
 //! holds at the instant it answers. Nothing else about the transient span changes: the
 //! creating call's own response reports `CREATING`, and every operation the state refuses
-//! while a table is not `ACTIVE` still refuses it. A table an IMPORT is still filling is
-//! reported as it stands, because that table's readiness is the import task's rather than a
-//! transition the clock owes the table on its own.
+//! while a table is not `ACTIVE` still refuses it ([`crate::ops::create_backup`],
+//! [`crate::ops::update_continuous_backups`], [`crate::ops::update_table`] and
+//! [`crate::ops::delete_table`] each answer the error its own model declares for a table
+//! that is not settled). A table an IMPORT is still filling is reported as it stands,
+//! because that table's readiness is the import task's rather than a transition the clock
+//! owes the table on its own.
 //!
 //! ## Shape of an operation
 //!

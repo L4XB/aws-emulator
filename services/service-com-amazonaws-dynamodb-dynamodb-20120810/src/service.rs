@@ -1993,6 +1993,11 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // lock, and the series it belongs to is CloudWatch's own, so the publish happens
             // here, with that lock released and the request already served.
             crate::state::publish_pending_consumed(&*self.engine);
+            // And where the events a capacity ceiling turned DOWN are published: recorded by
+            // the admission that produced each refusal, under the store's lock, and counted
+            // into the table's read and write throttle series with it released
+            // ([`crate::state::throttle_event_metrics`]).
+            crate::state::publish_pending_throttle_events(&*self.engine);
             // And where the capacity a table is CONFIGURED for is sampled into its own
             // series: a level the schedule has made a sample of due, taken with the store's
             // lock released ([`crate::state::provisioned_capacity_metrics`]).

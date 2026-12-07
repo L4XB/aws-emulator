@@ -427,7 +427,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // transactional WRITE does.
         for name in per_table.keys() {
             if let Err(throttle) = store
-                .active_table(&region, name, now)
+                .active_table_mut(&region, name, now)
                 .map_err(lift)?
                 .read_admits(now)
             {

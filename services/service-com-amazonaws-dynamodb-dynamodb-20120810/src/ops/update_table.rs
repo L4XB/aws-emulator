@@ -507,6 +507,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
         }
+        // What this request asks of a REPLICATION GROUP whose own change the clock still
+        // owes: a second act on the group conflicts with the group change already running
+        // rather than with the table at large ("You tried to update a resource that was
+        // already being updated" — the `ResourceInUseException` doc), so the loser of a race
+        // between two replica updates is told which replica update is still running and the
+        // Region it is running on
+        // ([`crate::state::Table::replication_change_in_flight`]) — the context a client
+        // keyed on a retryable replica-update race reads, which the table-wide busy sentence
+        // below carries nothing of. Only a request that ACTS on the group earns it.
+        if !replica_actions.is_empty() || !witness_actions.is_empty() {
+            if let Some(member) = stored.replication_change_in_flight(now) {
+                return Err(UpdateTableErrorModeled::ResourceInUseException(
+                    ResourceInUseException {
+                        message: Some(crate::state::replica_update_in_flight_message(
+                            &name, member,
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
         // What this request asks of an index that is still being BUILT, and of a table
         // whose own update has not settled: "While it's UPDATING, you can't issue another
         // UpdateTable request" (the doc above), and an index change asked for while one

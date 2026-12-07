@@ -78,12 +78,28 @@ pub const MAX_CONCURRENT_RESTORES: usize = 50;
 ///
 /// A table becomes one a backup operation can work on only once its creation has
 /// finished, and stops being one as soon as its deletion has started: in either
-/// transient status there is no table for the backup path to take a copy of or to hold
-/// continuous-backups settings on, so the operation reports no table under that name
-/// ([`table_not_found_message`]) instead of a conflict a caller would retry in place. A
-/// table whose configuration is being updated IS a table, and is backed up.
+/// transient status there is no settled table for the backup path to take a copy of or to
+/// hold continuous-backups settings on. WHICH refusal that earns is each operation's own,
+/// decided by the errors its model declares: `CreateBackup` declares
+/// `TableInUseException` for exactly this state — "A target table with the specified name
+/// is either being created or deleted" (that shape's doc) — and answers the conflict a
+/// caller retries in place ([`table_being_created_or_deleted_message`]), while
+/// `UpdateContinuousBackups` declares no in-use error at all and so reports no table
+/// under that name ([`table_not_found_message`]). A table whose configuration is being
+/// updated IS a table, and is backed up.
 pub fn backup_path_acts_on(status: TableStatus) -> bool {
     matches!(status, TableStatus::Active | TableStatus::Updating)
+}
+
+/// How an operation that models `TableInUseException` refuses a table in a transient
+/// status: the sentence this service states for that conflict, whose fixed text is `Table
+/// is being created or deleted: ` and whose variable part is the table the request named.
+///
+/// One wording for every operation that models that error — the two restores refuse a
+/// TARGET name in that state with it, and `CreateBackup` the SOURCE table it has nothing
+/// settled to copy — because it is one state of one kind of resource.
+pub fn table_being_created_or_deleted_message(addressed: &str) -> String {
+    format!("Table is being created or deleted: {addressed}")
 }
 
 /// How a backup-path operation refuses a table it has none of: the sentence
@@ -96,9 +112,9 @@ pub fn backup_path_acts_on(status: TableStatus) -> bool {
 /// value it addressed the table by, which is what lets it correlate the refusal with its
 /// own request.
 ///
-/// One wording for every operation that models that error, so a table the backup path
-/// cannot address is refused in the same words whether it was never there, has gone, or
-/// has not finished being created.
+/// One wording for every operation that models that error, so a table a backup-path
+/// operation cannot address is refused in the same words whether it was never there or has
+/// gone.
 pub fn table_not_found_message(addressed: &str) -> String {
     format!("Table not found: {addressed}")
 }

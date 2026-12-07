@@ -9,10 +9,12 @@
 //! `DeleteBackup` then read.
 //!
 //! A table the backup path cannot act on — one still being created, or already being
-//! deleted — carries nothing to catalogue, so it is refused as the table this endpoint
-//! has none of (`TableNotFoundException`, `crate::state::backup_path_acts_on`). The
-//! modelled `TableInUseException` is the conflict a RESTORE answers for the TARGET name
-//! it is asked to create under, which this operation never creates a table for.
+//! deleted — carries nothing settled to catalogue, and that is exactly the state this
+//! operation's own `TableInUseException` is declared for: "A target table with the
+//! specified name is either being created or deleted" (that shape's doc). So it is refused
+//! as the in-use conflict a caller retries in place
+//! (`crate::state::backup_path_acts_on`), while a table this endpoint holds none of at all
+//! is the `TableNotFoundException` beside it.
 //!
 //! ## Shape of an operation
 //!
@@ -207,13 +209,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
-        // A table the backup path cannot act on is reported as no table at all
-        // ([`crate::state::backup_path_acts_on`]): there is no settled table to catalogue
-        // yet, or no longer one, so this is the terminal "there is nothing there" the
-        // operation models rather than the conflict a caller retries in place. A table
-        // being UPDATED is a table, and is backed up.
+        // A table the backup path cannot act on is one that is still being created, or has
+        // started being deleted ([`crate::state::backup_path_acts_on`]) — which is exactly
+        // the condition this operation's own `TableInUseException` is declared for: "A
+        // target table with the specified name is either being created or deleted" (that
+        // shape's doc). So it is the in-use conflict a caller retries in place rather than
+        // the terminal miss, and nothing is catalogued. A table being UPDATED is a table,
+        // and is backed up.
         if !crate::state::backup_path_acts_on(table.status(now)) {
-            return Err(table_not_found(&name));
+            return Err(table_in_use(&name));
         }
         // The catalogue is budgeted like every other growth site in this store: by the
         // records it holds, and by the item data they hold — a backup keeps the items its
@@ -289,10 +293,25 @@ fn lift(table_name: &str, error: crate::state::RequestError) -> CreateBackupErro
 }
 
 /// The refusal for a table this operation has nothing to back up under: one that is not
-/// there at all, and one the backup path cannot act on yet or any more.
+/// there at all.
 fn table_not_found(table_name: &str) -> CreateBackupError {
     CreateBackupErrorModeled::TableNotFoundException(TableNotFoundException {
         message: Some(crate::state::table_not_found_message(table_name)),
+    })
+    .into()
+}
+
+/// The refusal for a table the backup path cannot act on YET, or any more: the
+/// `TableInUseException` this operation models for exactly that state — "A target table with
+/// the specified name is either being created or deleted" — carrying the sentence this
+/// service states for that conflict, which names the table the request resolved to
+/// ([`crate::state::table_being_created_or_deleted_message`], shared with the two restores,
+/// whose target name is refused for the same state).
+fn table_in_use(table_name: &str) -> CreateBackupError {
+    CreateBackupErrorModeled::TableInUseException(TableInUseException {
+        message: Some(crate::state::table_being_created_or_deleted_message(
+            table_name,
+        )),
     })
     .into()
 }

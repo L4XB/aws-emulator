@@ -124,6 +124,23 @@ pub const LONE_DISASSOCIATE_MESSAGE: &str =
     "One or more parameter values were invalid: The Disassociate action must be the only replica \
      update in the request";
 
+/// How a request that acts on a replication group whose own change is still in flight is
+/// refused: the sentence DynamoDB states a conflict with work still running with — the
+/// in-use prefix every such refusal of this service carries — with the detail naming the
+/// REPLICA UPDATE that is running and the Region it is running on, rather than the table at
+/// large.
+///
+/// The detail follows the shape AWS states a conflict with one ASPECT of a table being
+/// updated in — "Table IOPS are currently being updated. Table: `<name>`", the sentence a
+/// capacity move in flight earns — so a client that tells a retryable replica-update race
+/// from a table-wide busy state reads the aspect and the resource out of the same positions.
+pub fn replica_update_in_flight_message(table: &str, region: &str) -> String {
+    format!(
+        "Attempt to change a resource which is still in use: Table replicas are currently being \
+         updated. Table: {table}, Replica: {region}"
+    )
+}
+
 /// One replica of a table: the Region its regional table lives in, the settings that
 /// Region overrides, and where the change in flight stands.
 #[derive(Debug, Clone)]
@@ -1122,6 +1139,31 @@ impl Table {
             .collect()
     }
 
+    /// The Region of a member of this table's replication group whose change the clock
+    /// still owes at `now` — a replica or a witness that is `CREATING`, `UPDATING` or
+    /// `DELETING` — and `None` once every member is `ACTIVE`.
+    ///
+    /// What it is for: a second `UpdateTable` that acts on the replication group while a
+    /// change to that group is still in flight conflicts with THAT change rather than with
+    /// the table at large ("You tried to update a resource that was already being updated" —
+    /// the `ResourceInUseException` doc), so the refusal names the replica update that is
+    /// still running and the Region it is running on ([`crate::ops::update_table`]). The
+    /// members are walked in the order the group holds them, so two callers racing on one
+    /// group are told about the same member.
+    pub fn replication_change_in_flight(&self, now: SystemTime) -> Option<&str> {
+        self.replicas
+            .iter()
+            .filter(|replica| replica.status(now) != REPLICA_ACTIVE)
+            .map(|replica| replica.region.as_str())
+            .chain(
+                self.witnesses
+                    .iter()
+                    .filter(|witness| witness.status(now) != REPLICA_ACTIVE)
+                    .map(|witness| witness.region.as_str()),
+            )
+            .next()
+    }
+
     /// This table's replicas as `TableDescription$Replicas` reports them, or `None` for a
     /// table that is not replicated at all — a standalone table has no `Replicas` list,
     /// which is also what a disassociated one reports again.
@@ -1239,6 +1281,8 @@ impl Table {
             // Nothing has been charged against the replica: what the source table was
             // charged is published for the source table.
             pending_consumed: crate::state::consumed_capacity_metrics::Pending::default(),
+            pending_throttle_events:
+                crate::state::throttle_event_metrics::Pending::default(),
             // Each regional table is a resource of its own, so it carries its own
             // `TableId` rather than the source table's.
             id: new_table_id(),

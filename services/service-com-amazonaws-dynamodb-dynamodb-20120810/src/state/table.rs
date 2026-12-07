@@ -1895,6 +1895,10 @@ impl Table {
             // this store admits is in the series whatever operation made it.
             self.pending_consumed
                 .charge(Consumed::Write, units, now);
+        } else {
+            // And what it turned down is the event the table's throttle series counts
+            // ([`crate::state::throttle_event_metrics`]).
+            self.pending_throttle_events.write_turned_down(now);
         }
         admitted
     }
@@ -1954,6 +1958,11 @@ impl Table {
             self.charge_read(global_index, units, now);
             Ok(())
         } else {
+            // And a read the ceiling turned down is the event the table's (or the index's)
+            // throttle series counts ([`crate::state::throttle_event_metrics`]), booked
+            // against the series the read would have been billed to.
+            self.pending_throttle_events
+                .read_turned_down(global_index, now);
             Err(throttle)
         }
     }
@@ -1977,7 +1986,7 @@ impl Table {
     /// capacity ([`Self::admit_read`] is what takes it once they all do). What is asked is
     /// whether the table HAS capacity, not whether it covers the whole draw, exactly as a
     /// single read's admission asks ([`Self::admit_read`]).
-    pub fn read_admits(&self, now: SystemTime) -> Result<(), ReadThrottle> {
+    pub fn read_admits(&mut self, now: SystemTime) -> Result<(), ReadThrottle> {
         let Some((rate, throttle)) = self.read_ceiling() else {
             return Ok(());
         };
@@ -1987,6 +1996,9 @@ impl Table {
         {
             Ok(())
         } else {
+            // See [`Self::write_admits`]: a read the ceiling turns down is the event the
+            // table's throttle series counts, booked where the refusal is decided.
+            self.pending_throttle_events.read_turned_down(None, now);
             Err(throttle)
         }
     }
@@ -2081,7 +2093,16 @@ impl Table {
         capacity: &WriteCapacity,
         now: SystemTime,
     ) -> Result<(), WriteThrottle> {
-        self.admit_one_item_write(partition, capacity, now, Shortfall::SpendsTheCredit)
+        let admitted =
+            self.admit_one_item_write(partition, capacity, now, Shortfall::SpendsTheCredit);
+        if admitted.is_err() {
+            // The ceiling turned this write down, which is the EVENT the table's throttle
+            // series counts ([`crate::state::throttle_event_metrics`]): recorded here, where
+            // the refusal the caller observes is produced, so the Sum a client reads is the
+            // count of refusals its callers were given.
+            self.pending_throttle_events.write_turned_down(now);
+        }
+        admitted
     }
 
     /// The admission both of those entry points are, over what a draw the credit cannot cover
@@ -2270,6 +2291,7 @@ impl Table {
             return Ok(());
         };
         if !self.can_ever_admit_item_write(capacity) {
+            self.pending_throttle_events.write_turned_down(now);
             return Err(throttle);
         }
         // Neither budget is borrowed from unless BOTH have the room to lend: a write
@@ -2292,6 +2314,7 @@ impl Table {
                 }
             };
             if !covered {
+                self.pending_throttle_events.write_turned_down(now);
                 return Err(throttle);
             }
         }
@@ -2302,6 +2325,7 @@ impl Table {
             partition_window,
             progress_borrowing_allowance(),
         ) {
+            self.pending_throttle_events.write_turned_down(now);
             return Err(WriteThrottle::KeyRange);
         }
         if let Some((rate, _)) = ceiling {
@@ -2332,7 +2356,7 @@ impl Table {
     /// which is why a bound the caller can settle before the writes land is enough: the draw
     /// is at least that figure, so one past what any credit could hold is past it however the
     /// ledger later totals it.
-    pub fn write_admits(&self, units: f64, now: SystemTime) -> Result<(), WriteThrottle> {
+    pub fn write_admits(&mut self, units: f64, now: SystemTime) -> Result<(), WriteThrottle> {
         let Some((rate, throttle)) = self.write_ceiling() else {
             return Ok(());
         };
@@ -2343,6 +2367,11 @@ impl Table {
         {
             Ok(())
         } else {
+            // The ceiling turned this write down, which is the EVENT the table's throttle
+            // series counts ([`crate::state::throttle_event_metrics`]): booked here, where
+            // the refusal the caller observes is decided, so a transaction a ceiling turns
+            // down is counted exactly as a single-item write is.
+            self.pending_throttle_events.write_turned_down(now);
             Err(throttle)
         }
     }

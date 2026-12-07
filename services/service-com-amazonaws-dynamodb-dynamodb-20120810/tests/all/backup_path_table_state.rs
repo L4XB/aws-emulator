@@ -7,14 +7,19 @@
 //! changes the continuous-backups settings held on it:
 //!
 //! > a table is one the backup path can act on only once its creation has FINISHED and
-//! > while its deletion has not started; in any other state the endpoint has no table to
-//! > act on under that name, so the call is refused with the `TableNotFoundException`
-//! > both operations model — HTTP 400, `Table not found: <table name>` — and nothing is
-//! > stored. A table whose configuration is being UPDATED is a table, and is acted on.
+//! > while its deletion has not started; in any other state there is no settled table to
+//! > act on under that name, and the refusal is the one each operation's OWN model
+//! > declares for it, with nothing stored. A table that is not there at all is the
+//! > `TableNotFoundException` both operations model — HTTP 400, `Table not found: <table
+//! > name>`. A table in a TRANSIENT status is, for `CreateBackup`, the
+//! > `TableInUseException` it models for exactly that state — "A target table with the
+//! > specified name is either being created or deleted" (that shape's doc) — HTTP 400,
+//! > `Table is being created or deleted: <table name>`; `UpdateContinuousBackups` declares
+//! > no in-use error at all, so it reports no table under that name. A table whose
+//! > configuration is being UPDATED is a table, and is acted on.
 //!
-//! The refusal is the terminal "the resource is not there" a client retries by creating,
-//! and not an in-use conflict it would retry in place — which is the whole point of
-//! matching on the error type.
+//! So the two refusals are the two a client tells apart: the terminal "the resource is not
+//! there" it retries by creating, and the conflict it retries in place.
 //!
 //! Rules are asserted over a SET of inputs: every state a table can be in when the call
 //! arrives (never created, still being created, being deleted, deleted, active, being
@@ -40,6 +45,23 @@ async fn settle() {
 /// The two operations this rule spans: both act on a table through the backup path, and
 /// both model `TableNotFoundException`.
 const OPERATIONS: [&str; 2] = ["CreateBackup", "UpdateContinuousBackups"];
+
+/// The refusal `operation` answers for a table in `state`, addressed as `addressed`: the
+/// error code and the sentence its own model declares for that state.
+fn expected_refusal(operation: &str, state: State, addressed: &str) -> (String, String) {
+    match state {
+        // Still being created, or already being deleted: `CreateBackup` models the in-use
+        // conflict for exactly that state, and `UpdateContinuousBackups` models none.
+        State::Creating | State::Deleting if operation == "CreateBackup" => (
+            "TableInUseException".to_string(),
+            format!("Table is being created or deleted: {addressed}"),
+        ),
+        _ => (
+            "TableNotFoundException".to_string(),
+            format!("Table not found: {addressed}"),
+        ),
+    }
+}
 
 /// How many times a row whose state is TRANSIENT is driven before the suite calls the
 /// race against the clock lost: the span a table spends in one is non-zero but short, so
@@ -237,15 +259,12 @@ async fn a_table_the_backup_path_cannot_act_on_is_refused_as_absent() {
     for (case, state) in rows {
         for operation in OPERATIONS {
             let (status, body, name) = answered_in(state, operation, Form::Name).await;
+            let (code, stated) = expected_refusal(operation, state, &name);
             assert_eq!(
                 (status, error_code(&body), message(&body)),
-                (
-                    400,
-                    "TableNotFoundException".to_string(),
-                    format!("Table not found: {name}"),
-                ),
-                "case {case} on {operation}: expected HTTP 400 TableNotFoundException \
-                 \"Table not found: {name}\", got {status} with {body}"
+                (400, code.clone(), stated.clone()),
+                "case {case} on {operation}: expected HTTP 400 {code} {stated:?}, got {status} \
+                 with {body}"
             );
         }
     }
@@ -264,16 +283,12 @@ async fn either_documented_form_of_the_table_is_refused_the_same_way() {
             ("the table's ARN", Form::Arn),
         ] {
             let (status, body, name) = answered_in(State::Creating, operation, form).await;
+            let (code, stated) = expected_refusal(operation, State::Creating, &name);
             assert_eq!(
                 (status, error_code(&body), message(&body)),
-                (
-                    400,
-                    "TableNotFoundException".to_string(),
-                    format!("Table not found: {name}"),
-                ),
+                (400, code.clone(), stated.clone()),
                 "case a table still being created addressed by {case} on {operation}: \
-                 expected HTTP 400 TableNotFoundException naming {name:?}, got {status} \
-                 with {body}"
+                 expected HTTP 400 {code} naming {name:?}, got {status} with {body}"
             );
         }
     }

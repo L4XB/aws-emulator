@@ -13,10 +13,10 @@
 //! which is where `DescribeLogGroups` then reports it, rather than reported as an ARN
 //! nothing answers to.
 //!
-//! LOCKING: [`import_log_group`] takes the CLOUDWATCH LOGS store's lock and nothing else,
-//! so a caller holding this service's own guard may call it — the one lock order this
-//! emulator uses, the same way a table's Contributor Insights rules are minted
-//! ([`super::contributor_insights`]). That service never reaches into this store.
+//! LOCKING: [`import_log_group`] takes the CLOUDWATCH LOGS store's lock, so no caller may
+//! hold this service's own guard while it runs — the same discipline the import task's own
+//! records follow ([`super::import_logs`]), and the reason
+//! [`crate::ops::import_table`] makes the group with its guard released.
 //!
 //! What the import task then PUBLISHES into this group — the line it begins with and one
 //! record per row it could not apply — is [`super::import_logs`], which

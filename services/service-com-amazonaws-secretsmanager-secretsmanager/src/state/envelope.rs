@@ -399,6 +399,40 @@ impl StoredValue {
         };
         Some(fields.keys().cloned().collect())
     }
+
+    /// Whether this value states `field` holding exactly `candidate` — the comparison, and
+    /// not the value, answered here.
+    ///
+    /// This is what a service that AUTHORIZES a caller against a secret has to know: one
+    /// that documents the field its secret stores the material under compares what the
+    /// caller presented with what the secret holds, so the comparison is made where the
+    /// value lives and only its outcome leaves this store — the reading
+    /// [`Self::stated_field_names`] already takes for the names of those fields.
+    ///
+    /// The comparison is a constant-time one, so a caller presenting a wrong value learns
+    /// only that it was wrong. A value that is no key/value document, and one that states
+    /// the field with something other than text, states no such material: `false`. `None`
+    /// means the question cannot be answered here at all — the value is sealed under a
+    /// customer managed key, and opening one takes the KMS call a store read is not
+    /// ([`open`]) — so a caller reports nothing about it rather than reading a value it
+    /// cannot open as one that differs.
+    pub fn states_field_value(&self, field: &str, candidate: &str) -> Option<bool> {
+        let Content::AsSent(bytes) = &self.content else {
+            return None;
+        };
+        let Ok(::serde_json::Value::Object(fields)) =
+            ::serde_json::from_slice::<::serde_json::Value>(bytes)
+        else {
+            return Some(false);
+        };
+        let Some(::serde_json::Value::String(held)) = fields.get(field) else {
+            return Some(false);
+        };
+        Some(bool::from(::subtle::ConstantTimeEq::ct_eq(
+            held.as_bytes(),
+            candidate.as_bytes(),
+        )))
+    }
 }
 
 /// The encryption context the KMS calls for one secret version carry: the secret and

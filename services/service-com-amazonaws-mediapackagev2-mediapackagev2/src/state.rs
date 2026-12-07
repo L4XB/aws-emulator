@@ -4672,3 +4672,8 @@ pub use manifest_filters::*;
 /// `crate::state::…`.
 mod manifest_start_tag;
 pub use manifest_start_tag::*;
+/// What the CDN authorization an origin endpoint's policy carries DOES: the gate the
+/// endpoint's egress plane is held to. Re-exported here so every caller keeps reaching
+/// these rules at `crate::state::…`.
+mod cdn_authorization;
+pub use cdn_authorization::*;

@@ -90,7 +90,10 @@
 //!   no content has been packaged for it. Those are the two states a player branches on,
 //!   and the resource policy is the only grant this emulator can evaluate: it performs no
 //!   IAM identity-policy evaluation, so an authorization that would come from a caller's
-//!   identity policy is not one it can honour.
+//!   identity policy is not one it can honour. An endpoint whose attached policy also
+//!   carries CDN authorization is gated by the OTHER half of that record too: the fetch has
+//!   to present the authorization code one of the named secrets holds, or it gets the same
+//!   access-denied `403` ([`crate::state::cdn_authorization_withholds`]).
 //! - INGEST (`PUT`/`POST /in/v1/<group>/<index>/<channel>/<object>`) requires a SigV4
 //!   credential: MediaPackage returns no credential for ingest, so an unauthenticated push
 //!   is `403` with an access-denied body. Whether the SIGNATURE over a credential that IS
@@ -710,6 +713,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// the fetch is authorized and the object is resolved, which is `404` while nothing
 /// has been packaged for it.
 ///
+/// The record the policy is attached as carries a second half, and both halves gate this
+/// plane: an endpoint whose attached record also carries `CdnAuthConfiguration` serves only
+/// the fetch that presents one of the authorization codes its secrets hold, in the header
+/// the CDN adds ([`crate::state::CDN_IDENTIFIER_HEADER`]), and refuses every other fetch
+/// with the same access-denied `403`
+/// ([`crate::state::cdn_authorization_withholds`], which states the rule and what it is
+/// read from). The two are judged in that order only because a document granting nothing
+/// settles the fetch without reading another service's store; the answer is one refusal
+/// either way, so a caller learns no more about an endpoint than that it did not serve it.
+///
 /// Free-standing, and reached with the ONE shared engine, so the two seams that serve the
 /// data plane — [`Service::override_routing_error`] for an anonymous request and
 /// [`CredentialedDataPlane`] for a credentialed one — serve it identically. Identically
@@ -757,19 +770,44 @@ fn serve_egress<Eng: Send + Sync + 'static>(
         );
     };
     let region = addressed.region.as_str();
-    let store = state.lock();
-    let granted = store.endpoint_at(region, &target).is_some_and(|endpoint| {
-        endpoint.policy.as_ref().is_some_and(|attached| {
+    // The addressed endpoint's ARN and the record attached to it, read under ONE hold of
+    // this service's lock and then released: the CDN authorization half of that record is
+    // answered by Secrets Manager's own store, and this crate never holds two services'
+    // locks at once (`crate::state::cdn_authorization_withholds`).
+    let attached = {
+        let store = state.lock();
+        store
+            .endpoint_at(region, &target)
+            .map(|endpoint| (endpoint.arn.clone(), endpoint.policy.clone()))
+    };
+    let granted = attached.as_ref().is_some_and(|(arn, policy)| {
+        policy.as_ref().is_some_and(|attached| {
             crate::state::policy_allows_anonymous(
                 &attached.policy,
                 egress_action(req.method()),
                 // The resource the request addresses, which a statement's `Resource`
                 // is matched against: the endpoint the published URL names.
-                &endpoint.arn,
+                arn,
             )
         })
     });
     if !granted {
+        return error_response(403, "AccessDenied", ACCESS_DENIED_MESSAGE);
+    }
+    // The other half of the same record: an endpoint with CDN authorization enabled serves
+    // only a fetch presenting an authorization code its secrets hold.
+    let withheld = attached
+        .as_ref()
+        .and_then(|(_, policy)| policy.as_ref())
+        .and_then(|attached| attached.cdn_auth_configuration.as_ref())
+        .is_some_and(|configuration| {
+            crate::state::cdn_authorization_withholds(
+                engine,
+                configuration,
+                presented_cdn_identifier(req),
+            )
+        });
+    if withheld {
         return error_response(403, "AccessDenied", ACCESS_DENIED_MESSAGE);
     }
     // Authorized, and there is nothing to serve: this emulator runs no packager, so
@@ -948,6 +986,15 @@ const EGRESS_HEAD_ACTION: &str = "mediapackagev2:GetHeadObject";
 /// data plane. It is the action MediaPackage's own channel-policy examples grant, and the
 /// ingest counterpart of [`EGRESS_GET_ACTION`].
 const INGEST_PUT_ACTION: &str = "mediapackagev2:PutObject";
+
+/// The authorization code this egress request presents, or `None` when it presents none.
+///
+/// The header is the one MediaPackage's CDN authorization has a content delivery network
+/// add to the requests it makes for an endpoint ([`crate::state::CDN_IDENTIFIER_HEADER`]);
+/// a value that is not text a header can carry is no code at all.
+fn presented_cdn_identifier(req: &RtRequest) -> Option<&str> {
+    req.headers().get(crate::state::CDN_IDENTIFIER_HEADER)
+}
 
 /// The action an egress request of this method is authorized against.
 fn egress_action(method: &str) -> &'static str {

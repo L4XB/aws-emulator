@@ -2928,6 +2928,23 @@ impl Secret {
         }
     }
 
+    /// Whether this secret's CURRENT value states `field` holding exactly `candidate`
+    /// ([`envelope::StoredValue::states_field_value`]) — the value a retrieval that names no
+    /// version gets, and so the one a service pointed at this secret compares against.
+    ///
+    /// A secret holding no current version at all states no such material, which is an
+    /// answer: `false`. `None` means the comparison cannot be made here — a value sealed
+    /// under a customer managed key — so a caller reports nothing about it.
+    ///
+    /// Only the outcome: the value itself stays in this store (see
+    /// [`envelope::StoredValue::states_field_value`]).
+    pub fn states_field_value(&self, field: &str, candidate: &str) -> Option<bool> {
+        match self.version_with_stage(STAGE_CURRENT) {
+            Some(version) => version.value.states_field_value(field, candidate),
+            None => Some(false),
+        }
+    }
+
     /// The stored value of every version that carries one of the staging labels
     /// the service itself moves, by version id.
     ///

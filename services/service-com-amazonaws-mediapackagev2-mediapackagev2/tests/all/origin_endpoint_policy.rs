@@ -31,6 +31,14 @@
 //!    `CdnIdentifierSecretArns` is `@length 1..100` — so a list at the bound is stored and
 //!    read back whole, while an empty one and one past the bound are refused (400,
 //!    naming the member) with nothing stored.
+//! 7. The CDN authorization a policy carries GATES the endpoint's egress plane, which is
+//!    what "the settings to enable CDN authorization headers in MediaPackage" are for: an
+//!    endpoint carrying them serves a fetch of a published URL only when the fetch presents
+//!    the authorization header with a code one of the named secrets holds, and answers the
+//!    same access-denied `403` for every other fetch — no header, a code no named secret
+//!    holds, or a code only a secret this service cannot read holds. Secrets Manager is
+//!    mounted beside MediaPackage on ONE engine for it, so every secret is created through
+//!    the owning service's own API and the code compared is the one that service holds.
 
 use std::sync::Arc;
 
@@ -1004,4 +1012,560 @@ async fn the_cdn_secret_list_a_policy_carries_is_bounded() {
             "case {count} secrets: a refused put must store nothing, got {read}"
         );
     }
+}
+
+// ===========================================================================
+// RULE 7 — what an endpoint's stored CDN authorization DOES
+// ===========================================================================
+
+/// The header a content delivery network presents the endpoint's authorization code in,
+/// and the field of the named secret that holds that code (AWS Elemental MediaPackage User
+/// Guide, "Using CDN authorization"). Both are spelled out here rather than imported from
+/// the crate, so a wrong header or a wrong field in the implementation cannot make these
+/// cases pass.
+const CDN_IDENTIFIER_HEADER: &str = "X-MediaPackage-CDNIdentifier";
+/// See [`CDN_IDENTIFIER_HEADER`].
+const CDN_IDENTIFIER_FIELD: &str = "MediaPackageCDNIdentifier";
+
+/// The codes the fixture's secrets hold. They differ in FORM — the UUID the console
+/// generates, an opaque token, and codes carrying punctuation — because the rule
+/// generalises over the code and not over its shape.
+const OUTGOING_CODE: &str = "7f3b0e5c-4a21-4b9a-9d6e-1f0c2b8a5d43";
+/// See [`OUTGOING_CODE`].
+const INCOMING_CODE: &str = "Zm9vYmFyLWNkbi1hdXRoLTIwMjYtaW5jb21pbmc";
+/// See [`OUTGOING_CODE`].
+const DELETED_CODE: &str = "cdn/auth:code+42";
+/// See [`OUTGOING_CODE`].
+const WHOLE_VALUE_CODE: &str = "a-code-stored-as-the-whole-value";
+
+/// Which secret of the fixture a row's CDN authorization names.
+#[derive(Clone, Copy)]
+enum CdnSecret {
+    /// A live secret stating [`OUTGOING_CODE`] under the documented field.
+    Outgoing,
+    /// A live secret stating [`INCOMING_CODE`] there — the other half of a rotation, which
+    /// is why the model's list carries more than one secret.
+    Incoming,
+    /// A live secret whose value is [`WHOLE_VALUE_CODE`] as the WHOLE value, stating no
+    /// field at all.
+    WholeValue,
+    /// A secret that stated [`DELETED_CODE`] and has since been scheduled for deletion, so
+    /// its value is no longer accessible.
+    Deleted,
+    /// A well-formed secret ARN this account holds no secret under.
+    NeverCreated,
+}
+
+/// The ARN each fixture secret was created under.
+struct CdnSecretArns {
+    outgoing: String,
+    incoming: String,
+    whole_value: String,
+    deleted: String,
+    never_created: String,
+}
+
+impl CdnSecretArns {
+    fn of(&self, secret: CdnSecret) -> &str {
+        match secret {
+            CdnSecret::Outgoing => &self.outgoing,
+            CdnSecret::Incoming => &self.incoming,
+            CdnSecret::WholeValue => &self.whole_value,
+            CdnSecret::Deleted => &self.deleted,
+            CdnSecret::NeverCreated => &self.never_created,
+        }
+    }
+}
+
+/// One row of the gate table.
+struct CdnCase {
+    label: &'static str,
+    /// The secrets the attached CDN authorization names, in order, or `None` for a put that
+    /// carries no `CdnAuthConfiguration` at all.
+    secrets: Option<&'static [CdnSecret]>,
+    /// Whether the attached document grants the egress actions to everyone.
+    grants: bool,
+    /// The code the fetch presents, and `None` for a fetch presenting no header at all.
+    presented: Option<&'static str>,
+    /// The status the fetch is answered with: `403` for a fetch this endpoint withholds,
+    /// `404` for one it authorizes (nothing is packaged for an endpoint of this emulator).
+    expected: u16,
+}
+
+/// Every way the rule can be met and missed, over the axes it generalises over: whether the
+/// endpoint carries CDN authorization at all, how many secrets it names, WHICH of them
+/// holds the presented code, whether the presented code is absent, empty, truncated,
+/// re-cased or simply another code, and whether the named secret is one this service can
+/// read a code out of at all.
+fn cdn_cases() -> Vec<CdnCase> {
+    vec![
+        CdnCase {
+            label: "no CDN authorization and no header: the document alone decides",
+            secrets: None,
+            grants: true,
+            presented: None,
+            expected: 404,
+        },
+        CdnCase {
+            label: "no CDN authorization and a header anyway: the header decides nothing",
+            secrets: None,
+            grants: true,
+            presented: Some(OUTGOING_CODE),
+            expected: 404,
+        },
+        CdnCase {
+            label: "one secret and no header at all",
+            secrets: Some(&[CdnSecret::Outgoing]),
+            grants: true,
+            presented: None,
+            expected: 403,
+        },
+        CdnCase {
+            label: "one secret and an empty header",
+            secrets: Some(&[CdnSecret::Outgoing]),
+            grants: true,
+            presented: Some(""),
+            expected: 403,
+        },
+        CdnCase {
+            label: "one secret and the code of another secret",
+            secrets: Some(&[CdnSecret::Outgoing]),
+            grants: true,
+            presented: Some(INCOMING_CODE),
+            expected: 403,
+        },
+        CdnCase {
+            label: "one secret and a prefix of the code it holds",
+            secrets: Some(&[CdnSecret::Outgoing]),
+            grants: true,
+            presented: Some("7f3b0e5c-4a21-4b9a-9d6e-1f0c2b8a5d4"),
+            expected: 403,
+        },
+        CdnCase {
+            label: "one secret and the code it holds re-cased",
+            secrets: Some(&[CdnSecret::Outgoing]),
+            grants: true,
+            presented: Some("7F3B0E5C-4A21-4B9A-9D6E-1F0C2B8A5D43"),
+            expected: 403,
+        },
+        CdnCase {
+            label: "one secret and the code it holds",
+            secrets: Some(&[CdnSecret::Outgoing]),
+            grants: true,
+            presented: Some(OUTGOING_CODE),
+            expected: 404,
+        },
+        CdnCase {
+            label: "a rotation naming two secrets, the outgoing code",
+            secrets: Some(&[CdnSecret::Outgoing, CdnSecret::Incoming]),
+            grants: true,
+            presented: Some(OUTGOING_CODE),
+            expected: 404,
+        },
+        CdnCase {
+            label: "a rotation naming two secrets, the incoming code",
+            secrets: Some(&[CdnSecret::Outgoing, CdnSecret::Incoming]),
+            grants: true,
+            presented: Some(INCOMING_CODE),
+            expected: 404,
+        },
+        CdnCase {
+            label: "a rotation naming two secrets, a code neither holds",
+            secrets: Some(&[CdnSecret::Outgoing, CdnSecret::Incoming]),
+            grants: true,
+            presented: Some(WHOLE_VALUE_CODE),
+            expected: 403,
+        },
+        CdnCase {
+            label: "a secret this account holds nothing under",
+            secrets: Some(&[CdnSecret::NeverCreated]),
+            grants: true,
+            presented: Some(OUTGOING_CODE),
+            expected: 403,
+        },
+        CdnCase {
+            label: "a secret stating no CDN identifier field",
+            secrets: Some(&[CdnSecret::WholeValue]),
+            grants: true,
+            presented: Some(WHOLE_VALUE_CODE),
+            expected: 403,
+        },
+        CdnCase {
+            label: "a secret scheduled for deletion, and the code it stated",
+            secrets: Some(&[CdnSecret::Deleted]),
+            grants: true,
+            presented: Some(DELETED_CODE),
+            expected: 403,
+        },
+        CdnCase {
+            label: "a live secret named beside a deleted one, and the live code",
+            secrets: Some(&[CdnSecret::Deleted, CdnSecret::Outgoing]),
+            grants: true,
+            presented: Some(OUTGOING_CODE),
+            expected: 404,
+        },
+        CdnCase {
+            label: "a document granting nothing, and a code the named secret holds",
+            secrets: Some(&[CdnSecret::Outgoing]),
+            grants: false,
+            presented: Some(OUTGOING_CODE),
+            expected: 403,
+        },
+        CdnCase {
+            label: "a document granting nothing, with no CDN authorization",
+            secrets: None,
+            grants: false,
+            presented: None,
+            expected: 403,
+        },
+    ]
+}
+
+/// A MediaPackageV2 emulator with AWS Secrets Manager mounted beside it on ONE engine, plus
+/// the two clients rule 7 needs: the signed control plane, and the ANONYMOUS player that
+/// fetches a published URL.
+struct CdnEmulator {
+    router: MultiServiceRouter,
+}
+
+impl CdnEmulator {
+    fn new() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        // This suite signs nothing: it exercises handler behaviour, not authentication.
+        router.set_request_authentication(false);
+        router.register_service(
+            service_com_amazonaws_mediapackagev2_mediapackagev2::EmulatedService::new(Arc::clone(
+                &engine,
+            )),
+        );
+        // Whether a presented code is the one a secret holds is Secrets Manager's own fact
+        // about its own resource, so that service answers it from its own store here
+        // rather than a stand-in for one.
+        router.register_service(
+            service_com_amazonaws_secretsmanager_secretsmanager::EmulatedService::new(engine),
+        );
+        Self { router }
+    }
+
+    /// Send one request and return its status and body text.
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        host: &str,
+        headers: &[(&str, &str)],
+        payload: Vec<u8>,
+    ) -> (u16, String) {
+        let mut request = http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", host);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request
+            .body(bytes::Bytes::from(payload))
+            .expect("a well-formed test request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let body = String::from_utf8_lossy(&response.into_body()).to_string();
+        (status, body)
+    }
+
+    /// One MediaPackageV2 control-plane call, signed for this service.
+    async fn control(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let payload = body.map(|body| body.to_string()).unwrap_or_default();
+        let (status, text) = self
+            .send(
+                method,
+                path,
+                &format!("mediapackagev2.{REGION}.amazonaws.com"),
+                &[
+                    ("content-type", "application/json"),
+                    (
+                        "authorization",
+                        &format!(
+                            "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{REGION}\
+                             /mediapackagev2/aws4_request, SignedHeaders=host, Signature=00"
+                        ),
+                    ),
+                ],
+                payload.into_bytes(),
+            )
+            .await;
+        (status, parsed_body(method, path, status, &text))
+    }
+
+    /// One AWS Secrets Manager call, the way a client makes it: the target names the
+    /// operation and the credential scope names the service.
+    async fn secrets(&self, operation: &str, body: Value) -> (u16, Value) {
+        let path = "/";
+        let (status, text) = self
+            .send(
+                "POST",
+                path,
+                &format!("secretsmanager.{REGION}.amazonaws.com"),
+                &[
+                    ("content-type", "application/x-amz-json-1.1"),
+                    ("x-amz-target", &format!("secretsmanager.{operation}")),
+                    (
+                        "authorization",
+                        &format!(
+                            "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{REGION}\
+                             /secretsmanager/aws4_request, SignedHeaders=host;x-amz-target, \
+                             Signature=00"
+                        ),
+                    ),
+                ],
+                body.to_string().into_bytes(),
+            )
+            .await;
+        (status, parsed_body(operation, path, status, &text))
+    }
+
+    /// One ANONYMOUS fetch of a published egress URL, presenting `identifier` as its CDN
+    /// authorization code when the row gives one — no credential of any kind, which is what
+    /// a player and a content delivery network send.
+    async fn fetch(
+        &self,
+        method: &str,
+        host: &str,
+        path: &str,
+        identifier: Option<&str>,
+    ) -> (u16, String) {
+        let headers: Vec<(&str, &str)> = identifier
+            .map(|code| vec![(CDN_IDENTIFIER_HEADER, code)])
+            .unwrap_or_default();
+        self.send(method, path, host, &headers, Vec::new()).await
+    }
+}
+
+/// A response body as JSON, or `Value::Null` for an empty one.
+fn parsed_body(operation: &str, path: &str, status: u16, text: &str) -> Value {
+    if text.is_empty() {
+        return Value::Null;
+    }
+    serde_json::from_str(text).unwrap_or_else(|error| {
+        panic!("{operation} {path} answered {status} with a body that is not JSON: {error}: {text}")
+    })
+}
+
+/// Create the secret `name` holding `value` through Secrets Manager's OWN API, and answer
+/// the ARN it allocated — the ARN an endpoint's CDN authorization names it by.
+async fn create_cdn_secret(emulator: &CdnEmulator, name: &str, value: String) -> String {
+    // "If you generate a raw HTTP request to the Secrets Manager service endpoint, then you
+    // must generate a ClientRequestToken", which is modelled `@length 32..64`.
+    let mut token = format!("{name}-version-");
+    while token.len() < 32 {
+        token.push('0');
+    }
+    let (status, created) = emulator
+        .secrets(
+            "CreateSecret",
+            json!({"Name": name, "SecretString": value, "ClientRequestToken": token}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "setup: creating the secret {name:?} expected 200, got {status} {created}"
+    );
+    created["ARN"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: the created secret {name:?} must carry an ARN: {created}"))
+        .to_string()
+}
+
+/// RULE 7 — the CDN authorization an origin endpoint's policy carries gates that endpoint's
+/// egress plane: a fetch of a published URL is served only when it presents the
+/// authorization header with a code one of the named secrets holds, and every other fetch
+/// gets the endpoint's access-denied `403`.
+#[tokio::test]
+async fn the_cdn_authorization_a_policy_carries_gates_the_endpoints_egress_plane() {
+    const GROUP: &str = "cdn-grp";
+    const CHANNEL: &str = "cdn-chn";
+    const ENDPOINT: &str = "cdn-ep";
+
+    let emulator = CdnEmulator::new();
+    let (status, group) = emulator
+        .control("POST", "/channelGroup", Some(json!({"ChannelGroupName": GROUP})))
+        .await;
+    assert_eq!(status, 200, "setup: creating the group answered {status} {group}");
+    let (status, channel) = emulator
+        .control(
+            "POST",
+            &format!("/channelGroup/{GROUP}/channel"),
+            Some(json!({"ChannelName": CHANNEL, "InputType": "HLS"})),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "setup: creating the channel answered {status} {channel}"
+    );
+    let (status, endpoint) = emulator
+        .control(
+            "POST",
+            &format!("/channelGroup/{GROUP}/channel/{CHANNEL}/originEndpoint"),
+            Some(json!({
+                "OriginEndpointName": ENDPOINT,
+                "ContainerType": "TS",
+                "HlsManifests": [{"ManifestName": "index"}],
+            })),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "setup: creating the endpoint answered {status} {endpoint}"
+    );
+    let manifest_url = endpoint["HlsManifests"][0]["Url"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: the endpoint must publish a manifest URL: {endpoint}"))
+        .to_string();
+    // The one URL splitter this crate's data-plane suites share.
+    let (egress_host, egress_path) =
+        crate::rejection_rule_and_negative_paths::split_url(&manifest_url);
+
+    // The secrets, each created through the owning service's own API: two live halves of a
+    // rotation, one whose value states no field, and one that is scheduled for deletion.
+    let arns = CdnSecretArns {
+        outgoing: create_cdn_secret(
+            &emulator,
+            "cdn-outgoing",
+            json!({CDN_IDENTIFIER_FIELD: OUTGOING_CODE}).to_string(),
+        )
+        .await,
+        incoming: create_cdn_secret(
+            &emulator,
+            "cdn-incoming",
+            json!({CDN_IDENTIFIER_FIELD: INCOMING_CODE}).to_string(),
+        )
+        .await,
+        whole_value: create_cdn_secret(&emulator, "cdn-whole", WHOLE_VALUE_CODE.to_string()).await,
+        deleted: create_cdn_secret(
+            &emulator,
+            "cdn-deleted",
+            json!({CDN_IDENTIFIER_FIELD: DELETED_CODE}).to_string(),
+        )
+        .await,
+        never_created: format!("arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:cdn-never-made"),
+    };
+    // "If a secret is scheduled for deletion, then its details, including the encrypted
+    // secret value, is not accessible" — the shortest window the model admits.
+    let (status, deleted) = emulator
+        .secrets(
+            "DeleteSecret",
+            json!({"SecretId": arns.deleted, "RecoveryWindowInDays": 7}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "setup: scheduling the secret for deletion answered {status} {deleted}"
+    );
+
+    let role_arn = format!("arn:aws:iam::{ACCOUNT}:role/MediaPackageCdnAuth");
+    for case in cdn_cases() {
+        let label = case.label;
+        // A grant of every action to everyone, so the row's answer turns on the CDN
+        // authorization half and holds for both methods a player uses; the non-granting
+        // rows name an action egress never needs.
+        let document = crate::rejection_rule_and_negative_paths::grant_policy(if case.grants {
+            "mediapackagev2:*"
+        } else {
+            "mediapackagev2:PutObject"
+        });
+        let mut body = json!({"Policy": document});
+        if let Some(secrets) = case.secrets {
+            let named: Vec<String> = secrets
+                .iter()
+                .map(|secret| arns.of(*secret).to_string())
+                .collect();
+            body["CdnAuthConfiguration"] = json!({
+                "CdnIdentifierSecretArns": named,
+                "SecretsRoleArn": role_arn,
+            });
+        }
+        let (status, stored) = emulator
+            .control(
+                "POST",
+                &format!(
+                    "/channelGroup/{GROUP}/channel/{CHANNEL}/originEndpoint/{ENDPOINT}/policy"
+                ),
+                Some(body.clone()),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: attaching the policy expected 200, got {status} {stored}"
+        );
+
+        // The record a fetch is judged by is the one a caller reads back: the put's two
+        // halves both round-trip through the implemented get.
+        let (status, read) = emulator
+            .control(
+                "GET",
+                &format!(
+                    "/channelGroup/{GROUP}/channel/{CHANNEL}/originEndpoint/{ENDPOINT}/policy"
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: reading the policy back expected 200, got {status} {read}"
+        );
+        assert_eq!(
+            read["CdnAuthConfiguration"],
+            body
+                .get("CdnAuthConfiguration")
+                .cloned()
+                .unwrap_or(Value::Null),
+            "case {label:?}: the attached CDN authorization must be reported back, got {read}"
+        );
+
+        // Both methods an audience uses, each authorized by the action its own method needs.
+        for method in ["GET", "HEAD"] {
+            let (status, answered) = emulator
+                .fetch(method, &egress_host, &egress_path, case.presented)
+                .await;
+            assert_eq!(
+                status, case.expected,
+                "case {label:?} ({method}): expected HTTP {}, got {status} with body \
+                 {answered:?}",
+                case.expected
+            );
+            if case.expected == 403 && method == "GET" {
+                assert!(
+                    answered.to_lowercase().contains("access denied"),
+                    "case {label:?} ({method}): a withheld fetch must say access denied, got \
+                     {answered:?}"
+                );
+            }
+        }
+    }
+
+    // And the gate follows the record: replacing the policy with the same document and NO
+    // CDN authorization opens the plane to a fetch presenting no code at all.
+    let (status, stored) = emulator
+        .control(
+            "POST",
+            &format!("/channelGroup/{GROUP}/channel/{CHANNEL}/originEndpoint/{ENDPOINT}/policy"),
+            Some(json!({
+                "Policy": crate::rejection_rule_and_negative_paths::grant_policy(
+                    "mediapackagev2:*",
+                ),
+            })),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"the CDN authorization is dropped\": the put expected 200, got {status} {stored}"
+    );
+    let (status, answered) = emulator
+        .fetch("GET", &egress_host, &egress_path, None)
+        .await;
+    assert_eq!(
+        status, 404,
+        "case \"the CDN authorization is dropped\": expected HTTP 404, got {status} with body \
+         {answered:?}"
+    );
 }

@@ -56,6 +56,12 @@ cron = "0.15"
 # The UTC calendar those occurrences are counted on ("Secrets Manager rotation schedules use
 # UTC time zone"), which is also the clock type the cron evaluator reads.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# Compares a value a caller presented with the one a secret holds without leaking how much of
+# it matched (`state::envelope::StoredValue::states_field_value`). The maintained comparison
+# the sibling services use for the same job, at the same version; `ring`'s own
+# `constant_time::verify_slices_are_equal` is deprecated, which this workspace's `-D warnings`
+# build rejects.
+subtle = "2.6"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

@@ -42,3 +42,43 @@ Actual: no matching event is ever observable — the check is cut off while poll
 5. Poll ReceiveMessage on the queue: nothing arrives (correct, no target wired).
 6. SetQueueAttributes with a policy allowing events.amazonaws.com for the rule ARN, then PutTargets the queue on the same rule; ListTargetsByRule now shows 1 target.
 7. Push a second, distinct image and poll ReceiveMessage for an event with detail-type `ECR Image Scan` and detail.image-digest equal to the new digest: no such event is ever delivered, so the positive control cannot distinguish "no target" from "no event".
+
+## Resolution
+
+The confirmation this issue asks a fixer for was made, and it comes out the other way: a push
+into a repository scanning is configured for on push IS scanned, the run that finishes IS
+announced once on the account's default event bus as `source` `aws.ecr` / `detail-type` `ECR
+Image Scan`, and EventBridge DOES deliver it to a matching rule's wired SQS target, while a
+matching rule holding no target delivers nothing. That path is `src/state/scan_events.rs` in
+the ECR crate, armed by `src/ops/put_image.rs`, and it is held to end to end over the
+assembled emulator by `core/router/tests/all/ecr_scan_on_push_event_reaches_its_queue_target.rs`
+(the announcement member for member, the no-target leg and the positive control on the SAME
+rule), `..._reaches_a_rule_scoped_queue_target.rs` (the raw layer-upload push, the scoping of
+the queue's grant, and the same delivery with every signature verified) and
+`ecr_scan_announcement_reaches_a_waiting_queue_consumer.rs` (a consumer whose
+`ReceiveMessage` was already waiting when the delivery happened).
+
+What this change adds is the axis of the same rule no suite reached: the OTHER standing
+instruction. Scanning on push is asked for either by the repository's own
+`imageScanningConfiguration.scanOnPush` or by a `SCAN_ON_PUSH` rule of the registry's `BASIC`
+scanning configuration, and only the first had a cross-service suite. The new
+`core/router/tests/all/ecr_registry_scanning_configuration_scan_announcement.rs` drives a
+table over which instruction asks for the scan (a registry filter covering a namespace
+through its wildcard, a registry filter naming one repository exactly, the repository's own
+flag) and over the boundary (a repository no filter matches, and a repository whose name is
+the namespace filter's prefix alone — neither is scanned, so nothing is announced for it and
+the image reports no scan), and it pins that EventBridge routes the announcement by the
+terminal status it carries: of two rules on one repository differing only in the
+`scan-status` their pattern names, the one naming the status the run ended in receives it and
+the one naming the other terminal status of the vocabulary receives nothing.
+
+REMAINING DIVERGENCE, unchanged from the earlier resolutions of this same replay key
+(`issues/things-that-now-work/20261029T174654Z-cloudwatch-ecr-ecs-an-ecr-image-push-and.md`,
+`...20261114T165735Z-cloudwatch-ecr-ecs-ecr-scan-on-push-emits-no-ecr-image.md`,
+`...20261202T040408Z-cloudwatch-ecr-ecs-a-scanonpush-image-push-delivers.md`): the recorded
+unit still ends "Check timed out after 60.0s" and no wire call of it diverges. As this report
+itself records, the check's absence leg polls the queue for 200 s before it may proceed and
+its delivery leg for 240 s, so it is cut off inside `sqs.receive_message` before either of
+its assertions is reached whatever the emulator answers — the harness's whole budget for the
+check is 60 s. The behaviour the check would assert is what the four cross-service suites
+above and the ECR crate's own `tests/all/scan_on_push.rs` hold the emulator to.

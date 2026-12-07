@@ -19,6 +19,11 @@
 //! create described the deployment at all, what the patch carries for the description (text,
 //! the empty string, nothing), and the length of that text at each bound of
 //! `StringWithLengthBetween0And1024` and one past it.
+//!
+//! The STATUS every accepted patch here answers with is [`DEPLOYMENT_PATCHED`], the one
+//! `crate::state::wire_status` owns for a PATCH that rewrites an api or one of its children;
+//! which operations answer it is `mutating_success_status.rs`'s subject, and this suite reads
+//! it on every row of its own table.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -28,6 +33,11 @@ use crate::api_lifecycle::{as_str, call, deployable_target, emulator, error_code
 /// The upper bound of `StringWithLengthBetween0And1024`, the shape
 /// `UpdateDeployment$Description` targets.
 const MAX_DESCRIPTION_LEN: usize = 1024;
+
+/// The status an accepted `UpdateDeployment` answers with: the one API Gateway answers a
+/// patch of an api or of a child of one with, which is not the `code: 200` the model declares
+/// for it (`crate::state::wire_status`, and `mutating_success_status.rs` for the rule).
+const DEPLOYMENT_PATCHED: u16 = 201;
 
 /// One row of the patch table.
 struct Row {
@@ -206,8 +216,9 @@ async fn update_deployment_describes_the_deployment_the_api_already_holds() {
 
         let (status, patched) = call(&emulator, "PATCH", &uri, Some(row.patch.clone())).await;
         assert_eq!(
-            status, 200,
-            "case {:?}: expected 200 from UpdateDeployment, got {status} {patched}",
+            status, DEPLOYMENT_PATCHED,
+            "case {:?}: expected {DEPLOYMENT_PATCHED} from UpdateDeployment, got {status} \
+             {patched}",
             row.case
         );
         assert_eq!(
@@ -341,8 +352,9 @@ async fn a_stage_pinned_to_a_patched_deployment_stays_pinned_to_it() {
     )
     .await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: expected 200 from UpdateDeployment, got {status} {patched}"
+        status, DEPLOYMENT_PATCHED,
+        "case {case:?}: expected {DEPLOYMENT_PATCHED} from UpdateDeployment, got {status} \
+         {patched}"
     );
 
     // The deployment is the same resource, so the stage serves the same deployment: a patch

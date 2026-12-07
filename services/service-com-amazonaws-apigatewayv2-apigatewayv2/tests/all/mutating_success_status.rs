@@ -9,24 +9,26 @@
 //!
 //! The rule these cases assert: **the success status of an operation is the status API
 //! Gateway answers it with, which for a handful of its writes is not the status the model's
-//! `@http` trait declares** — a PATCH that rewrites an api, a route or a route response is
-//! `201`, the two imports and the api-mapping create are `200`, the flush of a stage's
-//! authorizer cache is `200`, and the custom domain teardown is `202 Accepted` — **while
-//! every other operation answers its modelled `code`; and an answer that carries no content
-//! states the length it has (`content-length: 0`)**, whatever that status is.
+//! `@http` trait declares** — a PATCH that rewrites an api, a route, a route response or a
+//! deployment is `201`, the two imports and the api-mapping create are `200`, the flush of a
+//! stage's authorizer cache is `200`, and the custom domain teardown is `202 Accepted` —
+//! **while every other operation answers its modelled `code`; and an answer that carries no
+//! content states the length it has (`content-length: 0`)**, whatever that status is.
 //!
 //! The modelled codes each row is measured against come from the model itself
 //! (`smithy_query(query="operation", operation="UpdateApi,UpdateRoute,UpdateRouteResponse,\
-//! ImportApi,ReimportApi,CreateApiMapping,ResetAuthorizersCache,DeleteDomainName,\
-//! DeleteApiMapping,DeleteRoute,DeleteVpcLink")`), and the statuses that differ from them
-//! are single-homed in `crate::state::wire_status`.
+//! UpdateDeployment,GetDeployment,ImportApi,ReimportApi,CreateApiMapping,\
+//! ResetAuthorizersCache,DeleteDomainName,DeleteApiMapping,DeleteRoute,DeleteVpcLink")`),
+//! and the statuses that differ from them are single-homed in `crate::state::wire_status`.
 //!
 //! The rows span what the rule generalises over: the HTTP method (POST, PUT, PATCH, DELETE,
 //! GET), the resource family (an api, a child of an api, a child of a child, a custom domain
 //! name, a mapping under one, a VPC link), whether the answer carries a body or none, and —
 //! on either side of the rule — the operations whose answer differs from their modelled code
 //! and the operations whose answer is their modelled code. The recorded steps that filed the
-//! issue (a `PATCH /v2/apis/{apiId}`, a `DELETE /v2/domainnames/{domainName}`) are two rows.
+//! issues behind this suite (a `PATCH /v2/apis/{apiId}`, a
+//! `PATCH /v2/apis/{apiId}/deployments/{deploymentId}`, a
+//! `DELETE /v2/domainnames/{domainName}`) are three of its rows.
 //!
 //! NOTE on framing: what is pinned here is the length the SERVICE states, which the
 //! in-process front door delivers unchanged. A client reached over HTTP/1.1 does not see it
@@ -124,6 +126,8 @@ struct Fixture {
     route: String,
     integration: String,
     stage: String,
+    /// A deployment of that api, for the rows that address a deployment.
+    deployment: String,
     /// A WEBSOCKET api holding a route and a response of that route.
     socket_api: String,
     socket_route: String,
@@ -198,6 +202,17 @@ async fn fixture(emulator: &MultiServiceRouter) -> Fixture {
         json!({ "stageName": "prod" }),
         201,
         "stageName",
+    )
+    .await;
+    let deployment = created(
+        emulator,
+        "a deployment of the HTTP api",
+        &format!("/v2/apis/{api}/deployments"),
+        json!({ "description": "the deployed cut" }),
+        // The status the model itself binds to `CreateDeployment`, beside the `201` this
+        // table pins for the PATCH of the deployment it mints.
+        201,
+        "deploymentId",
     )
     .await;
 
@@ -304,6 +319,7 @@ async fn fixture(emulator: &MultiServiceRouter) -> Fixture {
         route,
         integration,
         stage,
+        deployment,
         socket_api,
         socket_route,
         route_response,
@@ -324,6 +340,7 @@ fn rows(f: &Fixture) -> Vec<Row> {
         route,
         integration,
         stage,
+        deployment,
         socket_api,
         socket_route,
         route_response,
@@ -357,6 +374,14 @@ fn rows(f: &Fixture) -> Vec<Row> {
             method: "PATCH",
             uri: format!("/v2/apis/{socket_api}/routes/{socket_route}/routeresponses/{route_response}"),
             body: Some(json!({ "responseModels": { "$default": "Empty" } })),
+            status: 201,
+            empty: false,
+        },
+        Row {
+            case: "UpdateDeployment, a patch of a child of an api (modelled 200)",
+            method: "PATCH",
+            uri: format!("/v2/apis/{api}/deployments/{deployment}"),
+            body: Some(json!({ "description": "the deployed cut, annotated" })),
             status: 201,
             empty: false,
         },
@@ -460,6 +485,16 @@ fn rows(f: &Fixture) -> Vec<Row> {
             case: "GetApi, a read (modelled 200)",
             method: "GET",
             uri: format!("/v2/apis/{api}"),
+            body: None,
+            status: 200,
+            empty: false,
+        },
+        Row {
+            // The read of the very resource the patch above answers `201` for: only the
+            // write of it answers a status other than its modelled one.
+            case: "GetDeployment, a read of a child of an api (modelled 200)",
+            method: "GET",
+            uri: format!("/v2/apis/{api}/deployments/{deployment}"),
             body: None,
             status: 200,
             empty: false,
@@ -734,6 +769,35 @@ async fn the_status_a_write_answers_does_not_change_what_it_wrote() {
         as_str(&read, "description"),
         "the patched api",
         "case \"GetApi after UpdateApi\": expected the patched description, got {read}"
+    );
+
+    // The patch of a CHILD answered `201` wrote what it carried too, and the reader of that
+    // child reports it: the status a write answers and the record it left are independent.
+    let deployment_uri = format!(
+        "/v2/apis/{}/deployments/{}",
+        fixture.api, fixture.deployment
+    );
+    let (status, patched_deployment) = call(
+        &emulator,
+        "PATCH",
+        &deployment_uri,
+        Some(json!({ "description": "the deployed cut, annotated" })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case \"UpdateDeployment\": expected 201, got {status} {patched_deployment}"
+    );
+    let (status, read_deployment) = call(&emulator, "GET", &deployment_uri, None).await;
+    assert_eq!(
+        status, 200,
+        "case \"GetDeployment after UpdateDeployment\": expected 200, got {status} \
+         {read_deployment}"
+    );
+    assert_eq!(
+        read_deployment, patched_deployment,
+        "case \"GetDeployment after UpdateDeployment\": expected the patched record, got \
+         {read_deployment}"
     );
 
     // The reimport answered `200` replaced the definition the api carried.

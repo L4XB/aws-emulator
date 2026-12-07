@@ -41,8 +41,9 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::ops::types::{
-    AccessDeniedException, HandshakeAlreadyInStateException, HandshakeConstraintViolationException,
-    HandshakeNotFoundException, InvalidHandshakeTransitionException,
+    AccessDeniedException, ConstraintViolationException, HandshakeAlreadyInStateException,
+    HandshakeConstraintViolationException, HandshakeNotFoundException,
+    InvalidHandshakeTransitionException,
 };
 
 /// One invitation to join an organization, keyed in the store by its handshake's `h-…` id.
@@ -58,6 +59,15 @@ pub struct InvitationRecord {
     /// The organization this invitation is INTO: an organization another account manages,
     /// so its `master_account_id` is never the account this emulator presents.
     pub organization: OrganizationRecord,
+    /// The one-time passcode this invitation is answered with, when its handshake is
+    /// verified that way, and `None` when it is answered without one.
+    ///
+    /// Some handshakes carry their recipient's identity check with them — a passcode sent
+    /// "to the primary email address of the invited account" that the answer presents —
+    /// and the `VERIFICATION_METHOD` entry of the handshake's `Resources` is what tells a
+    /// client which kind this is. Everything that passcode decides lives in
+    /// [`super::one_time_passcodes`].
+    pub verification: Option<OneTimePasscodeRecord>,
 }
 
 /// How answering an invitation is refused, as
@@ -78,6 +88,10 @@ pub enum InvitationRefusal {
     /// The account is already a member of an organization, and an account belongs to at
     /// most one (HTTP 409).
     AlreadyInAnOrganization(HandshakeConstraintViolationException),
+    /// The one-time passcode the answer presented — or did not present — does not verify
+    /// the account the handshake was sent to (HTTP 409), carrying the
+    /// `ConstraintViolationExceptionReason` that names which.
+    PasscodeNotVerified(ConstraintViolationException),
 }
 
 impl InvitationRefusal {
@@ -159,7 +173,7 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     /// What tells a handshake this account may not answer from one that does not exist at
     /// all: a responsibility transfer's handshake is awaiting the OTHER organization's
     /// answer, so the account that SENT it is not the party that answers it.
-    fn holds_handshake_awaiting_another_party(&self, handshake_id: &str) -> bool {
+    pub(super) fn holds_handshake_awaiting_another_party(&self, handshake_id: &str) -> bool {
         self.responsibility_transfers
             .values()
             .any(|transfer| transfer.handshake.id == handshake_id)
@@ -175,16 +189,53 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     /// account, the resources are what the invited owner is told about the organization,
     /// and the handshake stands `REQUESTED` until this account answers it.
     pub fn receive_invitation_to_join(&mut self, feature_set: &str) -> String {
+        self.receive_invitation(feature_set, SystemTime::now(), None)
+    }
+
+    /// Record an invitation this account has received whose handshake is verified by a
+    /// ONE-TIME PASSCODE, as of the instant `received_at` it arrived, and hand back the id
+    /// of the handshake it travels as.
+    ///
+    /// The other kind of invitation this control plane's environment presents: one whose
+    /// recipient is checked by "the one-time passcode that we sent to the primary email
+    /// address of the invited account" (`AcceptHandshakeRequest$OneTimePasscode`), so its
+    /// handshake carries the `VERIFICATION_METHOD` entry that says so, its answer presents
+    /// the passcode in force, and `ResendOneTimePasscode` sends a new one. The passcode is
+    /// sent when the invitation arrives, which is what `received_at` dates: both the
+    /// passcode's own validity and the wait before the next one are measured from it.
+    pub fn receive_invitation_to_join_verified_by_passcode(
+        &mut self,
+        feature_set: &str,
+        received_at: SystemTime,
+    ) -> String {
+        let passcode = self.mint_one_time_passcode();
+        self.receive_invitation(
+            feature_set,
+            received_at,
+            Some(OneTimePasscodeRecord::sent(passcode, received_at)),
+        )
+    }
+
+    /// The one writer of a received invitation, whichever way its handshake is verified:
+    /// the organization, the parties, the resources and the expiry all follow from
+    /// `feature_set`, from the account the invitation was sent to and from `received_at`,
+    /// and `verification` is the passcode the answer presents when there is one.
+    fn receive_invitation(
+        &mut self,
+        feature_set: &str,
+        received_at: SystemTime,
+        verification: Option<OneTimePasscodeRecord>,
+    ) -> String {
         let organization = self.mint_organization_managed_by_another_account(feature_set);
         let handshake_id = self.mint_handshake_id();
         let invited_account = ::engine::emulator_account_id().to_string();
-        let requested = SystemTime::now();
+        let requested = received_at;
         // `SystemTime + Duration` panics on overflow, so the instant is computed without
         // one: an unrepresentable expiry falls back to the request instant rather than
         // taking the process down.
         let expires = requested.checked_add(HANDSHAKE_LIFETIME).unwrap_or(requested);
 
-        let handshake = HandshakeRecord {
+        let mut handshake = HandshakeRecord {
             arn: organization_arn_of(
                 &organization.master_account_id,
                 &format!(
@@ -230,12 +281,22 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
                 },
             ],
         };
+        // A handshake verified by a one-time passcode says so in its `Resources`, which is
+        // what tells a client its answer has to present one; the entry follows the record
+        // of that passcode rather than being written beside it.
+        if verification.is_some() {
+            handshake.resources.push(HandshakeResourceRecord {
+                resource_type: HANDSHAKE_RESOURCE_VERIFICATION_METHOD.to_string(),
+                value: VERIFICATION_METHOD_ONE_TIME_PASSCODE.to_string(),
+            });
+        }
 
         self.invitations.insert(
             handshake_id.clone(),
             InvitationRecord {
                 handshake,
                 organization,
+                verification,
             },
         );
         handshake_id
@@ -256,16 +317,22 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     ///   to, which is `HandshakeAlreadyInStateException` itself ("you can't accept a
     ///   handshake that was already accepted");
     /// * one that has lapsed, been declined or been canceled cannot be accepted at all;
+    /// * one whose handshake is verified by a one-time passcode is answered only by the
+    ///   passcode in force, and one that is not is answered only WITHOUT a passcode
+    ///   ([`InvitationRecord::verify_one_time_passcode`]) — the identity check is what the
+    ///   answer has to pass before anything about the answering account is looked at;
     /// * and an account that already belongs to an organization cannot join a second, which
     ///   is what the `ALREADY_IN_AN_ORGANIZATION` reason states.
     ///
-    /// Nothing is written on any of those answers, and nothing UNDER the organization is
+    /// Nothing is written on any of those answers but the wrong-passcode count a presented
+    /// passcode that does not match adds to, and nothing UNDER the organization is
     /// written on the served one: an account that is not an organization's management
     /// account can read neither its roots, nor its OUs, nor its account roster, so there is
     /// no such state for this account to hold.
     pub fn accept_invitation(
         &mut self,
         handshake_id: &str,
+        one_time_passcode: Option<&str>,
         now: SystemTime,
     ) -> Result<HandshakeRecord, InvitationRefusal> {
         // Whether this account already belongs to an organization is one question with one
@@ -297,6 +364,9 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
             HANDSHAKE_STATE_ACCEPTED => return Err(InvitationRefusal::already_in_state()),
             _ => return Err(InvitationRefusal::invalid_transition()),
         }
+        invitation
+            .verify_one_time_passcode(one_time_passcode, now)
+            .map_err(InvitationRefusal::PasscodeNotVerified)?;
         if already_in_an_organization {
             return Err(InvitationRefusal::already_in_an_organization());
         }

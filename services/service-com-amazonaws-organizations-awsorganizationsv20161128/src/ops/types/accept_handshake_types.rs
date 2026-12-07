@@ -15,6 +15,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-organizations-awsorgani
 #[derive(Debug, Clone, Default)]
 pub struct AcceptHandshakeInput {
     pub handshake_id: String,
+    pub one_time_passcode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.organizations#AcceptHandshakeResponse")]

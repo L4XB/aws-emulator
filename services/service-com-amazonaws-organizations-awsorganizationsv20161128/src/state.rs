@@ -34,6 +34,13 @@ pub use responsibility_transfers::*;
 mod invitations;
 pub use invitations::*;
 
+/// The one-time passcode a received handshake is verified by: the passcode in force, the
+/// quota of new ones a resource can still be sent, and what presenting or re-requesting
+/// one decides — one concern in its own file, re-exported here so every reader names one
+/// `crate::state` path.
+mod one_time_passcodes;
+pub use one_time_passcodes::*;
+
 /// Per-service state for com-amazonaws-organizations-awsorganizationsv20161128. A handler reaches it through [`service_state`].
 ///
 /// Membership of an organization is per ACCOUNT, and an account comes to belong to one in

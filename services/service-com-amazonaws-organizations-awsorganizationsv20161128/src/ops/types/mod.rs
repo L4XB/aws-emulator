@@ -66,6 +66,7 @@ pub mod move_account_types;
 pub mod put_resource_policy_types;
 pub mod register_delegated_administrator_types;
 pub mod remove_account_from_organization_types;
+pub mod resend_one_time_passcode_types;
 pub mod shared_types;
 pub mod tag_resource_types;
 pub mod terminate_responsibility_transfer_types;
@@ -178,6 +179,8 @@ pub use put_resource_policy_types::*;
 pub use register_delegated_administrator_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use remove_account_from_organization_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use resend_one_time_passcode_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

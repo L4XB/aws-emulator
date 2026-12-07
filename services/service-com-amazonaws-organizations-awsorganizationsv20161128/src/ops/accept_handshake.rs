@@ -18,6 +18,14 @@
 //! whose recipient is the other organization's management account — is refused for the
 //! party rather than answered here.
 //!
+//! Some handshakes carry their recipient's identity check with them: "Required only when
+//! the handshake's `Resources` includes a `VERIFICATION_METHOD` entry with the value
+//! `ONE_TIME_PASSCODE`" (`OneTimePasscode`), so such a handshake is answered only by the
+//! passcode in force and one that needs none is answered only without a passcode. That
+//! check is the store's
+//! ([`crate::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State::accept_invitation`]),
+//! shared with `ResendOneTimePasscode`, which sends a new passcode for the resource.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -82,6 +90,13 @@
 //! * `HandshakeId` (HandshakeId, len 0..34, pattern ^h-[0-9a-z]{8,32}$) **required** — ID for
 //!   the handshake that you want to accept. The regex pattern for handshake ID string
 //!   requires "h-" followed by from 8 to 32 lowercase letters or digits.
+//! * `OneTimePasscode` (OneTimePasscode, len 0..20, pattern ^[a-zA-Z0-9]*$, sensitive) — The
+//!   one-time passcode that we sent to the primary email address of the invited account.
+//!   Required only when the handshake's Resources includes a VERIFICATION_METHOD entry with
+//!   the value ONE_TIME_PASSCODE. If you requested a new passcode, specify the most recent
+//!   one. If you specify this parameter for a handshake that doesn't require a passcode, the
+//!   operation fails with ConstraintViolationException and the reason
+//!   ONE_TIME_PASSCODE_NOT_APPLICABLE.
 //!
 //! ## Output
 //!
@@ -237,10 +252,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `HandshakeId` carries the model's `@pattern ^h-[0-9a-z]{8,32}$`, so the
         // framework's centralized request walk has already refused anything outside it
         // before this handler runs: reaching here means the id is well formed, and whether
-        // it names a handshake this account may answer is the store's decision.
+        // it names a handshake this account may answer is the store's decision. The
+        // one-time passcode travels with it, since whether this handshake takes one — and
+        // whether the one presented is the passcode in force — is part of that same
+        // decision.
         let handshake = state
             .lock()
-            .accept_invitation(&input.handshake_id, ::std::time::SystemTime::now())
+            .accept_invitation(
+                &input.handshake_id,
+                input.one_time_passcode.as_deref(),
+                ::std::time::SystemTime::now(),
+            )
             .map_err(|refusal| {
                 AcceptHandshakeError::from(match refusal {
                     crate::state::InvitationRefusal::NotFound(error) => {
@@ -257,6 +279,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                     crate::state::InvitationRefusal::AlreadyInAnOrganization(error) => {
                         AcceptHandshakeErrorModeled::HandshakeConstraintViolationException(error)
+                    }
+                    crate::state::InvitationRefusal::PasscodeNotVerified(error) => {
+                        AcceptHandshakeErrorModeled::ConstraintViolationException(error)
                     }
                 })
             })?;

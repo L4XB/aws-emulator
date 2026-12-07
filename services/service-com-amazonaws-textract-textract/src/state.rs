@@ -96,10 +96,14 @@
 //!   read at, which [`ocr`] establishes by reading the page at each of its turns;
 //! * `BoundingBox` is "an axis-aligned COARSE representation of the location of the
 //!   recognized item" and `Polygon` is, "within the bounding box, a FINE-GRAINED polygon
-//!   around the recognized item", so a block reports both over the same marks: the box
-//!   around them, and their own outline — the extreme marks themselves, clockwise
-//!   from the corner the characters were read from — which follows the item's shape
-//!   instead of restating the box's corners.
+//!   around the recognized item", so a block reports both over the same item: the
+//!   axis-aligned box around it, and the four CORNERS of the quadrilateral it covers,
+//!   listed clockwise from the corner it was read from. The finer grain is the
+//!   quadrilateral's own skew against the page's axes, so an item square with the page —
+//!   every line and word, whose ink is measured as a rectangle of the page's own rows and
+//!   columns — outlines exactly its box's corners, and only an item whose frame is out of
+//!   square with the raster (the sheet a photographed page covers) outlines a
+//!   quadrilateral the box does not already state.
 //!
 //! ## What the analysis-only blocks ARE
 //!
@@ -2293,21 +2297,22 @@ fn read_from_corner(rotation: f32) -> usize {
     (((rotation / 90.0).round() as i32).rem_euclid(4)) as usize
 }
 
-/// The outline of the marks at `points`: the four extreme ones — the topmost, the
-/// rightmost, the bottommost and the leftmost — in the order the item they bound was
-/// read.
+/// The corners at `points` — the quadrilateral an item covers — ordered as the `Polygon`
+/// of the item they bound: its top-left corner first, then its top-right, bottom-right and
+/// bottom-left, turned to start at the corner the item was READ from.
 ///
 /// `Geometry$Polygon` is, "within the bounding box, a fine-grained polygon around the
 /// recognized item", against a `BoundingBox` that is "an axis-aligned COARSE
-/// representation" of the same place: so the polygon is taken from the marks themselves.
-/// Each of these four points is one of them, which puts the polygon inside the box around
-/// the same marks and on each of its edges, and lets it follow the item's own skew — the
-/// marks of a line whose glyphs do not all reach its top, or of a page photographed out of
-/// square, outline a slanted quadrilateral, while a solid rectangle of ink outlines its own
-/// rectangle.
+/// representation" of the same place: so the polygon is the item's own QUADRILATERAL,
+/// which is finer than the box exactly where that quadrilateral is out of square with the
+/// page's axes, and is the box's own corners where it is not. Which corner of the
+/// quadrilateral each point is follows from the quadrilateral itself — its topmost point is
+/// its top-left corner, its rightmost its top-right one, and so on round it — so the list
+/// puts every point on an edge of the box around it and starts at the item's leading
+/// corner.
 ///
-/// The list runs clockwise from the corner the item's characters were READ from, which for
-/// a page read as it was submitted is its top-left one and for a page read at a quarter
+/// That start runs clockwise from the corner the item's characters were READ from, which
+/// for a page read as it was submitted is its top-left one and for a page read at a quarter
 /// turn is the corner that turn started at.
 fn outline(points: &[Point], rotation: f32) -> Vec<Point> {
     if points.is_empty() {
@@ -2329,8 +2334,8 @@ fn outline(points: &[Point], rotation: f32) -> Vec<Point> {
             left = index;
         }
     }
-    // Clockwise from the extreme mark nearest the page's top-left corner, turned to start
-    // at the corner the characters were read from.
+    // Clockwise from the quadrilateral's own top-left corner, turned to start at the corner
+    // the characters were read from.
     let clockwise = [top, right, bottom, left];
     let first = read_from_corner(rotation);
     (0..clockwise.len())
@@ -2350,8 +2355,15 @@ struct Region {
 }
 
 impl Region {
-    /// The region [`ocr`] measured for one item off the submitted pixels.
-    fn measured(marks: &ocr::Marks, rotation: f32) -> Self {
+    /// The region of an item whose own QUADRILATERAL [`ocr`] measured off the submitted
+    /// pixels: the box around it, and that quadrilateral's four corners.
+    ///
+    /// For the one item of a page that is not ink laid out along the page's own rows — the
+    /// SHEET a page covers on the raster ([`ocr::sheet`]), which a photograph can set at any
+    /// angle to the frame around it. Its corners are then the four points the measurement
+    /// established, so the polygon follows the sheet instead of restating the corners of the
+    /// axis-aligned box around it.
+    fn detected(marks: &ocr::Marks, rotation: f32) -> Self {
         let points: Vec<Point> = marks
             .outline
             .iter()
@@ -2366,30 +2378,38 @@ impl Region {
         }
     }
 
-    /// The region a box is the whole of what was measured of: a block laid out on the
-    /// character grid, or one bounded by the blocks around it, has no finer outline than
-    /// that box's own corners.
+    /// The region of an item square with the page: the box it covers, outlined by that
+    /// box's own four corners.
+    ///
+    /// What every item read along the page's own rows and columns reports — a line, a word,
+    /// a cell, a field, and a block bounded by the blocks under it — whether its box was
+    /// measured off the ink ([`Self::of_ink`]), divided out of the line around it
+    /// ([`along`]) or laid out on the character grid ([`bounding_box`]): the quadrilateral
+    /// such an item covers IS that rectangle, so its corners are what the polygon names.
     fn of_box(bbox: BoundingBox, rotation: f32) -> Self {
         let polygon = outline(&corners(&bbox), rotation);
         Self { bbox, polygon }
     }
 
+    /// The region of ink [`ocr`] measured for one item off the submitted pixels: the extent
+    /// of that ink, which a line or a word of a page read along its own rows covers as a
+    /// rectangle.
+    fn of_ink(rect: &ocr::Rect, rotation: f32) -> Self {
+        Self::of_box(box_of(rect), rotation)
+    }
+
     /// The region spanning every one of `regions`: the box around them all, outlined by
-    /// the marks they were themselves measured over.
+    /// that box's corners.
+    ///
+    /// Every item spanning others — a `LINE` over its words, a `KEY_VALUE_SET` over the
+    /// words of its half, a `CELL`, a `TABLE` — spans them along the page's own rows, so the
+    /// quadrilateral it covers is the rectangle around them ([`Self::of_box`]).
     fn spanning<'a>(
         regions: impl IntoIterator<Item = &'a Self>,
         rotation: f32,
     ) -> Option<Self> {
-        let mut boxes: Vec<BoundingBox> = Vec::new();
-        let mut points: Vec<Point> = Vec::new();
-        for region in regions {
-            boxes.push(region.bbox.clone());
-            points.extend(region.polygon.iter().cloned());
-        }
-        Some(Self {
-            bbox: union_of(&boxes)?,
-            polygon: outline(&points, rotation),
-        })
+        let boxes: Vec<BoundingBox> = regions.into_iter().map(|r| r.bbox.clone()).collect();
+        Some(Self::of_box(union_of(&boxes)?, rotation))
     }
 
     /// This region as the `Geometry` a block reports it.
@@ -2582,7 +2602,7 @@ fn layout_page(
                 .map(|line| {
                     line.words
                         .iter()
-                        .map(|word| Region::measured(&word.marks, rotation))
+                        .map(|word| Region::of_ink(&word.marks.rect, rotation))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -2607,7 +2627,7 @@ fn layout_page(
                         text,
                         id: block_id(key, "WORD", &[page_index, index, wi]),
                         region: match (measured_word, measured_span.as_ref()) {
-                            (Some(word), _) => Region::measured(&word.marks, rotation),
+                            (Some(word), _) => Region::of_ink(&word.marks.rect, rotation),
                             (None, Some(span)) => Region::of_box(
                                 along(&span.bbox, column, chars, line_chars),
                                 rotation,
@@ -2840,8 +2860,9 @@ pub fn blocks(key: &str, content: &DocumentContent, features: FeatureSet) -> Vec
         // or scanned as a page, and the part of it the sheet covers for a page inside a
         // larger frame. The box around the page's ink is NOT that extent — it is the extent
         // of the page's own CHILDREN, so a page of one line would report that line's own
-        // rectangle as the page's. The polygon is the measured sheet's own OUTLINE, taken
-        // from the same pixels as the box and so inside it and touching each of its edges:
+        // rectangle as the page's. The polygon is the measured sheet's own four CORNERS,
+        // taken from the same pixels as the box and so inside it and touching each of its
+        // edges:
         // `Geometry$Polygon` is "within the bounding box, a fine-grained polygon around the
         // recognized item", so a sheet photographed out of square with the frame around it
         // reports the quadrilateral it covers rather than the corners of that box, while a
@@ -2849,7 +2870,7 @@ pub fn blocks(key: &str, content: &DocumentContent, features: FeatureSet) -> Vec
         // text carries no measurement at all (no raster was read) reports the page it was
         // laid out on, which is the whole of it.
         let whole_page = ocr::Marks::whole_page();
-        let page_region = Region::measured(
+        let page_region = Region::detected(
             content.detected_page(page_index).unwrap_or(&whole_page),
             rotation,
         );

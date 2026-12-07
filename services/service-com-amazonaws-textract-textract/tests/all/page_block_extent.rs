@@ -305,7 +305,10 @@ fn page_of(case: &Case) -> GrayImage {
 
 /// The four corners of `rect`, clockwise from its top-left one, as the page-relative points
 /// `Polygon` is expressed in.
-fn corners_of(rect: &Rect) -> Vec<(f64, f64)> {
+///
+/// `pub(crate)`: `crate::corner_polygons_of_each_item` states the corner order a `Polygon`
+/// takes through this one reading of it rather than growing a second copy.
+pub(crate) fn corners_of(rect: &Rect) -> Vec<(f64, f64)> {
     vec![
         (rect.left, rect.top),
         (rect.right(), rect.top),

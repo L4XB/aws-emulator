@@ -14,12 +14,12 @@
 //!   reports the page those children were detected on: the sheet they stand on, never the
 //!   extent of one of them and never a stock rectangle repeated across blocks.
 //! * `Geometry$Polygon` is, "within the bounding box, a fine-grained polygon around the
-//!   recognized item", so its four points are that item's own extreme marks — the topmost,
-//!   the rightmost, the bottommost and the leftmost — and the list runs clockwise from the
-//!   corner the item's characters were READ from. A page read at a quarter turn therefore
-//!   starts its traversal at the corner that turn started at, which is what makes the
-//!   polygon a traversal of the item at the orientation the page was read at rather than a
-//!   restatement of the box's corners in a fixed order.
+//!   recognized item", so its four points are the CORNERS of the quadrilateral that item
+//!   covers — its top-left, top-right, bottom-right and bottom-left — and the list runs
+//!   clockwise from the corner the item's characters were READ from. A page read at a quarter
+//!   turn therefore starts its traversal at the corner that turn started at, which is what
+//!   makes the polygon a traversal of the item at the orientation the page was read at rather
+//!   than a restatement of the box's corners in a fixed order.
 //! * `Geometry$RotationAngle` "provides a numerical value corresponding to the rotation of
 //!   the WORD block. Possible values are 0, 90, 180, and 270", so it is the measured quarter
 //!   turn of the page the words were read off.
@@ -242,13 +242,13 @@ fn union_of(case: &str, blocks: &[&Value]) -> Option<Rect> {
 /// Every point of this block's polygon touches the edge of its own box that the traversal
 /// order puts it on, for a page whose characters were read at `turns` quarter turns.
 ///
-/// The polygon's points are the item's extreme marks — the topmost, the rightmost, the
-/// bottommost and the leftmost, in that clockwise order — started at the corner the
-/// characters were read from. So the i-th point of a page read at `turns` is the
-/// `(i + turns)`-th of them, and it lies on the edge that mark is extreme against. That is
-/// the one statement that distinguishes a traversal taken at the page's own read orientation
-/// from a list of corners in a fixed order, and it holds for a quarter turn as much as for a
-/// half one.
+/// The polygon's points are the corners of the quadrilateral the item covers — its top-left,
+/// its top-right, its bottom-right and its bottom-left, in that clockwise order — started at
+/// the corner the characters were read from. So the i-th point of a page read at `turns` is
+/// the `(i + turns)`-th of them, and it lies on the edge that corner leads with. That is the
+/// one statement that distinguishes a traversal taken at the page's own read orientation from
+/// a list of corners in a fixed order, and it holds for a quarter turn as much as for a half
+/// one.
 fn assert_read_from_corner(case: &str, block: &Value, turns: u8) {
     let rect = bbox_of(case, block);
     let polygon = polygon_of(case, block);
@@ -269,7 +269,7 @@ fn assert_read_from_corner(case: &str, block: &Value, turns: u8) {
         assert!(
             (expected - reported).abs() < 1e-6,
             "case {case:?}: {} block {} was read at {}°, so point {index} of its Polygon is \
-             the mark on the {edge} edge of its own BoundingBox ({expected}), got {reported} \
+             the corner on the {edge} edge of its own BoundingBox ({expected}), got {reported} \
              in {polygon:?} around {rect:?}",
             block_type(block),
             block_id(block),

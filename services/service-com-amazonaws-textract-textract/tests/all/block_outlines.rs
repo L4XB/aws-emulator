@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end coverage of the rule that a block's `Geometry$Polygon` is the FINE-GRAINED
-//! outline of the marks its `BoundingBox` coarsely bounds, measured off the submitted
-//! page.
+//! End-to-end coverage of the rule that a block's `Geometry$Polygon` is the QUADRILATERAL
+//! the recognized item covers on the submitted page, listed from the corner it was read
+//! from.
 //!
 //! The model draws the distinction the rule follows: `BoundingBox` is "an axis-aligned
 //! COARSE representation of the location of the recognized item", while `Polygon` is,
 //! "within the bounding box, a FINE-GRAINED polygon around the recognized item". So a
-//! polygon is taken from the marks themselves — its four points are the topmost, the
-//! rightmost, the bottommost and the leftmost mark the block was read from — which puts it
-//! inside that box, on each of the box's edges, and makes it follow the item's own shape
-//! rather than restate the four corners of the rectangle around it. The points run
+//! polygon names the item's four CORNERS, and the grain it adds over the box is the skew of
+//! that quadrilateral against the page's axes: an item square with the page — every line,
+//! word, field and cell of a page read along its own rows, and the sheet of a page submitted
+//! as a page — covers a rectangle, so its polygon is that rectangle's own four corners,
+//! while a sheet photographed out of square with the frame around it covers a quadrilateral
+//! its box does not state (`crate::sheet_outline_and_line_extent`'s rule). The points run
 //! clockwise from the corner the item's characters were READ from, so a page submitted
-//! turned reports the outline of each item in the frame it was read in. The one block
-//! whose item is not ink is the `PAGE`: it outlines the page, so its four points are the
-//! page's own corners.
+//! turned reports each item from the corner that turn started at — which is what lets a
+//! client take `Polygon[0]` for the item's leading corner.
 //!
 //! The rows of the table differ along what the rule generalises over: the size the text is
 //! drawn at, the polarity of the ink, the stroke weight, whether a rule is drawn across
@@ -239,8 +240,8 @@ pub(crate) fn assert_inscribed(case: &str, block: &Value) {
     }
 }
 
-/// Whether `polygon` is nothing but the four corners of the box around it, which is what a
-/// polygon measured over no marks of its own would be.
+/// Whether `polygon` is the four corners of the box around it, which is what an item square
+/// with the page covers.
 fn is_box_corners(polygon: &[Point]) -> bool {
     let left = polygon.iter().map(|p| p.0).fold(f64::MAX, f64::min);
     let right = polygon.iter().map(|p| p.0).fold(f64::MIN, f64::max);
@@ -321,22 +322,26 @@ async fn a_blocks_polygon_outlines_the_marks_its_bounding_box_bounds() {
             _ => {}
         }
 
-        // The outline of a block read off INK is FINER than the box around it: a page of
-        // printed characters has marks that do not reach the corners of the rectangle
-        // around them, so at least one block reports a polygon the box does not already
-        // state.
-        assert!(
-            blocks
-                .iter()
-                .any(|block| !is_box_corners(&polygon_of(case.name, block))),
-            "case {:?}: a polygon must be the fine-grained outline of its block's marks, \
-             but every block restated the corners of its own box: {:?}",
-            case.name,
-            blocks
-                .iter()
-                .map(|block| polygon_of(case.name, block))
-                .collect::<Vec<_>>()
-        );
+        // The grain a polygon adds over its box is the SKEW of the quadrilateral its item
+        // covers, never an apex of a glyph inside it: every item of a page read along its
+        // own rows — the lines, the words, the fields and the cells — covers a rectangle,
+        // and so does the sheet of a page submitted AS a page, so each of the four points is
+        // a CORNER of that block's own box. `crate::sheet_outline_and_line_extent` owns the
+        // other half: a sheet out of square with the frame around it outlines a
+        // quadrilateral its box does not state.
+        for block in &blocks {
+            let polygon = polygon_of(case.name, block);
+            assert!(
+                is_box_corners(&polygon),
+                "case {:?}: the {} block {} covers a rectangle of the page it was read on, so \
+                 its Polygon is that rectangle's own four corners, got {polygon:?} around \
+                 {:?}",
+                case.name,
+                block_type(block),
+                block_id(block),
+                bbox_of(case.name, block)
+            );
+        }
     }
 }
 

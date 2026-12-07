@@ -523,11 +523,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: crate::state::STATUS_CREATING.to_string(),
             created_at: now,
             modified_at: now,
-            ami_id: input.ami_id,
-            // A direct configuration the group carries only while the request made one: an
-            // empty list configures no security group of its own, which is what
-            // `ComputeNodeGroup$securityGroupIds` reports as absent
-            // ([`crate::state::stored_direct_setting`], the rule the update path shares).
+            // The three members a group carries only while a request configured one DIRECTLY
+            // on it, each written through the rule the update path shares
+            // ([`crate::state::stored_direct_setting`]): an empty list configures no security
+            // group of its own, which is what `ComputeNodeGroup$securityGroupIds` reports as
+            // absent, and `amiId` and `sshKeyName` are reported absent the same way.
+            ami_id: crate::state::stored_direct_setting(None, input.ami_id),
             security_group_ids: crate::state::stored_direct_setting(
                 None,
                 input.security_group_ids,

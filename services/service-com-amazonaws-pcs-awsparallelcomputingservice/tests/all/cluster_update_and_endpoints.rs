@@ -55,6 +55,12 @@ mod queue_update;
 #[path = "cluster_update_and_endpoints/compute_node_group_configuration_members.rs"]
 mod compute_node_group_configuration_members;
 
+// WHICH members hold a configuration made DIRECTLY on a compute node group — the whole class
+// whose update target admits the EMPTY value that removes one — and what a create does with
+// that same value, is its own suite, declared the same way.
+#[path = "cluster_update_and_endpoints/direct_setting_members.rs"]
+mod direct_setting_members;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 

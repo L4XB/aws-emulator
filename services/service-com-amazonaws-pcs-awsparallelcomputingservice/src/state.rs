@@ -2139,11 +2139,13 @@ impl<T> DirectSetting for Vec<T> {
 /// own — "This value isn't present if security groups aren't configured directly on the
 /// compute node group. In that case, PCS uses the security groups in the custom launch
 /// template" (`ComputeNodeGroup$securityGroupIds`, worded the same way on
-/// `ComputeNodeGroup$sshKeyName`) — and the UPDATE path takes it against a target that admits
-/// the EMPTY value (`SecurityGroupIdListOrEmpty`, `KeyPairNameOrEmpty`, whose `@length`
-/// minimum is 0 where the create's `KeyPairName` is 1). So a request carrying the empty value
-/// stores NO direct configuration, any other value it carries replaces the stored one, and a
-/// request that omits the member leaves the stored one alone.
+/// `ComputeNodeGroup$sshKeyName`, and on `ComputeNodeGroup$amiId` as "If not present, PCS uses
+/// the AMI ID specified in the custom launch template") — and the UPDATE path takes it against
+/// a target that admits the EMPTY value (`SecurityGroupIdListOrEmpty`, `KeyPairNameOrEmpty`,
+/// whose `@length` minimum is 0 where the create's `KeyPairName` is 1, and `AmiIdOrEmpty`,
+/// whose `@pattern` admits the empty string where the create's `AmiId` does not). So a request
+/// carrying the empty value stores NO direct configuration, any other value it carries
+/// replaces the stored one, and a request that omits the member leaves the stored one alone.
 pub fn stored_direct_setting<T: DirectSetting>(
     stored: Option<T>,
     requested: Option<T>,

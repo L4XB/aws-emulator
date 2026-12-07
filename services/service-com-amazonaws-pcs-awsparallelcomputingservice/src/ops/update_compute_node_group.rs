@@ -444,17 +444,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // alone. A request that asks for no change leaves the group where it is rather than
         // moving its status for nothing.
         let mut changed = false;
-        if let Some(ami_id) = input.ami_id {
-            group.ami_id = Some(ami_id);
-            changed = true;
-        }
         if let Some(subnet_ids) = input.subnet_ids {
             group.subnet_ids = subnet_ids;
             changed = true;
         }
-        // The two members this update takes against a target that admits the EMPTY value:
-        // each names a configuration made directly on the group, which the empty value
-        // REMOVES ([`crate::state::stored_direct_setting`], the rule the create path shares).
+        // The three members this update takes against a target that admits the EMPTY value
+        // (`AmiIdOrEmpty`, `SecurityGroupIdListOrEmpty`, `KeyPairNameOrEmpty`): each names a
+        // configuration made directly on the group, which the empty value REMOVES
+        // ([`crate::state::stored_direct_setting`], the rule the create path shares).
+        if input.ami_id.is_some() {
+            group.ami_id = crate::state::stored_direct_setting(group.ami_id.take(), input.ami_id);
+            changed = true;
+        }
         if input.security_group_ids.is_some() {
             group.security_group_ids = crate::state::stored_direct_setting(
                 group.security_group_ids.take(),

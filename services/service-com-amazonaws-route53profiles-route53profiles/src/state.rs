@@ -800,15 +800,46 @@ impl ComAmazonawsRoute53profilesRoute53profilesState {
 
     /// Whether the store holds a resource whose ARN is `arn`.
     ///
-    /// A tag operation addresses the resource by its ARN, so this is the lookup
-    /// each of them resolves that ARN through: a Profile and a Profile association
-    /// are the resources this service mints an ARN for, and their records keep it.
+    /// A tag operation addresses the resource by its ARN, so this is the lookup the
+    /// shared rule they all apply ([`Self::resolve_tagged_resource`]) answers the
+    /// existence half of: a Profile and a Profile association are the resources this
+    /// service mints an ARN for, and their records keep it.
     pub fn holds_tagged_resource(&self, arn: &str) -> bool {
         self.profiles.values().any(|profile| profile.arn == arn)
             || self
                 .profile_associations
                 .values()
                 .any(|association| association.arn == arn)
+    }
+
+    /// Resolve the `ResourceArn` a tag operation addresses, in the two steps every
+    /// tag operation of this service applies to it: a value that names no taggable
+    /// resource kind of this service is not something the service can hold tags for
+    /// at all, whatever the store holds, so it is refused as an invalid ARN
+    /// ([`tagged_resource_of_arn`], [`invalid_resource_arn`]); an ARN of a kind it
+    /// does tag, under which this store holds no resource, is reported as missing
+    /// and names the id and resource type the ARN gave ([`resource_not_found`]).
+    ///
+    /// The refusal is returned as the shared [`TaggedResourceRefusal`], which the
+    /// calling operation lifts into its own error enum at the call site
+    /// ([`TaggedResourceRefusal::lift`]): the rule and its wording are the same for
+    /// every tag operation, and only the enum naming the two errors differs.
+    ///
+    /// `Ok(())` means the store holds the resource the ARN names, so the operation
+    /// goes on to read or write its tags.
+    pub fn resolve_tagged_resource(&self, resource_arn: &str) -> Result<(), TaggedResourceRefusal> {
+        let Some((resource_type, resource_id)) = tagged_resource_of_arn(resource_arn) else {
+            return Err(TaggedResourceRefusal::InvalidArn(invalid_resource_arn(
+                resource_arn,
+            )));
+        };
+        if !self.holds_tagged_resource(resource_arn) {
+            return Err(TaggedResourceRefusal::NotFound(resource_not_found(
+                resource_id,
+                resource_type,
+            )));
+        }
+        Ok(())
     }
 
     /// The tags `arn` carries, as the modelled `TagMap` the wire reports: empty for
@@ -921,6 +952,39 @@ pub fn tagged_resource_of_arn(resource_arn: &str) -> Option<(&'static str, &str)
         .iter()
         .find(|(name, _)| *name == segment)
         .map(|(_, resource_type)| (*resource_type, resource_id))
+}
+
+/// The refusal a tag operation of this service answers a `ResourceArn` it cannot
+/// act on with, as [`ComAmazonawsRoute53profilesRoute53profilesState::resolve_tagged_resource`]
+/// decides it.
+///
+/// Every tag operation models the same two errors but names them under its own
+/// error enum, so the shared rule returns the error BODY and the call site lifts it
+/// into that enum through [`Self::lift`].
+#[derive(Debug)]
+pub enum TaggedResourceRefusal {
+    /// A `ResourceArn` that names no taggable resource of this service: reported as
+    /// the operation's `ValidationException`.
+    InvalidArn(crate::ops::types::ValidationException),
+    /// An ARN of a kind this service tags that the store holds no resource under:
+    /// reported as the operation's `ResourceNotFoundException`.
+    NotFound(crate::ops::types::ResourceNotFoundException),
+}
+
+impl TaggedResourceRefusal {
+    /// Lift this refusal into the calling operation's error enum, given that enum's
+    /// two variant constructors — the only thing that differs between the tag
+    /// operations.
+    pub fn lift<E>(
+        self,
+        validation: impl FnOnce(crate::ops::types::ValidationException) -> E,
+        not_found: impl FnOnce(crate::ops::types::ResourceNotFoundException) -> E,
+    ) -> E {
+        match self {
+            Self::InvalidArn(error) => validation(error),
+            Self::NotFound(error) => not_found(error),
+        }
+    }
 }
 
 /// `ValidationException` refusing a tag write that would take one resource past

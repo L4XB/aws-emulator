@@ -163,28 +163,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // An ARN that names no taggable resource kind of this service is not a value
-        // the service holds tags for at all, so it is refused as an invalid ARN rather
-        // than reported as an absent resource.
-        let Some((resource_type, resource_id)) =
-            crate::state::tagged_resource_of_arn(&input.resource_arn)
-        else {
-            return Err(ListTagsForResourceErrorModeled::ValidationException(
-                crate::state::invalid_resource_arn(&input.resource_arn),
-            )
-            .into());
-        };
-
         // "Lists the tags that you associated with the SPECIFIED resource": the tags
-        // are the ones held against that resource, so an ARN this store holds no
-        // resource under is reported as missing rather than as carrying no tags.
+        // are the ones held against that resource, so the shared rule the tag slice
+        // applies to a `ResourceArn` decides this one too — a value naming no taggable
+        // resource of this service is refused as an invalid ARN, and an ARN this store
+        // holds no resource under is reported as missing rather than as carrying no
+        // tags. Only this operation's error enum is named here.
         let store = state.lock();
-        if !store.holds_tagged_resource(&input.resource_arn) {
-            return Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(resource_id, resource_type),
-            )
-            .into());
-        }
+        store
+            .resolve_tagged_resource(&input.resource_arn)
+            .map_err(|refusal| {
+                refusal.lift(
+                    ListTagsForResourceErrorModeled::ValidationException,
+                    ListTagsForResourceErrorModeled::ResourceNotFoundException,
+                )
+            })?;
 
         // A resource nothing has tagged reports an empty map: `Tags` is required, so
         // the member is reported either way.

@@ -158,28 +158,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // An ARN that names no taggable resource kind of this service is not a value
-        // the service holds tags for at all, so it is refused as an invalid ARN rather
-        // than reported as an absent resource.
-        let Some((resource_type, resource_id)) =
-            crate::state::tagged_resource_of_arn(&input.resource_arn)
-        else {
-            return Err(UntagResourceErrorModeled::ValidationException(
-                crate::state::invalid_resource_arn(&input.resource_arn),
-            )
-            .into());
-        };
-
         // "Removes one or more tags from a SPECIFIED resource": the keys are removed
-        // from the resource the ARN names, so an ARN this store holds no resource
-        // under is reported as missing instead of being accepted as a no-op.
+        // from the resource the ARN names, so the shared rule the tag slice applies to
+        // a `ResourceArn` decides this one too — a value naming no taggable resource of
+        // this service is refused as an invalid ARN, and an ARN this store holds no
+        // resource under is reported as missing instead of being accepted as a no-op.
+        // Only this operation's error enum is named here.
         let mut store = state.lock();
-        if !store.holds_tagged_resource(&input.resource_arn) {
-            return Err(UntagResourceErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(resource_id, resource_type),
-            )
-            .into());
-        }
+        store
+            .resolve_tagged_resource(&input.resource_arn)
+            .map_err(|refusal| {
+                refusal.lift(
+                    UntagResourceErrorModeled::ValidationException,
+                    UntagResourceErrorModeled::ResourceNotFoundException,
+                )
+            })?;
         store.remove_tags(&input.resource_arn, &input.tag_keys);
 
         // The operation models no output member: the success is what says the keys are

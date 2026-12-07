@@ -50,7 +50,8 @@
 //!   per resource;
 //! * every tag operation refuses an ARN this service holds no resource under with
 //!   `ResourceNotFoundException`, and one that names no taggable resource of this
-//!   service with `ValidationException`, persisting nothing either way.
+//!   service with `ValidationException`, persisting nothing either way — one rule, so
+//!   all three answer any one ARN with the same status, error code and sentence.
 
 use std::collections::BTreeSet;
 
@@ -1332,6 +1333,154 @@ async fn every_tag_operation_refuses_an_arn_that_names_no_resource_of_this_servi
         tag_map(&held_tags),
         "a refused tag operation must leave every stored tag as it was"
     );
+}
+
+/// What the tag slice's `ResourceArn` rule says about one ARN: the store holds the
+/// resource it names, it names a resource kind this service tags but nothing is held
+/// under it (so a refusal names that id), or it names no taggable resource of this
+/// service at all.
+#[derive(Debug)]
+enum ArnVerdict {
+    Held,
+    Absent(String),
+    NotTaggable,
+}
+
+#[tokio::test]
+async fn one_arn_rule_decides_every_tag_operation_alike() {
+    let em = Emulator::new();
+
+    // The classes the rule generalises over, each driven through all three tag
+    // operations: an ARN of a resource the store holds, a well-formed ARN of a kind
+    // this service tags that it holds nothing under (in this partition and in
+    // another), and a value that is no taggable resource of this service — no ARN at
+    // all, another service's resource, a kind of this service that carries no tags,
+    // and a resource type with no id after it.
+    let mut rows: Vec<(String, String, ArnVerdict)> = Vec::new();
+    let held = taggable_arns(&em, "shared-arn-rule").await;
+    for (kind, arn) in &held {
+        rows.push((format!("held-{kind}"), arn.clone(), ArnVerdict::Held));
+    }
+    rows.extend([
+        (
+            "absent-profile".to_string(),
+            format!("arn:aws:route53profiles:{REGION}:{ACCOUNT_ID}:profile/rp-00112233445566aa"),
+            ArnVerdict::Absent("rp-00112233445566aa".to_string()),
+        ),
+        (
+            "absent-profile-association".to_string(),
+            format!(
+                "arn:aws:route53profiles:{REGION}:{ACCOUNT_ID}:profile-association/rpassoc-aabbccdd00112233"
+            ),
+            ArnVerdict::Absent("rpassoc-aabbccdd00112233".to_string()),
+        ),
+        (
+            "absent-in-another-partition".to_string(),
+            format!(
+                "arn:aws-us-gov:route53profiles:us-gov-west-1:{ACCOUNT_ID}:profile/rp-99887766554433aa"
+            ),
+            ArnVerdict::Absent("rp-99887766554433aa".to_string()),
+        ),
+        (
+            "no-arn-at-all".to_string(),
+            "tag/me".to_string(),
+            ArnVerdict::NotTaggable,
+        ),
+        (
+            "another-service".to_string(),
+            "arn:aws:route53:::hostedzone/Z0123456789ABCDEFGHIJ".to_string(),
+            ArnVerdict::NotTaggable,
+        ),
+        (
+            "kind-of-this-service-that-carries-no-tags".to_string(),
+            format!(
+                "arn:aws:route53profiles:{REGION}:{ACCOUNT_ID}:profile-resource-association/rpr-2222222222222222"
+            ),
+            ArnVerdict::NotTaggable,
+        ),
+        (
+            "resource-type-with-no-id".to_string(),
+            format!("arn:aws:route53profiles:{REGION}:{ACCOUNT_ID}:profile-association/"),
+            ArnVerdict::NotTaggable,
+        ),
+    ]);
+
+    let probe = vec![("shared-arn-rule".to_string(), "probe".to_string())];
+    for (case, arn, verdict) in rows {
+        let listed = em.list_tags(&arn).await;
+        let tagged = em.tag_resource(&arn, tag_map(&probe)).await;
+        let untagged = em.untag_resource(&arn, &["shared-arn-rule"]).await;
+        let replies = [
+            ("ListTagsForResource", &listed),
+            ("TagResource", &tagged),
+            ("UntagResource", &untagged),
+        ];
+
+        let (code, message) = match &verdict {
+            // The ARN resolves, so every operation serves the request: the read
+            // reports 200 and each write the 204 its model fixes.
+            ArnVerdict::Held => {
+                assert_eq!(
+                    listed.status, 200,
+                    "case {case}: ListTagsForResource expected 200, got {} / {:?}",
+                    listed.status, listed.body
+                );
+                for (op, reply) in [("TagResource", &tagged), ("UntagResource", &untagged)] {
+                    assert_eq!(
+                        reply.status, 204,
+                        "case {case} op={op}: expected 204, got {} / {:?}",
+                        reply.status, reply.body
+                    );
+                }
+                continue;
+            }
+            ArnVerdict::Absent(resource_id) => (
+                "ResourceNotFoundException",
+                format!("[RSLVR-05007] Can't find the resource with ID \"{resource_id}\"."),
+            ),
+            ArnVerdict::NotTaggable => (
+                "ValidationException",
+                format!(
+                    "[RSLVR-05022] The ARN in your request isn't valid:\"{arn}\". \
+                     Provide a valid ARN."
+                ),
+            ),
+        };
+
+        // One rule, so all three operations refuse the same ARN with the same status,
+        // the same error code and the same sentence.
+        for (op, reply) in replies {
+            assert_eq!(
+                reply.status, 400,
+                "case {case} op={op} verdict={verdict:?}: expected 400, got {} / {:?}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                reply.error.as_deref(),
+                Some(code),
+                "case {case} op={op} verdict={verdict:?}: expected {code}, got {:?}",
+                reply.error
+            );
+            assert_eq!(
+                reply.message(),
+                message,
+                "case {case} op={op} verdict={verdict:?}: unexpected refusal message, got {:?}",
+                reply.message()
+            );
+        }
+    }
+
+    // The accepted writes are the only ones that reached the store: each held
+    // resource carries what they left — the probe key, added and then removed again —
+    // and no refused request wrote a tag anywhere.
+    for (kind, arn) in &held {
+        let case = format!("after-{kind}");
+        assert_eq!(
+            reported_tags(&em, &case, arn).await,
+            json!({}),
+            "case {case}: the accepted write and its removal must leave no tag behind"
+        );
+    }
 }
 
 #[tokio::test]

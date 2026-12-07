@@ -156,28 +156,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // An ARN that names no taggable resource kind of this service is not a value
-        // the service can tag at all, whatever the store holds, so it is refused as an
-        // invalid ARN rather than reported as an absent resource.
-        let Some((resource_type, resource_id)) =
-            crate::state::tagged_resource_of_arn(&input.resource_arn)
-        else {
-            return Err(TagResourceErrorModeled::ValidationException(
-                crate::state::invalid_resource_arn(&input.resource_arn),
-            )
-            .into());
-        };
-
         // "Adds one or more tags to a SPECIFIED resource": the tags are written onto
-        // the resource the ARN names, so an ARN this store holds no resource under is
-        // reported as missing instead of being accepted and then dropped.
+        // the resource the ARN names, so the shared rule the tag slice applies to a
+        // `ResourceArn` decides this one too — a value naming no taggable resource of
+        // this service is refused as an invalid ARN, and an ARN this store holds no
+        // resource under is reported as missing instead of being accepted and then
+        // dropped. Only this operation's error enum is named here.
         let mut store = state.lock();
-        if !store.holds_tagged_resource(&input.resource_arn) {
-            return Err(TagResourceErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(resource_id, resource_type),
-            )
-            .into());
-        }
+        store
+            .resolve_tagged_resource(&input.resource_arn)
+            .map_err(|refusal| {
+                refusal.lift(
+                    TagResourceErrorModeled::ValidationException,
+                    TagResourceErrorModeled::ResourceNotFoundException,
+                )
+            })?;
 
         // A write that would take the resource past the modelled ceiling is refused
         // and the stored tags are left exactly as they were: a refused write persists

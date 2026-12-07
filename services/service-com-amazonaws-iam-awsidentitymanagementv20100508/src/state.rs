@@ -1958,6 +1958,21 @@ pub const PUBLISHED_SERVICE_LINKED_ROLE_NAMES: &[(&str, &str)] = &[
     // AWSServiceRoleForComputeOptimizer.
     ("compute-optimizer.amazonaws.com", "AWSServiceRoleForComputeOptimizer"),
     // [model] service-com-amazonaws-configservice-starlingdoveservice
+    // `src/ops/put_conformance_pack.rs`: "this API uses the
+    // AWSServiceRoleForConfigConforms service-linked role in your account" — AWS Config's
+    // conformance-pack FEATURE, reached through its own principal
+    // (`config-conforms`), whose role is named for the feature rather than for the
+    // service's `config` label.
+    ("config-conforms.amazonaws.com", "AWSServiceRoleForConfigConforms"),
+    // [model] service-com-amazonaws-configservice-starlingdoveservice
+    // `src/ops/put_organization_config_rule.rs`: "creates a service-linked role
+    // AWSServiceRoleForConfigMultiAccountSetup in the management or delegated
+    // administrator account" — the organization-wide feature's own principal.
+    (
+        "config-multiaccountsetup.amazonaws.com",
+        "AWSServiceRoleForConfigMultiAccountSetup",
+    ),
+    // [model] service-com-amazonaws-configservice-starlingdoveservice
     // `src/ops/put_service_linked_configuration_recorder.rs`: "creates a
     // service-linked role AWSServiceRoleForConfig in your account".
     ("config.amazonaws.com", "AWSServiceRoleForConfig"),
@@ -2163,6 +2178,15 @@ pub const PUBLISHED_SERVICE_LINKED_ROLE_NAMES: &[(&str, &str)] = &[
         "replication.cassandra.amazonaws.com",
         "AWSServiceRoleForKeyspacesReplication",
     ),
+    // [model] service-com-amazonaws-dynamodb-dynamodb-20120810
+    // `src/state/auto_scaling.rs`: the role that carries a global table's replication,
+    // `AWSServiceRoleForDynamoDBReplication` — assumed through the REPLICATION feature's
+    // own principal (`replication.dynamodb`), not through the service's `dynamodb` label,
+    // and named for the feature.
+    (
+        "replication.dynamodb.amazonaws.com",
+        "AWSServiceRoleForDynamoDBReplication",
+    ),
     // AWS Backup Audit Manager: reporting is a FEATURE of AWS Backup with its own
     // principal, and the role it links is named for the feature
     // (`...ForBackupReports`), not for the principal's first label (`reports`) —
@@ -2174,6 +2198,14 @@ pub const PUBLISHED_SERVICE_LINKED_ROLE_NAMES: &[(&str, &str)] = &[
     // (`resource-explorer-2`), which the role AWS names in "Using service-linked
     // roles for Resource Explorer" does not — AWSServiceRoleForResourceExplorer.
     ("resource-explorer-2.amazonaws.com", "AWSServiceRoleForResourceExplorer"),
+    // AWS RTB Fabric (service-com-amazonaws-rtbfabric-rtbfabric in this checkout): "Using
+    // service-linked roles for AWS RTB Fabric" names AWSServiceRoleForRTBFabric, the role
+    // the service requires in the account before it will create a gateway — so a client
+    // that follows the documented setup establishes it first and then creates its
+    // requester and responder gateways. The name carries the service's own
+    // capitalisation (`RTBFabric`), which the principal's single all-lower-case label
+    // (`rtbfabric`) is no transformation of.
+    ("rtbfabric.amazonaws.com", "AWSServiceRoleForRTBFabric"),
     (
         "sagemaker.application-autoscaling.amazonaws.com",
         "AWSServiceRoleForApplicationAutoScaling_SageMakerEndpoint",

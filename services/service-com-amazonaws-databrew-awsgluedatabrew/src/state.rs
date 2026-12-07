@@ -34,7 +34,12 @@ pub mod recipe_steps;
 /// The tabular value a dataset's object holds and a job's output is written from.
 pub mod tabular_data;
 
+/// The data-quality RULESET a profile job validates a dataset against: the record a
+/// ruleset write stores and the reads of it answer from.
+pub mod rulesets;
+
 pub use recipe_steps::recipe_step_error_message;
+pub use rulesets::{targeted_dataset_name, target_arn_not_a_dataset_message, RulesetRecord};
 
 /// The forms DataBrew words a NOT-FOUND refusal in, each the whole sentence around the
 /// resource kind and the identifier the request carried.
@@ -53,6 +58,9 @@ enum NotFoundForm {
     KindSentence,
     /// That same sentence without its terminating period (`Recipe orders wasn't found`).
     KindPredicate,
+    /// The capitalised kind, the identifier and the past-tense predicate, with no
+    /// terminating period (`Dataset orders was not found`).
+    KindPastPredicate,
     /// The definite article with the kind in LOWER case, ended with a period (`The project
     /// orders wasn't found.`).
     ArticleSentence,
@@ -69,6 +77,7 @@ fn stated_not_found(form: NotFoundForm, kind: &str, identifier: &str) -> String 
         NotFoundForm::ShortPredicate => format!("{kind} {identifier} not found"),
         NotFoundForm::KindSentence => format!("{kind} {identifier} wasn't found."),
         NotFoundForm::KindPredicate => format!("{kind} {identifier} wasn't found"),
+        NotFoundForm::KindPastPredicate => format!("{kind} {identifier} was not found"),
         NotFoundForm::ArticleSentence => {
             format!("The {} {identifier} wasn't found.", kind.to_lowercase())
         }
@@ -78,55 +87,44 @@ fn stated_not_found(form: NotFoundForm, kind: &str, identifier: &str) -> String 
     }
 }
 
-/// The resource kinds DataBrew states a refusal about in its SHORT form: the kind, the
-/// identifier the request carried and the bare predicate, with no terminating period
-/// (`Schedule nightly not found`, `Schedule nightly already exists`). Every other kind
-/// is stated in the service's sentence form (`Dataset orders wasn't found.`,
-/// `Dataset orders already exists.`).
+/// The resource kinds whose refusals DataBrew words in a form OTHER than its default
+/// sentence (`Dataset orders wasn't found.`, `Dataset orders already exists.`), and the
+/// not-found form each of them takes:
 ///
-/// The wording belongs to the RESOURCE the request addressed rather than to the
-/// operation that addressed it, so one kind reads the same from every lookup and every
-/// create that names it, and an operation added on a kind listed here states what the
-/// kind's existing operations state without a case of its own.
-const SHORT_FORM_RESOURCE_KINDS: [&str; 1] = ["Schedule"];
-
-/// Whether DataBrew states refusals about `kind` in its short, period-less form
-/// ([`SHORT_FORM_RESOURCE_KINDS`]).
-fn stated_in_short_form(kind: &str) -> bool {
-    SHORT_FORM_RESOURCE_KINDS.contains(&kind)
-}
-
-/// The resource kinds whose NOT-FOUND sentence DataBrew words with the definite
-/// article and the kind spelled in LOWER case (`The project orders wasn't found.`),
-/// rather than with the capitalised bare kind the sentence form otherwise takes
-/// (`Dataset orders wasn't found.`).
+/// * the SHORT form — the kind, the identifier the request carried and the bare predicate,
+///   with no terminating period (`Schedule nightly not found`, `Schedule nightly already
+///   exists`);
+/// * the definite-article sentence, with the kind spelled in LOWER case (`The project
+///   orders wasn't found.`);
+/// * the kind sentence WITHOUT its terminating period (`Ruleset orders wasn't found`).
 ///
-/// Like [`SHORT_FORM_RESOURCE_KINDS`] this wording belongs to the RESOURCE the lookup
-/// addressed rather than to the operation that addressed it, so a kind listed here
-/// reads identically from every operation that resolves it by name and an operation
-/// added on such a kind needs no case of its own. A recipe addressed together with a
-/// version is worded this way too, in the pair sentence
-/// [`recipe_version_not_found_message`] builds.
-const DEFINITE_ARTICLE_NOT_FOUND_KINDS: [&str; 1] = ["Project"];
-
-/// Whether DataBrew words `kind`'s not-found sentence with the definite article and the
-/// kind in lower case ([`DEFINITE_ARTICLE_NOT_FOUND_KINDS`]).
-fn not_found_stated_with_article(kind: &str) -> bool {
-    DEFINITE_ARTICLE_NOT_FOUND_KINDS.contains(&kind)
-}
+/// The wording belongs to the RESOURCE the request addressed rather than to the operation
+/// that addressed it, so one kind reads the same from every lookup and every create that
+/// names it — a read, an update, a delete — and an operation added on a kind listed here
+/// states what the kind's existing operations state without a case of its own. A kind off
+/// this table takes the default sentence. A recipe addressed together with a version is
+/// worded by the pair sentence [`recipe_version_not_found_message`] builds instead.
+const KIND_NOT_FOUND_FORMS: [(&str, NotFoundForm); 3] = [
+    ("Schedule", NotFoundForm::ShortPredicate),
+    ("Project", NotFoundForm::ArticleSentence),
+    ("Ruleset", NotFoundForm::KindPredicate),
+];
 
 /// The form `kind`'s own not-found refusals are worded in, wherever the kind is looked up
-/// by name: the short predicate for the kinds in [`SHORT_FORM_RESOURCE_KINDS`], the
-/// definite-article sentence for those in [`DEFINITE_ARTICLE_NOT_FOUND_KINDS`], and the
-/// capitalised bare-kind sentence for every other kind.
+/// by name: the form [`KIND_NOT_FOUND_FORMS`] records for it, else the capitalised
+/// bare-kind sentence every other kind takes.
 fn kind_not_found_form(kind: &str) -> NotFoundForm {
-    if stated_in_short_form(kind) {
-        NotFoundForm::ShortPredicate
-    } else if not_found_stated_with_article(kind) {
-        NotFoundForm::ArticleSentence
-    } else {
-        NotFoundForm::KindSentence
-    }
+    KIND_NOT_FOUND_FORMS
+        .iter()
+        .find(|(about, _)| *about == kind)
+        .map_or(NotFoundForm::KindSentence, |(_, form)| *form)
+}
+
+/// Whether DataBrew states refusals about `kind` in its short, period-less form — the form
+/// [`KIND_NOT_FOUND_FORMS`] records for it, which is the form that kind's already-exists
+/// sentence takes too.
+fn stated_in_short_form(kind: &str) -> bool {
+    kind_not_found_form(kind) == NotFoundForm::ShortPredicate
 }
 
 /// The message DataBrew answers a `ResourceNotFoundException` with: the kind of
@@ -155,10 +153,11 @@ pub fn not_found_message(kind: &str, identifier: &str) -> String {
 /// without its terminating period while every recipe read ends in one, the run lookup
 /// states a missing JOB with the definite article where every job lookup states the bare
 /// kind, and the project-session START states the project sentence without its terminating
-/// period while every project read ends in one. What decides those is therefore the site
-/// the refusal is stated at, and a site off this list keeps its kind's form, so one row
-/// here can never reword another operation.
-const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 3] = [
+/// period while every project read ends in one, and the ruleset CREATE states a missing
+/// DATASET in the past tense where every dataset lookup states `wasn't found.`. What
+/// decides those is therefore the site the refusal is stated at, and a site off this list
+/// keeps its kind's form, so one row here can never reword another operation.
+const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 4] = [
     ("PublishRecipe", "Recipe", NotFoundForm::KindPredicate),
     ("DescribeJobRun", "Job", NotFoundForm::ArticleSentence),
     (
@@ -166,6 +165,7 @@ const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 3] = [
         "Project",
         NotFoundForm::ArticlePredicate,
     ),
+    ("CreateRuleset", "Dataset", NotFoundForm::KindPastPredicate),
 ];
 
 /// The message the refusal STATED BY `operation` about `kind`'s `identifier` answers with:
@@ -308,7 +308,7 @@ pub fn job_not_found_message(name: &str) -> String {
 /// The message DataBrew answers a `ConflictException` with when a create names a
 /// resource that already exists: the resource kind, capitalised, and the name the
 /// request carried, so the message states which resource conflicted. The predicate is
-/// the one DataBrew words that kind's refusals with ([`SHORT_FORM_RESOURCE_KINDS`]).
+/// the one DataBrew words that kind's refusals with ([`KIND_NOT_FOUND_FORMS`]).
 pub fn already_exists_message(kind: &str, name: &str) -> String {
     if stated_in_short_form(kind) {
         format!("{kind} {name} already exists")
@@ -370,6 +370,22 @@ pub fn dataset_in_use_by_project_message(dataset_name: &str, project_name: &str)
 /// `StartProjectSessionRequest$AssumeControl`).
 pub fn session_held_message(project_name: &str, opened_by: &str) -> String {
     format!("The project {project_name} is already in use by {opened_by}.")
+}
+
+/// The message `SendProjectSessionAction` answers its `ConflictException` with when the
+/// project it addresses holds no open interactive session: DataBrew's own sentence about
+/// the project the request named, whose only variable part is that name.
+///
+/// An action "will be performed on this session" (model:
+/// `SendProjectSessionActionRequest$ClientSessionId`), so a project nobody has opened a
+/// session on has nothing to perform the action in — which the sentence states as the
+/// project being CLOSED, the condition a `StartProjectSession` clears. The sentence the
+/// model documents on the error SHAPE ("Updating or deleting a resource can cause an
+/// inconsistent state.") describes the error class, and the shape carries no per-resource
+/// member, so the message is the only detail a client can tell this 409 by — and what lets
+/// it tell "open a session first" from the 404 of a project that does not exist.
+pub fn session_closed_message(project_name: &str) -> String {
+    format!("The project {project_name} was closed.")
 }
 
 /// The region an ARN carries when the request's SigV4 scope names none.
@@ -541,6 +557,28 @@ pub const MAX_RECIPES: usize = 1_000;
 
 /// The most projects this emulator retains, for the reason [`MAX_DATASETS`] gives.
 pub const MAX_PROJECTS: usize = 1_000;
+
+/// The most rulesets this emulator retains, for the reason [`MAX_DATASETS`] gives.
+pub const MAX_RULESETS: usize = 1_000;
+
+/// The most steps a recipe's working draft is GROWN to one step at a time: the number of
+/// steps a run applies ([`recipe_steps::MAX_STEPS`]).
+///
+/// An interactive session action appends one step per request, so the draft is a growth
+/// site a caller drives and carries an explicit ceiling, for the reason [`MAX_DATASETS`]
+/// gives. The ceiling is the number a RUN applies, because a draft grown past it is one
+/// no run of it would perform.
+pub const MAX_WORKING_STEPS: usize = recipe_steps::MAX_STEPS;
+
+/// The message a session action is refused with when the draft it would grow already
+/// holds as many steps as a recipe may hold: the limit, so a client knows what to clear.
+///
+/// The sentence the model documents on the error SHAPE ("The input parameters for this
+/// request failed validation.") describes the error class, and the error carries no
+/// per-member field, so the message is the only detail the client has.
+pub fn too_many_recipe_steps_message() -> String {
+    format!("A recipe can hold at most {MAX_WORKING_STEPS} steps.")
+}
 
 /// The most published versions this emulator retains for one recipe.
 ///
@@ -983,9 +1021,26 @@ pub struct ProjectRecord {
     /// opened for it (`StartProjectSession` is what opens one, and a start that takes
     /// control replaces it).
     pub session: Option<ProjectSession>,
+    /// How many session actions have been performed on this project, which is what the
+    /// NEXT action's `ActionId` follows from ([`ProjectRecord::perform_action`]). A
+    /// created project has performed none.
+    pub actions_performed: i32,
 }
 
 impl ProjectRecord {
+    /// Record one session action performed on this project and answer the `ActionId` that
+    /// identifies it — "a unique identifier for the action that was performed" (model:
+    /// `SendProjectSessionActionResponse$ActionId`).
+    ///
+    /// The count belongs to the PROJECT rather than to the session that performed the
+    /// action, so the id is unique across every action the project has seen: a session
+    /// another client takes control of continues the count rather than handing out an id
+    /// an earlier action already carried.
+    pub fn perform_action(&mut self) -> i32 {
+        self.actions_performed = self.actions_performed.saturating_add(1);
+        self.actions_performed
+    }
+
     /// The sample this project reads with: the one the create carried, with the
     /// documented default size filled in for a half it left out, and the documented
     /// default sample entirely when the create carried none.
@@ -1132,6 +1187,8 @@ pub struct ComAmazonawsDatabrewAwsgluedatabrewState {
     pub recipes: BTreeMap<String, RecipeRecord>,
     /// Projects by `Name`.
     pub projects: BTreeMap<String, ProjectRecord>,
+    /// Data-quality rulesets by `Name`.
+    pub rulesets: BTreeMap<String, RulesetRecord>,
     /// Job runs by `(JobName, RunId)`, so one job's runs are a contiguous range.
     pub job_runs: BTreeMap<(String, String), JobRunRecord>,
 }
@@ -1527,6 +1584,32 @@ impl RecipeRecord {
         self.working.description = description;
         self.working.steps = steps;
         self.working.audit.modified(at, principal);
+    }
+
+    /// Append one step to this recipe's WORKING version and stamp that version's
+    /// last-modified pair, so a later read of the draft serves the step as its last one.
+    ///
+    /// This is what an interactive session's action writes: a step performed in a session
+    /// is applied to the recipe being developed in the project (model:
+    /// `SendProjectSessionAction` — "the result of the recipe step will be returned, but
+    /// not applied" is what asking for a PREVIEW instead does), so the draft gains that
+    /// step and keeps the ones already applied, exactly where an `UpdateRecipe` carrying
+    /// the whole list would have put it. The version a publish froze is untouched, like
+    /// every other write of the draft ([`RecipeRecord::apply_working_update`]).
+    ///
+    /// The caller appends only while the draft has room ([`RecipeRecord::working_steps_at_capacity`]).
+    pub fn append_working_step(&mut self, step: RecipeStep, at: SystemTime, principal: String) {
+        self.working.steps.push(step);
+        self.working.audit.modified(at, principal);
+    }
+
+    /// Whether this recipe's working draft already holds as many steps as one may hold
+    /// ([`MAX_WORKING_STEPS`]), which is what refuses the next append.
+    ///
+    /// Appending a step is a growth site a caller drives one request at a time, so the
+    /// draft carries a ceiling and the append past it is refused rather than stored.
+    pub fn working_steps_at_capacity(&self) -> bool {
+        self.working.steps.len() >= MAX_WORKING_STEPS
     }
 
     /// The version a request's `RecipeVersion` names, or `None` when this recipe holds

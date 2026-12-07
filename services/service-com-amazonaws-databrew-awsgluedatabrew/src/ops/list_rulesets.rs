@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRulesets
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRulesets`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRulesets::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Serves one page of the rulesets this account holds, narrowed to those associated with
+//! the dataset a `TargetArn` names, computed from the stored records.
 //!
 //! ## Shape of an operation
 //!
@@ -90,9 +84,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-databrew-awsgluedatabre
 // here — hence the `ListRulesetsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.databrew#ListRulesets")]
+// `InternalServerException` (HTTP 500) is widened in: the service models it, this
+// operation does not list it, and it is the only honest answer for an engine that
+// holds no state — a mounting fault, never a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.databrew#ListRulesets",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListRulesetsErrorModeled {
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
 }
@@ -146,20 +147,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRulesets` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRulesetsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRulesets"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListRulesetsErrorModeled::InternalServerException(InternalServerException {
+                message: Some("DataBrew is mounted on an engine that holds no state".to_string()),
+            })
+        })?;
+
+        let resume_after = crate::state::page_resume_after(input.next_token.as_deref()).map_err(
+            |message| {
+                ListRulesetsErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+            },
+        )?;
+        let page_size = crate::state::page_size(input.max_results);
+
+        // The one narrowing parameter: a `TargetArn` "indicates to return only those
+        // rulesets that are associated with the specified resource" (model:
+        // `ListRulesetsRequest$TargetArn`), so a ruleset is reported when it targets the
+        // ARN the request carried — and every ruleset is reported when it carried none. An
+        // ARN nothing matches is not a refusal: the listing is then empty.
+        let matches = |ruleset: &crate::state::RulesetRecord| {
+            input
+                .target_arn
+                .as_deref()
+                .is_none_or(|named| ruleset.target_arn == named)
+        };
+
+        // Pages straight out of the stored map's range: only this page's records are
+        // visited and converted, so the response and the work are bounded by the clamped
+        // page size rather than by the store.
+        let page = crate::state::page_map_where(
+            &state.lock().rulesets,
+            resume_after.as_deref(),
+            page_size,
+            matches,
+            crate::state::RulesetRecord::to_wire,
+        );
+
+        Ok(ListRulesetsOutput {
+            rulesets: page.items,
+            next_token: page.next_token,
+        })
     }
 }

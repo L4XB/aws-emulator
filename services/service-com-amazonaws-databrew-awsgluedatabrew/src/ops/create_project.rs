@@ -190,6 +190,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Creating a project opens no interactive session for it; that is
             // `StartProjectSession`'s doing, so the project holds none.
             session: None,
+            // And no session action has been performed on it yet.
+            actions_performed: 0,
         };
 
         let mut store = state.lock();

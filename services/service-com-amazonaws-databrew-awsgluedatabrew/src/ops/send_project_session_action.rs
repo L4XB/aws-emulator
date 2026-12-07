@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SendProjectSessionAction
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SendProjectSessionAction`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SendProjectSessionAction::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Performs one recipe step in the interactive session a project is being worked on in:
+//! the step is appended to the recipe the project develops — its `LATEST_WORKING` draft —
+//! and the action is answered with an id of its own, so a later read of that recipe serves
+//! what the action applied.
+//!
+//! The operation "performs a recipe step within an interactive DataBrew session that's
+//! currently open" (model: `SendProjectSessionAction`), so BOTH halves have to resolve
+//! before anything is applied: a `Name` that resolves to no project is refused
+//! `ResourceNotFoundException`, and a project that holds no open session is refused
+//! `ConflictException` — stating that the project is closed, which a
+//! `StartProjectSession` clears. Neither refusal touches the project or its recipe.
+//!
+//! An action that would APPLY a step settles the write before it counts the action: the
+//! recipe the project develops has to still be held, and its draft has to have room for
+//! another step ([`crate::state::MAX_WORKING_STEPS`]), since appending one step per
+//! request is a growth site a caller drives.
+//!
+//! A request that asks for a PREVIEW applies nothing: "if true, the result of the recipe
+//! step will be returned, but not applied" (model:
+//! `SendProjectSessionActionRequest$Preview`), so the draft is left exactly as it was. The
+//! modelled `Result` — "a message indicating the result of performing the action" — is
+//! optional and is reported by neither path: the emulator answers what it performed (the
+//! action's id, and the step applied to the stored recipe) rather than a message about work
+//! it did not do.
 //!
 //! ## Shape of an operation
 //!
@@ -96,10 +112,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-databrew-awsgluedatabre
 // here — hence the `SendProjectSessionActionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.databrew#SendProjectSessionAction")]
+// `InternalServerException` (HTTP 500) is widened in: the service models it, this
+// operation does not list it, and it is the only honest answer for an engine that
+// holds no state — a mounting fault, never a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.databrew#SendProjectSessionAction",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum SendProjectSessionActionErrorModeled {
     ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
 }
@@ -153,20 +176,99 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SendProjectSessionAction` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SendProjectSessionActionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SendProjectSessionAction"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            SendProjectSessionActionErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "DataBrew is mounted on an engine that holds no state".to_string(),
+                    ),
+                },
+            )
+        })?;
+
+        let now = ::std::time::SystemTime::now();
+        let principal = crate::state::request_principal();
+
+        let mut guard = state.lock();
+        // One mutable borrow of the store, so the project and the recipe it develops — two
+        // disjoint maps of it — are reached without looking either up twice.
+        let store = &mut *guard;
+        // The action is performed ON a project, so the project has to exist: a name that
+        // resolves to nothing — one nobody created, or one a delete removed — is the
+        // modelled `ResourceNotFoundException`, in the sentence every project lookup words
+        // a missing project with.
+        let Some(project) = store.projects.get_mut(&input.name) else {
+            return Err(SendProjectSessionActionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::not_found_message("Project", &input.name)),
+                },
+            )
+            .into());
+        };
+
+        // An action is performed in a session "that's currently open and ready for work"
+        // (model: `SendProjectSessionActionRequest$ClientSessionId`), so a project nobody
+        // has opened one on is refused — before the action is counted or applied, so the
+        // refusal leaves the project and the recipe it develops exactly as they were.
+        if project.session.is_none() {
+            return Err(SendProjectSessionActionErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::session_closed_message(&input.name)),
+                },
+            )
+            .into());
+        }
+
+        // The step the action performs is applied to the recipe the project develops,
+        // which is what makes the action observable: a later read of that recipe's working
+        // draft serves it as the draft's last step. A request that carries no step has
+        // none to apply, and one that asked for a preview applies nothing.
+        let recipe_name = project.recipe_name.clone();
+        let applied_step = input.recipe_step.filter(|_| !input.preview);
+        // Both halves of that write are settled BEFORE anything is written, so a refused
+        // action counts no action either: the recipe has to still be held — a project is
+        // created against an existing recipe, so one that no longer resolves is the
+        // modelled `ResourceNotFoundException` rather than a step dropped on the floor —
+        // and its draft has to have room for another step, since appending one step per
+        // request is a growth site a caller drives.
+        if applied_step.is_some() {
+            let Some(recipe) = store.recipes.get(&recipe_name) else {
+                return Err(SendProjectSessionActionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::not_found_message("Recipe", &recipe_name)),
+                    },
+                )
+                .into());
+            };
+            if recipe.working_steps_at_capacity() {
+                return Err(SendProjectSessionActionErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::too_many_recipe_steps_message()),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // The id identifies THIS action among the actions performed on the project, so it
+        // is minted from the project's own count of them.
+        let action_id = project.perform_action();
+        if let Some(step) = applied_step {
+            // Resolved above, under this same lock, which is why there is nothing to
+            // report for the absent case.
+            if let Some(recipe) = store.recipes.get_mut(&recipe_name) {
+                recipe.append_working_step(step, now, principal);
+            }
+        }
+
+        Ok(SendProjectSessionActionOutput {
+            name: input.name,
+            action_id: Some(action_id),
+            // See the module docs: the modelled `Result` is a message about the action, and
+            // this emulator reports no message it did not compute.
+            result: None,
+        })
     }
 }

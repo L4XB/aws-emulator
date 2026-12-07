@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateRuleset
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateRuleset`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateRuleset::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Stores a data-quality ruleset under the name the request carries, against the DATASET
+//! its `TargetArn` names, so the `DescribeRuleset`/`ListRulesets` that follow resolve it.
+//!
+//! A ruleset validates the dataset it is associated with, so the create resolves that
+//! dataset first: a `TargetArn` naming a dataset this account holds none of is refused
+//! `ResourceNotFoundException` about that dataset and stores nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -89,10 +87,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-databrew-awsgluedatabre
 // here — hence the `CreateRulesetError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.databrew#CreateRuleset")]
+// `InternalServerException` (HTTP 500) is widened in: the service models it, this
+// operation does not list it, and it is the only honest answer for an engine that
+// holds no state — a mounting fault, never a client error.
+// `ResourceNotFoundException` (HTTP 404) is widened in too: the model does not list it
+// for this operation, and DataBrew answers it for a `TargetArn` whose DATASET does not
+// exist — the one resource this create resolves before it stores anything.
+#[smithy_macros::operation_error(
+    "com.amazonaws.databrew#CreateRuleset",
+    extra_errors = ["InternalServerException", "ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum CreateRulesetErrorModeled {
     ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ValidationException(ValidationException),
 }
@@ -148,18 +157,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateRuleset` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateRulesetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateRuleset"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateRulesetErrorModeled::InternalServerException(InternalServerException {
+                message: Some("DataBrew is mounted on an engine that holds no state".to_string()),
+            })
+        })?;
+
+        // The modelled length bounds are already enforced; the documented character set
+        // for a ruleset name is not.
+        if let Err(message) = crate::state::validate_resource_name("Name", &input.name) {
+            return Err(CreateRulesetErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+            .into());
+        }
+
+        // `TargetArn` is "the Amazon Resource Name (ARN) of a resource (dataset) that the
+        // ruleset is associated with" (model: `CreateRulesetRequest$TargetArn`), so a
+        // value that names no dataset at all is a bad input rather than a missing
+        // resource: there is no dataset for the 404 to be about.
+        let Some(dataset_name) = crate::state::targeted_dataset_name(&input.target_arn) else {
+            return Err(CreateRulesetErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::target_arn_not_a_dataset_message()),
+            })
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let record = crate::state::RulesetRecord {
+            name: input.name.clone(),
+            description: input.description.clone(),
+            target_arn: input.target_arn.clone(),
+            rules: input.rules.clone(),
+            tags: crate::state::stored_tags(input.tags.as_ref()),
+            resource_arn: crate::state::resource_arn(
+                &crate::state::request_region(ctx),
+                "ruleset",
+                &input.name,
+            ),
+            // A ruleset that has only been created has no modification to report, so the
+            // audit's last-modified pair stays unset until an update runs.
+            audit: crate::state::Audit::created(now, crate::state::request_principal()),
+        };
+
+        let mut store = state.lock();
+        // A ruleset is checked against the dataset it targets, so a target this account
+        // holds no dataset under backs no validation at all and the create is refused
+        // about THAT resource — naming the dataset the ARN carried, in the sentence this
+        // site words a missing dataset with.
+        if !store.datasets.contains_key(dataset_name) {
+            return Err(CreateRulesetErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::not_found_message_stated_by(
+                        Self::NAME,
+                        "Dataset",
+                        dataset_name,
+                    )),
+                },
+            )
+            .into());
+        }
+        if store.rulesets.contains_key(&input.name) {
+            return Err(CreateRulesetErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::already_exists_message("Ruleset", &input.name)),
+            })
+            .into());
+        }
+        // A create is a growth site a caller drives, so the store has a ceiling and the
+        // create past it is refused rather than inserted.
+        if store.rulesets.len() >= crate::state::MAX_RULESETS {
+            return Err(CreateRulesetErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: Some(format!(
+                        "A service quota is exceeded: this account already holds the maximum of {} rulesets.",
+                        crate::state::MAX_RULESETS
+                    )),
+                },
+            )
+            .into());
+        }
+        store.rulesets.insert(input.name.clone(), record);
+
+        Ok(CreateRulesetOutput { name: input.name })
     }
 }

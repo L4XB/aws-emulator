@@ -7,8 +7,8 @@
 //! before it validates the label or reports anything about the network behind it, so a
 //! request it cannot serve from a network of this account is refused with a fixed
 //! sentence that names neither the member nor the id — never as a validation failure and
-//! never as a statement that the resource was not found. Three classes of id, and the
-//! class each is refused in follows from what the store can say about it:
+//! never as a statement that the resource was not found. Three kinds of id, and the
+//! answer each is refused with follows from what the store can say about it:
 //!
 //! * a label outside `NetworkId` (`@length` 8, `@pattern ^[0-9]{8}$`, from
 //!   `smithy_query(query="shape",shape="NetworkId")`) is denied before the model's own
@@ -17,13 +17,13 @@
 //!   service's "gone" sentence, which is the terminal answer a client polling for the
 //!   end of an initiated deletion waits for;
 //! * a well-formed label this store cannot PLACE as a network of this account —
-//!   `UnauthorizedError` (`@httpError(401)`), disclosing nothing about whether such a
-//!   network exists.
+//!   `ForbiddenError` (403) with this API's denial sentence, disclosing nothing about
+//!   whether such a network exists.
 //!
-//! The first two are the PERMISSION class: the label, or the resource behind it, is one
-//! these credentials may not be shown. The third is the AUTHENTICATION class: the label
-//! is resolved against the caller's own account before anything is read, so one that
-//! resolves nowhere there is answered as a credential-scope failure.
+//! All three are the PERMISSION class: the request carries valid credentials, so what it
+//! is denied is being SHOWN a label, or the resource behind it, that those credentials may
+//! not see. None of them is the authentication class (`UnauthorizedError`,
+//! `@httpError(401)`), which states that the credentials are missing or expired.
 //!
 //! Every case goes through the real multi-service router — route resolution, restJson1
 //! deserialization, modelled-constraint validation, the handler and response
@@ -205,8 +205,8 @@ async fn a_well_formed_network_id_that_names_no_network_is_denied() {
     // Well formed per `NetworkId` and never minted by this store: the low end of the
     // 8-digit space, the high end, one just below the first id a store mints, and one
     // in the middle. A network this store DID mint is readable, so the denial is not
-    // simply "every id is denied". An id the store cannot PLACE resolves nowhere in the
-    // caller's own account, so it is denied in the AUTHENTICATION class.
+    // simply "every id is denied". An id the store cannot PLACE is one these credentials
+    // may not be shown, so it is denied in the PERMISSION class.
     let owned = create_network(&router, "owned-net").await;
     let cases: &[(&str, &str)] = &[
         ("the low end of the id space", "00000001"),
@@ -224,8 +224,8 @@ async fn a_well_formed_network_id_that_names_no_network_is_denied() {
         assert_denied(
             case,
             &answer,
-            401,
-            "UnauthorizedError",
+            403,
+            "ForbiddenError",
             ACCESS_DENIED_MESSAGE,
             network_id,
         );
@@ -301,9 +301,9 @@ async fn a_deleted_network_is_denied_as_gone_and_its_neighbours_are_not() {
 }
 
 #[tokio::test]
-async fn the_three_refusal_classes_are_told_apart() {
-    // One table over all three classes at once, so the statuses, shapes and sentences
-    // cannot drift apart: the answer depends only on which class the id falls in.
+async fn the_three_refusal_outcomes_are_told_apart() {
+    // One table over all three outcomes at once, so the statuses, shapes and sentences
+    // cannot drift apart: the answer depends only on what the store can say about the id.
     let router = emulator();
     let deleted = create_network(&router, "doomed-net").await;
     let answer = call(&router, "DELETE", &format!("/networks/{deleted}"), None).await;
@@ -332,8 +332,8 @@ async fn the_three_refusal_classes_are_told_apart() {
         (
             "well formed and unplaceable",
             "87654321".to_string(),
-            401,
-            "UnauthorizedError",
+            403,
+            "ForbiddenError",
             ACCESS_DENIED_MESSAGE,
         ),
     ];

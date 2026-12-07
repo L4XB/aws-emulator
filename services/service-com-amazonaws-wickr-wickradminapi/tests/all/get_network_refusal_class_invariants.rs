@@ -5,9 +5,9 @@
 //! emulator.
 //!
 //! The rule under test: a read of one network resolves the `networkId` label against the
-//! caller's own account before it reads anything, so which class it answers in follows
-//! ONLY from what the store can say about that label — never from the label's digits.
-//! Four things a label can be, and the three classes they fall in:
+//! caller's own account before it reads anything, so WHAT it answers follows ONLY from
+//! what the store can say about that label — never from the label's digits. Four things a
+//! label can be, and the two answers they fall in:
 //!
 //! * a network this store holds — reported, HTTP 200;
 //! * an id this store minted and DELETED — the permission class, the modelled
@@ -15,8 +15,10 @@
 //!   `smithy_query(query="operation",operation="GetNetwork")`) with the "gone" sentence:
 //!   the resource behind the label is one these credentials may not be shown;
 //! * a well-formed id this store cannot PLACE as a network of this account — the
-//!   authentication class, the modelled `UnauthorizedError` (`@httpError(401)`), because
-//!   the label resolves nowhere in the credential's own scope;
+//!   permission class too, `ForbiddenError` (403) with the denial sentence: the request is
+//!   authenticated, so it is denied being SHOWN the label rather than told its credentials
+//!   are missing or expired (the authentication class, `UnauthorizedError`,
+//!   `@httpError(401)`, which no refusal of an authenticated read travels in);
 //! * a label outside `NetworkId` (`@length(8, 8)`, `@pattern ^[0-9]{8}$`, from
 //!   `smithy_query(query="shape",shape="NetworkId")`) — the permission class,
 //!   `ForbiddenError` (403), denied at the boundary in front of the operation.
@@ -54,7 +56,8 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The status the model declares for `ForbiddenError` — the permission class.
 const FORBIDDEN_STATUS: u16 = 403;
 
-/// The status the model declares for `UnauthorizedError` — the authentication class.
+/// The status the model declares for `UnauthorizedError` — the authentication class, which
+/// no refusal of an authenticated read travels in.
 const UNAUTHORIZED_STATUS: u16 = 401;
 
 /// How long a `NetworkId` is: `@length(8, 8)` with `@pattern ^[0-9]{8}$`.
@@ -116,25 +119,23 @@ enum Expected {
 }
 
 impl Expected {
-    /// The HTTP status the class answers with.
+    /// The HTTP status the answer carries.
     fn status(self) -> u16 {
         match self {
             Self::Reported => 200,
-            Self::Gone | Self::OutsideTheShape => FORBIDDEN_STATUS,
-            Self::Unplaceable => UNAUTHORIZED_STATUS,
+            Self::Gone | Self::Unplaceable | Self::OutsideTheShape => FORBIDDEN_STATUS,
         }
     }
 
-    /// The modelled error shape the class answers with, or `""` when it is no refusal.
+    /// The modelled error shape the answer carries, or `""` when it is no refusal.
     fn shape(self) -> &'static str {
         match self {
             Self::Reported => "",
-            Self::Gone | Self::OutsideTheShape => "ForbiddenError",
-            Self::Unplaceable => "UnauthorizedError",
+            Self::Gone | Self::Unplaceable | Self::OutsideTheShape => "ForbiddenError",
         }
     }
 
-    /// The fixed sentence this API states for the class, or `""` when it is no refusal.
+    /// The fixed sentence this API states for the outcome, or `""` when it is no refusal.
     fn message(self) -> &'static str {
         match self {
             Self::Reported => "",
@@ -379,7 +380,7 @@ async fn listed_ids(router: &MultiServiceRouter, case: usize) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_class_of_a_network_read_follows_only_from_what_the_store_can_place() {
+async fn the_answer_to_a_network_read_follows_only_from_what_the_store_can_place() {
     // What each class was drawn as, so a generated set that drifted into one class alone
     // cannot pass this as a property.
     let mut seen_reported = 0_usize;
@@ -483,6 +484,15 @@ async fn the_class_of_a_network_read_follows_only_from_what_the_store_can_place(
                  nothing beyond its shape and its fixed sentence, got {members:?} in {}",
                 answer.body
             );
+            // An authenticated read is never refused in the authentication class: that
+            // status tells a client its credentials are missing or expired, which is not
+            // what any of these labels is.
+            assert_ne!(
+                answer.status, UNAUTHORIZED_STATUS,
+                "seed {SEED:?} case {case} ({label:?} is {expected:?}): an authenticated read is \
+                 never refused in the authentication class, got {}",
+                answer.body
+            );
         }
 
         // Idempotence: the same question answers the same way, so nothing about the
@@ -535,7 +545,7 @@ async fn the_class_of_a_network_read_follows_only_from_what_the_store_can_place(
         }
     }
 
-    // The generated set has to reach every class, or the property above says nothing
+    // The generated set has to reach every outcome, or the property above says nothing
     // about the ones it missed.
     for (class, count) in [
         ("a network the store holds", seen_reported),

@@ -21,15 +21,15 @@
 //!   (`crate::service::network_ownership`) rather than here, as `ForbiddenError` (403);
 //! * an id this account owned and deleted is `ForbiddenError` (403);
 //! * an id this store cannot PLACE as a network of this account at all is
-//!   `UnauthorizedError` (401), which discloses nothing about whether such a network
+//!   `ForbiddenError` (403) too, which discloses nothing about whether such a network
 //!   exists.
 //!
-//! The first two are the PERMISSION class: the label, or the resource behind it, is one
-//! these credentials may not be shown. The third is the AUTHENTICATION class: the id is
-//! resolved against the caller's own account before anything is read, so an id that
-//! cannot be placed there is answered as a credential-scope failure rather than as a
-//! permission one. The three outcomes stay three classifications, and all three answer
-//! the same fixed sentence the state module holds for them.
+//! All three are the PERMISSION class: the request itself is authenticated, and what it
+//! is denied is being SHOWN a label, or the resource behind it, that these credentials
+//! may not see. An id that resolves to no network of this account is therefore never
+//! answered in the authentication class (`UnauthorizedError`, 401), which states that the
+//! credentials themselves are missing or expired; each outcome states the fixed sentence
+//! the state module holds for it.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken".
@@ -222,14 +222,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             crate::state::NetworkAccess::Unplaceable => {
                 // An id this store cannot place as a network of this account is refused
-                // in the AUTHENTICATION class: the id is resolved against the caller's
-                // own account before anything about a network is read, so an id that
-                // resolves nowhere there is a credential-scope failure rather than a
-                // permission one — unlike a label this API rejects outright, and unlike
-                // an id it CAN place but may not show, which are both the permission
-                // class. The sentence names neither the member nor the id, so the denial
-                // says nothing about whether a network holds it.
-                return Err(GetNetworkErrorModeled::UnauthorizedError(UnauthorizedError {
+                // in the PERMISSION class, like a label this API rejects outright and
+                // like an id it CAN place but may not show: the request carries valid
+                // credentials, so what it is denied is being shown a resource outside
+                // what they may see — never a statement that the credentials are missing
+                // or expired. The sentence names neither the member nor the id, so the
+                // denial says nothing about whether a network holds it.
+                return Err(GetNetworkErrorModeled::ForbiddenError(ForbiddenError {
                     message: Some(crate::state::ACCESS_DENIED_MESSAGE.to_string()),
                 })
                 .into())

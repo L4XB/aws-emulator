@@ -15,8 +15,12 @@ fn statement_of(text: &str) -> Statement {
 }
 
 /// The rows running `text` over a datastore named `datastore` answers, with `views` in the
-/// account.
-fn run(text: &str, views: &[(&str, &str)]) -> Result<Vec<Row>, String> {
+/// account, over the records `records` hold.
+fn run_over(
+    text: &str,
+    views: &[(&str, &str)],
+    records: &ScannedTelemetry,
+) -> Result<Vec<Row>, String> {
     let views: Vec<(String, Statement)> = views
         .iter()
         .map(|(named, definition)| ((*named).to_string(), statement_of(definition)))
@@ -24,9 +28,15 @@ fn run(text: &str, views: &[(&str, &str)]) -> Result<Vec<Row>, String> {
     evaluate(
         &statement_of(text),
         &["default"],
+        records,
         &views,
         &RunCancellation::default(),
     )
+}
+
+/// [`run_over`], over a datastore holding no record.
+fn run(text: &str, views: &[(&str, &str)]) -> Result<Vec<Row>, String> {
+    run_over(text, views, &ScannedTelemetry::new())
 }
 
 #[test]
@@ -266,7 +276,13 @@ fn a_run_told_to_stop_answers_no_rows() {
     cancellation.store(true, Ordering::SeqCst);
     let text = "WITH RECURSIVE counted(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM counted \
                 WHERE n < 1000000) SELECT count(*) AS n FROM counted";
-    let stopped = evaluate(&statement_of(text), &["default"], &[], &cancellation);
+    let stopped = evaluate(
+        &statement_of(text),
+        &["default"],
+        &ScannedTelemetry::new(),
+        &[],
+        &cancellation,
+    );
     assert!(
         stopped.is_err(),
         "a run told to stop must not answer rows, got {stopped:?}"
@@ -275,6 +291,7 @@ fn a_run_told_to_stop_answers_no_rows() {
     let ran = evaluate(
         &statement_of(text),
         &["default"],
+        &ScannedTelemetry::new(),
         &[],
         &RunCancellation::default(),
     );
@@ -333,4 +350,150 @@ fn a_statement_that_reaches_outside_the_database_does_not_run() {
             "case {case:?}: expected the run to be refused, got {refused:?}"
         );
     }
+}
+
+/// The records `held` as the telemetry of the account's datastore, each `(instant_nanos,
+/// fields)`.
+fn telemetry_of(held: &[(i64, &[(&str, &str)])]) -> ScannedTelemetry {
+    [(
+        "default".to_string(),
+        held.iter()
+            .map(|(instant_nanos, fields)| {
+                ::std::sync::Arc::new(crate::state::TelemetryRecord::new(*instant_nanos, fields))
+            })
+            .collect(),
+    )]
+    .into_iter()
+    .collect()
+}
+
+/// One second in nanoseconds, the unit a record's instant is held in.
+const NANOS_PER_SECOND_IN_TESTS: i64 = 1_000_000_000;
+
+#[test]
+fn a_scan_reads_the_records_the_datastore_holds() {
+    // Rows differ along what the statement DOES with the records the window admits: projects
+    // them, counts them, groups them and bounds them by a field of their own — and along which
+    // records the window admits at all, since a record outside it is not read.
+    let one = 1_767_225_600 * NANOS_PER_SECOND_IN_TESTS;
+    let telemetry = telemetry_of(&[
+        (
+            one,
+            &[("@logStream", "orders"), ("@message", "order=1")],
+        ),
+        (
+            one + NANOS_PER_SECOND_IN_TESTS,
+            &[("@logStream", "orders"), ("@message", "order=2")],
+        ),
+        (
+            one + 2 * NANOS_PER_SECOND_IN_TESTS,
+            &[("@logStream", "carts"), ("@message", "cart=1")],
+        ),
+        (
+            one - 3_600 * NANOS_PER_SECOND_IN_TESTS,
+            &[("@logStream", "orders"), ("@message", "order=0")],
+        ),
+    ]);
+    let window = format!(
+        "WHERE `@timestamp` BETWEEN {one} AND {}",
+        one + 60 * NANOS_PER_SECOND_IN_TESTS
+    );
+    for (case, text, expected) in [
+        (
+            "a projection of the records the window admits",
+            format!("SELECT `@message` FROM default {window} ORDER BY `@timestamp`"),
+            vec![
+                Some("order=1".to_string()),
+                Some("order=2".to_string()),
+                Some("cart=1".to_string()),
+            ],
+        ),
+        (
+            "a fold of them",
+            format!("SELECT count(*) AS n FROM default {window}"),
+            vec![Some("3".to_string())],
+        ),
+        (
+            "a fold per group, over a field of the records",
+            format!(
+                "SELECT count(*) AS n FROM default {window} GROUP BY `@logStream` ORDER BY \
+                 `@logStream`"
+            ),
+            vec![Some("1".to_string()), Some("2".to_string())],
+        ),
+        (
+            "a predicate over a field of the records",
+            format!(
+                "SELECT `@message` FROM default {window} AND `@logStream` = 'carts' ORDER BY \
+                 `@timestamp`"
+            ),
+            vec![Some("cart=1".to_string())],
+        ),
+        (
+            "a window admitting no record",
+            format!(
+                "SELECT `@message` FROM default WHERE `@timestamp` BETWEEN {} AND {}",
+                one + 600 * NANOS_PER_SECOND_IN_TESTS,
+                one + 700 * NANOS_PER_SECOND_IN_TESTS
+            ),
+            vec![],
+        ),
+    ] {
+        let rows = run_over(&text, &[], &telemetry)
+            .unwrap_or_else(|reason| panic!("case {case:?}: the statement runs: {reason}"));
+        let column = if text.contains("count(*)") { "n" } else { "@message" };
+        let read = column_of_rows(&rows, column);
+        assert_eq!(
+            read, expected,
+            "case {case:?}: expected {expected:?}, got {read:?}"
+        );
+    }
+}
+
+#[test]
+fn a_projected_instant_reports_the_instant_it_names_to_the_millisecond() {
+    // Rows differ along the fractional part the record's instant carries: none at all, a
+    // leading zero inside it, every digit set, and a sub-millisecond remainder the form does
+    // not report.
+    for (case, instant_nanos, expected) in [
+        (
+            "a whole second",
+            1_767_225_600 * NANOS_PER_SECOND_IN_TESTS,
+            "2026-01-01T00:00:00.000",
+        ),
+        (
+            "a fraction with a leading zero",
+            1_767_225_600 * NANOS_PER_SECOND_IN_TESTS + 7_000_000,
+            "2026-01-01T00:00:00.007",
+        ),
+        (
+            "every millisecond digit set",
+            1_767_225_600 * NANOS_PER_SECOND_IN_TESTS + 987_000_000,
+            "2026-01-01T00:00:00.987",
+        ),
+        (
+            "a remainder finer than the form reports",
+            1_767_225_600 * NANOS_PER_SECOND_IN_TESTS + 123_456_789,
+            "2026-01-01T00:00:00.123",
+        ),
+    ] {
+        let telemetry = telemetry_of(&[(instant_nanos, &[("@message", "forwarded")])]);
+        let rows = run_over(
+            "SELECT `@timestamp` FROM default WHERE `@timestamp` BETWEEN 0 AND 9000000000000000000",
+            &[],
+            &telemetry,
+        )
+        .unwrap_or_else(|reason| panic!("case {case:?}: the statement runs: {reason}"));
+        let read = column_of_rows(&rows, "@timestamp");
+        assert_eq!(
+            read,
+            vec![Some(expected.to_string())],
+            "case {case:?}: expected {expected:?}, got {read:?}"
+        );
+    }
+}
+
+/// The value of `column` in each row of `rows`, in the order the run answered them.
+fn column_of_rows(rows: &[Row], column: &str) -> Vec<Option<String>> {
+    rows.iter().map(|row| row.get(column).cloned()).collect()
 }

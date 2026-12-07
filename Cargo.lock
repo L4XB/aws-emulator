@@ -13756,6 +13756,7 @@ dependencies = [
  "serde_json",
  "service-com-amazonaws-cloudtrail-cloudtrail-20131101",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
+ "service-com-amazonaws-cloudwatchomni-cloudwatchomnifrontend",
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-kinesis-kinesis-20131202",

@@ -427,6 +427,13 @@ pub struct ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
     /// drops the oldest record rather than being refused, because `StartTelemetryQuery`
     /// models no quota failure (see [`telemetry_query`]).
     pub telemetry_queries: HashMap<String, StoredTelemetryQuery>,
+    /// The telemetry each of the account's datastores holds, keyed by that datastore's
+    /// name — the records a query's scan reads. Nothing in this API ingests one: they
+    /// arrive from the service that produced the telemetry, through the one writer of
+    /// this map ([`forward_log_events`]). Bounded per datastore by
+    /// [`MAX_DATASTORE_RECORDS`], which drops the oldest records rather than refusing an
+    /// arrival (see [`telemetry_records`]).
+    pub telemetry_records: ::std::collections::BTreeMap<String, ::std::collections::VecDeque<HeldRecord>>,
     /// The LIVE sets of temporary data-access credentials, keyed by the access key id of
     /// each. A set expires, and every issue drops the records whose expiry has passed, so
     /// this map holds only the credentials of one lifetime's worth of calls — above that,
@@ -1658,6 +1665,17 @@ pub use telemetry_query::{
     QUERY_STATUS_FAILED, REQUEST_THROTTLED_MESSAGE, SESSION_TERMINATED_MESSAGE,
     TELEMETRY_DATASTORES, TELEMETRY_INSTANT_FIELD, TELEMETRY_QUERY_NOT_FOUND_MESSAGE,
     TELEMETRY_QUERY_RESOURCE_TYPE, TELEMETRY_QUERY_RETAINED,
+};
+
+/// The telemetry records a datastore of this account holds, and the ingest path a record
+/// arrives through. It lives beside the store because the records ARE the store's — what a
+/// query's scan reads is what the forwarding wrote.
+mod telemetry_records;
+
+pub use telemetry_records::{
+    folded_field, forward_log_events, ForwardedLogEvent, HeldRecord, ScannedTelemetry,
+    TelemetryRecord, MAX_DATASTORE_RECORDS, TELEMETRY_LOG_GROUP_FIELD, TELEMETRY_LOG_STREAM_FIELD,
+    TELEMETRY_MESSAGE_FIELD,
 };
 
 pub use query_session::{

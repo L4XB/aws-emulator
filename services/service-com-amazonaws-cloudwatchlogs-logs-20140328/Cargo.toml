@@ -62,6 +62,11 @@ flate2 = "1"
 # where those integrations live, through the shared engine, which needs the owning service's
 # state TYPE and its ARN form.
 service-com-amazonaws-observabilityadmin-observabilityadmin = { workspace = true }
+# An ingested log event an active observabilityadmin DATASET INTEGRATION routes is written
+# into the CloudWatch Omni dataset that service's own telemetry queries read, reached through
+# the shared engine, which needs the owning service's state TYPE and its ingest path
+# (`state::dataset_integration_forwarding`).
+service-com-amazonaws-cloudwatchomni-cloudwatchomnifrontend = { workspace = true }
 # `arn`: the one reading of a caller-supplied resource ARN, used to resolve which service
 # and Region a subscription filter's `destinationArn` names.
 service-common = { path = "../common" }
@@ -178,6 +183,11 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # on the shared engine and mount that service beside this one to create one through its API.
 # Already a dependency of `src/`; an integration test reaches it only through this list.
 service-com-amazonaws-observabilityadmin-observabilityadmin = { workspace = true }
+# The DATASET an active dataset integration routes ingested events into is CloudWatch Omni's,
+# so the suite about that routing mounts that service beside this one on the same engine and
+# reads every forwarded record back through its OWN telemetry query operations. Already a
+# dependency of `src/`; an integration test reaches it only through this list.
+service-com-amazonaws-cloudwatchomni-cloudwatchomnifrontend = { workspace = true }
 # The OTLP endpoint answers in the OpenTelemetry protocol's protobuf messages, so the suite
 # about that surface writes its export requests and decodes its answers the way a client does.
 # Already a dependency of `src/`; an integration test reaches it only through this list.

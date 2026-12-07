@@ -370,6 +370,10 @@ pub mod log_stream_creation;
 /// service principal, which only that group's own resource policy can allow.
 pub mod forwarded_ingestion;
 
+/// Forwarding the events a log group took IN to the dataset an active dataset integration of
+/// the account routes them into, which that integration's execution role selects.
+pub mod dataset_integration_forwarding;
+
 /// The HTTP INGESTION endpoints: what a client addresses them at, what a request's body
 /// carries, and what one answers. The seam that serves them is
 /// `crate::service::http_ingestion`.

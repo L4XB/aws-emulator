@@ -11,7 +11,7 @@
 
 use super::*;
 
-use super::super::{evaluate, RunCancellation, Row};
+use super::super::{evaluate, RunCancellation, Row, ScannedTelemetry};
 
 /// The one query `text` is, as the admission reads it.
 fn statement_of(text: &str) -> Statement {
@@ -35,6 +35,9 @@ fn run(text: &str, views: &[(&str, &str)]) -> Result<Vec<Row>, String> {
     evaluate(
         &statement_of(text),
         &["default"],
+        // The rules here are about the FORMS a statement is run as, not about what it reads,
+        // so the datastore this run scans holds no record.
+        &ScannedTelemetry::new(),
         &views,
         &RunCancellation::default(),
     )

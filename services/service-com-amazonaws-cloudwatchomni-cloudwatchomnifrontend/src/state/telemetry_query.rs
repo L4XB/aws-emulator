@@ -50,12 +50,14 @@
 //! The rows a run reports are what EVALUATING the submitted statement over the telemetry its
 //! scan reads projects ([`evaluation`]) — not the records the scan matched: a projection that
 //! folds its input, or computes a value without reading a record, answers rows of its own
-//! over however many records the input held. Nothing in this API ingests a telemetry record —
-//! no operation of this service writes one, and this emulator forwards none from another
-//! service — so the datastores this store holds are EMPTY and every scan reads and matches no
-//! record; the evaluation over that empty input is what the rows come from, so a datastore
-//! that does hold records is projected by the same run without changing anything here. A run
-//! the engine could not complete is recorded `Failed` rather than as an empty success.
+//! over however many records the input held, and a projection that reports records answers one
+//! row per record the window admitted. No operation of THIS API ingests a telemetry record:
+//! the records a datastore holds arrived from the service that produced the telemetry
+//! ([`super::telemetry_records`]), and the scan reads the records its datastores held when the
+//! query was SUBMITTED — the same instant the view definitions it reads through are taken at —
+//! so a datastore that holds none is scanned by the same run and answers whatever the
+//! evaluation folds an empty input into. A run the engine could not complete is recorded
+//! `Failed` rather than as an empty success.
 
 mod evaluation;
 
@@ -326,6 +328,9 @@ pub struct AdmittedQuery {
     statement: Statement,
     /// Each view the reading went through, as the one query its definition is.
     views: Vec<(String, Statement)>,
+    /// The telemetry the run scans: the records each of the account's datastores held when
+    /// the query was submitted, taken by the same reading the views were.
+    records: super::ScannedTelemetry,
 }
 
 impl AdmittedQuery {
@@ -340,23 +345,35 @@ impl AdmittedQuery {
 
     /// Run it, stopping when `cancellation` says to.
     ///
-    /// The statement is EVALUATED ([`evaluation`]) and the rows are what its projection
-    /// answers over that input. The datastores hold NO telemetry record — nothing in this API
-    /// ingests one, and this emulator forwards none from another service — so the scan reads
-    /// and matches no record, whatever the projection then answers over the empty input it is
-    /// given.
+    /// The statement is EVALUATED ([`evaluation`]) over the telemetry this scan reads — the
+    /// records the account's datastores held when the query was submitted — and the rows are
+    /// what its projection answers over that input.
     ///
-    /// `recordsMatched` is "the number of records that matched the query criteria": the
-    /// records the run produced as its result, which is the whole result set rather than the
-    /// page a read of it reports. Over the EMPTY input these datastores are, the records a run
-    /// matched and the rows it answered are the same thing — which is what the recorded runs
-    /// report — so this identity is a consequence of that input, to be read again the day a
-    /// datastore holds records and a fold of many of them answers one row.
+    /// `bytesScanned` and `recordsScanned` are read off that input: what the scan READ, which
+    /// is every record of the datastores the statement could have matched, whatever the
+    /// projection then answered. `recordsMatched` is "the number of records that matched the
+    /// query criteria": the records the run produced as its result, which is the whole result
+    /// set rather than the page a read of it reports.
     #[must_use]
     pub fn run_cancelled_by(&self, cancellation: &evaluation::RunCancellation) -> TelemetryScan {
+        let scanned_records = self
+            .records
+            .values()
+            .map(Vec::len)
+            .fold(0_usize, usize::saturating_add);
+        // Read off the records the scan read: the count of bytes a datastore holds is far
+        // inside the integers a double represents exactly, and the member is modelled as one.
+        #[allow(clippy::cast_precision_loss)]
+        let scanned_bytes = self
+            .records
+            .values()
+            .flatten()
+            .fold(0_usize, |held, record| held.saturating_add(record.bytes()))
+            as f64;
         let run = evaluation::evaluate(
             &self.statement,
             TELEMETRY_DATASTORES,
+            &self.records,
             &self.views,
             cancellation,
         );
@@ -385,9 +402,8 @@ impl AdmittedQuery {
             status: QUERY_STATUS_COMPLETE.to_string(),
             records_matched: i64::try_from(rows.len()).unwrap_or(i64::MAX),
             rows,
-            // Read off the records the scan read, of which there were none.
-            bytes_scanned: 0.0,
-            records_scanned: 0,
+            bytes_scanned: scanned_bytes,
+            records_scanned: i64::try_from(scanned_records).unwrap_or(i64::MAX),
         }
     }
 }
@@ -538,6 +554,10 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
         Ok(AdmittedQuery {
             statement: *statement,
             views: reading.read_views,
+            // The telemetry the run scans, taken HERE: the scan reads the records its
+            // datastores hold as of the submission, the same instant the view definitions
+            // above are read at, so what one run reads cannot change under it.
+            records: self.scanned_telemetry(TELEMETRY_DATASTORES),
         })
     }
 }

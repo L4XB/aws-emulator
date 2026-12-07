@@ -18,9 +18,10 @@
 //! One database per run, built from the STORE and dropped with the run:
 //!
 //! * one table per datastore the account's telemetry is held in, holding the records that
-//!   datastore holds — and no operation of this API ingests a telemetry record, so those
-//!   tables are empty today and a scan reads no record. The rows a run answers come from the
-//!   evaluation over that input, which is why an aggregate still answers its one row;
+//!   datastore held when the query was submitted. A
+//!   datastore no telemetry has arrived in is an empty table, and the rows a run answers still
+//!   come from the evaluation over that input, which is why an aggregate answers its one row
+//!   over no record at all;
 //! * one view per view the reading of the query resolved through, defined by the SQL that
 //!   view's definition is, so a query over a view reads whatever that definition names, as it
 //!   now stands;
@@ -28,6 +29,12 @@
 //!   it was recorded at ([`TELEMETRY_INSTANT_FIELD`]), which is the field a scan's window
 //!   bounds, and the datastore is otherwise read schema-on-read — a field the reading names is
 //!   a field of the record, carrying no value where no record holds one.
+//!
+//! A record's INSTANT is held as the count of nanoseconds since the epoch the window is bound
+//! in, so a reading compares it against the instants the query language writes; a row that
+//! PROJECTS that field reports it as the calendar instant it names, to the millisecond
+//! ([`instant_text`]), because the field is an instant rather than the count the engine
+//! compares.
 //!
 //! The engine is CONFINED before it is handed the statement, the same way every other SQL
 //! plane of this emulator confines it: in memory with no file to attach or write, with the
@@ -62,6 +69,8 @@ use ::rusqlite::{Connection, OpenFlags};
 use ::sqlparser::ast::{
     Expr, Ident, ObjectName, ObjectNamePart, Statement, Visit, VisitMut, Visitor, VisitorMut,
 };
+
+use super::super::{folded_field, HeldRecord, ScannedTelemetry};
 
 /// One result row: the value of each column the projection answered, keyed by that column's
 /// name, which is what `Row` is (a map of string to string).
@@ -229,13 +238,15 @@ const NANOS_PER_MILLI: i64 = 1_000_000;
 /// Run `statement` over the telemetry `datastores` hold, read through `views`, and answer the
 /// rows it projects — or the engine's own account of why the run did not produce them.
 ///
-/// `views` are the views the reading of the statement resolved through, each as the one query
-/// its definition is, so the evaluation reads exactly what the admission read. `cancellation`
-/// is what stops the run before its own deadline, for a caller that is no longer waiting for
-/// it.
+/// `records` is the telemetry each datastore holds, as the reading of the store took it, so a
+/// datastore the entry of is absent (or empty) is scanned as the empty table it is. `views` are
+/// the views the reading of the statement resolved through, each as the one query its
+/// definition is, so the evaluation reads exactly what the admission read. `cancellation` is
+/// what stops the run before its own deadline, for a caller that is no longer waiting for it.
 pub fn evaluate(
     statement: &Statement,
     datastores: &[&str],
+    records: &ScannedTelemetry,
     views: &[(String, Statement)],
     cancellation: &RunCancellation,
 ) -> Result<Vec<Row>, String> {
@@ -259,11 +270,15 @@ pub fn evaluate(
     }
 
     // Each definition is ONE statement, run as one: the schema this run reads is built before
-    // the authorizer below closes the engine to everything but a read.
+    // the authorizer below closes the engine to everything but a read, and so are the records
+    // the scan reads.
     for datastore in datastores {
         engine
             .execute(&datastore_definition(datastore, &fields), [])
             .map_err(message_of)?;
+        if let Some(held) = records.get(*datastore) {
+            hold_records(&engine, datastore, &fields, held).map_err(message_of)?;
+        }
     }
     for (named, definition) in views {
         engine
@@ -451,9 +466,51 @@ fn note_field(fields: &mut Fields, named: &str) {
 /// The table one datastore is read as: one column per field a record of it carries.
 fn datastore_definition(named: &str, fields: &Fields) -> String {
     let columns: Vec<String> = fields.values().map(|field| quoted(field)).collect();
-    // No record is inserted: no operation of this API ingests a telemetry record, so every
-    // datastore of this account is empty and a scan of one reads nothing.
+    // The records themselves are written by [`hold_records`]; a datastore no telemetry has
+    // arrived in is this table with no row in it, and a scan of one reads nothing.
     format!("CREATE TABLE {} ({})", quoted(named), columns.join(", "))
+}
+
+/// Write the records `held` into the table the datastore `named` is read as.
+///
+/// One prepared statement for the whole datastore, bound once per record: the column list is
+/// the fields the reading named ([`datastore_definition`]), so a record's value for a field
+/// the statement does not read is not written at all, and a field the statement reads that the
+/// record does not carry is written as the NULL it has no value for. The record's own instant
+/// is written as the count of nanoseconds it is held as, which is the unit the window a scan
+/// is bound by compares against.
+fn hold_records(
+    engine: &Connection,
+    named: &str,
+    fields: &Fields,
+    held: &[HeldRecord],
+) -> ::rusqlite::Result<()> {
+    if held.is_empty() {
+        return Ok(());
+    }
+    let columns: Vec<String> = fields.values().map(|field| quoted(field)).collect();
+    let placeholders: Vec<&str> = columns.iter().map(|_| "?").collect();
+    let mut prepared = engine.prepare(&format!(
+        "INSERT INTO {} ({}) VALUES ({})",
+        quoted(named),
+        columns.join(", "),
+        placeholders.join(", ")
+    ))?;
+    for record in held {
+        let values: Vec<Value> = fields
+            .keys()
+            .map(|folded| {
+                if folded == &folded_field(TELEMETRY_INSTANT_FIELD) {
+                    return Value::Integer(record.instant_nanos);
+                }
+                record.fields.get(folded).map_or(Value::Null, |value| {
+                    Value::Text(value.clone())
+                })
+            })
+            .collect();
+        prepared.execute(::rusqlite::params_from_iter(values))?;
+    }
+    Ok(())
 }
 
 /// The view one of the account's views is read as: the query its definition is.
@@ -582,7 +639,7 @@ fn projected_rows(
             let value = record.get_ref(index).map_err(message_of)?;
             // A null carries no entry at all, so it costs nothing to retain — neither its
             // value nor the column name that would have keyed it.
-            let Some(text) = rendered(value) else {
+            let Some(text) = rendered(column, value) else {
                 continue;
             };
             // Charged on what is actually RETAINED: the entry, the column name cloned into
@@ -603,7 +660,17 @@ fn projected_rows(
 
 /// One value as the text a `Row` carries, or `None` for SQL NULL — which a map of strings
 /// reports by carrying no entry for that column rather than as empty text.
-fn rendered(value: ValueRef<'_>) -> Option<String> {
+///
+/// `column` is the name the statement answered the value under, which is what says whether the
+/// value is an INSTANT: a projection of a record's own instant field reports the instant it
+/// names rather than the count the engine holds and compares ([`instant_text`]). Every other
+/// column reports the value as the engine's own class of it.
+fn rendered(column: &str, value: ValueRef<'_>) -> Option<String> {
+    if let ValueRef::Integer(nanos) = value {
+        if column.eq_ignore_ascii_case(TELEMETRY_INSTANT_FIELD) {
+            return Some(instant_text(nanos));
+        }
+    }
     match value {
         ValueRef::Null => None,
         ValueRef::Integer(integer) => Some(integer.to_string()),
@@ -613,6 +680,27 @@ fn rendered(value: ValueRef<'_>) -> Option<String> {
         ValueRef::Text(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
         ValueRef::Blob(bytes) => Some(::hex::encode(bytes)),
     }
+}
+
+/// The instant `nanos` nanoseconds after the epoch, as a row reports one: the date and the time
+/// of day in UTC, separated by ISO 8601's `T`, to the millisecond.
+///
+/// The millisecond is part of the form rather than of the value, so an instant on a whole
+/// second still reports three fractional digits. The calendar conversion is the LIBRARY's —
+/// `aws_smithy_types::DateTime`, which holds the instant and renders it as RFC 3339 — so no
+/// date arithmetic is written here; only the two spellings that form differs in (the trailing
+/// designator, and a fraction whose digits vary with the value) are re-spelled.
+fn instant_text(nanos: i64) -> String {
+    let at = ::aws_smithy_types::DateTime::from_millis(nanos.div_euclid(NANOS_PER_MILLI));
+    let Ok(rendered) = at.fmt(::aws_smithy_types::date_time::Format::DateTime) else {
+        // Only reachable for an instant outside the range that form covers at all, which no
+        // record of this store carries.
+        return nanos.to_string();
+    };
+    let fields = rendered.trim_end_matches('Z');
+    let (clock, fraction) = fields.split_once('.').unwrap_or((fields, ""));
+    let millis: String = format!("{fraction:0<3}").chars().take(3).collect();
+    format!("{clock}.{millis}")
 }
 
 /// What retaining ONE entry of a row costs this process: the map entry itself, the column

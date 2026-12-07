@@ -15,6 +15,9 @@
 //! service's own `AWS/Logs` metric data — and is evaluated against the Contributor
 //! Insights rules collecting from the log group
 //! (`service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::insight_rules`).
+//! Each stored event is also ROUTED into the CloudWatch Omni dataset when an active dataset
+//! integration of the account is allowed to integrate its log group
+//! ([`crate::state::dataset_integration_forwarding`]).
 //! Each stored event is also STREAMED to every open Live Tail session tailing its log group
 //! whose selection admits it ([`crate::state::live_tail`]), which is what makes a session
 //! carry the events ingested while it was open and only those.
@@ -867,6 +870,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutLogEvents<Eng>
         // this service's streams back at report time.
         ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::insight_rules::
             record_log_events(&*self.engine, &input.log_group_name, &stored_messages);
+
+        // The same stored events are also what an active DATASET INTEGRATION of the account
+        // routes into the CloudWatch Omni dataset: the integration's execution role is what
+        // selects the log groups it may integrate, so the routing is decided here — where the
+        // group is — and the records land in the store the dataset's own queries read
+        // ([`crate::state::dataset_integration_forwarding`]). An account with no integration,
+        // and a group its role is not granted the action on, route nothing.
+        crate::state::dataset_integration_forwarding::forward_ingested_events(
+            &*self.engine,
+            region,
+            &input.log_group_name,
+            &input.log_stream_name,
+            &stored_messages,
+        );
 
         Ok((
             PutLogEventsOutput {

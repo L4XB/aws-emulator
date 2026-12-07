@@ -453,7 +453,8 @@ pub struct StoredComponent {
     pub schema_version: Option<String>,
     /// `Component$tags` is reported for every component, so the tags a create
     /// supplied are held as a map rather than as an absence: a component created
-    /// with no tags carries an empty one and reports `{}`.
+    /// with no tags carries an empty one and reports `{}`, exactly as a form, a
+    /// theme and a codegen job do.
     pub tags: HashMap<String, String>,
     pub created_at: SystemTime,
     /// When the component last changed. Creating it is the change that first set
@@ -529,7 +530,8 @@ pub struct StoredCodegenJob {
     pub features: Option<CodegenFeatureFlags>,
     /// `CodegenJob$tags` is reported for every job, so the tags a start supplied
     /// are held as a map rather than as an absence: a job started with no tags
-    /// carries an empty one and reports `{}`.
+    /// carries an empty one and reports `{}`, exactly as a component, a form and
+    /// a theme do.
     pub tags: HashMap<String, String>,
     /// One of [`CODEGEN_JOB_IN_PROGRESS`] or [`CODEGEN_JOB_TERMINAL_STATUSES`].
     pub status: String,
@@ -724,7 +726,8 @@ pub struct StoredTheme {
     pub overrides: Option<Vec<ThemeValues>>,
     /// `Theme$tags` is reported for every theme, so the tags a create supplied
     /// are held as a map rather than as an absence: a theme created with no tags
-    /// carries an empty one and reports `{}`, exactly as a component does.
+    /// carries an empty one and reports `{}`, exactly as a component, a form and
+    /// a codegen job do.
     pub tags: HashMap<String, String>,
     pub created_at: SystemTime,
     /// When the theme last changed. Creating it is the change that first set it,
@@ -874,7 +877,9 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     /// A component is addressed by (appId, environmentName, id), so an id that
     /// resolves outside the app environment the request named is a request made
     /// in the wrong scope — told apart here from an id that names no component at
-    /// all, which is simply absent.
+    /// all, which is simply absent. The counterparts are
+    /// [`Self::classify_form_miss`], [`Self::classify_theme_miss`] and
+    /// [`Self::classify_codegen_job_miss`].
     pub fn classify_component_miss(
         &self,
         app_id: &str,
@@ -889,7 +894,8 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     /// The live component called `name` in one app environment, if there is one.
     ///
     /// A component name identifies a component within its app environment, so
-    /// this is what a create (or a rename) consults before taking a name.
+    /// this is what a create (or a rename) consults before taking a name; the
+    /// counterparts are [`Self::form_named`] and [`Self::theme_named`].
     pub fn component_named(
         &self,
         app_id: &str,
@@ -1090,8 +1096,9 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     /// A form is addressed by (appId, environmentName, id) exactly as a component
     /// is, so an id that resolves outside the app environment the request named is
     /// a request made in the wrong scope — told apart here from an id that names no
-    /// form at all, which is simply absent. The component counterpart is
-    /// [`Self::classify_component_miss`].
+    /// form at all, which is simply absent. The counterparts are
+    /// [`Self::classify_component_miss`], [`Self::classify_theme_miss`] and
+    /// [`Self::classify_codegen_job_miss`].
     pub fn classify_form_miss(&self, app_id: &str, environment_name: &str, id: &str) -> IdMiss {
         classify_id_miss(&self.forms, app_id, environment_name, id, |form| &form.id)
     }
@@ -1120,8 +1127,8 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     ///
     /// A form name identifies a form within its app environment exactly as a
     /// component name identifies a component, so this is what a create (or a
-    /// rename) consults before taking a name; the component counterpart is
-    /// [`Self::component_named`].
+    /// rename) consults before taking a name; the counterparts are
+    /// [`Self::component_named`] and [`Self::theme_named`].
     pub fn form_named(
         &self,
         app_id: &str,
@@ -1196,8 +1203,8 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     /// component and a form are, so an id that resolves outside the app
     /// environment the request named is a request made in the wrong scope — told
     /// apart here from an id that names no job at all, which is simply absent.
-    /// The counterparts are [`Self::classify_component_miss`] and
-    /// [`Self::classify_form_miss`].
+    /// The counterparts are [`Self::classify_component_miss`],
+    /// [`Self::classify_form_miss`] and [`Self::classify_theme_miss`].
     pub fn classify_codegen_job_miss(
         &self,
         app_id: &str,
@@ -1273,7 +1280,8 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     /// and a form are, so an id that resolves outside the app environment the
     /// request named is a request made in the wrong scope — told apart here from an
     /// id that names no theme at all, which is simply absent. The counterparts are
-    /// [`Self::classify_component_miss`] and [`Self::classify_form_miss`].
+    /// [`Self::classify_component_miss`], [`Self::classify_form_miss`] and
+    /// [`Self::classify_codegen_job_miss`].
     pub fn classify_theme_miss(&self, app_id: &str, environment_name: &str, id: &str) -> IdMiss {
         classify_id_miss(&self.themes, app_id, environment_name, id, |theme| {
             &theme.id
@@ -1338,8 +1346,8 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     ///
     /// A theme name identifies a theme within its app environment exactly as a
     /// component or a form name does, so this is what a create (or a rename)
-    /// consults before taking a name; the component counterpart is
-    /// [`Self::component_named`].
+    /// consults before taking a name; the counterparts are
+    /// [`Self::component_named`] and [`Self::form_named`].
     pub fn theme_named(
         &self,
         app_id: &str,

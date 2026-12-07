@@ -27,7 +27,7 @@
 //! and the input source named — never over one recorded request.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -758,11 +758,14 @@ async fn the_tags_a_submission_carries_are_held_on_the_job() {
             .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
             .collect();
         let store = engine.state::<ServiceState>();
-        let held = store.lock().resource_tags(&job_arn).map(|tags| {
-            tags.iter()
-                .map(|tag| (tag.key.clone(), tag.value.clone()))
-                .collect::<Vec<(String, String)>>()
-        });
+        let held = store
+            .lock()
+            .resource_tags(&job_arn, SystemTime::now())
+            .map(|tags| {
+                tags.iter()
+                    .map(|tag| (tag.key.clone(), tag.value.clone()))
+                    .collect::<Vec<(String, String)>>()
+            });
         assert_eq!(
             held,
             Some(want),
@@ -774,7 +777,7 @@ async fn the_tags_a_submission_carries_are_held_on_the_job() {
         // set on it is held on the one list a read reports.
         let mut guard = store.lock();
         let writable = guard
-            .resource_tags_mut(&job_arn)
+            .resource_tags_mut(&job_arn, SystemTime::now())
             .map(|tags| tags.len())
             .unwrap_or_else(|| panic!("case {case:?}: {job_arn} resolves to no tag list"));
         assert_eq!(

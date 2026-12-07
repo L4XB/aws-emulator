@@ -157,19 +157,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         })?;
-        let store = state.lock();
+        let mut store = state.lock();
 
         // The listing addresses one resource by ARN, so an ARN this store holds no
         // resource under has no tags to report: the modelled `ResourceNotFoundException`,
         // worded once in `crate::state::tagging` for all three tagging operations — never
-        // an empty list, which would say the resource exists and carries nothing.
-        let held = store.resource_tags(&input.resource_arn).ok_or_else(|| {
-            ListTagsForResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: Some(crate::state::tagging::resource_not_found_message(
-                    &input.resource_arn,
-                )),
-            })
-        })?;
+        // an empty list, which would say the resource exists and carries nothing. The
+        // lookup is taken as of the instant of the call, so a resource whose removal the
+        // clock has already made due is reported as gone here as it is everywhere else;
+        // materialising that removal moves nothing the clock has not already moved.
+        let held = store
+            .resource_tags(&input.resource_arn, ::std::time::SystemTime::now())
+            .ok_or_else(|| {
+                ListTagsForResourceErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::tagging::resource_not_found_message(
+                            &input.resource_arn,
+                        )),
+                    },
+                )
+            })?;
 
         // What the resource HOLDS, read out of the store rather than rebuilt: a resource
         // carrying no tags reports an empty list.

@@ -158,9 +158,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Tagging addresses one resource by ARN, so an ARN this store holds no resource
         // under has no tags to set: the modelled `ResourceNotFoundException`, worded once
         // in `crate::state::tagging` for all three tagging operations
-        // (`crate::state::tagging::tag_quota_message` below is the quota one).
+        // (`crate::state::tagging::tag_quota_message` below is the quota one). The lookup is
+        // taken as of the instant of the call, so a resource whose removal the clock has
+        // already made due resolves to nothing here as it does everywhere else — a write is
+        // never accepted against a record the next call's settlement discards.
         let held = store
-            .resource_tags_mut(&input.resource_arn)
+            .resource_tags_mut(&input.resource_arn, ::std::time::SystemTime::now())
             .ok_or_else(|| {
                 TagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     message: Some(crate::state::tagging::resource_not_found_message(

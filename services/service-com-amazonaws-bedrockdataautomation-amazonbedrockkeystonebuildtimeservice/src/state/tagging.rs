@@ -17,8 +17,18 @@
 //! list — so a tag set through `TagResource` is read back by `ListTagsForResource` and a
 //! resource released by its delete takes its tags with it.
 //!
+//! A tagging call resolves its ARN against the resources the store holds AS OF the instant
+//! of the call, which is why both lookups below are handed `now` and materialise every
+//! removal the clock has already made due before they resolve anything
+//! ([`ServiceState::settle_library_deletions`]) — the same lookup every other operation of
+//! this service that resolves such a resource takes. Without it a resource whose removal has
+//! fallen due would resolve here and nowhere else, and which of two calls at the same instant
+//! sees it would depend on which one happened to touch the store first.
+//!
 //! Single-homed here because all three tagging operations resolve the same ARN against the
 //! same records: three copies of that resolution are three readings waiting to drift.
+
+use std::time::SystemTime;
 
 use super::ComAmazonawsBedrockdataautomationAmazonbedrockkeystonebuildtimeserviceState as ServiceState;
 use crate::ops::types::Tag;
@@ -150,13 +160,17 @@ pub fn resource_not_found_message(resource_arn: &str) -> String {
 }
 
 impl ServiceState {
-    /// The tags the resource `resource_arn` names HOLDS, or `None` when this store holds
-    /// no resource under that ARN.
+    /// The tags the resource `resource_arn` names HOLDS as of `now`, or `None` when this
+    /// store holds no resource under that ARN at that instant.
     ///
     /// Every resource kind this store holds keeps its tags on its own record, so the
     /// lookup is by ARN across those records rather than against a second tag map that
-    /// could outlive the resource it describes.
-    pub fn resource_tags(&self, resource_arn: &str) -> Option<&Vec<Tag>> {
+    /// could outlive the resource it describes. Every removal the clock has made due by
+    /// `now` is materialised first, so a resource that resolves to nothing for the
+    /// operations addressed at it resolves to nothing here too — including a library's
+    /// ingestion jobs, which its removal releases with it.
+    pub fn resource_tags(&mut self, resource_arn: &str, now: SystemTime) -> Option<&Vec<Tag>> {
+        self.settle_library_deletions(now);
         if let Some(blueprint) = self.blueprints.get(resource_arn) {
             return Some(&blueprint.tags);
         }
@@ -173,8 +187,14 @@ impl ServiceState {
     }
 
     /// [`Self::resource_tags`] for a call that CHANGES the tags: the same lookup over the
-    /// same records, so a tag written here is the one a read reports.
-    pub fn resource_tags_mut(&mut self, resource_arn: &str) -> Option<&mut Vec<Tag>> {
+    /// same records as of the same instant, so a tag written here is the one a read reports
+    /// — and a write is never accepted against a record the next call's settlement discards.
+    pub fn resource_tags_mut(
+        &mut self,
+        resource_arn: &str,
+        now: SystemTime,
+    ) -> Option<&mut Vec<Tag>> {
+        self.settle_library_deletions(now);
         if let Some(blueprint) = self.blueprints.get_mut(resource_arn) {
             return Some(&mut blueprint.tags);
         }

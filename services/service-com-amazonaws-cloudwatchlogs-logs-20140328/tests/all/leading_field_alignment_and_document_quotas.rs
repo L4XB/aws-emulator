@@ -94,13 +94,28 @@ fn alignment_rows() -> Vec<Alignment> {
         },
         Alignment {
             case: "a condition on a leading field the event satisfies",
-            pattern: "[ip, identity, user_id=frank]",
+            pattern: "[ip, identity=-, user_id]",
             message: "127.0.0.1 - frank [10/Oct/2000:13:25:15 -0700]",
             matches: true,
         },
         Alignment {
             case: "a condition on a leading field the event does not satisfy",
-            pattern: "[ip, identity, user_id=anna]",
+            pattern: "[ip, identity=x, user_id]",
+            message: "127.0.0.1 - frank [10/Oct/2000:13:25:15 -0700]",
+            matches: false,
+        },
+        // The LAST slot of a list that declares no `...` takes whatever the event carries
+        // beyond the slots, so a condition on it is about that whole remainder: the event's
+        // third field alone satisfies this one, and the third field WITH the fourth does not.
+        Alignment {
+            case: "a condition on the last slot, over an event of exactly as many fields",
+            pattern: "[ip, identity, user_id=frank]",
+            message: "127.0.0.1 - frank",
+            matches: true,
+        },
+        Alignment {
+            case: "a condition on the last slot, over an event carrying one field more",
+            pattern: "[ip, identity, user_id=frank]",
             message: "127.0.0.1 - frank [10/Oct/2000:13:25:15 -0700]",
             matches: false,
         },

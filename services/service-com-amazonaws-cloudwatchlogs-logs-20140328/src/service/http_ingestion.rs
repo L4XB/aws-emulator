@@ -12,7 +12,10 @@
 //! on its own endpoint. The service therefore claims that path itself
 //! ([`claims_parts`]), exactly as every other emulated data plane claims its own traffic.
 //!
-//! WHO a request speaks for is the bearer credential it carries: a CloudWatch Logs API key,
+//! WHO a request speaks for is the credential it carries, and these endpoints take either of
+//! the two an AWS endpoint takes ([`Credential`]).
+//!
+//! A BEARER credential is a CloudWatch Logs API key,
 //! which is a long-term service-specific credential IAM issued for
 //! [`crate::state::http_ingestion::API_KEY_SERVICE_NAME`]. IAM holds the verifier of every
 //! such credential's secret, so the account itself answers whether the presented token is
@@ -33,6 +36,20 @@
 //! authentication was explicitly DISABLED on is a different refusal — that group has stated
 //! that it does not serve the operation, which is a fault of the request's destination rather
 //! than of its credential.
+//!
+//! A SIGV4 SIGNATURE is the other, and it authenticates an ingestion exactly as it
+//! authenticates every modelled operation of this service: the endpoint is served on this
+//! service's own endpoint, so a client that signs its post the way it signs `PutLogEvents` is
+//! a client this endpoint takes records from, and nothing of a bearer credential is asked of
+//! it — no API key is presented, so no log group has to have bearer token authentication
+//! enabled for one. The SIGNATURE is verified by the one front door every signed request of
+//! this emulator passes through, never here (a service never checks signatures itself), which
+//! is what the [`Credential::SigV4`] dispatch declares by naming no auth scheme override:
+//! the router requires a credential a registered authenticator recognises and verifies it
+//! before the dispatch is reached. WHO it speaks for is then the principal the request's
+//! access key id resolves to, and WHAT that principal may do is the same
+//! `logs:PutLogEvents` decision on the addressed log stream
+//! ([`crate::state::identity_authorization::refusal`]).
 //!
 //! WHAT a refusal or an acceptance is SERIALIZED as is the protocol of the endpoint it
 //! arrived at ([`refusal`], [`accepted`]): the two record-shaped forms are this service's own
@@ -58,6 +75,7 @@ use ::smithy_server_runtime::{
 use ::std::sync::Arc;
 
 use crate::state::http_ingestion::{self as ingestion, Endpoint, Record};
+use crate::state::large_log_objects as llo;
 use crate::state::open_telemetry as otlp;
 
 /// What a request this endpoint may not ingest for is refused with: `403`, the status a
@@ -132,6 +150,32 @@ fn addressed_destination(req: &RtRequest) -> Option<ingestion::Destination> {
     .or_else(|| ingestion::destination(query_of(req.uri())))
 }
 
+/// What a request that addresses NO destination is refused with, worded as the endpoint it
+/// arrived at addresses one: the OpenTelemetry endpoint takes its destination from the
+/// request's HEADERS, so the refusal names the header that carried nothing, while the
+/// record-shaped forms are addressed in the query string and name its parameters
+/// ([`crate::state::http_ingestion::missing_destination_header_message`],
+/// [`crate::state::http_ingestion::no_destination_message`]).
+///
+/// The LOG GROUP is named first: a stream is a stream OF a group, so a request that names
+/// neither is refused for the outer half of the destination.
+fn no_destination_message(endpoint: Endpoint, req: &RtRequest) -> String {
+    if endpoint != Endpoint::OpenTelemetry {
+        return ingestion::no_destination_message();
+    }
+    let named = |header| {
+        req.headers()
+            .get(header)
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    let part = if named(ingestion::LOG_GROUP_HEADER) {
+        ingestion::LOG_STREAM_PART
+    } else {
+        ingestion::LOG_GROUP_PART
+    };
+    ingestion::missing_destination_header_message(part)
+}
+
 /// The bearer token a request presents, or `None` when it presents no bearer credential.
 ///
 /// STRICT, which is why `service_common::jwt::without_bearer_scheme` is not what reads it:
@@ -149,6 +193,32 @@ fn presented_token(req: &RtRequest) -> Option<&str> {
         .filter(|token| !token.is_empty())
 }
 
+/// Whether a request to one of these endpoints is SIGV4-SIGNED: it presents a SigV4 credential
+/// in either of the two presentations that protocol defines.
+///
+/// Read through the tree's one reading of a SigV4 presentation
+/// (`service_common::sigv4_presentation`), which is the same reading the front door's own
+/// refusal layer asks about a request — this one decides which dispatch serves the request, and
+/// the front door then verifies the signature of a request this one called signed, so the two
+/// cannot disagree about what was presented.
+#[must_use]
+pub fn presents_sigv4(req: &RtRequest) -> bool {
+    ::service_common::sigv4_presentation::presents_a_credential(
+        req.headers().get("authorization"),
+        query_of(req.uri()),
+    )
+}
+
+/// WHICH credential a dispatch of these endpoints authenticates, which is the one thing the
+/// two differ in: a request presenting either is served by the dispatch that takes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Credential {
+    /// A CloudWatch Logs API key, presented as a bearer token and verified here.
+    BearerApiKey,
+    /// A SigV4 signature, verified by the front door before this dispatch is reached.
+    SigV4,
+}
+
 /// The HTTP ingestion endpoints as one [`ErasedOperation`], so the router hands them the
 /// whole request: they own the request-to-response step, since no modelled operation of
 /// this service serves one.
@@ -159,14 +229,17 @@ pub struct HttpIngestion<Eng> {
     engine: Arc<Eng>,
     /// The one ingestion this service performs, built from that same engine.
     put: crate::ops::put_log_events::PutLogEvents<Eng>,
+    /// The credential this dispatch authenticates ([`Credential`]).
+    credential: Credential,
 }
 
 impl<Eng: Send + Sync + 'static> HttpIngestion<Eng> {
-    /// Build the endpoints from the shared engine.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    /// Build the endpoints from the shared engine, for a request presenting `credential`.
+    pub fn new(engine: Arc<Eng>, credential: Credential) -> Self {
         Self {
             put: crate::ops::put_log_events::PutLogEvents::new(Arc::clone(&engine)),
             engine,
+            credential,
         }
     }
 
@@ -251,6 +324,62 @@ impl<Eng: Send + Sync + 'static> HttpIngestion<Eng> {
         )
     }
 
+    /// Split every record of `records` whose fields take it past the largest log event this
+    /// service stores, storing each excess portion as a large log object and writing the
+    /// pointer it was stored under into the record's own reference field
+    /// ([`crate::state::large_log_objects`]).
+    ///
+    /// The SPLIT is computed with no guard held and the store's guard covers the object writes
+    /// alone; nothing is awaited while it is held.
+    fn split_oversized_records(&self, records: &mut [Record]) {
+        let limit = usize::try_from(crate::state::MAX_LOG_EVENT_BYTES).unwrap_or(usize::MAX);
+        // The SPLIT itself is computed with NO guard held: it reads the request's own records
+        // and nothing of the store, and what it costs is bounded by the record rather than by
+        // what the record carries ([`llo::split`]).
+        let mut split: Vec<(usize, llo::Split)> = Vec::new();
+        for (at, record) in records.iter().enumerate() {
+            if record.message.len() <= limit {
+                continue;
+            }
+            let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(&record.message)
+            else {
+                continue;
+            };
+            let one = llo::split(&document, limit);
+            if one.excesses.is_empty() {
+                continue;
+            }
+            split.push((at, one));
+        }
+        if split.is_empty() {
+            return;
+        }
+        // The guard covers the OBJECT WRITES alone, and nothing is awaited while it is held:
+        // the objects are written before the batch they belong to is handed to the ingestion,
+        // so a reference field never names an object the store does not hold yet. A request on
+        // an engine carrying no store of this service splits nothing — there is nowhere to put
+        // an object, and the ingestion that follows refuses the batch for the same reason.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return;
+        };
+        let mut store = state.lock();
+        for (at, one) in split {
+            let mut stored = one.document;
+            for excess in one.excesses {
+                let pointer = store.large_log_objects.put(excess.content);
+                if let Some(object) = stored.as_object_mut() {
+                    object.insert(
+                        llo::reference_field(&excess.path),
+                        ::serde_json::Value::String(pointer),
+                    );
+                }
+            }
+            if let Some(record) = records.get_mut(at) {
+                record.message = stored.to_string();
+            }
+        }
+    }
+
     /// Serve one request to an HTTP ingestion endpoint.
     async fn serve(
         &self,
@@ -260,12 +389,21 @@ impl<Eng: Send + Sync + 'static> HttpIngestion<Eng> {
     ) -> RtResponse {
         // WHO the request speaks for, before anything of its body is read: a request this
         // endpoint may not ingest for is refused whatever it carries, and the refusal says
-        // nothing about whether the group it named exists.
-        let Some(token) = presented_token(req) else {
-            return self.authentication_failed(endpoint, None);
-        };
-        let Some(identity) = self.authenticated_identity(token) else {
-            return self.authentication_failed(endpoint, None);
+        // nothing about whether the group it named exists. A BEARER credential is verified
+        // here and names the IAM user it was issued to; a SIGNED request was already verified
+        // by the front door, and the principal its access key id resolves to is read with the
+        // decision below.
+        let presented = match self.credential {
+            Credential::BearerApiKey => {
+                let Some(token) = presented_token(req) else {
+                    return self.authentication_failed(endpoint, None);
+                };
+                let Some(identity) = self.authenticated_identity(token) else {
+                    return self.authentication_failed(endpoint, None);
+                };
+                Some(identity)
+            }
+            Credential::SigV4 => None,
         };
         // WHERE the records go: a record is ingested into a log stream of a log group, so a
         // request that names neither in its headers nor in its query string addresses no
@@ -275,7 +413,7 @@ impl<Eng: Send + Sync + 'static> HttpIngestion<Eng> {
             return self.refused(
                 endpoint,
                 BAD_REQUEST_STATUS,
-                &ingestion::no_destination_message(),
+                &no_destination_message(endpoint, req),
                 None,
             );
         };
@@ -283,39 +421,64 @@ impl<Eng: Send + Sync + 'static> HttpIngestion<Eng> {
         // things and not two: a group it is enabled on takes the ingestion, a group nothing
         // has been stated for does not authenticate the credential at all, and a group it was
         // explicitly DISABLED on has stated that it does not serve the operation — a
-        // different refusal, under the status its own class carries.
-        match self.bearer_token_authentication(&destination.log_group) {
-            Some(true) => {}
-            Some(false) => {
-                return self.refused(
-                    endpoint,
-                    BAD_REQUEST_STATUS,
-                    &ingestion::unsupported_for_log_group_message(&destination.log_group),
-                    Some(&destination.log_group),
-                );
+        // different refusal, under the status its own class carries. Asked of the group only
+        // for a request presenting an API KEY: that setting is what makes a bearer token
+        // authenticate an operation on the group, and a signed request presents none.
+        if self.credential == Credential::BearerApiKey {
+            match self.bearer_token_authentication(&destination.log_group) {
+                Some(true) => {}
+                Some(false) => {
+                    return self.refused(
+                        endpoint,
+                        BAD_REQUEST_STATUS,
+                        &ingestion::unsupported_for_log_group_message(&destination.log_group),
+                        Some(&destination.log_group),
+                    );
+                }
+                None => return self.authentication_failed(endpoint, Some(&destination.log_group)),
             }
-            None => return self.authentication_failed(endpoint, Some(&destination.log_group)),
         }
         // WHAT that principal may do: the ingestion is `logs:PutLogEvents` on the log
-        // stream the request addressed, decided against the IAM user the presented
+        // stream the request addressed, decided against the principal the request's
         // credential speaks for — the same decision this service takes in front of every
-        // modelled operation, asked here for a principal a bearer credential named rather
-        // than one an access key id resolved.
+        // modelled operation, asked for a principal a bearer credential named or for the one
+        // the request's access key id resolves to.
         let region = crate::state::request_region(ctx.parts());
         let addressed = crate::state::log_stream_arn(
             &region,
             &destination.log_group,
             &destination.log_stream,
         );
-        if crate::state::identity_authorization::refusal_for_identity(
-            &*self.engine,
-            &identity,
-            PUT_LOG_EVENTS_OPERATION,
-            &addressed,
-        )
-        .is_some()
-        {
-            return self.authentication_failed(endpoint, Some(&destination.log_group));
+        let withheld = match presented.as_deref() {
+            Some(identity) => crate::state::identity_authorization::refusal_for_identity(
+                &*self.engine,
+                identity,
+                PUT_LOG_EVENTS_OPERATION,
+                &addressed,
+            ),
+            None => crate::state::identity_authorization::refusal(
+                &*self.engine,
+                ctx,
+                PUT_LOG_EVENTS_OPERATION,
+                &addressed,
+            ),
+        };
+        if let Some(message) = withheld {
+            // A BEARER credential's refusal says only that the credential did not
+            // authenticate an ingestion (see the module docs); a SIGNED request's carries the
+            // authorization answer itself, as every modelled operation of this service
+            // answers one.
+            return match self.credential {
+                Credential::BearerApiKey => {
+                    self.authentication_failed(endpoint, Some(&destination.log_group))
+                }
+                Credential::SigV4 => self.refused(
+                    endpoint,
+                    FORBIDDEN_STATUS,
+                    &message,
+                    Some(&destination.log_group),
+                ),
+            };
         }
         let read = ingestion::read_records(endpoint, req.body().bytes().unwrap_or_default());
         let carried = read.records.len() + read.unreadable;
@@ -337,6 +500,17 @@ impl<Eng: Send + Sync + 'static> HttpIngestion<Eng> {
                 ingestion::ALL_EVENTS_INVALID_MESSAGE,
                 Some(&destination.log_group),
             );
+        }
+        let mut read = read;
+        // A record of the OpenTelemetry form whose fields take it past the largest log event
+        // this service stores is SPLIT rather than refused: its oversized fields keep what
+        // fits, their excess portions are stored as large log objects, and the reference
+        // fields that carry those objects' pointers are added to the record
+        // ([`crate::state::large_log_objects`]). This is the ingestion `GetLogObject` resolves
+        // a pointer for, so a client that reads one back is reading an object this ingestion
+        // stored.
+        if endpoint == Endpoint::OpenTelemetry {
+            self.split_oversized_records(&mut read.records);
         }
         let arrived_at = crate::state::now_ms();
         let mut events: Vec<crate::ops::types::InputLogEvent> = read
@@ -370,7 +544,7 @@ impl<Eng: Send + Sync + 'static> HttpIngestion<Eng> {
             // encoding the endpoint it arrived at answers in.
             Err(refused) => {
                 let (status, message) = refusal_answer(&refused);
-                refusal(endpoint, status, &message)
+                refusal(endpoint, answered_status(endpoint, status), &message)
             }
         };
         // The audit record of the write this request performed: what it addressed, how many
@@ -412,21 +586,33 @@ fn accepted(
         );
     }
     let reason = ingestion::window_refusal_document(&refusals);
-    match endpoint {
-        // The OpenTelemetry endpoint answers its protocol's own response message, which
-        // carries the partial success of the batch where there is one and is the EMPTY message
-        // where there is not ([`crate::state::open_telemetry`]).
-        Endpoint::OpenTelemetry => protobuf(
-            OK_STATUS,
-            otlp::export_response_body(u64::try_from(rejected).unwrap_or(u64::MAX), &reason),
-        ),
-        Endpoint::HttpLogCollector | Endpoint::StructuredJson => {
-            if rejected == 0 {
-                return json(OK_STATUS, ingestion::ACCEPTED_BODY.to_string());
-            }
-            json(OK_STATUS, ingestion::partial_success_body(rejected, &reason))
-        }
+    // ONE answer over every form: an ACCEPTED export is answered in the protocol's JSON
+    // encoding of its response message, which is the empty object for a batch every record of
+    // which was ingested and the batch's partial success otherwise — the same two bodies the
+    // record-shaped forms answer, because the OpenTelemetry response message spells its
+    // partial success with exactly those members
+    // ([`crate::state::http_ingestion::partial_success_body`]). Only a REFUSAL is answered in
+    // the protobuf encoding, which is what an OTLP exporter decodes a rejection as
+    // ([`refusal`]).
+    if rejected == 0 {
+        return json(OK_STATUS, ingestion::ACCEPTED_BODY.to_string());
     }
+    json(OK_STATUS, ingestion::partial_success_body(rejected, &reason))
+}
+
+/// The status `endpoint` answers a refusal of the INGESTION under, which is the class's own
+/// status everywhere except at the OpenTelemetry endpoint.
+///
+/// That endpoint serves OTLP/HTTP, and the statuses of that protocol are the protocol's own: a
+/// client that cannot export this batch at all is answered a client error it must not retry,
+/// and WHICH fault it was travels in the `google.rpc.Status` the body carries ([`refusal`]) —
+/// so a destination the account does not hold is a 400 whose canonical code is `NOT_FOUND`,
+/// where the two record-shaped forms of this service answer the status of the class itself.
+fn answered_status(endpoint: Endpoint, status: u16) -> u16 {
+    if endpoint == Endpoint::OpenTelemetry && status == NOT_FOUND_STATUS {
+        return BAD_REQUEST_STATUS;
+    }
+    status
 }
 
 /// What a REFUSED request of `endpoint` is answered with: the status its class carries, over
@@ -436,7 +622,11 @@ fn accepted(
 /// envelope. The OpenTelemetry endpoint serves OTLP/HTTP, whose refusal is a protobuf
 /// `google.rpc.Status` carrying the canonical code of the class and the sentence
 /// ([`crate::state::open_telemetry`]): an OTLP exporter decodes that message to learn whether
-/// to retry or to re-authenticate, and a JSON document decodes to nothing under it.
+/// to retry or to re-authenticate, and a JSON document decodes to nothing under it. RECORDED,
+/// and recorded per DIRECTION: a refusal of an export is that protobuf message, while an
+/// ACCEPTED export is answered in the protocol's JSON encoding of its response message
+/// ([`accepted`]) — the two halves of one endpoint, each pinned by its own recorded answer
+/// rather than chosen from the request's own media type.
 fn refusal(endpoint: Endpoint, status: u16, message: &str) -> RtResponse {
     match endpoint {
         Endpoint::OpenTelemetry => protobuf(
@@ -536,11 +726,18 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for HttpIngestion<Eng> {
         })
     }
 
-    /// NO auth scheme, which is what the router reads as "served unsigned": a request to
-    /// these endpoints authenticates with a bearer credential rather than with a SigV4
-    /// signature, and this endpoint is what verifies it
-    /// ([`HttpIngestion::authenticated_identity`]).
+    /// WHICH schemes sign a request this dispatch serves: NO scheme for the dispatch that
+    /// takes an API KEY, which is what the router reads as "served unsigned" — such a request
+    /// authenticates with a bearer credential rather than with a SigV4 signature, and this
+    /// endpoint is what verifies it ([`HttpIngestion::authenticated_identity`]). The dispatch
+    /// that takes a SIGNED request overrides nothing, which is what the router reads as "the
+    /// request must authenticate": it requires a credential a registered authenticator
+    /// recognises and verifies the signature before this dispatch is reached, exactly as it
+    /// does for every modelled operation of this service.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        Some(&[])
+        match self.credential {
+            Credential::BearerApiKey => Some(&[]),
+            Credential::SigV4 => None,
+        }
     }
 }

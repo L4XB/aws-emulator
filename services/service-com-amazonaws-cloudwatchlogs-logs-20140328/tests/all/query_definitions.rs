@@ -352,14 +352,34 @@ async fn put_is_readable_back_through_describe() {
         );
     }
 
-    // Two creates that name the same thing are two definitions, not one.
+    // Two creates that name the same thing are ONE definition: the name identifies a
+    // definition, so the second is refused and the first is still the only one of that name.
     let row = round_trip_rows().remove(0);
-    let first = put(&logs, &row.put_body()).await;
-    let second = put(&logs, &row.put_body()).await;
-    assert_ne!(
-        first, second,
-        "case {row:?}: a second create of the same name is its own definition"
+    let held = definition_named(&logs, row.name).await;
+    let refused = logs.refusal("PutQueryDefinition", &row.put_body()).await;
+    assert_eq!(
+        refused,
+        (
+            "InvalidParameterException".to_string(),
+            format!("A query with this name [{}] already exists.", row.name),
+        ),
+        "case {row:?}: a second create of one name is refused"
     );
+    assert_eq!(
+        definition_named(&logs, row.name).await,
+        held,
+        "case {row:?}: the refused create leaves the definition of that name as it was"
+    );
+}
+
+/// The definitions `DescribeQueryDefinitions` reports under `name`, so a refused create can
+/// be shown to have added none.
+async fn definition_named(logs: &Logs, name: &str) -> Vec<Value> {
+    describe(logs, &json!({"queryDefinitionNamePrefix": name}))
+        .await
+        .into_iter()
+        .filter(|held| held.get("name").and_then(Value::as_str) == Some(name))
+        .collect()
 }
 
 /// An update — a put that names a `queryDefinitionId` — replaces every value and retains
@@ -683,12 +703,21 @@ async fn the_store_ceiling_refuses_a_create_but_not_an_update() {
 /// `clientToken` is an idempotency token: a create retried under the same token answers
 /// with the definition the first call saved instead of saving a second one, while a
 /// different token (or none at all) saves its own definition.
+///
+/// Each independent create names a definition of its OWN: the NAME identifies a definition, so
+/// a create of a name the account already holds is refused whatever token it carries
+/// ([`put_is_readable_back_through_describe`]) and would say nothing about the token.
 #[tokio::test]
 async fn a_retried_create_under_one_client_token_saves_one_definition() {
     let logs = Logs::new();
     let row = round_trip_rows().remove(1);
+    let named = |name: &str| {
+        let mut body = row.put_body();
+        body["name"] = json!(format!("{}/{name}", row.name));
+        body
+    };
 
-    let mut body = row.put_body();
+    let mut body = named("first");
     body["clientToken"] = json!(CLIENT_TOKEN);
     let first = put(&logs, &body).await;
     let retried = put(&logs, &body).await;
@@ -702,7 +731,7 @@ async fn a_retried_create_under_one_client_token_saves_one_definition() {
         "case {row:?}: a retry under one clientToken saves one definition"
     );
 
-    let mut other = row.put_body();
+    let mut other = named("second");
     other["clientToken"] = json!(OTHER_CLIENT_TOKEN);
     let second = put(&logs, &other).await;
     assert_ne!(
@@ -710,7 +739,7 @@ async fn a_retried_create_under_one_client_token_saves_one_definition() {
         "case {row:?}: another clientToken saves its own definition"
     );
 
-    let untokened = put(&logs, &row.put_body()).await;
+    let untokened = put(&logs, &named("third")).await;
     assert!(
         untokened != first && untokened != second,
         "case {row:?}: a create with no clientToken saves its own definition, got {untokened}"
@@ -724,7 +753,7 @@ async fn a_retried_create_under_one_client_token_saves_one_definition() {
     // A token an UPDATE carried identifies no create: the update keeps the definition's
     // id, and a later create under that token is its own definition, while the token the
     // first create carried still answers the definition that create minted.
-    let mut update = row.put_body();
+    let mut update = named("first");
     update["queryDefinitionId"] = json!(first);
     update["clientToken"] = json!(UPDATE_CLIENT_TOKEN);
     assert_eq!(
@@ -733,7 +762,7 @@ async fn a_retried_create_under_one_client_token_saves_one_definition() {
         "case {row:?}: an update keeps the definition's id whatever token it carries"
     );
 
-    let mut create_under_update_token = row.put_body();
+    let mut create_under_update_token = named("fourth");
     create_under_update_token["clientToken"] = json!(UPDATE_CLIENT_TOKEN);
     let fourth = put(&logs, &create_under_update_token).await;
     assert!(

@@ -19,13 +19,14 @@
 //!   attribute that states ANOTHER kind's identity does not belong beside it, and a key name
 //!   outside those five is not an attribute of an entity at all;
 //! * `Entity$attributes`, "additional attributes of the entity that are not used to specify
-//!   the identity of the entity", which identify nothing: which names a producer may fill in
-//!   there is published outside this model (the guide that member links to), and a producer's
-//!   OWN name carries whatever text it likes — but a name that guide publishes a set of values
-//!   for states one of those values, and nothing else can be read as that attribute
-//!   ([`ATTRIBUTE_VALUE_CATALOGUE`]).
+//!   the identity of the entity", which identify nothing: which names may be filled in there
+//!   is published outside this model (the guide that member links to), so a name that guide
+//!   does not publish is not an attribute of an entity either, and a name it publishes a set
+//!   of values for states one of those values and nothing else ([`ATTRIBUTE_CATALOGUE`]).
 //!
-//! The REQUIRED fields of the identity map are read first, its extra key names after them, and
+//! The SIZE of the whole entity is read before any of it ([`MAX_ENTITY_BYTES`]): an entity
+//! that spends more than that on its two maps together is too large to read, whatever it
+//! carries. Then the REQUIRED fields of the identity map, its extra key names after them, and
 //! the additional attributes beside it last ([`error_type`]), so an entity that identifies
 //! nothing is reported for what it is missing rather than for what it carries besides.
 //!
@@ -61,15 +62,6 @@ const NAME_ATTRIBUTE: &str = "Name";
 /// The `keyAttributes` key naming the environment an entity runs in.
 const ENVIRONMENT_ATTRIBUTE: &str = "Environment";
 
-/// The five key names `Entity$keyAttributes` admits, quoted on [`TYPE_ATTRIBUTE`].
-const ALLOWED_KEY_ATTRIBUTES: [&str; 5] = [
-    TYPE_ATTRIBUTE,
-    RESOURCE_TYPE_ATTRIBUTE,
-    IDENTIFIER_ATTRIBUTE,
-    NAME_ATTRIBUTE,
-    ENVIRONMENT_ATTRIBUTE,
-];
-
 /// The entity types that identify an object by its NAME: a service of the account, a service
 /// it calls, and the AWS-managed form of one. The CloudWatch entity `Type` catalogue is one
 /// across the services that take an entity; its values are the ones the sibling Application
@@ -82,7 +74,8 @@ const NAMED_ENTITY_TYPES: [&str; 3] = ["Service", "RemoteService", "AWS::Service
 const RESOURCE_ENTITY_TYPES: [&str; 2] = ["Resource", "AWS::Resource"];
 
 /// The error type for an entity whose `keyAttributes` carry a key name that is not one of the
-/// five the member admits.
+/// five the member admits, or one of the five that states ANOTHER entity type's identity than
+/// the one the entity declared.
 const INVALID_KEY_ATTRIBUTES: &str = "InvalidKeyAttributes";
 
 /// The error type for an entity whose `Type` is not one of the entity types
@@ -92,33 +85,46 @@ const INVALID_TYPE_VALUE: &str = "InvalidTypeValue";
 /// The error type for an entity that leaves out an attribute its own type is identified by.
 const MISSING_REQUIRED_FIELDS: &str = "MissingRequiredFields";
 
-/// The error type for an entity whose `keyAttributes` carry an attribute that states ANOTHER
-/// entity type's identity than the one the entity declared, and for an entity whose
-/// `attributes` state a value outside the set published for the attribute they are under
-/// ([`ATTRIBUTE_VALUE_CATALOGUE`]).
+/// The error type for an entity whose `attributes` carry a name the attribute catalogue does
+/// not publish, or state under a published name a value outside the set published for it
+/// ([`ATTRIBUTE_CATALOGUE`]).
 const INVALID_ATTRIBUTES: &str = "InvalidAttributes";
 
-/// The `attributes` names whose values are drawn from a PUBLISHED set, each with that set.
+/// The error type for an entity that is too large to be read at all
+/// ([`MAX_ENTITY_BYTES`]).
+const ENTITY_SIZE_TOO_LARGE: &str = "EntitySizeTooLarge";
+
+/// How many bytes ONE entity's two maps may spend on their keys and values together.
+///
+/// RECORDED: an entity carrying one 512-character value beside a complete identity is answered
+/// `EntitySizeTooLarge` — for a `keyAttributes` value and for an `attributes` value alike —
+/// while the same entity with small values is read. So the budget the entity has for its
+/// identity and its additional attributes TOGETHER is the width of ONE value, not one per
+/// entry: an entity that spends a whole value's worth of it and then names anything else is
+/// past the size one can be read at, however many entries it has. The number is that width,
+/// which is also the widest single value either map admits (`EntityKeyAttributesValue` and
+/// `EntityAttributesValue` are each `@length(max: 512)`) — the bound the recorded boundary sits
+/// exactly on.
+const MAX_ENTITY_BYTES: usize = 512;
+
+/// The `attributes` names the entity catalogue PUBLISHES, each with the set of values
+/// published for it — empty for a name whose value is free text.
 ///
 /// `Entity$attributes` links its names to "How to add related information to telemetry" in the
 /// CloudWatch User Guide
-/// (`smithy_query(query="doc",shape="Entity",member="attributes")`), where the table of
-/// attributes gives these two their valid values: the platform an entity runs on, and where
-/// the name of a service entity came from. Every other name in that table — the Kubernetes,
-/// EC2 and host coordinates, and a producer's own additions — carries free text, which is why
-/// only these two are listed here.
-const ATTRIBUTE_VALUE_CATALOGUE: [(&str, &[&str]); 2] = [
-    (
-        "PlatformType",
-        &[
-            "AWS::EC2",
-            "AWS::ECS",
-            "AWS::EKS",
-            "AWS::Lambda",
-            "K8s",
-            "Generic",
-        ],
-    ),
+/// (`smithy_query(query="doc",shape="Entity",member="attributes")`), whose table of attributes
+/// is this list: the platform an entity runs on and where the name of a service entity came
+/// from are the two the table gives a value set for, and the Kubernetes, EC2, host and
+/// telemetry coordinates beside them each carry free text.
+///
+/// The name set is CLOSED, which is RECORDED rather than inferred: a one-character name the
+/// table does not carry is answered `InvalidAttributes` while the table's own names are read,
+/// and only a closed set answers that — a name read as a producer's own would carry whatever
+/// text it liked and be read. So a name the table does not publish is no attribute of an entity
+/// at all ([`states_unreadable_attribute`]).
+const ATTRIBUTE_CATALOGUE: [(&str, &[&str]); 16] = [
+    ("AWS.Application", &[]),
+    ("AWS.Application.ARN", &[]),
     (
         "AWS.ServiceNameSource",
         &[
@@ -130,6 +136,29 @@ const ATTRIBUTE_VALUE_CATALOGUE: [(&str, &[&str]); 2] = [
             "CloudFormationStack",
         ],
     ),
+    ("EC2.AutoScalingGroup", &[]),
+    ("EC2.InstanceId", &[]),
+    ("EKS.Cluster", &[]),
+    ("Host", &[]),
+    ("K8s.Cluster", &[]),
+    ("K8s.Namespace", &[]),
+    ("K8s.Node", &[]),
+    ("K8s.Pod", &[]),
+    ("K8s.Workload", &[]),
+    (
+        "PlatformType",
+        &[
+            "AWS::EC2",
+            "AWS::ECS",
+            "AWS::EKS",
+            "AWS::Lambda",
+            "K8s",
+            "Generic",
+        ],
+    ),
+    ("Telemetry.Agent", &[]),
+    ("Telemetry.SDK", &[]),
+    ("Telemetry.Source", &[]),
 ];
 
 /// Why `entity` was rejected, or `None` for a request that carried no entity or carried one
@@ -146,16 +175,21 @@ pub fn rejection(entity: Option<&Entity>) -> Option<RejectedEntityInfo> {
 /// The [`EntityRejectionErrorType`](crate::ops::types::ENTITY_REJECTION_ERROR_TYPE_VALUES)
 /// value naming what cannot be read in `entity`.
 ///
-/// The REQUIRED fields come first — the `Type` that says which kind of object the entity is,
-/// and the attributes that type is identified by — because they are what the entity has to
-/// carry to identify anything at all; only an entity that does identify something is then
-/// held to what its identity map carries BESIDES that identity: a key name outside the five
-/// the member admits, and one of the five that states another type's identity. So an entity
-/// that identifies nothing is reported for what it is missing rather than for what it carries
-/// beyond it. The ADDITIONAL attributes come last, because they identify nothing at all: only
-/// a name the catalogue publishes values for can fail to be read there
-/// ([`states_unpublished_value`]).
+/// The SIZE of the whole entity comes first: one past the budget is too large to read whatever
+/// it carries, so nothing of its content is read for it ([`MAX_ENTITY_BYTES`]).
+///
+/// Then the REQUIRED fields — the `Type` that says which kind of object the entity is, and the
+/// attributes that type is identified by — because they are what the entity has to carry to
+/// identify anything at all; only an entity that does identify something is then held to what
+/// its identity map carries BESIDES that identity: a key name outside the five the member
+/// admits, and one of the five that states another type's identity. So an entity that
+/// identifies nothing is reported for what it is missing rather than for what it carries
+/// beyond it. The ADDITIONAL attributes come last, because they identify nothing at all
+/// ([`states_unreadable_attribute`]).
 fn error_type(entity: &Entity) -> Option<&'static str> {
+    if entity_bytes(entity) > MAX_ENTITY_BYTES {
+        return Some(ENTITY_SIZE_TOO_LARGE);
+    }
     let key_attributes = entity.key_attributes.as_ref()?;
     let Some(entity_type) = key_attributes
         .get(TYPE_ATTRIBUTE)
@@ -180,42 +214,47 @@ fn error_type(entity: &Entity) -> Option<&'static str> {
     {
         return Some(MISSING_REQUIRED_FIELDS);
     }
-    // What the entity carries BESIDES a complete identity: a key name outside the five the
-    // member admits is no attribute of an entity at all, and one of the five that states
-    // ANOTHER type's identity does not fit the type this entity declared — the environment
-    // an entity runs in fits every type, since it states no identity of its own.
-    if key_attributes
-        .keys()
-        .any(|key| !ALLOWED_KEY_ATTRIBUTES.contains(&key.as_str()))
-    {
-        return Some(INVALID_KEY_ATTRIBUTES);
-    }
+    // What the entity carries BESIDES a complete identity, which is one question and not two:
+    // a key name outside the five the member admits is no attribute of an entity at all, and
+    // one of the five that states ANOTHER type's identity does not fit the type this entity
+    // declared — either way the identity map carries a key attribute that cannot be read
+    // there. The environment an entity runs in fits every type, since it states no identity of
+    // its own.
     if key_attributes.keys().any(|key| {
         ![TYPE_ATTRIBUTE, ENVIRONMENT_ATTRIBUTE].contains(&key.as_str())
             && !identified_by.contains(&key.as_str())
     }) {
-        return Some(INVALID_ATTRIBUTES);
+        return Some(INVALID_KEY_ATTRIBUTES);
     }
-    // The additional attributes identify nothing, so they are read last — and only the ones
-    // whose values are published can fail to be read at all.
-    states_unpublished_value(entity.attributes.as_ref()).then_some(INVALID_ATTRIBUTES)
+    // The additional attributes identify nothing, so they are read last.
+    states_unreadable_attribute(entity.attributes.as_ref()).then_some(INVALID_ATTRIBUTES)
 }
 
-/// Whether `attributes` states, under a name the attribute catalogue publishes values for, a
-/// value that is not one of them — which is what makes an additional attribute unreadable.
-///
-/// A name the catalogue does not carry is a producer's own, and "additional attributes of the
-/// entity that are not used to specify the identity of the entity" identify nothing, so such a
-/// name's value is free text and is read as given.
-fn states_unpublished_value(attributes: Option<&HashMap<String, String>>) -> bool {
+/// How many bytes `entity` spends: the keys and the values of both its maps, which is
+/// everything one carries ([`MAX_ENTITY_BYTES`]).
+fn entity_bytes(entity: &Entity) -> usize {
+    [entity.key_attributes.as_ref(), entity.attributes.as_ref()]
+        .into_iter()
+        .flatten()
+        .flat_map(HashMap::iter)
+        .map(|(name, value)| name.len().saturating_add(value.len()))
+        .fold(0usize, usize::saturating_add)
+}
+
+/// Whether `attributes` carries an entry that cannot be read as an additional attribute of an
+/// entity: a name the catalogue does not publish, or a value outside the set published for the
+/// name it is stated under ([`ATTRIBUTE_CATALOGUE`]).
+fn states_unreadable_attribute(attributes: Option<&HashMap<String, String>>) -> bool {
     let Some(attributes) = attributes else {
         return false;
     };
     attributes.iter().any(|(name, value)| {
-        ATTRIBUTE_VALUE_CATALOGUE
+        ATTRIBUTE_CATALOGUE
             .iter()
             .find(|(attribute, _)| *attribute == name.as_str())
-            .is_some_and(|(_, published)| !published.contains(&value.as_str()))
+            .is_none_or(|(_, published)| {
+                !published.is_empty() && !published.contains(&value.as_str())
+            })
     })
 }
 
@@ -348,8 +387,7 @@ mod tests {
     }
 
     /// RULE: beside a complete identity, the identity map is held to the five names it may
-    /// carry and to the ones that state the TYPE it declared — while an `attributes` name the
-    /// catalogue publishes no values for carries whatever text it is given.
+    /// carry and to the ones that state the TYPE it declared.
     #[test]
     fn the_identity_map_is_held_to_the_names_it_may_carry() {
         let identity = [
@@ -371,7 +409,7 @@ mod tests {
                 None,
             ),
             (
-                "two attributes of a producer's own",
+                "two published attributes",
                 vec![
                     ("Host".to_string(), "i-0".to_string()),
                     ("PlatformType".to_string(), "AWS::EC2".to_string()),
@@ -422,7 +460,7 @@ mod tests {
                     ("Name".to_string(), "orders".to_string()),
                     ("Identifier".to_string(), "i-0".to_string()),
                 ],
-                Some(INVALID_ATTRIBUTES),
+                Some(INVALID_KEY_ATTRIBUTES),
             ),
             (
                 "a service entity's name beside a resource entity's identity",
@@ -432,7 +470,7 @@ mod tests {
                     ("Identifier".to_string(), "i-0".to_string()),
                     ("Name".to_string(), "orders".to_string()),
                 ],
-                Some(INVALID_ATTRIBUTES),
+                Some(INVALID_KEY_ATTRIBUTES),
             ),
         ] {
             let rejected = rejection(Some(&key_attributes(entries)));
@@ -444,15 +482,17 @@ mod tests {
         }
     }
 
-    /// RULE: an additional attribute whose name the catalogue publishes values for states one
-    /// of those values; anything else cannot be read as that attribute.
+    /// RULE: an additional attribute states a name the catalogue publishes, and — where that
+    /// name publishes a set of values — one of those values; anything else cannot be read as
+    /// an attribute of an entity.
     ///
-    /// Every published value of every catalogued name is admitted, and each name is also given
-    /// a value outside its set — including one that belongs to the OTHER catalogued name, so a
-    /// value is read under the name it is stated for rather than against the catalogue as a
-    /// whole.
+    /// Every published value of every catalogued name is admitted, every catalogued name is
+    /// also given a value outside its set — including one that belongs to ANOTHER catalogued
+    /// name, so a value is read under the name it is stated for rather than against the
+    /// catalogue as a whole — and a name the catalogue does not publish is refused whatever
+    /// it carries.
     #[test]
-    fn an_additional_attribute_is_held_to_the_values_published_for_it() {
+    fn an_additional_attribute_is_held_to_the_catalogue_published_for_it() {
         let with_attributes = |attributes: Attributes| Entity {
             key_attributes: Some(
                 [
@@ -467,18 +507,30 @@ mod tests {
         let one = |name: &str, value: &str| -> Attributes {
             vec![(name.to_string(), value.to_string())]
         };
-        for (name, published) in ATTRIBUTE_VALUE_CATALOGUE {
-            for value in published {
-                let case = format!("{name}={value}, a published value");
-                let rejected = rejection(Some(&with_attributes(one(name, value))));
-                let actual = rejected.as_ref().map(|info| info.error_type.as_str());
+        let rejection_of = |attributes: Attributes| -> Option<String> {
+            rejection(Some(&with_attributes(attributes))).map(|info| info.error_type)
+        };
+        for (name, published) in ATTRIBUTE_CATALOGUE {
+            // A name whose values are published states one of them; a name whose value is
+            // free text takes whatever text it is given.
+            let admitted: Vec<&str> = if published.is_empty() {
+                vec!["i-0123456789abcdef0", "a name a producer chose"]
+            } else {
+                published.to_vec()
+            };
+            for value in admitted {
+                let case = format!("{name}={value:?}, a value the name admits");
+                let actual = rejection_of(one(name, value));
                 assert_eq!(
                     actual, None,
                     "case {case:?}: expected no rejection, got {actual:?}"
                 );
             }
-            // A value of the OTHER catalogued name, and one no name publishes.
-            let unpublished: Vec<&str> = ATTRIBUTE_VALUE_CATALOGUE
+            if published.is_empty() {
+                continue;
+            }
+            // A value of ANOTHER catalogued name's set, and one no name publishes.
+            let unpublished: Vec<&str> = ATTRIBUTE_CATALOGUE
                 .iter()
                 .filter(|(other, _)| *other != name)
                 .flat_map(|(_, values)| values.iter().copied())
@@ -487,25 +539,83 @@ mod tests {
                 .collect();
             for value in unpublished {
                 let case = format!("{name}={value:?}, not a published value");
-                let rejected = rejection(Some(&with_attributes(one(name, value))));
-                let actual = rejected.as_ref().map(|info| info.error_type.as_str());
+                let actual = rejection_of(one(name, value));
                 assert_eq!(
-                    actual,
+                    actual.as_deref(),
                     Some(INVALID_ATTRIBUTES),
                     "case {case:?}: expected the rejection {INVALID_ATTRIBUTES:?}, got {actual:?}"
                 );
             }
-            // A name the catalogue does not carry takes the same text as free text.
-            let case = format!("a producer's own name carrying {name}'s rejected value");
-            let rejected = rejection(Some(&with_attributes(one(
-                "Producer.OwnAttribute",
-                "not-a-published-value",
-            ))));
-            let actual = rejected.as_ref().map(|info| info.error_type.as_str());
+        }
+        // A name the catalogue does not publish is no attribute of an entity, however short
+        // or long it is and whatever it carries.
+        for name in ["a", "Producer.OwnAttribute", &"n".repeat(256)] {
+            let case = format!("{name:?}, a name the catalogue does not publish");
+            let actual = rejection_of(one(name, "a value"));
             assert_eq!(
-                actual, None,
-                "case {case:?}: expected no rejection, got {actual:?}"
+                actual.as_deref(),
+                Some(INVALID_ATTRIBUTES),
+                "case {case:?}: expected the rejection {INVALID_ATTRIBUTES:?}, got {actual:?}"
             );
         }
+    }
+
+    /// RULE: an entity whose two maps spend more than the budget on their keys and values
+    /// together is too large to read, whatever it carries.
+    ///
+    /// The budget is walked from under it to past it on both maps: the identity map's own
+    /// value, and the additional attributes beside a complete identity.
+    #[test]
+    fn an_entity_past_the_size_budget_is_too_large() {
+        let service = |name: &str| -> Entity {
+            Entity {
+                key_attributes: Some(
+                    [
+                        ("Type".to_string(), "Service".to_string()),
+                        ("Name".to_string(), name.to_string()),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                attributes: None,
+            }
+        };
+        // "Type" + "Service" + "Name" is what every row below spends beside its own value.
+        let spent = "Type".len() + "Service".len() + "Name".len();
+        for (case, name_length, expected) in [
+            ("a name inside the budget", MAX_ENTITY_BYTES - spent, None),
+            (
+                "a name one byte past the budget",
+                MAX_ENTITY_BYTES - spent + 1,
+                Some(ENTITY_SIZE_TOO_LARGE),
+            ),
+            (
+                "a name as wide as the map admits",
+                512,
+                Some(ENTITY_SIZE_TOO_LARGE),
+            ),
+        ] {
+            let entity = service(&"n".repeat(name_length));
+            let actual = rejection(Some(&entity)).map(|info| info.error_type);
+            assert_eq!(
+                actual.as_deref(),
+                expected,
+                "case {case:?}: expected the rejection {expected:?}, got {actual:?}"
+            );
+        }
+        // The additional attributes are spent out of the same budget as the identity.
+        let mut wide = service("orders");
+        wide.attributes = Some(
+            [("Host".to_string(), "h".repeat(512))]
+                .into_iter()
+                .collect(),
+        );
+        let actual = rejection(Some(&wide)).map(|info| info.error_type);
+        assert_eq!(
+            actual.as_deref(),
+            Some(ENTITY_SIZE_TOO_LARGE),
+            "case \"an attribute as wide as the map admits\": expected the rejection \
+             {ENTITY_SIZE_TOO_LARGE:?}, got {actual:?}"
+        );
     }
 }

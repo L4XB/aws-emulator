@@ -403,6 +403,23 @@ pub const METRIC_FILTER_LOG_GROUP_CLASS: &str = "STANDARD";
 /// ingested events is likewise outside the subset the Infrequent Access class supports.
 pub const SUBSCRIPTION_FILTER_LOG_GROUP_CLASS: &str = "STANDARD";
 
+/// How CloudWatch Logs refuses a create that REUSES an idempotency token for a different
+/// request than the one the token already identifies: fixed text for the class, carrying
+/// nothing of the request — not the token, and not the values that differ.
+///
+/// `clientToken` is "used as an idempotency token, to avoid returning an exception if the
+/// service receives the same request twice because of a network error"
+/// (`PutQueryDefinition$clientToken`), so it identifies ONE create; a second create naming
+/// anything else under it is not that request twice, and is refused rather than answered with
+/// the resource the token does identify.
+pub const IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE: &str =
+    "This client token has already been used with different request parameters.";
+
+/// The one log group class a LOG ANOMALY DETECTOR can scan; see
+/// [`METRIC_FILTER_LOG_GROUP_CLASS`] for where the rule comes from — log anomaly detection is
+/// likewise outside the subset the Infrequent Access class supports.
+pub const ANOMALY_DETECTOR_LOG_GROUP_CLASS: &str = "STANDARD";
+
 /// The one log group class a LIVE TAIL session can tail; see
 /// [`METRIC_FILTER_LOG_GROUP_CLASS`] for where the rule comes from — Live Tail is likewise
 /// outside the subset the Infrequent Access class supports.

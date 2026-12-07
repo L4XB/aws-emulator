@@ -379,6 +379,10 @@ pub mod http_ingestion;
 /// ingestion surface reads a request body in and answers in.
 pub mod open_telemetry;
 
+/// The LARGE LOG OBJECTS an ingested record's oversized fields are split into, and the
+/// pointers `GetLogObject` resolves them by.
+pub mod large_log_objects;
+
 /// Per-service state for com-amazonaws-cloudwatchlogs-logs-20140328. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsCloudwatchlogsLogs20140328State {
@@ -388,6 +392,11 @@ pub struct ComAmazonawsCloudwatchlogsLogs20140328State {
     /// Monotonic ingestion counter. It totally orders events that share a timestamp
     /// and makes the pagination cursors and sequence tokens stable.
     pub next_ingestion_seq: u64,
+    /// The LARGE LOG OBJECTS this account holds: the excess portions of the ingested records
+    /// whose fields took them past the largest log event this service stores, each under the
+    /// `logObjectPointer` the reference field of its record carries
+    /// ([`large_log_objects`]).
+    pub large_log_objects: large_log_objects::Store,
     /// The account-scoped resource policies — the ones `PutResourcePolicy` creates
     /// without a `resourceArn` — keyed by `policyName`. A `BTreeMap` so
     /// `DescribeResourcePolicies` enumerates them in policy-name order. A
@@ -4386,6 +4395,15 @@ pub fn query_results_invalid_query_id_message(query_id: &str) -> String {
 /// response itself answers with and the only per-run field is the request id.
 pub fn query_results_invalid_token_message() -> String {
     with_sdk_error_envelope("Invalid token for query", ENVELOPE_INVALID_PARAMETER)
+}
+
+/// The refusal a CREATE of a query definition answers when the account already holds one of
+/// the NAME it names: a definition is addressed by its name as well as by its id — an update
+/// selects the definition to replace by `queryDefinitionId`, and the reads select by
+/// `queryDefinitionNamePrefix` — so a second definition of one name is refused rather than
+/// stored beside the first. Its one variable part is that name, taken from the request.
+pub fn query_definition_name_taken_message(name: &str) -> String {
+    format!("A query with this name [{name}] already exists.")
 }
 
 /// The VERDICT CloudWatch Logs states on a `queryDefinitionId` that resolves to no definition

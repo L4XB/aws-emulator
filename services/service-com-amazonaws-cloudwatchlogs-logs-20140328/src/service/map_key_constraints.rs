@@ -36,12 +36,27 @@ pub(super) struct MapKeyConstraints {
 /// Source: the model. `Dimensions`, the map a metric transformation's `dimensions` targets,
 /// keys it with `DimensionsKey` (`@length` 0..255); `Tags`, the map every operation that writes
 /// a resource's tags carries — and the one a scheduled query's lookup-table destination nests —
-/// keys it with `TagKey` (`@length` 1..128, `@pattern ^([\p{L}\p{Z}\p{N}_.:/=+\-@]+)$`).
+/// keys it with `TagKey` (`@length` 1..128, `@pattern ^([\p{L}\p{Z}\p{N}_.:/=+\-@]+)$`);
+/// `EntityAttributes`, the map an ingested entity's additional attributes travel in, keys it
+/// with `EntityAttributesKey` (`@length` 1..256); and `EntityKeyAttributes`, the map its
+/// identity travels in, keys it with `EntityKeyAttributesKey` (`@length` 1..32).
 pub(super) const MAP_KEY_CONSTRAINTS: &[MapKeyConstraints] = &[
+    MapKeyConstraints {
+        member: "attributes",
+        min_length: 1,
+        max_length: 256,
+        pattern: None,
+    },
     MapKeyConstraints {
         member: "dimensions",
         min_length: 0,
         max_length: 255,
+        pattern: None,
+    },
+    MapKeyConstraints {
+        member: "keyAttributes",
+        min_length: 1,
+        max_length: 32,
         pattern: None,
     },
     MapKeyConstraints {
@@ -92,4 +107,43 @@ pub(super) fn admits(constraints: &MapKeyConstraints, key: &str) -> bool {
         .and_then(|at| MAP_KEY_MATCHERS.get(at))
         .and_then(Option::as_ref);
     matcher.is_none_or(|compiled| compiled.is_match(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The expression a key is held to is recovered by the member the entry names
+    /// ([`admits`]), so the table must hold no member twice: a duplicate would pair an entry
+    /// with another's matcher, and a key would be judged by an expression that is not its
+    /// shape's.
+    #[test]
+    fn every_constrained_map_member_is_named_once() {
+        let mut named: Vec<&str> = MAP_KEY_CONSTRAINTS
+            .iter()
+            .map(|constraints| constraints.member)
+            .collect();
+        let held = named.len();
+        named.sort_unstable();
+        named.dedup();
+        assert_eq!(
+            named.len(),
+            held,
+            "case the table: every member is named once, got {named:?}"
+        );
+        // And every entry's own expression is the one `admits` recovers for it.
+        for constraints in MAP_KEY_CONSTRAINTS {
+            let at = MAP_KEY_CONSTRAINTS
+                .iter()
+                .position(|held| held.member == constraints.member);
+            assert_eq!(
+                at.and_then(|at| MAP_KEY_MATCHERS.get(at))
+                    .and_then(Option::as_ref)
+                    .map(::regex::Regex::as_str),
+                constraints.pattern,
+                "case {:?}: the recovered matcher is this entry's own expression",
+                constraints.member
+            );
+        }
+    }
 }

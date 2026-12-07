@@ -13,7 +13,11 @@
 //!   this operation does not create, and the refusal states that documented restriction;
 //! * a detector "regularly scans one or more log groups" named by their ARNs, so an ARN that
 //!   resolves to no log group of this account in this Region is a missing resource, and the
-//!   refusal names the identifier the request wrote and the account that would own that group.
+//!   refusal names the identifier the request wrote and the account that would own that group;
+//! * log anomaly detection is one of the features outside the subset the log classes other
+//!   than `Standard` support ("Log classes", `CreateLogGroup$logGroupClass`), so a detector
+//!   over a group of any other class is refused with the service's one sentence for that, and
+//!   none is created.
 //!
 //! A refused create persists nothing, which is read back through `ListLogAnomalyDetectors`,
 //! and the accepted create is proved through `GetLogAnomalyDetector`.
@@ -246,4 +250,83 @@ async fn a_log_group_the_account_does_not_hold_is_named_by_the_refusal() {
         Some(&json!([held])),
         "case \"the held log group\": the detector watches the group the create named, got {read}"
     );
+}
+
+/// RULE: log anomaly detection is outside the subset the log classes other than `Standard`
+/// support, so a create over a group of any other class is refused with the service's one
+/// sentence for a feature the class does not support and stores no detector — while the same
+/// create over a `Standard` class group is served and the detector reads back.
+///
+/// The table spans every value of the model's `LogGroupClass` and the default a create naming
+/// none gets, so what decides is the class the group holds and nothing else about the request.
+#[tokio::test]
+async fn a_detector_scans_only_a_log_group_of_a_class_that_supports_it() {
+    // Source: the `LogGroupClass` enum (`DELIVERY` | `ESSENTIALS` | `INFREQUENT_ACCESS` |
+    // `STANDARD`), and the class a create that names none gets.
+    let classes: Vec<Option<&str>> = vec![
+        None,
+        Some("DELIVERY"),
+        Some("ESSENTIALS"),
+        Some("INFREQUENT_ACCESS"),
+        Some("STANDARD"),
+    ];
+    /// The one class that supports every feature. Source: `CreateLogGroup$logGroupClass` —
+    /// "The `Standard` log class supports all CloudWatch Logs features."
+    const FULL_FEATURE_CLASS: &str = "STANDARD";
+    /// The whole sentence the refusal carries, stated here independently of the crate under
+    /// test.
+    const CLASS_REFUSAL: &str = "This operation is only supported on the Standard log class.";
+
+    for class in classes {
+        let logs = Logs::new();
+        let name = format!("anomaly/{}", class.unwrap_or("default").to_lowercase());
+        let mut create = json!({"logGroupName": name});
+        if let Some(class) = class {
+            create["logGroupClass"] = json!(class);
+        }
+        logs.ok(CREATE_GROUP, &create).await;
+        let held = logs
+            .describe_group(&name)
+            .await
+            .and_then(|reported| {
+                reported
+                    .get("logGroupClass")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| panic!("case {name:?}: the group reports its class"));
+        let (_wildcard, arn) = logs.group_arns(&name).await;
+        let case = format!("a detector over a {held} class group");
+
+        if held == FULL_FEATURE_CLASS {
+            let created = logs.ok(CREATE, &json!({"logGroupArnList": [arn]})).await;
+            assert!(
+                created
+                    .get("anomalyDetectorArn")
+                    .and_then(Value::as_str)
+                    .is_some(),
+                "case {case:?}: the create answers the detector's ARN, got {created}"
+            );
+            assert_eq!(
+                detectors(&logs).await.len(),
+                1,
+                "case {case:?}: the created detector reads back"
+            );
+            continue;
+        }
+
+        let (code, message) = logs
+            .refusal(CREATE, &json!({"logGroupArnList": [arn]}))
+            .await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (VALIDATION, CLASS_REFUSAL),
+            "case {case:?}: expected ({VALIDATION}, {CLASS_REFUSAL:?}), got ({code}, {message:?})"
+        );
+        assert_eq!(
+            detectors(&logs).await,
+            Vec::<Value>::new(),
+            "case {case:?}: a refused create stores no detector"
+        );
+    }
 }

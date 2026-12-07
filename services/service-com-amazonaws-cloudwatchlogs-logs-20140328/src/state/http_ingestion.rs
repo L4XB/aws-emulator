@@ -305,6 +305,12 @@ fn nested_items<'a>(value: &'a Value, member: &str) -> &'a [Value] {
 /// — so what a reader gets back is that document, canonically spelled, and not one member
 /// lifted out of it. The member order the record arrived in is part of the document and is
 /// kept (this crate reads JSON with `serde_json`'s `preserve_order`).
+///
+/// An OpenTelemetry record is stored with every `AnyValue` it carries read as the VALUE it
+/// holds rather than as the one-member object the protocol's own encoding wraps one in
+/// ([`super::open_telemetry::stored_record_document`]): the wrapper states which alternative
+/// of the union was set, which is a fact about the WIRE encoding and not part of the log
+/// event, so a reader of the stored event gets the body and the attributes a client logged.
 fn record_of(endpoint: Endpoint, item: &Value) -> Option<Record> {
     let object = item.as_object()?;
     let timestamp = match endpoint {
@@ -344,7 +350,12 @@ fn record_of(endpoint: Endpoint, item: &Value) -> Option<Record> {
     };
     Some(Record {
         timestamp,
-        message: item.to_string(),
+        message: match endpoint {
+            Endpoint::OpenTelemetry => {
+                super::open_telemetry::stored_record_document(item).to_string()
+            }
+            Endpoint::HttpLogCollector | Endpoint::StructuredJson => item.to_string(),
+        },
     })
 }
 
@@ -523,6 +534,25 @@ pub fn no_destination_message() -> String {
          {LOG_GROUP_PARAMETER} and {LOG_STREAM_PARAMETER}."
     )
 }
+
+/// What a request to the OpenTelemetry endpoint that does not NAME its destination is refused
+/// with: that endpoint addresses its destination in the request's HEADERS — a client there
+/// ships a body of its own — so the refusal names the header that carried nothing rather than
+/// the query parameters the record-shaped forms address with.
+///
+/// RECORDED behaviour, for the sentence and for the part it names: the one variable part is
+/// WHICH half of the destination was not named ([`LOG_GROUP_PART`], [`LOG_STREAM_PART`]), and
+/// the rest is fixed text carrying nothing of the request.
+#[must_use]
+pub fn missing_destination_header_message(part: &str) -> String {
+    format!("Request headers for {part} cannot be null or empty")
+}
+
+/// The log group, as [`missing_destination_header_message`] names it.
+pub const LOG_GROUP_PART: &str = "log group";
+
+/// The log stream, as [`missing_destination_header_message`] names it.
+pub const LOG_STREAM_PART: &str = "log stream";
 
 /// A one-member JSON object carrying `message`, which is the envelope these endpoints
 /// report a refusal in.
@@ -844,12 +874,13 @@ mod tests {
                 .map(|record| record.message.as_str())
                 .collect::<Vec<_>>(),
             vec![
-                r#"{"timeUnixNano":"1700000000000000000","body":{"stringValue":"a"}}"#,
-                r#"{"observedTimeUnixNano":1700000000500000000,"body":{"stringValue":"b"}}"#,
-                r#"{"body":{"stringValue":"c"}}"#,
-                r#"{"body":{"stringValue":"d"}}"#,
+                r#"{"timeUnixNano":"1700000000000000000","body":"a"}"#,
+                r#"{"observedTimeUnixNano":1700000000500000000,"body":"b"}"#,
+                r#"{"body":"c"}"#,
+                r#"{"body":"d"}"#,
             ],
-            "case nested records: expected the documents they arrived as, got {nested:?}"
+            "case nested records: expected each record with its body read as the value it \
+             holds, got {nested:?}"
         );
         assert_eq!(
             nested.unreadable, 1,

@@ -4,18 +4,18 @@
 //! (`filter_pattern::FilterPattern`) rather than over the wire.
 //!
 //! RULE: a `[ … ]` field list of N fields describes an event of AT LEAST N fields — the slots
-//! name the event's leading fields, in order, and a field past the last slot is one the list
-//! says nothing about — while an event carrying FEWER fields than the list names leaves a slot
+//! name the event's leading fields, in order, and the LAST slot takes whatever the event
+//! carries beyond them — while an event carrying FEWER fields than the list names leaves a slot
 //! with no field to align to, so the list does not describe it. The `...` wildcard is
 //! unaffected: the slots before it still count from the event's start and the slots after it
-//! from its end.
+//! from its end, and none of them absorbs anything.
 //!
 //! The rows span what that rule generalises over: the list's field count against the event's
 //! (fewer, equal, more, far more), whether a slot carries a condition, whether the condition
-//! lands on a leading field or on one the wildcard aligned from the end, and whether a field of
-//! the event is a `[…]` or `"…"` GROUP rather than a bare run of characters. The wire-level
-//! counterpart — the same rule as `TestMetricFilter` and an ingested batch's metric filter
-//! report it — is in [`crate::leading_field_alignment_and_document_quotas`].
+//! lands on a leading field, on the last slot or on one the wildcard aligned from the end, and
+//! whether a field of the event is a `[…]` or `"…"` GROUP rather than a bare run of characters.
+//! The wire-level counterpart — the same rule as `TestMetricFilter` and an ingested batch's
+//! metric filter report it — is in [`crate::leading_field_alignment_and_document_quotas`].
 
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::filter_pattern::FilterPattern;
 
@@ -28,7 +28,7 @@ const APACHE_EVENT: &str = "127.0.0.1 - frank [10/Oct/2000:13:25:15 -0700] \
 #[test]
 fn a_list_describes_an_event_of_at_least_as_many_fields() {
     // (case, the pattern, the event, whether the pattern describes it)
-    let rows: [(&str, &str, &str, bool); 12] = [
+    let rows: [(&str, &str, &str, bool); 14] = [
         (
             "three slots, four fields, the fourth a bracket group",
             "[ip, identity, user_id]",
@@ -79,15 +79,27 @@ fn a_list_describes_an_event_of_at_least_as_many_fields() {
         ),
         (
             "a condition on a leading field the event satisfies",
-            "[ip, identity, user_id=frank]",
+            "[ip, identity=-, user_id]",
             APACHE_EVENT,
             true,
         ),
         (
             "a condition on a leading field the event does not satisfy",
-            "[ip, identity, user_id=anna]",
+            "[ip, identity=x, user_id]",
             APACHE_EVENT,
             false,
+        ),
+        (
+            "a condition on the last slot, which took the rest of the event",
+            "[ip, identity, user_id=frank]",
+            APACHE_EVENT,
+            false,
+        ),
+        (
+            "a condition on the last slot of a list that names every field",
+            "[ip, identity, user_id=frank]",
+            "127.0.0.1 - frank",
+            true,
         ),
         (
             "the wildcard aligns the slots after it to the event's end",
@@ -117,7 +129,8 @@ fn a_list_describes_an_event_of_at_least_as_many_fields() {
 }
 
 /// What a described event yields: the leading fields the list named, under the keys that select
-/// them — so a field past the last slot is left out rather than folded into it.
+/// them — with the LAST slot carrying what the event held beyond the slots rather than that
+/// remainder being left out.
 #[test]
 fn the_values_extracted_are_the_fields_the_list_named() {
     let parsed = FilterPattern::parse("[ip, identity, user_id]").expect("the pattern parses");
@@ -133,9 +146,12 @@ fn the_values_extracted_are_the_fields_the_list_named() {
         vec![
             ("$identity", "-"),
             ("$ip", "127.0.0.1"),
-            ("$user_id", "frank"),
+            (
+                "$user_id",
+                "frank 10/Oct/2000:13:25:15 -0700 GET /apache_pb.gif HTTP/1.0 200 2326",
+            ),
         ],
-        "case \"three slots over seven fields\": expected the three leading fields, got \
-         {reported:?}"
+        "case \"three slots over seven fields\": expected the two leading fields and the rest \
+         of the event under the last slot, got {reported:?}"
     );
 }

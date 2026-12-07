@@ -387,6 +387,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutLogEvents<Eng>
         // never return InvalidSequenceTokenException or DataAlreadyAcceptedException even if
         // the sequence token is not valid".
         let _ = &input.sequence_token;
+        // A map's KEYS are the one constrained leaf the validating walk does not judge — it
+        // reads a key as the path segment it reports an entry's value at — so the two maps
+        // the request's `entity` carries are held to the constraints their key shapes declare
+        // here ([`crate::service::element_constraints::outside_map_key_constraints`]), as
+        // every other operation of this service holds the keys of a map it takes. A key
+        // outside them is a fault of the REQUEST, so it refuses the call rather than being
+        // reported as an entity this service could not read.
+        if let Some(entity) = input.entity.as_ref() {
+            let keys_outside = [
+                ("entity.keyAttributes", entity.key_attributes.as_ref()),
+                ("entity.attributes", entity.attributes.as_ref()),
+            ]
+            .into_iter()
+            .find_map(|(path, map)| {
+                map.and_then(|map| {
+                    crate::service::element_constraints::outside_map_key_constraints(
+                        path,
+                        map.keys().map(String::as_str),
+                    )
+                })
+            });
+            if let Some(message) = keys_outside {
+                return Err(PutLogEventsError::from(
+                    PutLogEventsErrorModeled::InvalidParameterException(
+                        InvalidParameterException {
+                            message: Some(message),
+                        },
+                    ),
+                ));
+            }
+        }
         // The request's `entity` is telemetry metadata about what produced the events rather
         // than part of them, so it is READ here and never stored: an entity this service
         // cannot read costs the batch nothing and is reported back as the rejection it is

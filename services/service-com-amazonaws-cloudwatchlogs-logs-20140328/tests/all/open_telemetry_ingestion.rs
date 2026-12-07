@@ -70,22 +70,6 @@ struct RpcStatus {
     message: String,
 }
 
-/// `opentelemetry.proto.collector.logs.v1.ExportLogsServiceResponse`, likewise.
-#[derive(Clone, PartialEq, prost::Message)]
-struct ExportLogsServiceResponse {
-    #[prost(message, optional, tag = "1")]
-    partial_success: Option<ExportLogsPartialSuccess>,
-}
-
-/// `opentelemetry.proto.collector.logs.v1.ExportLogsPartialSuccess`.
-#[derive(Clone, PartialEq, prost::Message)]
-struct ExportLogsPartialSuccess {
-    #[prost(int64, tag = "1")]
-    rejected_log_records: i64,
-    #[prost(string, tag = "2")]
-    error_message: String,
-}
-
 /// `opentelemetry.proto.collector.logs.v1.ExportLogsServiceRequest`, as a client WRITING the
 /// protobuf encoding builds one.
 #[derive(Clone, PartialEq, prost::Message)]
@@ -228,16 +212,32 @@ fn rpc_status(case: &str, body: &[u8]) -> (i32, String) {
     (read.code, read.message)
 }
 
-/// The partial success an acceptance body reports, or `None` for the empty response message a
+/// The partial success an acceptance body reports, or `None` for the EMPTY response message a
 /// fully accepted batch is answered with.
+///
+/// An acceptance is answered in the JSON encoding of `ExportLogsServiceResponse`, which the
+/// protocol defines beside the protobuf one: the empty object for a batch every record of which
+/// was ingested, and `partialSuccess` naming the refused count and why for one some of whose
+/// records were refused.
 fn export_response(case: &str, body: &[u8]) -> Option<(i64, String)> {
-    let read = ExportLogsServiceResponse::decode(body).unwrap_or_else(|error| {
+    let read: Value = serde_json::from_slice(body).unwrap_or_else(|error| {
         panic!(
-            "case {case:?}: the answer must be an ExportLogsServiceResponse, got {body:?}: {error}"
+            "case {case:?}: the answer must be an ExportLogsServiceResponse document, got \
+             {:?}: {error}",
+            String::from_utf8_lossy(body)
         )
     });
-    read.partial_success
-        .map(|partial| (partial.rejected_log_records, partial.error_message))
+    let partial = read.get("partialSuccess")?;
+    let rejected = partial
+        .get("rejectedLogRecords")
+        .and_then(Value::as_i64)
+        .unwrap_or_else(|| panic!("case {case:?}: a partial success counts the refused records, got {read}"));
+    let message = partial
+        .get("errorMessage")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    Some((rejected, message))
 }
 
 /// One OTLP log record in the protocol's JSON encoding: the instant it states (in nanoseconds
@@ -531,7 +531,7 @@ async fn every_log_record_an_export_document_nests_is_ingested() {
                 json!({"stringValue": "one"}),
             )]]),
             vec![format!(
-                r#"{{"timeUnixNano":"{}","body":{{"stringValue":"one"}}}}"#,
+                r#"{{"timeUnixNano":"{}","body":"one"}}"#,
                 stamp * NANOS_PER_MILLI
             )],
         ),
@@ -546,11 +546,11 @@ async fn every_log_record_an_export_document_nests_is_ingested() {
             ]]),
             vec![
                 format!(
-                    r#"{{"timeUnixNano":"{}","body":{{"stringValue":"a"}}}}"#,
+                    r#"{{"timeUnixNano":"{}","body":"a"}}"#,
                     stamp * NANOS_PER_MILLI
                 ),
                 format!(
-                    r#"{{"timeUnixNano":"{}","body":{{"stringValue":"b"}}}}"#,
+                    r#"{{"timeUnixNano":"{}","body":"b"}}"#,
                     (stamp + 1) * NANOS_PER_MILLI
                 ),
             ],
@@ -569,11 +569,11 @@ async fn every_log_record_an_export_document_nests_is_ingested() {
             ]),
             vec![
                 format!(
-                    r#"{{"timeUnixNano":"{}","body":{{"stringValue":"first resource"}}}}"#,
+                    r#"{{"timeUnixNano":"{}","body":"first resource"}}"#,
                     stamp * NANOS_PER_MILLI
                 ),
                 format!(
-                    r#"{{"timeUnixNano":"{}","body":{{"kvlistValue":{{"values":[{{"key":"level","value":{{"stringValue":"WARN"}}}}]}}}}}}"#,
+                    r#"{{"timeUnixNano":"{}","body":{{"level":"WARN"}}}}"#,
                     (stamp + 2) * NANOS_PER_MILLI
                 ),
             ],
@@ -585,7 +585,7 @@ async fn every_log_record_an_export_document_nests_is_ingested() {
                 log_record(Some(stamp * NANOS_PER_MILLI), json!({"intValue": "7"})),
             ]]),
             vec![format!(
-                r#"{{"timeUnixNano":"{}","body":{{"intValue":"7"}}}}"#,
+                r#"{{"timeUnixNano":"{}","body":"7"}}"#,
                 stamp * NANOS_PER_MILLI
             )],
         ),
@@ -717,21 +717,21 @@ async fn an_export_request_in_the_protobuf_encoding_is_ingested() {
         (
             stamp,
             format!(
-                r#"{{"timeUnixNano":"{}","body":{{"stringValue":"protobuf one"}}}}"#,
+                r#"{{"timeUnixNano":"{}","body":"protobuf one"}}"#,
                 stamp * NANOS_PER_MILLI
             ),
         ),
         (
             stamp + 1,
             format!(
-                r#"{{"observedTimeUnixNano":"{}","severityNumber":9,"severityText":"INFO","body":{{"intValue":"7"}}}}"#,
+                r#"{{"observedTimeUnixNano":"{}","severityNumber":9,"severityText":"INFO","body":"7"}}"#,
                 (stamp + 1) * NANOS_PER_MILLI
             ),
         ),
         (
             stamp + 2,
             format!(
-                r#"{{"timeUnixNano":"{}","body":{{"stringValue":"protobuf two"}}}}"#,
+                r#"{{"timeUnixNano":"{}","body":"protobuf two"}}"#,
                 (stamp + 2) * NANOS_PER_MILLI
             ),
         ),
@@ -777,8 +777,8 @@ async fn a_destination_is_named_in_the_headers_or_in_the_query() {
     assert_eq!(
         read_back,
         vec![
-            r#"{"body":{"stringValue":"by header"}}"#.to_string(),
-            r#"{"body":{"stringValue":"by query"}}"#.to_string(),
+            r#"{"body":"by header"}"#.to_string(),
+            r#"{"body":"by query"}"#.to_string(),
         ],
         "case both addressings: expected both records in the one stream, got {read_back:?}"
     );
@@ -802,8 +802,9 @@ async fn a_destination_is_named_in_the_headers_or_in_the_query() {
         "case {case}: expected the addressing refusal, got {status} with {message:?}"
     );
     assert!(
-        message.contains("logGroup") && message.contains("logStream"),
-        "case {case}: the refusal names the two parameters that address one, got {message:?}"
+        message.contains("log group"),
+        "case {case}: the refusal names the half of the destination that was not named, got \
+         {message:?}"
     );
 }
 

@@ -182,6 +182,18 @@ service-com-amazonaws-observabilityadmin-observabilityadmin = { workspace = true
 # about that surface writes its export requests and decodes its answers the way a client does.
 # Already a dependency of `src/`; an integration test reaches it only through this list.
 prost = "0.14"
+# `base64`: a blob member travels as base64 in the awsJson envelope, which is how the suite
+# about large log objects reads the bytes `GetLogObject` streams back. Already a dependency of
+# `src/`; an integration test reaches it only through this list.
+base64 = "0.22"
+# The key pair this emulator process publishes, so the suite about an authentication refusal can
+# present a credential that RESOLVES beside one that does not. Already a dependency of `src/`;
+# an integration test reaches it only through this list.
+emulator-server = { workspace = true }
+# `chrono`: a signed request states the instant it was signed at, which that same suite has to
+# write as the stamp a signing client writes. Already a dependency of `src/`; an integration
+# test reaches it only through this list.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 
 [lints]
 workspace = true

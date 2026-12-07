@@ -377,6 +377,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A log group's CLASS decides which features it supports: "the Standard log class
+        // supports all CloudWatch Logs features", while the other classes support only a
+        // subset of them, and log anomaly detection is outside that subset ("Log classes",
+        // `CreateLogGroup$logGroupClass`). A detector over such a group could never scan it,
+        // so the create is refused with this service's one sentence for a feature the class
+        // does not support ([`crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE`]) rather
+        // than storing a detector that scans nothing — judged after the groups resolve,
+        // because a class is a fact about a group this account holds.
+        //
+        // RECORDED as a `ValidationException` rather than as this operation's modelled
+        // refusal: the class a group was created in is not one of this request's parameters,
+        // so what the create states is that the request cannot be satisfied as given, which
+        // is the code this surface answers for a rule the model does not express
+        // ([`crate::scaffolded::Scaffolded::validation`]).
+        if input.log_group_arn_list.iter().any(|arn| {
+            let name = crate::state::log_group_name_from_identifier(arn);
+            store
+                .log_groups
+                .get(name)
+                .is_some_and(|group| {
+                    group.log_group_class != crate::state::ANOMALY_DETECTOR_LOG_GROUP_CLASS
+                })
+        }) {
+            return Err(CreateLogAnomalyDetectorError::validation(
+                crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE,
+            ));
+        }
+
         // Nothing expires a detector, so the account's store is held to the emulator's own
         // ceiling: a create that would grow it past that is refused with the
         // `LimitExceededException` this operation models, rather than growing the store on

@@ -21,9 +21,10 @@
 //!   conditions on the fields it names, matched against the event's fields. A field of the
 //!   EVENT is a run of non-space characters, except that a `"…"` or `[…]` group is ONE field
 //!   and the delimiters are not part of its value. A list of N fields matches an event of at
-//!   least N fields, naming its leading fields in order; `...` stands for any number of
-//!   fields, so a list using it names the fields before it from the event's start and the
-//!   fields after it from its end.
+//!   least N fields, naming its leading fields in order, and its LAST field absorbs whatever
+//!   the event carries beyond them; `...` stands for any number of fields, so a list using it
+//!   names the fields before it from the event's start and the fields after it from its end,
+//!   and absorbs nothing.
 //! * anything else — an unstructured pattern: the terms the message has to carry. A term is
 //!   a bare word of the syntax's word characters, a `"…"` string (which may carry any
 //!   character, including spaces) or a `%…%` regular expression; a term prefixed `-` must
@@ -621,12 +622,12 @@ impl SpaceDelimitedPattern {
         let mut mapping: Vec<(usize, usize)> = Vec::with_capacity(named);
         match wildcard {
             // A list of N fields describes an event of AT LEAST N fields: the slots name the
-            // event's leading fields, in order, and a field past the last slot is one the list
-            // says nothing about rather than one that makes the event a different shape
-            // (recorded: a list naming the first three fields of a space-delimited event
-            // matches an event carrying a fourth). An event with FEWER fields than the list
-            // names leaves a named slot with no field to align to, so the list does not
-            // describe it.
+            // event's leading fields, in order, and a field past the last slot does not make
+            // the event a different shape (recorded: a list naming the first three fields of a
+            // space-delimited event matches an event carrying a fourth) — it is read as part
+            // of the last slot's own value instead (see `absorbing` below). An event with
+            // FEWER fields than the list names leaves a named slot with no field to align to,
+            // so the list does not describe it.
             None => {
                 if fields.len() < declared {
                     return None;
@@ -653,11 +654,25 @@ impl SpaceDelimitedPattern {
         let mut extracted = BTreeMap::new();
         let mut by_name = BTreeMap::new();
         let mut by_position = Vec::with_capacity(named);
+        // Where the list declares no `...`, its LAST slot absorbs whatever the event carries
+        // beyond the slots: the slots name the event's leading fields, and a list that does
+        // not say where it stops reading says nothing about a boundary after its last one, so
+        // the rest of the line is part of that field rather than a field of its own
+        // (`PUT 503 extra` read by a two-slot list is `PUT` and `503 extra`). A list that
+        // carries `...` states its own boundary and absorbs nothing: its trailing slots count
+        // from the end of the event.
+        let absorbing = wildcard
+            .is_none()
+            .then(|| declared.saturating_sub(1));
         for (slot_index, field_index) in mapping {
             let Some(slot) = self.slots.get(slot_index).and_then(Option::as_ref) else {
                 continue;
             };
-            let value = fields.get(field_index).cloned().unwrap_or_default();
+            let value = if Some(slot_index) == absorbing {
+                fields.get(field_index..).unwrap_or_default().join(" ")
+            } else {
+                fields.get(field_index).cloned().unwrap_or_default()
+            };
             extracted.insert(slot.key.clone(), value.clone());
             if let Some(name) = &slot.name {
                 by_name.insert(name.clone(), value.clone());

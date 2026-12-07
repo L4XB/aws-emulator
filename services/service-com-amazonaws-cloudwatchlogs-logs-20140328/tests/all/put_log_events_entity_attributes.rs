@@ -8,11 +8,12 @@
 //! response that is not computed from the shared store cannot pass.
 //!
 //! The rule under test: `Entity$attributes` are "additional attributes of the entity that are
-//! not used to specify the identity of the entity", so a producer's own name there carries
-//! whatever text it likes — but a name the attribute catalogue publishes a set of values for
-//! states one of those values, and a value outside that set cannot be read as that attribute,
-//! which the call reports as `rejectedEntityInfo.errorType` `InvalidAttributes` while still
-//! ingesting the batch and reporting no `rejectedLogEventsInfo`.
+//! not used to specify the identity of the entity", and which names may be filled in there is
+//! published outside the model (the guide the member links to) — so a name that guide does not
+//! publish is no attribute of an entity, and a name it publishes a set of values for states one
+//! of those values. Anything else cannot be read as an attribute, which the call reports as
+//! `rejectedEntityInfo.errorType` `InvalidAttributes` while still ingesting the batch and
+//! reporting no `rejectedLogEventsInfo`.
 //!
 //! The table spans what the rule generalises over: which catalogued name the value is stated
 //! under, whether the value is published for it, a value published for the OTHER catalogued
@@ -136,11 +137,12 @@ fn rows() -> Vec<(String, Value, bool)> {
                 false,
             ));
         }
-        // The same text under a name the catalogue does not carry is the producer's own.
+        // A name the catalogue does not carry at all is no attribute of an entity, whatever
+        // text it states.
         rows.push((
             format!("a producer's own name carrying what {name} would refuse"),
             json!({"Producer.OwnAttribute": "not-a-published-value"}),
-            true,
+            false,
         ));
     }
     // How many attributes the map holds, and a catalogued name beside free-text ones.
@@ -180,9 +182,9 @@ fn rows() -> Vec<(String, Value, bool)> {
     rows
 }
 
-/// RULE: an additional attribute whose name the catalogue publishes values for is read only
-/// when it states one of them; otherwise the entity is rejected `InvalidAttributes` — and the
-/// batch is ingested either way, with no `rejectedLogEventsInfo`.
+/// RULE: an additional attribute is read only when the catalogue publishes its NAME and — for
+/// a name whose values are published — it states one of them; otherwise the entity is rejected
+/// `InvalidAttributes` — and the batch is ingested either way, with no `rejectedLogEventsInfo`.
 #[tokio::test]
 async fn an_additional_attribute_is_held_to_the_values_published_for_it() {
     for (case, attributes, readable) in rows() {

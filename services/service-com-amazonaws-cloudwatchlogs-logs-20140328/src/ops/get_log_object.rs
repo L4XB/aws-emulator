@@ -14,7 +14,7 @@
 //! are `service_common::event_stream`, and the request shape is in
 //! `src/ops/types/get_log_object_types.rs`.
 //!
-//! # What a pointer addresses, and why none resolves here
+//! # What a pointer addresses
 //!
 //! A large log object (LLO) is made at INGESTION, and by one ingestion path only: the
 //! model documents this operation as fetching "the content of large portions of log events
@@ -28,22 +28,16 @@
 //!
 //! This service's model binds no such ingestion operation — `PutOpenTelemetryLogs` is not
 //! among the 118 operations bound to `com.amazonaws.cloudwatchlogs#Logs_20140328`
-//! (`smithy_query(query="list_operations")`) — and the one ingestion operation it does
-//! bind refuses an event larger than the ceiling instead of splitting its fields ("Each
-//! log event can be no larger than 1 MB", `crate::state::MAX_LOG_EVENT_BYTES`, enforced by
-//! `crate::ops::put_log_events`). So this store holds no large log object, mints no LLO
-//! reference field into the rows `GetQueryResults` reports, and therefore has issued no
-//! `logObjectPointer`: every pointer a caller can present — one it built itself, one that
-//! has expired, one this service minted for another purpose such as the `@ptr` log RECORD
-//! pointer of a query row ([`crate::state::insights::log_record_pointer`]) — is a pointer
-//! this service did not issue, and is refused with the operation's modelled
-//! `InvalidParameterException` at HTTP 400.
-//!
-//! That refusal is the whole of what a client can observe of this operation here, and it
-//! is the same answer AWS gives the same requests. Should an LLO-producing ingestion path
-//! ever be bound to this service, the objects it stores are what this handler resolves a
-//! pointer against before framing the `fields` event; nothing is synthesised in the
-//! meantime, because a log object nothing ingested does not exist.
+//! (`smithy_query(query="list_operations")`) — but the OTLP logs endpoint this service
+//! serves on its own endpoint IS that ingestion (`crate::service::http_ingestion`), and a
+//! record it splits is what this operation resolves: the objects live in
+//! [`crate::state::large_log_objects`], under the pointers the reference fields of the
+//! stored record carry. Every OTHER pointer a caller can present — one it built itself, one
+//! whose object the store no longer holds, one this service minted for another purpose such
+//! as the `@ptr` log RECORD pointer of a query row
+//! ([`crate::state::insights::log_record_pointer`]) — is a pointer that addresses no object
+//! here, and is refused with the operation's modelled `InvalidParameterException` at HTTP
+//! 400. Nothing is synthesised for one: a log object nothing ingested does not exist.
 //!
 //! # Why the identity decision does not come first
 //!
@@ -90,7 +84,8 @@
 use super::types::*;
 use aws_smithy_runtime_api::http::{Request, Response};
 use service_common::event_stream::{
-    error_response, read_request_restoring_submitted_values, RequestRefusal,
+    error_response, event_stream_only_response, frame_empty_initial_response, frame_event,
+    read_request_restoring_submitted_values, RequestRefusal,
 };
 use aws_smithy_schema_server::constraints::Violation;
 use smithy_server_runtime::{BoxFuture, OperationContext, ServerHttpProtocol, Service};
@@ -118,6 +113,10 @@ pub enum GetLogObjectErrorModeled {
 /// the value itself, like every other refusal this service words for a caller-supplied token,
 /// so a pointer a client may have logged is not reflected back into a 400 body.
 const POINTER_NOT_ISSUED_MESSAGE: &str = "Invalid log object pointer format.";
+
+/// The event the resolved object's bytes are framed in, as the output union names that
+/// member: `GetLogObjectResponseStream$fields`.
+const FIELDS_EVENT: &str = "fields";
 
 /// The `GetLogObject` operation.
 ///
@@ -147,14 +146,45 @@ impl<Eng: Send + Sync + 'static> GetLogObject<Eng> {
     ) -> Result<Response, GetLogObjectErrorModeled> {
         let input = read_input(protocol, req)?;
 
-        // The pointer is resolved against the large log objects this store holds, and it
-        // holds none: no operation bound to this service ingests a log event whose fields
-        // are split into one (see "What a pointer addresses, and why none resolves here").
-        // So the pointer was not issued here whatever it spells and whatever `unmask`
-        // asks of the object it would address, and the request is refused rather than
-        // answered with bytes nothing stored.
-        let _ = (&input.log_object_pointer, input.unmask, &self.engine);
-        Err(invalid(POINTER_NOT_ISSUED_MESSAGE.to_string()))
+        // The pointer is resolved against the large log objects this store holds: a pointer
+        // the OTLP ingestion minted for the excess portion of a record's field addresses that
+        // portion, and a pointer that addresses nothing here is refused rather than answered
+        // with bytes nothing stored (see "What a pointer addresses"). `unmask` selects the
+        // FORM of a resolved object's bytes, so it cannot make an unresolvable pointer
+        // resolve; a stored object carries the text the record's field did, which data
+        // protection masked on the way in where the group's policy found sensitive data in it,
+        // so there is nothing further to unmask here.
+        let _ = input.unmask;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| invalid(POINTER_NOT_ISSUED_MESSAGE.to_string()))?;
+        let object = {
+            let store = state.lock();
+            store
+                .large_log_objects
+                .get(&input.log_object_pointer)
+                .map(str::to_string)
+        };
+        let object = object.ok_or_else(|| invalid(POINTER_NOT_ISSUED_MESSAGE.to_string()))?;
+
+        // The body opens with the frame a client reads the OUTPUT shape out of, before any
+        // event of the stream: `GetLogObjectResponse`'s only member is the stream itself, so
+        // that frame carries no member.
+        let mut frames = frame_empty_initial_response(protocol).map_err(|error| {
+            invalid(format!("the initial response could not be framed: {error}"))
+        })?;
+        frames.extend(
+            frame_event(
+                protocol,
+                FIELDS_EVENT,
+                false,
+                &FieldsData {
+                    data: Some(::aws_smithy_types::Blob::new(object.into_bytes())),
+                },
+                &FieldsData::SCHEMA,
+            )
+            .map_err(|error| invalid(format!("the fields event could not be framed: {error}")))?,
+        );
+        Ok(event_stream_only_response(frames))
     }
 }
 

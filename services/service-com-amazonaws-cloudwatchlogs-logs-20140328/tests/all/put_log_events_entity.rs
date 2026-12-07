@@ -121,7 +121,7 @@ async fn a_malformed_entity_is_rejected_while_its_events_are_kept() {
                 "Name": "orders",
                 "Identifier": "i-0123456789abcdef0",
             }}),
-            Some("InvalidAttributes"),
+            Some("InvalidKeyAttributes"),
         ),
         (
             "bad-type",
@@ -157,6 +157,22 @@ async fn a_malformed_entity_is_rejected_while_its_events_are_kept() {
             "a resource entity that names no Identifier",
             json!({"keyAttributes": {"Type": "Resource", "ResourceType": "AWS::EC2::Instance"}}),
             Some("MissingRequiredFields"),
+        ),
+        (
+            "an attribute the entity catalogue does not publish",
+            json!({
+                "keyAttributes": {"Type": "Service", "Name": "orders"},
+                "attributes": {"Producer.OwnAttribute": "whatever"},
+            }),
+            Some("InvalidAttributes"),
+        ),
+        (
+            "an entity whose two maps spend more than one may",
+            json!({
+                "keyAttributes": {"Type": "Service", "Name": "o"},
+                "attributes": {"Host": "h".repeat(512)},
+            }),
+            Some("EntitySizeTooLarge"),
         ),
     ];
 
@@ -241,4 +257,113 @@ async fn a_request_with_nothing_rejected_reports_no_rejection() {
         ],
         "every batch was ingested, got {stored:?}"
     );
+}
+
+/// RULE: the KEYS of the entity's two maps are held to the bounds their key shapes declare, so
+/// a key past one is a fault of the REQUEST — the call is refused and nothing of the batch is
+/// ingested — while a key at the bound is admitted and the entity is read as usual.
+///
+/// The table walks each map's key length to its published minimum, its published maximum and
+/// one character past it. Source: the model —
+/// `smithy_query(query="shape",shape="EntityKeyAttributes,EntityAttributes")` gives
+/// `EntityKeyAttributesKey` `@length(min: 1, max: 32)` and `EntityAttributesKey`
+/// `@length(min: 1, max: 256)`.
+#[tokio::test]
+async fn an_entity_map_key_past_its_bound_refuses_the_call() {
+    /// The maximum length of a key of the identity map.
+    const MAX_KEY_ATTRIBUTE_NAME: usize = 32;
+    /// The maximum length of a key of the additional attributes map.
+    const MAX_ATTRIBUTE_NAME: usize = 256;
+    /// The code a refused request carries, and the clause it is worded with.
+    const INVALID_PARAMETER: &str = "InvalidParameterException";
+
+    let identity = json!({"Type": "Service", "Name": "orders"});
+    // (case, the entity, the member whose keys were refused — `None` where none were)
+    let rows: Vec<(String, Value, Option<&str>)> = vec![
+        (
+            "a key attribute name at the maximum".to_string(),
+            json!({"keyAttributes": {
+                "Type": "Service",
+                "Name": "orders",
+                "K".repeat(MAX_KEY_ATTRIBUTE_NAME): "held",
+            }}),
+            None,
+        ),
+        (
+            "a key attribute name one character past the maximum".to_string(),
+            json!({"keyAttributes": {
+                "Type": "Service",
+                "Name": "orders",
+                "K".repeat(MAX_KEY_ATTRIBUTE_NAME + 1): "held",
+            }}),
+            Some("entity.keyAttributes"),
+        ),
+        (
+            "an attribute name at the maximum".to_string(),
+            json!({
+                "keyAttributes": identity,
+                "attributes": {"A".repeat(MAX_ATTRIBUTE_NAME): "held"},
+            }),
+            None,
+        ),
+        (
+            "an attribute name one character past the maximum".to_string(),
+            json!({
+                "keyAttributes": identity,
+                "attributes": {"A".repeat(MAX_ATTRIBUTE_NAME + 1): "held"},
+            }),
+            Some("entity.attributes"),
+        ),
+        (
+            "a one-character attribute name, the minimum the map admits".to_string(),
+            json!({"keyAttributes": identity, "attributes": {"a": "held"}}),
+            None,
+        ),
+    ];
+
+    for (case, entity, refused_at) in rows {
+        let logs = ingesting_logs().await;
+        let body = json!({
+            "logGroupName": GROUP,
+            "logStreamName": STREAM,
+            "logEvents": [{"timestamp": now_ms() - 60 * 1_000, "message": case}],
+            "entity": entity,
+        });
+        match refused_at {
+            None => {
+                let answer = logs.ok("PutLogEvents", &body).await;
+                assert!(
+                    answer
+                        .get("nextSequenceToken")
+                        .and_then(Value::as_str)
+                        .is_some(),
+                    "case {case:?}: a key inside the bound is admitted, got {answer}"
+                );
+                let stored = stored_messages(&logs).await;
+                assert_eq!(
+                    stored,
+                    vec![case.clone()],
+                    "case {case:?}: expected the event stored, got {stored:?}"
+                );
+            }
+            Some(member) => {
+                let (code, message) = logs.refusal("PutLogEvents", &body).await;
+                assert_eq!(
+                    code, INVALID_PARAMETER,
+                    "case {case:?}: expected {INVALID_PARAMETER}, got {code} ({message})"
+                );
+                assert!(
+                    message.contains(&format!("'{member}'"))
+                        && message.contains("Map keys must satisfy constraint"),
+                    "case {case:?}: the refusal states the map member and its key \
+                     constraints, got {message:?}"
+                );
+                let stored = stored_messages(&logs).await;
+                assert!(
+                    stored.is_empty(),
+                    "case {case:?}: a refused call ingests nothing, got {stored:?}"
+                );
+            }
+        }
+    }
 }

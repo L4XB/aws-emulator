@@ -16,7 +16,9 @@
 //!   and its log records are the events to ingest ([`export_request_log_records`]);
 //! * `opentelemetry.proto.collector.logs.v1.ExportLogsServiceResponse` is what an accepted
 //!   export is answered with, carrying the partial success of a batch some of whose records
-//!   were refused ([`export_response_body`]);
+//!   were refused — RECORDED as the JSON encoding of that message, which is the encoding the
+//!   seam that serves the endpoint answers an acceptance in
+//!   ([`super::http_ingestion::partial_success_body`], whose members are that message's);
 //! * `google.rpc.Status` is what a REJECTED export is answered with, carrying the canonical
 //!   code of its class and the sentence stating it ([`status_body`]).
 //!
@@ -90,22 +92,6 @@ pub fn status_body(code: i32, message: &str) -> Vec<u8> {
         message: message.to_string(),
     }
     .encode_to_vec()
-}
-
-/// The body an ACCEPTED export is answered with: the `ExportLogsServiceResponse` of that
-/// batch, protobuf-encoded.
-///
-/// A batch every record of which was ingested carries no `partial_success` at all — "if the
-/// request is fully accepted the server MUST respond with an empty message" — so the encoding
-/// of that answer is the empty message, zero bytes long. A batch some of whose records were
-/// refused carries the count of them and the message stating why.
-#[must_use]
-pub fn export_response_body(rejected: u64, error_message: &str) -> Vec<u8> {
-    let partial_success = (rejected > 0).then(|| ExportLogsPartialSuccess {
-        rejected_log_records: i64::try_from(rejected).unwrap_or(i64::MAX),
-        error_message: error_message.to_string(),
-    });
-    ExportLogsServiceResponse { partial_success }.encode_to_vec()
 }
 
 /// The log records one protobuf `ExportLogsServiceRequest` carries, each projected onto the
@@ -216,6 +202,125 @@ fn any_value_document(value: &AnyValue) -> Value {
     nested_any_value_document(value, 0)
 }
 
+/// The record as this service STORES it: the protocol's JSON encoding of one log record with
+/// every `AnyValue` it carries read as the VALUE that value holds, and its attributes read as
+/// one member each.
+///
+/// The one-member wrapper (`stringValue`, `intValue`, `kvlistValue`, …) states which
+/// alternative of the protocol's value union was set, which is a fact about the WIRE encoding
+/// rather than part of the log event: what a client logged under `body` is the text, the
+/// number, the list or the object, and that is what a reader of the stored event gets back. So
+/// a body projects onto the JSON value it is, an `arrayValue` onto the JSON array of its
+/// values, and a `kvlistValue` onto the JSON object its pairs spell.
+///
+/// The ATTRIBUTES travel on the wire as a list of key/value pairs, which is how a repeated
+/// protobuf field spells a map; what they ARE is a map of named values, so they are stored as
+/// the JSON object that map is — each attribute's key naming its own value under the record's
+/// `attributes` member, which is also the path a reference field names that field by when it
+/// is too large to store whole
+/// ([`super::large_log_objects`]).
+///
+/// Every other member of the record is already the scalar the encoding spells it as and is
+/// kept as it arrived. Records that arrived in either encoding pass through here, so one
+/// stored form answers both ([`super::http_ingestion::read_records`]).
+#[must_use]
+pub fn stored_record_document(record: &Value) -> Value {
+    let Some(object) = record.as_object() else {
+        return record.clone();
+    };
+    let mut stored = Map::new();
+    for (member, value) in object {
+        match member.as_str() {
+            BODY_MEMBER => {
+                stored.insert(member.clone(), held_value(value, 0));
+            }
+            ATTRIBUTES_MEMBER => {
+                let mut attributes = Map::new();
+                for pair in value.as_array().map_or(&[][..], Vec::as_slice) {
+                    let Some(key) = pair.get(KEY_MEMBER).and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let held = pair
+                        .get(VALUE_MEMBER)
+                        .map_or(Value::Null, |held| held_value(held, 0));
+                    attributes.insert(key.to_string(), held);
+                }
+                stored.insert(member.clone(), Value::Object(attributes));
+            }
+            _ => {
+                stored.insert(member.clone(), value.clone());
+            }
+        }
+    }
+    Value::Object(stored)
+}
+
+/// The member a log record carries its own value in.
+const BODY_MEMBER: &str = "body";
+
+/// The member a log record carries its additional values in.
+const ATTRIBUTES_MEMBER: &str = "attributes";
+
+/// The member an `arrayValue` and a `kvlistValue` nest their entries under.
+const VALUES_MEMBER: &str = "values";
+
+/// The member one `KeyValue` names its key with.
+const KEY_MEMBER: &str = "key";
+
+/// The member one `KeyValue` carries its value in.
+const VALUE_MEMBER: &str = "value";
+
+/// The VALUE one `AnyValue` document holds, as [`stored_record_document`] reads it: the inner
+/// value of the alternative the wrapper names, with `arrayValue` read as the JSON array of its
+/// values and `kvlistValue` as the JSON object its pairs spell.
+///
+/// A document that is not one of those wrappers is read as given: a client may log a body that
+/// is already a plain JSON value, and nothing of it is a wrapper to unwrap. The walk carries
+/// the same explicit depth bound the projection does ([`MAX_VALUE_DEPTH`]), since how deep a
+/// value nests is the request's to choose.
+fn held_value(value: &Value, depth: usize) -> Value {
+    if depth >= MAX_VALUE_DEPTH {
+        return value.clone();
+    }
+    let Some(object) = value.as_object() else {
+        return value.clone();
+    };
+    let [(member, held)] = object.iter().collect::<Vec<_>>()[..] else {
+        return value.clone();
+    };
+    match member.as_str() {
+        "stringValue" | "boolValue" | "intValue" | "doubleValue" | "bytesValue" => held.clone(),
+        "arrayValue" => Value::Array(
+            nested(held, VALUES_MEMBER)
+                .iter()
+                .map(|entry| held_value(entry, depth + 1))
+                .collect(),
+        ),
+        "kvlistValue" => Value::Object(
+            nested(held, VALUES_MEMBER)
+                .iter()
+                .filter_map(|pair| {
+                    let key = pair.get(KEY_MEMBER)?.as_str()?.to_string();
+                    let held = pair.get(VALUE_MEMBER).map_or(Value::Null, |held| {
+                        held_value(held, depth + 1)
+                    });
+                    Some((key, held))
+                })
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+/// The entries one member of a document lists, or nothing when the member is absent or is not
+/// a list.
+fn nested<'a>(value: &'a Value, member: &str) -> &'a [Value] {
+    value
+        .get(member)
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+}
+
 /// How deep a caller-supplied value this projection walks.
 ///
 /// An `AnyValue` nests further `AnyValue`s through `arrayValue` and `kvlistValue`, and the
@@ -300,22 +405,6 @@ struct Status {
     code: i32,
     #[prost(string, tag = "2")]
     message: String,
-}
-
-/// `opentelemetry.proto.collector.logs.v1.ExportLogsServiceResponse`.
-#[derive(Clone, PartialEq, ::prost::Message)]
-struct ExportLogsServiceResponse {
-    #[prost(message, optional, tag = "1")]
-    partial_success: Option<ExportLogsPartialSuccess>,
-}
-
-/// `opentelemetry.proto.collector.logs.v1.ExportLogsPartialSuccess`.
-#[derive(Clone, PartialEq, ::prost::Message)]
-struct ExportLogsPartialSuccess {
-    #[prost(int64, tag = "1")]
-    rejected_log_records: i64,
-    #[prost(string, tag = "2")]
-    error_message: String,
 }
 
 /// `opentelemetry.proto.collector.logs.v1.ExportLogsServiceRequest`: what a client ships to
@@ -469,23 +558,16 @@ mod tests {
         );
     }
 
-    /// RULE: a fully accepted export is the EMPTY response message, and a partial one carries
-    /// the refused count and the message stating it.
+    /// RULE: a refusal of an export decodes to the canonical code of its class and the
+    /// sentence stating it.
     #[test]
-    fn an_accepted_export_carries_only_the_partial_success_it_has() {
-        let whole = export_response_body(0, "ignored");
-        assert!(
-            whole.is_empty(),
-            "case nothing refused: expected the empty message, got {whole:?}"
-        );
-        let partial = export_response_body(3, "why");
-        let read = ExportLogsServiceResponse::decode(partial.as_slice())
-            .expect("the body is an ExportLogsServiceResponse");
-        let reported = read.partial_success.expect("a partial success is reported");
+    fn a_refusal_body_is_the_code_and_the_sentence() {
+        let body = status_body(INVALID_ARGUMENT, "why");
+        let read = Status::decode(body.as_slice()).expect("the body is a google.rpc.Status");
         assert_eq!(
-            (reported.rejected_log_records, reported.error_message.as_str()),
-            (3, "why"),
-            "case three refused: got {reported:?}"
+            (read.code, read.message.as_str()),
+            (INVALID_ARGUMENT, "why"),
+            "case the refusal: expected (3, \"why\"), got {read:?}"
         );
     }
 

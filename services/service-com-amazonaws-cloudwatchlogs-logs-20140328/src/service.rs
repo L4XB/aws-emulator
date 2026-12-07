@@ -287,9 +287,13 @@ pub mod identity_authorization;
 /// request a response answers").
 pub mod stated_request_id;
 
-/// The HTTP ingestion endpoints: a bearer-token-authenticated POST of log records, which
-/// this service's model binds no operation for.
+/// The HTTP ingestion endpoints: a POST of log records authenticated by a SigV4 signature or
+/// by a bearer credential, which this service's model binds no operation for.
 pub mod http_ingestion;
+
+/// The STATUS this service answers a credential this account does not hold with, which the
+/// shared restatement of an authentication refusal leaves with the framework.
+pub mod unknown_credential_refusal;
 
 /// The two addresses a read of an integration ANNOUNCES — the OpenSearch Service application
 /// that hosts the vended logs dashboards and the collection those dashboards query — which
@@ -309,6 +313,18 @@ pub mod api_usage;
 /// The members an integration response carries on the wire beside the ones its modelled
 /// output shape declares, each derived from the modelled members of the same response.
 pub mod integration_wire_members;
+
+/// What this service calls a request whose access key id resolved to NO credential this
+/// account holds: the code every awsJson service names that class — "the security token
+/// included in the request is invalid" is its sentence, which the shared rule states
+/// ([`::service_common::authentication_refusal`]) — rather than the authorization denial the
+/// framework's own layer reports for it.
+const UNRECOGNIZED_CLIENT_CODE: &str = "UnrecognizedClientException";
+
+/// What it calls a request whose signature did not verify under a credential that DID resolve:
+/// the code that names the secret half of a known credential pair, as an awsJson service names
+/// that class.
+const INVALID_SIGNATURE_CODE: &str = "InvalidSignatureException";
 
 /// The operations the generated routing table cannot serve: each one's output member
 /// targets a `@streaming` union (`StartLiveTail$responseStream`,
@@ -1815,7 +1831,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// untouched, and every operation in the audited table is the generated one behind the
     /// IAM decision and the audit recorder.
     entry: RequestIdEnvelopeDefinition<
-        ::service_common::audited_operation::AuditedDefinition<crate::ServiceDefinition<Eng>>,
+        unknown_credential_refusal::UnknownCredentialStatus<
+            ::service_common::authentication_refusal::AuthenticationRefusalDefinition<
+                ::service_common::audited_operation::AuditedDefinition<
+                    crate::ServiceDefinition<Eng>,
+                >,
+            >,
+        >,
     >,
     /// The dispatch `override_operation` hands back, which carries the served
     /// operation's refusal code into [`Service::override_refusal`] — under the layer that
@@ -1851,6 +1873,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// there is no API this account's usage of it would be counted against
     /// ([`crate::state::api_usage`]).
     http_ingestion: http_ingestion::HttpIngestion<Eng>,
+    /// The SAME endpoints for a request that presents a SIGV4 SIGNATURE instead of a bearer
+    /// credential, held apart because that is the one thing the router cannot read off the
+    /// endpoint: a dispatch declares which schemes sign it, so the dispatch that takes an API
+    /// key opts out of signing and this one does not, and the request itself chooses between
+    /// them ([`http_ingestion::presents_sigv4`]).
+    http_ingestion_signed: http_ingestion::HttpIngestion<Eng>,
     /// The ANNOUNCED INTEGRATION ENDPOINTS, which no routing table of the model names either:
     /// a request to the address a read of an integration reports for one of its OpenSearch
     /// Service resources.
@@ -1906,9 +1934,27 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         let audited = management_events::audited_table(&engine);
         Self {
             entry: RequestIdEnvelopeDefinition::reporting(
-                ::service_common::audited_operation::AuditedDefinition::new(
-                    crate::ServiceDefinition::new(Arc::clone(&engine)),
-                    audited,
+                unknown_credential_refusal::UnknownCredentialStatus::new(
+                    // The CODE and the SENTENCE an authentication refusal carries are the
+                    // shared rule's, stated in this service's own vocabulary: an awsJson
+                    // service names a credential that resolved to nothing
+                    // `UnrecognizedClientException` and a signature that did not verify
+                    // `InvalidSignatureException`. The MISSING-credential class is left to the
+                    // framework's own answer (`None`): nothing was presented, so nothing was
+                    // unknown, and this service states no class of its own for it. The STATUS
+                    // of the unknown-credential class is this service's
+                    // ([`unknown_credential_refusal`]).
+                    ::service_common::authentication_refusal::AuthenticationRefusalDefinition::new(
+                        ::service_common::audited_operation::AuditedDefinition::new(
+                            crate::ServiceDefinition::new(Arc::clone(&engine)),
+                            audited,
+                        ),
+                        ::service_common::authentication_refusal::StatedAuthenticationRefusal {
+                            unresolved_credential: UNRECOGNIZED_CLIENT_CODE,
+                            signature_mismatch: INVALID_SIGNATURE_CODE,
+                            missing_credential: None,
+                        },
+                    ),
                 ),
                 stated_request_id::report,
             ),
@@ -1930,7 +1976,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                     crate::ops::get_log_object::GetLogObject::new(Arc::clone(&engine)),
                 )),
             ),
-            http_ingestion: http_ingestion::HttpIngestion::new(Arc::clone(&engine)),
+            http_ingestion: http_ingestion::HttpIngestion::new(
+                Arc::clone(&engine),
+                http_ingestion::Credential::BearerApiKey,
+            ),
+            http_ingestion_signed: http_ingestion::HttpIngestion::new(
+                Arc::clone(&engine),
+                http_ingestion::Credential::SigV4,
+            ),
             integration_endpoints: integration_endpoints::IntegrationEndpoints::new(Arc::clone(
                 &engine,
             )),
@@ -1982,8 +2035,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // request the table cannot serve is declined here so the framework's routing-error
         // path stays exactly as it was.
         // The HTTP INGESTION endpoints first: such a request names no modelled operation
-        // at all, and the endpoint owns the whole request-to-response step.
+        // at all, and the endpoint owns the whole request-to-response step. WHICH dispatch
+        // serves it is the credential it presents: a SIGNED request is served by the dispatch
+        // the front door authenticates (it declares no scheme override, so the router verifies
+        // the signature before the dispatch is reached), and anything else by the dispatch
+        // that verifies an API key itself.
         if http_ingestion::claims_request(req) {
+            if http_ingestion::presents_sigv4(req) {
+                return Some(&self.http_ingestion_signed as &dyn ErasedOperation);
+            }
             return Some(&self.http_ingestion as &dyn ErasedOperation);
         }
         // And the announced integration endpoints, for the same reason: the address was

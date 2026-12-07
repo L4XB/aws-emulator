@@ -229,7 +229,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `clientToken` is "used as an idempotency token, to avoid returning an exception
         // if the service receives the same request twice because of a network error": a
         // create retried under the token a stored definition was CREATED with answers with
-        // that definition instead of saving a second one. The token keeps identifying that
+        // that definition instead of saving a second one. A token the store already holds
+        // for a DIFFERENT request is not that retry: the token identifies one create, so a
+        // second create that reuses it while naming anything else is refused rather than
+        // answered with a definition it did not ask for. The token keeps identifying that
         // create for as long as the definition is stored — an update never re-points it —
         // and the scan is over the stored definitions, which
         // [`crate::state::MAX_QUERY_DEFINITIONS`] bounds, so the work one request does
@@ -240,10 +243,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .values()
                 .find(|record| record.client_token.as_deref() == Some(client_token))
             {
+                let same_request = existing.name == input.name
+                    && existing.query_string == input.query_string
+                    && existing.query_language == query_language
+                    && existing.log_group_names == input.log_group_names
+                    && same_parameters(existing.parameters.as_deref(), input.parameters.as_deref());
+                if !same_request {
+                    return Err(PutQueryDefinitionErrorModeled::InvalidParameterException(
+                        InvalidParameterException {
+                            message: Some(
+                                crate::state::IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE.to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
                 return Ok(PutQueryDefinitionOutput {
                     query_definition_id: Some(existing.query_definition_id.clone()),
                 });
             }
+        }
+
+        // A query definition is addressed by its NAME as well as by its id — "to update a
+        // query definition, specify its queryDefinitionId" is how an existing one is
+        // replaced, and `DescribeQueryDefinitions` selects by `queryDefinitionNamePrefix` —
+        // so the name identifies the definition and a CREATE that would give the account a
+        // second definition of a name it already holds is refused rather than storing one a
+        // reader could not tell from the other. A replay under the token that created the
+        // held definition is answered above and never reaches this, so an idempotent retry is
+        // not refused as a duplicate.
+        if let Some(held) = store
+            .query_definitions
+            .values()
+            .find(|record| record.name == input.name)
+        {
+            return Err(PutQueryDefinitionErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(crate::state::query_definition_name_taken_message(
+                        &held.name,
+                    )),
+                },
+            )
+            .into());
         }
 
         // Only a put that CREATES a definition can exceed the ceiling on what this
@@ -284,5 +325,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(PutQueryDefinitionOutput {
             query_definition_id: Some(query_definition_id),
         })
+    }
+}
+
+/// Whether two query-parameter lists state the same parameters: the same names in the same
+/// order, each with the same default and the same description.
+///
+/// The list is ORDERED — "if your query uses the `queryParameters` syntax, the parameters are
+/// in the order the query names them" — so two lists that differ only in order are two
+/// different requests. Written out rather than compared through `PartialEq` because the
+/// modelled shape is generated from the model and derives none.
+fn same_parameters(held: Option<&[QueryParameter]>, asked: Option<&[QueryParameter]>) -> bool {
+    match (held, asked) {
+        (None, None) => true,
+        (Some(held), Some(asked)) => {
+            held.len() == asked.len()
+                && held.iter().zip(asked).all(|(held, asked)| {
+                    held.name == asked.name
+                        && held.default_value == asked.default_value
+                        && held.description == asked.description
+                })
+        }
+        _ => false,
     }
 }

@@ -70,19 +70,24 @@ fn rows() -> Vec<Row> {
             })),
         },
         // Fewer positions than the event has fields: a list of N names the event's N leading
-        // fields and says nothing about the rest, so only what it declared is reported.
+        // fields and its LAST position takes the rest of the line, so the remainder is
+        // reported under that name rather than left out.
         Row {
             case: "two named tokens over a five-field line",
             pattern: "[client, verb]",
             message: "192.0.2.11 GET /missing.png 404 0",
-            extracted: Some(json!({"client": "192.0.2.11", "verb": "GET"})),
+            extracted: Some(json!({
+                "client": "192.0.2.11",
+                "verb": "GET /missing.png 404 0",
+            })),
         },
-        // One position only, so the count the rule generalises over reaches its smallest.
+        // One position only, so the count the rule generalises over reaches its smallest: that
+        // one position is also the last, so it takes the whole line.
         Row {
             case: "a single named token",
             pattern: "[client]",
             message: "198.51.100.7 POST /orders 201 48",
-            extracted: Some(json!({"client": "198.51.100.7"})),
+            extracted: Some(json!({"client": "198.51.100.7 POST /orders 201 48"})),
         },
         // `...` stands for any number of fields, so the positions before it are counted from
         // the start of the event and the ones after it from its end.

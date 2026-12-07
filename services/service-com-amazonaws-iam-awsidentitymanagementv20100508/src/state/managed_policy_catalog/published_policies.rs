@@ -507,6 +507,63 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The AWS IoT access family AWS publishes at the account ROOT, beside the IoT
+    // service-role grants this catalog already carries under `/service-role/`
+    // (`AWSIoTLogging`, `AWSIoTOTAUpdate`, `AWSIoTRuleActions`, `AWSIoTThingsRegistration`,
+    // `AWSIoTDeviceDefenderAudit`): the full-access grant a principal that administers things,
+    // certificates, policies and jobs carries, the data-plane grant a principal that connects
+    // and exchanges messages carries, and the configuration pair (the write half and its
+    // read-only counterpart). A client provisions the role of an IoT workload — a Device
+    // Advisor suite run among them — by attaching one of these before it calls the service at
+    // all, so an account that cannot resolve them cannot build that identity.
+    //
+    // SOURCE: the AWS Managed Policy Reference ("AWS managed policies for AWS IoT", AWS IoT
+    // Developer Guide), which publishes all four at the account root under the friendly names
+    // carried here. The texts of the two full grants are carried because they are what a
+    // reader of the control plane and of the message plane a holder may reach is judged
+    // against; the configuration pair's documents are grants this project has not read, so
+    // those two entries carry none, and every entry's id, version number and instants stand
+    // for the FORM AWS publishes them in, as the rule above has it.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSIoTConfigAccess",
+        policy_id: "ANPA3KQZWMJTVPLHR7YN2",
+        default_version_id: "v10",
+        published: "2015-10-08T15:26:50Z",
+        revised: "2023-06-21T18:08:12Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSIoTConfigReadOnlyAccess",
+        policy_id: "ANPA7YNQJZMWT3KVPLHR5",
+        default_version_id: "v6",
+        published: "2015-10-08T15:27:17Z",
+        revised: "2022-11-17T18:22:04Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSIoTDataAccess",
+        policy_id: "ANPA2MWQZJKTVPLHR9YN6",
+        default_version_id: "v4",
+        published: "2015-10-08T15:19:15Z",
+        revised: "2021-11-02T17:35:46Z",
+        is_attachable: true,
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["iot:Connect","iot:Publish","iot:Subscribe","iot:Receive","iot:GetThingShadow","iot:UpdateThingShadow","iot:DeleteThingShadow","iot:ListNamedShadowsForThing","iot:RetainPublish"],"Resource":"*"}]}"#),
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSIoTFullAccess",
+        policy_id: "ANPA5VKQZJ3MWTPLHR8YN",
+        default_version_id: "v2",
+        published: "2015-10-08T15:19:49Z",
+        revised: "2021-11-02T17:33:11Z",
+        is_attachable: true,
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["iot:*","iotjobsdata:*"],"Resource":"*"}]}"#),
+    },
     AwsManagedPolicy {
         path: "/",
         policy_name: "AWSKeyManagementServicePowerUser",

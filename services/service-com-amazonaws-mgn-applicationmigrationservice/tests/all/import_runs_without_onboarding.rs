@@ -1,27 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The mgn inventory IMPORT flow on a store nothing has onboarded, end to end over HTTP.
+//! The mgn inventory IMPORT flow driven from a client's FIRST calls, end to end over HTTP.
 //!
-//! THE RULE UNDER TEST: this service's account gate refuses exactly an account it holds no
-//! initialization of, and the ONE account this emulator presents credentials for — the
-//! account every request to it is signed for — is an onboarded account, so it is initialized
-//! from the moment the store exists. A client's FIRST `StartImport`, with no
-//! `InitializeService` ahead of it, is therefore answered by the operation's own contract:
-//! the modelled 202 with the task that echoes the object it was pointed at, which settles
-//! `SUCCEEDED` and whose per-entity counts are the records the import placed, and the
-//! `@idempotencyToken` contract (the same arguments answer the first import, different
-//! arguments are refused `ConflictException`) holds on that first call too. The modelled
-//! `UninitializedAccountException` (HTTP 400) is left for an account this service holds no
-//! record of — which is what the last test shows, by taking the served account's record back
-//! out and putting it back.
+//! THE RULE UNDER TEST: `StartImport` is one of the operations whose model declares
+//! `UninitializedAccountException`, so until `InitializeService` has recorded an onboarding for
+//! the account the request acts on, the whole import flow answers that refusal (HTTP 400, the
+//! fixed sentence `Account not initialized`) and starts nothing — the account precondition
+//! being read ahead of the object the request points at. From the call right after that record
+//! exists, the flow is answered by the operation's own contract: the modelled 202 with the task
+//! that echoes the object it was pointed at, which settles `SUCCEEDED` and whose per-entity
+//! counts are the records the import placed, and the `@idempotencyToken` contract (the same
+//! arguments answer the first import, different arguments are refused `ConflictException`)
+//! holds on that first import too.
 //!
 //! The rows differ along what the rule generalises over: WHICH object the import is pointed
 //! at, WHICH columns its sheet carries and how many rows it has, whether the request carries
 //! a `clientToken` and `tags` at all, and how many waves and applications the sheet places —
 //! the recorded one-row `mgn:wave:name,mgn:app:name,mgn:app:description` sheet being the
 //! first row. What this suite adds to `inventory_import.rs` is the PRECONDITION: every
-//! emulator here is a store nothing has called, so the import flow is driven from a client's
-//! very first request.
+//! emulator here starts as a store nothing has called, so the flow is driven from a client's
+//! very first requests, the onboarding among them.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same restJson1
 //! deserialize → handle → serialize path a client drives, and every record an import places
@@ -35,11 +33,13 @@ use crate::inventory_import::{
     by_name, counts, is_import_id, Imports, BUCKET, RUNNING_STATUSES,
 };
 
-/// The modelled refusal of an account this service holds no initialization of, and the status
-/// the model states for it (`smithy_query(query="operation",operation="StartImport")`:
-/// `UninitializedAccountException`, `httpError` 400).
+/// The modelled refusal of an account this service holds no initialization of, the status the
+/// model states for it (`smithy_query(query="operation",operation="StartImport")`:
+/// `UninitializedAccountException`, `httpError` 400) and the one sentence it carries, which
+/// names no request value.
 const UNINITIALIZED: &str = "UninitializedAccountException";
 const UNINITIALIZED_STATUS: u16 = 400;
+const UNINITIALIZED_MESSAGE: &str = "Account not initialized";
 
 /// The status the model states for a started import
 /// (`smithy_query(query="operation",operation="StartImport")`: `http.code` 202).
@@ -123,12 +123,13 @@ fn first_calls() -> Vec<FirstCall> {
     ]
 }
 
-/// RULE: a client's FIRST request to this service may be the import itself — nothing is
-/// onboarded ahead of it — and that import answers the modelled 202, settles `SUCCEEDED`
-/// reporting the counts of what it placed, reports no error for a sheet it placed whole, and
-/// the waves and applications it placed are the ones this service's own listings report.
+/// RULE: an import is refused while the account has no onboarding recorded and starts nothing;
+/// from the call right after `InitializeService` the same request answers the modelled 202,
+/// settles `SUCCEEDED` reporting the counts of what it placed, reports no error for a sheet it
+/// placed whole, and the waves and applications it placed are the ones this service's own
+/// listings report.
 #[tokio::test]
-async fn the_import_flow_runs_on_a_store_nothing_has_onboarded() {
+async fn the_import_flow_runs_from_a_clients_first_calls() {
     for FirstCall {
         case,
         key,
@@ -137,22 +138,48 @@ async fn the_import_flow_runs_on_a_store_nothing_has_onboarded() {
         placed,
     } in first_calls()
     {
-        // A store nothing has called: no `InitializeService`, so this import is what a
+        // A store nothing has called: no `InitializeService` yet, so this import is what a
         // client's very first request to this service is answered with.
         let emulator = Imports::fresh().await;
         emulator.stage(key, sheet).await;
 
+        let (status, refused) = emulator.start(key, extra.clone()).await;
+        assert_eq!(
+            (status, error_code(&refused)),
+            (UNINITIALIZED_STATUS, UNINITIALIZED),
+            "case {case:?}: the first request of a store nothing has onboarded must be refused on \
+             the account, got {status} with {refused:?}"
+        );
+        assert_eq!(
+            refused["message"].as_str(),
+            Some(UNINITIALIZED_MESSAGE),
+            "case {case:?}: expected the fixed sentence {UNINITIALIZED_MESSAGE:?}, got {:?}",
+            refused["message"]
+        );
+        assert!(
+            emulator.store().lock().imports.is_empty(),
+            "case {case:?}: a refused request must have started no import"
+        );
+
+        // The onboarding is the call the client makes next, and the import is served from
+        // there on.
+        let (status, initialized) = emulator.call("InitializeService", &json!({})).await;
+        assert_eq!(
+            status, 204,
+            "case {case:?}: InitializeService expected 204, got {status} with {initialized:?}"
+        );
+
         let (status, answer) = emulator.start(key, extra).await;
         assert_eq!(
             status, STARTED_STATUS,
-            "case {case:?}: the first request of a store nothing has onboarded must start the \
-             import, got {status} with {answer:?}"
+            "case {case:?}: the first request after the onboarding must start the import, got \
+             {status} with {answer:?}"
         );
         assert_ne!(
             error_code(&answer),
             UNINITIALIZED,
-            "case {case:?}: the account this emulator serves must never be told to onboard \
-             itself, got {answer:?}"
+            "case {case:?}: an onboarded account must never be told to onboard itself, got \
+             {answer:?}"
         );
 
         let task = answer["importTask"].clone();
@@ -237,12 +264,12 @@ async fn the_import_flow_runs_on_a_store_nothing_has_onboarded() {
     }
 }
 
-/// RULE: the `@idempotencyToken` contract holds on the first import of a store nothing has
-/// onboarded — the token replayed with a DIFFERENT object is refused `ConflictException` with
-/// AWS's fixed sentence for an inconsistent idempotent request and starts nothing, while the
-/// token replayed unchanged answers the first import's id.
+/// RULE: the `@idempotencyToken` contract holds on the first import of a store whose account
+/// was onboarded by the call before it — the token replayed with a DIFFERENT object is refused
+/// `ConflictException` with AWS's fixed sentence for an inconsistent idempotent request and
+/// starts nothing, while the token replayed unchanged answers the first import's id.
 #[tokio::test]
-async fn an_idempotency_token_holds_on_the_first_import_of_an_unonboarded_store() {
+async fn an_idempotency_token_holds_on_the_first_import_after_onboarding() {
     // Two objects differing in the one argument the token is judged against, and two tokens,
     // so the refusal is shown to be about the arguments rather than about the second call.
     const FIRST_KEY: &str = "plan/first.csv";
@@ -250,7 +277,7 @@ async fn an_idempotency_token_holds_on_the_first_import_of_an_unonboarded_store(
     const TOKEN: &str = "an-idempotency-token";
     const OTHER_TOKEN: &str = "another-idempotency-token";
 
-    let emulator = Imports::fresh().await;
+    let emulator = Imports::new().await;
     emulator
         .stage(
             FIRST_KEY,
@@ -262,7 +289,7 @@ async fn an_idempotency_token_holds_on_the_first_import_of_an_unonboarded_store(
         .stage(OTHER_KEY, "mgn:wave:name,mgn:app:name\nsecond-wave,search\n")
         .await;
 
-    let case = "the first import of a store nothing has onboarded";
+    let case = "the first import after the onboarding";
     let task = emulator
         .started(case, FIRST_KEY, json!({"clientToken": TOKEN}))
         .await;
@@ -331,10 +358,10 @@ async fn an_idempotency_token_holds_on_the_first_import_of_an_unonboarded_store(
     );
 }
 
-/// RULE: the gate reads the RECORD and nothing else — taking the served account's
-/// initialization back out refuses the import flow with the modelled exception, and
-/// `InitializeService` records it again — so what the tests above assert is that record's
-/// doing rather than a fixed answer of these operations.
+/// RULE: the gate reads the RECORD and nothing else — a store whose account has no
+/// initialization recorded refuses every gated entry point of the import flow with the modelled
+/// exception, and `InitializeService` is what opens it — so what the tests above assert is that
+/// record's doing rather than a fixed answer of these operations.
 #[tokio::test]
 async fn the_record_the_gate_reads_is_what_decides_the_import() {
     const KEY: &str = "inventory/servers.csv";

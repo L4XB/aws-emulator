@@ -25,8 +25,8 @@
 //! cheaply (an IAM store already at one of its own quotas), so they are seeded straight
 //! into IAM's store exactly as this crate's other suites seed a full store of their own —
 //! and so is the one precondition in THIS service's store, an account nothing has recorded
-//! as initialized (`Emulator::withdraw_initialization`), the account this emulator serves
-//! being recorded as initialized from the moment that store exists.
+//! as initialized (`Emulator::withdraw_initialization`), which is the position every account
+//! starts in and which a row that recorded an onboarding returns to through that seam.
 //!
 //! Every assertion goes through the router's `dispatch`, for both services, so it
 //! exercises the same deserialize → handle → serialize path a client drives and reads the
@@ -608,8 +608,8 @@ async fn an_initialization_iam_refuses_answers_the_modelled_validation_exception
 
     for (case, obstruction, expected_message) in cases {
         let emulator = Emulator::new();
-        // A FIRST initialization of an account nothing has initialized yet: the account
-        // this emulator serves is initialized from the moment its store exists.
+        // A FIRST initialization of an account nothing has initialized yet, which is the
+        // position every account starts in; the seam states that precondition.
         emulator.withdraw_initialization();
         match obstruction {
             Obstruction::RoleQuotaReached => emulator.fill_role_quota(&[]),

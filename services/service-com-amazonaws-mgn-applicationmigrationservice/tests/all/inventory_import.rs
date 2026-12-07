@@ -24,7 +24,7 @@
 //!
 //! The `Imports` harness this suite defines is the ONE harness of this target that mounts the
 //! object store beside this service; `import_runs_without_onboarding.rs` drives the same flow
-//! through it on a store nothing has onboarded.
+//! from a client's very first calls, the onboarding among them.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,8 +66,9 @@ pub(crate) struct Imports {
 }
 
 impl Imports {
-    /// An emulator whose account is initialized and whose object store holds [`BUCKET`].
-    async fn new() -> Self {
+    /// An emulator whose account is onboarded (`InitializeService` has recorded it) and whose
+    /// object store holds [`BUCKET`].
+    pub(crate) async fn new() -> Self {
         let emulator = Self::fresh().await;
         let (status, body) = emulator.call("InitializeService", &json!({})).await;
         assert_eq!(

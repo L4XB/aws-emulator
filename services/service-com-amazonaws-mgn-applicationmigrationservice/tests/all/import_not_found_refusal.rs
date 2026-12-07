@@ -56,7 +56,12 @@ const UNHELD_IMPORT_IDS: &[(&str, &str)] = &[
 /// The id an import is seeded under, likewise in the modelled shape.
 const HELD_IMPORT_ID: &str = "import-held0000000000000";
 
-/// An emulator holding ONE import of the served account, under [`HELD_IMPORT_ID`].
+/// An emulator whose account is ONBOARDED and which holds ONE import of it, under
+/// [`HELD_IMPORT_ID`].
+///
+/// The account gate is read ahead of every per-resource lookup, so these rows — which are
+/// about the LOOKUP — are asked of an account `InitializeService` has recorded; the row that
+/// asks what an unonboarded account is answered withdraws that record again.
 ///
 /// The import is put straight into the store, as if `StartImport` had placed it — the seam
 /// every suite of this target seeds a precondition through — because what these rows are
@@ -64,8 +69,9 @@ const HELD_IMPORT_ID: &str = "import-held0000000000000";
 /// is driven end to end in `inventory_import`. The seeding is asserted against this
 /// service's own listing below, so the row that is served names an import the service
 /// reports.
-fn emulator() -> Mgn {
+async fn emulator() -> Mgn {
     let emulator = Mgn::new();
+    emulator.initialize().await;
     let now = SystemTime::now();
     let stored = emulator.store().lock().insert_import(ImportRecord {
         import_id: HELD_IMPORT_ID.to_string(),
@@ -125,7 +131,7 @@ fn is_import_id(value: &str) -> bool {
 /// in `resourceId` and `resourceType`; the id of an import the account DOES hold is served.
 #[tokio::test]
 async fn an_import_id_the_account_holds_nothing_under_is_not_found() {
-    let emulator = emulator();
+    let emulator = emulator().await;
 
     // The import the account holds is one this service's own listing reports, so the served
     // row below names an existing resource rather than something only this suite believes in.
@@ -223,7 +229,7 @@ async fn a_failure_names_its_error_shape_in_both_forms() {
     ];
 
     for (case, initialized, request, expected_status, shape) in rows {
-        let emulator = emulator();
+        let emulator = emulator().await;
         if !initialized {
             emulator.withdraw_initialization();
         }

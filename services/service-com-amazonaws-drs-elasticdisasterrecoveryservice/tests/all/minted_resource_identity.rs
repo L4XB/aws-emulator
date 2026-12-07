@@ -96,12 +96,24 @@ async fn create_plan(router: &MultiServiceRouter, body: &Value) -> String {
     arn_of(&create(router, REGION, body).await)
 }
 
-/// `POST /ListRecoveryPlans`, walking every page, and the ARNs it reports.
+/// `POST /ListRecoveryPlans` in the Region this suite signs for.
 async fn listed_plan_arns(router: &MultiServiceRouter) -> Vec<String> {
+    listed_plan_arns_in(router, REGION).await
+}
+
+/// `POST /ListRecoveryPlans` in `region`, walking every page, and the ARNs it reports.
+///
+/// The Region is a parameter because the enumeration is per Region, so a suite that
+/// mints plans in more than one can only read them back by naming each
+/// (`crate::recovery_plan_retry_handle`).
+pub(crate) async fn listed_plan_arns_in(
+    router: &MultiServiceRouter,
+    region: &str,
+) -> Vec<String> {
     let mut arns = Vec::new();
     let mut body = json!({});
     loop {
-        let answer = call_in(router, REGION, "ListRecoveryPlans", &body).await;
+        let answer = call_in(router, region, "ListRecoveryPlans", &body).await;
         assert_eq!(answer.status, 200, "ListRecoveryPlans: got {answer:?}");
         let page = answer
             .member("recoveryPlans")

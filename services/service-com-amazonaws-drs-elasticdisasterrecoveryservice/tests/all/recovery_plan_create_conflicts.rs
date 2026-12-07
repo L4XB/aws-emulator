@@ -35,6 +35,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::recovery_plan_lifecycle::{
     arn_of, create, get, name_of_length, plan_of, stored_plans, text,
 };
+use crate::recovery_plan_update_and_delete::delete;
 use crate::replication_configuration_template_lifecycle::{call_in, drs_with_engine, Answer};
 
 /// The Region most rows sign for. A plan's name is a key within its Region, so the rows
@@ -54,17 +55,6 @@ pub(crate) const TOKEN_REUSED_MESSAGE: &str = "Idempotency token was already use
 /// `POST /CreateRecoveryPlan`, whatever it answers.
 async fn try_create(router: &MultiServiceRouter, region: &str, body: &Value) -> Answer {
     call_in(router, region, "CreateRecoveryPlan", body).await
-}
-
-/// `POST /DeleteRecoveryPlan` for one plan's ARN.
-async fn delete(router: &MultiServiceRouter, region: &str, plan_arn: &str) -> Answer {
-    call_in(
-        router,
-        region,
-        "DeleteRecoveryPlan",
-        &json!({"recoveryPlanArn": plan_arn}),
-    )
-    .await
 }
 
 /// The ARNs `ListRecoveryPlans` reports for the plans named `name`.

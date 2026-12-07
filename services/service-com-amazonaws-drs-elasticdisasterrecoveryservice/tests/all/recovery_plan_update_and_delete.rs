@@ -62,8 +62,11 @@ pub(crate) async fn update(
     call_in(router, region, "UpdateRecoveryPlan", &body).await
 }
 
-/// `POST /DeleteRecoveryPlan` for one plan's ARN.
-async fn delete(router: &MultiServiceRouter, region: &str, plan_arn: &str) -> Answer {
+/// `POST /DeleteRecoveryPlan` for one plan's ARN. Shared with the suites that take a
+/// plan back out of the store to free its name or to prove an ARN addressed one plan
+/// (`crate::recovery_plan_create_conflicts`, `crate::recovery_plan_retry_handle`), so
+/// every suite deletes a plan the one way a client does.
+pub(crate) async fn delete(router: &MultiServiceRouter, region: &str, plan_arn: &str) -> Answer {
     call_in(
         router,
         region,

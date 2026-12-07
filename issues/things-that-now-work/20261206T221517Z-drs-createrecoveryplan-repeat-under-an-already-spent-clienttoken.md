@@ -43,3 +43,32 @@ The requirement is structural, not literal: the partition/region/account and the
 3. POST /CreateRecoveryPlan again with the IDENTICAL body (same clientToken, same name, same description, same tags), signed for the same region.
 4. AWS answers 201 reporting the plan created in step 2 — the same recoveryPlanArn, createdAt and updatedAt. The emulator answers 201 with a different, newly minted recovery-plan ARN.
 5. Confirm the duplicate with ListRecoveryPlans: the emulator lists two plans (and GetRecoveryPlan on the first ARN still succeeds, so the retry's ARN addresses a divergent second plan).
+
+## Resolution
+
+No handler changed: the rule this report asks for is what the emulator already serves. A
+create repeating a request its `clientToken` was already spent on in the same Region
+reports the plan that token minted — its existing ARN and every member as the store holds
+it — and adds nothing to the store
+(`services/service-com-amazonaws-drs-elasticdisasterrecoveryservice/src/ops/create_recovery_plan.rs`,
+the `clientToken` block, reading
+`ComAmazonawsDrsElasticdisasterrecoveryserviceState::recovery_plan_created_with`), so the
+description above is not what the handler does: no second plan is minted and
+`ListRecoveryPlans` reports one plan.
+
+The replayed step keeps its difference for another reason: it is the FIRST step of its
+fixture, so no earlier call of the replayed session created a plan, and the ARN it expects
+is a correlation value bound outside the replayed unit. Matching it would mean reporting a
+plan id from the recording — an identifier the service generates per run. The ARN the
+emulator reports has the modelled form, is unique per plan, is stable across reads and is
+the handle every later call of the plan's life resolves it by, so the remaining difference
+is confined to that per-run value, and the cause is declined on that ground.
+
+What now pins the behaviour, beside the `clientToken` rules already asserted in
+`tests/all/recovery_plan_lifecycle.rs` and `tests/all/recovery_plan_create_conflicts.rs`:
+`services/service-com-amazonaws-drs-elasticdisasterrecoveryservice/tests/all/recovery_plan_retry_handle.rs`,
+which drives a repeated create end to end over a table of Regions, token forms, repeat
+counts and changes made to the plan in between, and asserts that the repeat reports the
+same `recoveryPlanArn` and the stored plan as it then stands, stores nothing more, and
+hands back the one handle `ListRecoveryPlans`, the tagging route and `DeleteRecoveryPlan`
+all resolve that single plan by.

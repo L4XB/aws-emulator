@@ -13,8 +13,9 @@
 //!   beside it;
 //! * the metric list is held to what each metric publishes — the unit it is reported in, and how
 //!   many entries may reference a metric by id (`crate::state::current_metrics`);
-//! * the filter it narrows by has to name a queue, the rule `Filters$Queues` publishes for this
-//!   endpoint in particular (`crate::state::queue_filter_refusal`);
+//! * the filter it narrows by has to name a queue OR a routing profile, the two resource
+//!   dimensions this endpoint's own `Filters` member publishes
+//!   (`crate::state::current_queue_filter_refusal`);
 //! * the order the results are asked for is held to the one rule its own member publishes — two
 //!   of the metrics cannot be sorted on;
 //! * the results are the dimension rows the contacts waiting in this instance's queues fill, with
@@ -254,11 +255,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => {}
         }
-        // The filter a metric request narrows by has to name a queue — the rule this endpoint's
-        // own `Filters$Queues` documentation states ("The GetCurrentMetricsData API in
-        // particular requires a queue when you include a Filter in your request"), applied from
-        // the one place the historical endpoint beside it applies it from.
-        if let Some(refusal) = crate::state::queue_filter_refusal(&input.filters) {
+        // The filter a real-time metric request narrows by has to name one of the two resource
+        // dimensions this endpoint reports for — "Metric data is retrieved only for the resources
+        // associated with the queues or routing profiles, and by any channels included in the
+        // filter" (`GetCurrentMetricDataRequest$Filters`) — so a filter naming a routing profile
+        // and no queue is one it can narrow by, and only a filter naming neither is refused, in
+        // the sentence this endpoint publishes for its own rule (a DIFFERENT one from the
+        // historical endpoint's, which narrows by the queue alone).
+        if let Some(refusal) = crate::state::current_queue_filter_refusal(&input.filters) {
             return Err(
                 GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
             );

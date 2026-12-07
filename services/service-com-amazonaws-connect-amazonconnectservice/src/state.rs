@@ -164,10 +164,11 @@ pub use refusals::{
 /// through `crate::state` like everything else here.
 mod metric_requests;
 pub use metric_requests::{
-    duplicate_filter, duplicate_filter_key, filters_refusal, groupings_refusal,
-    groupings_v2_refusal, invalid_filter_list, queue_filter_refusal, queue_required,
-    too_many_groupings, too_many_groupings_v2, MetricRequestRefusal, FILTERS_V2_MAXIMUM,
-    FILTERS_V2_MINIMUM, GROUPINGS_MAXIMUM, GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE,
+    current_queue_filter_refusal, duplicate_filter, duplicate_filter_key, filters_refusal,
+    groupings_refusal, groupings_v2_refusal, invalid_filter_list, queue_filter_refusal,
+    queue_or_routing_profile_required, queue_required, too_many_groupings, too_many_groupings_v2,
+    MetricRequestRefusal, FILTERS_V2_MAXIMUM, FILTERS_V2_MINIMUM, GROUPINGS_MAXIMUM,
+    GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE, QUEUE_OR_ROUTING_PROFILE_REQUIRED_MESSAGE,
     QUEUE_REQUIRED_MESSAGE, TOO_MANY_GROUPINGS_V2_MESSAGE,
 };
 

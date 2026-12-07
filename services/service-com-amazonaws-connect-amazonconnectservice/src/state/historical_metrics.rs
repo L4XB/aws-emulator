@@ -58,6 +58,7 @@ use crate::ops::types::{
     InvalidParameterException, QueueReference,
 };
 
+use super::metric_requests::names_anything as named;
 use super::{ChatContactRecord, InstanceRecord};
 
 /// The interval a historical window's bounds fall on, from the operation's own input members:
@@ -1011,11 +1012,6 @@ impl InstanceRecord {
             })
             .collect()
     }
-}
-
-/// Whether a filter list names anything at all: an absent list and an empty one narrow nothing.
-fn named(values: Option<&Vec<String>>) -> bool {
-    values.is_some_and(|values| !values.is_empty())
 }
 
 #[cfg(test)]

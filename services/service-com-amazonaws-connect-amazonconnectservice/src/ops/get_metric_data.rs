@@ -15,9 +15,9 @@
 //!   interval, an end after the start, a range of at most 24 hours and a start no earlier than
 //!   24 hours before the call — and a window outside one of them is refused in the sentence
 //!   this endpoint states for THAT rule (`crate::state::metric_window`);
-//! * the filter it narrows by has to name a queue, the rule `Filters$Queues` publishes, which
-//!   is judged with the other members ahead of the state read
-//!   (`crate::state::queue_filter_refusal`);
+//! * the filter it narrows by has to name a queue, the one resource dimension its own `Filters`
+//!   member publishes for this endpoint, which is judged with the other members ahead of the
+//!   state read (`crate::state::queue_filter_refusal`);
 //! * the results are the dimension rows this instance's own resources and contacts fill, with
 //!   each requested metric's value counted off those contacts
 //!   (`crate::state::historical_metrics`); and
@@ -247,9 +247,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let window = crate::state::metric_window(&input.start_time, &input.end_time, now)
             .map_err(GetMetricDataErrorModeled::InvalidParameterException)?;
 
-        // The filter a metric request narrows by has to name a queue, which is this service's
-        // own sentence for the rule `Filters$Queues` publishes
-        // (`crate::state::queue_filter_refusal`, shared with the real-time endpoint beside it).
+        // The filter this endpoint narrows by has to name a queue, the one resource dimension
+        // its own `Filters` member publishes ("The queues, up to 100, or channels, to use to
+        // filter the metrics returned"), worded in this service's own sentence for that rule
+        // (`crate::state::queue_filter_refusal`; the real-time endpoint beside it narrows by a
+        // queue OR a routing profile and states its own sentence for that).
         // It is judged with the other members, ahead of the state read: a filter the endpoint
         // cannot narrow by is a malformed request whichever instance it addressed.
         if let Some(refusal) = crate::state::queue_filter_refusal(&input.filters) {

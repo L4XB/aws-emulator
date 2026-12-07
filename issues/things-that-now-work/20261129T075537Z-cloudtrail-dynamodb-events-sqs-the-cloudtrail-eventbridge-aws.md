@@ -46,3 +46,37 @@ Against the booted emulator, in one Region:
    c. the same as (b) but eventName ["DeleteTable"].
 4. Call sqs:TagQueue on the first queue and long-poll that queue. Expected: one envelope with source "aws.sqs" and detail-type "AWS API Call via CloudTrail". Actual: nothing, indefinitely.
 5. (Unreachable today) dynamodb:CreateTable, wait for ACTIVE, then DeleteTable, and drain the two dynamodb queues: expected exactly the create in (b)'s sink and exactly the delete in (c)'s sink, each with detail.requestParameters.tableName equal to the table, and neither sink holding the other's eventName.
+
+## Resolution
+
+The cause as REPORTED — "a trail that reports `IsLogging=true` publishes no `AWS API Call via
+CloudTrail` event to the default EventBridge bus" — is NOT present at this commit. The channel hangs
+off the recording seam every audited service is served behind, so a served control-plane write is
+published onto the Region's default bus with `source` `aws.<endpoint-prefix>` of the serving
+service, the fixed `detail-type` and the CloudTrail record of the call as `detail`, and is handed to
+the rules whose patterns name it; the rules that receive it are decided by their patterns alone.
+
+The one piece of THIS report's wiring no suite drove is the control leg's own shape: the queue the
+audited call acts on is ALSO the sink of the rule that matches it, since the check proves the
+channel live by tagging the very queue it then long-polls (the sibling started-emulator suite
+deliberately tags a queue no rule delivers to). That is now pinned by
+`core/router/tests/all/cloudtrail_api_call_events_reach_a_sink_the_call_acted_on.rs`, which drives
+the steps above in the leader Region — the destination bucket carrying CloudTrail's documented
+policy, a single-Region trail created with `IncludeGlobalServiceEvents` false, its `WriteOnly`
+management-event selector and its logging switch both addressed by the trail's own ARN,
+`IsLogging` true, and the rules of the default bus each on their own queue — and whose rows span
+whether the sink is the queue the matched call acted on, which service served the call, and the
+event name the pattern pins. Each sink receives exactly its own envelope: the control write's on
+the self-addressed sink and on the sink of the rule naming another queue, the create on the
+create-scoped rule and the delete on the delete-scoped one, with neither DynamoDB sink holding the
+other's `eventName` and the `aws.sqs` sink holding no `aws.dynamodb` envelope.
+
+What remains is the recorded check's own WALL CLOCK, which no AWS rule lets the emulator shorten:
+`ReceiveMessage` returns as soon as a message is available, but a poll that finds a sink EMPTY must
+run out the client's whole `WaitTimeSeconds` — which is exactly what this check's absence halves
+ask for — and the create leg additionally waits for the table to reach `ACTIVE`, a transition the
+clock owes a moment after the call. The check budgets 1800 s for its first delivery and re-emits its
+control write every 120 s, while the replay harness cuts the whole check off at 60.0 s; that is the
+`_collect#66|Timeout` key this report carries, and it is not an observation of a missing delivery.
+On this emulator the whole pipeline above runs in under four seconds in process, and under ten on
+the started binary over TLS with signed calls.

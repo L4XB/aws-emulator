@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateAccessSource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateAccessSource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateAccessSource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies the members a request names to the access source an id names in
+//! [`crate::state`], or answers this service's own 404 when the store holds no such source
+//! — or no DNS View for the one the request moves it to. A request that changes the source
+//! leaves it `UPDATING` until the clock owes it the terminal status again.
 //!
 //! ## Shape of an operation
 //!
@@ -184,18 +180,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateAccessSource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateAccessSourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateAccessSource"))
+        // Every member this operation reports is read off the record, so nothing here needs
+        // the request's metadata.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateAccessSourceErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+        state.settle(now);
+
+        let Some(held) = state.access_sources.get(&input.access_source_id).cloned() else {
+            return Err(UpdateAccessSourceErrorModeled::ResourceNotFoundException(
+                crate::state::access_source_not_found(&input.access_source_id),
+            )
+            .into());
+        };
+
+        // What the source holds once the request's members are applied, read by the same
+        // rules a create's are: a request that does not describe an access source is
+        // refused for its own members rather than for any id it names.
+        let asked = held.asked.updated_with(&input).map_err(|refusal| match refusal {
+            crate::state::AccessSourceRefusal::Member(refusal) => UpdateAccessSourceError::from(
+                UpdateAccessSourceErrorModeled::ValidationException(refusal),
+            ),
+            // A range that names no reachable client is refused with this service's own coded
+            // sentence ALONE, as a create's is.
+            crate::state::AccessSourceRefusal::NonRoutableCidr(message) => {
+                crate::scaffolded::Scaffolded::validation(message)
+            }
+        })?;
+
+        // A source only exists under a DNS View, so the view it is defined on after this
+        // call is one this store holds — the request may name another one, which moves it.
+        // The instant that view is itself ready is read here: a source is ready only once
+        // the view it is defined on is.
+        let Some(view) = state.dns_views.get(&asked.dns_view_id) else {
+            return Err(UpdateAccessSourceErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::DNS_VIEW_KIND, &asked.dns_view_id),
+            )
+            .into());
+        };
+        let view_ready_at = view.operational_at;
+
+        // Nothing is written until every part of the request has been read, so a refused
+        // update leaves the source exactly as the previous caller saw it.
+        let Some(source) = state.access_sources.get_mut(&input.access_source_id) else {
+            return Err(UpdateAccessSourceErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        if source.asked != asked {
+            source.asked = asked;
+            // A changed source is being reconfigured, not ready: it reports UPDATING until
+            // the clock owes it OPERATIONAL again, as a changed core network endpoint does.
+            // A request that changes nothing moves no status.
+            source.status = crate::state::CrResourceStatus::Updating;
+            source.updated_at = now;
+            source.operational_at = (now + crate::state::PROVISIONING_DELAY).max(view_ready_at);
+        }
+
+        // Read off the one wire form of an access source
+        // ([`crate::state::AccessSource::item`]), so this update answers exactly what a get
+        // and a list page report for the source it left behind.
+        let item = source.item();
+        Ok(UpdateAccessSourceOutput {
+            id: item.id,
+            arn: item.arn,
+            cidr: item.cidr,
+            core_network_endpoint_id: item.core_network_endpoint_id,
+            segment: item.segment,
+            name: item.name,
+            dns_view_id: item.dns_view_id,
+            ip_address_type: item.ip_address_type,
+            protocol: item.protocol,
+            status: item.status,
+            created_at: item.created_at,
+            updated_at: item.updated_at,
+        })
     }
 }

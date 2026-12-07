@@ -60,6 +60,12 @@ mod not_found_locator_members;
 #[path = "global_resolver_lifecycle/cidr_routability.rs"]
 mod cidr_routability;
 
+// The UPDATE and DELETE of an access source — the two operations of the resource that change
+// a source the store already holds — as an eighth child module of this suite, in the same
+// directory and reusing this file's emulator for the same reason.
+#[path = "global_resolver_lifecycle/access_source_update_and_delete.rs"]
+mod access_source_update_and_delete;
+
 /// The Region the request's SigV4 credential scope names. Route 53 Global
 /// Resolver's own docs tell callers to use US East (Ohio).
 const REGION: &str = "us-east-2";

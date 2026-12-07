@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteAccessSource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteAccessSource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteAccessSource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the access source an id names from [`crate::state`] and reports the record this
+//! call left behind, or answers this service's own 404 when the store holds no such source
+//! — which is what a second call for the same id gets.
 //!
 //! ## Shape of an operation
 //!
@@ -176,18 +171,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteAccessSource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteAccessSourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteAccessSource"))
+        // Every member this operation reports is read off the record, so nothing here needs
+        // the request's metadata.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteAccessSourceErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+        state.settle(now);
+
+        // `@idempotent`, but a delete of what is no longer there is the modelled 404: the
+        // source is gone from the store after the first call, so a second one resolves an id
+        // that names nothing — the refusal every path of this service that resolves an
+        // access source id answers with.
+        let Some(mut source) = state.access_sources.remove(&input.access_source_id) else {
+            return Err(DeleteAccessSourceErrorModeled::ResourceNotFoundException(
+                crate::state::access_source_not_found(&input.access_source_id),
+            )
+            .into());
+        };
+        // The idempotency record of a resource that is gone goes too, so a replayed create
+        // mints a new source rather than answering with a dead one, and the store stays
+        // bounded by the sources still live.
+        state
+            .access_source_idempotency
+            .retain(|_, id| id != &source.id);
+
+        // The record is out of the store already; the status it reports is the one this call
+        // left it in.
+        source.status = crate::state::CrResourceStatus::Deleting;
+        source.updated_at = now;
+
+        // Read off the one wire form of an access source
+        // ([`crate::state::AccessSource::item`]), so this delete reports the same members a
+        // get reported while the source was still held.
+        let item = source.item();
+        Ok(DeleteAccessSourceOutput {
+            id: item.id,
+            arn: item.arn,
+            cidr: item.cidr,
+            core_network_endpoint_id: item.core_network_endpoint_id,
+            segment: item.segment,
+            name: item.name,
+            dns_view_id: item.dns_view_id,
+            ip_address_type: item.ip_address_type,
+            protocol: item.protocol,
+            status: item.status,
+            created_at: item.created_at,
+            updated_at: item.updated_at,
+        })
     }
 }

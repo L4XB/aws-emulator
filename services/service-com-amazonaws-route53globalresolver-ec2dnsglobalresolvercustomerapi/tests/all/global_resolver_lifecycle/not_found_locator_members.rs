@@ -28,10 +28,11 @@ use super::{not_found_by_id, Emulator, ACCOUNT_ID, REGION, SIGNING_NAME};
 
 /// The routes the sibling refusal-body suite already tables (the Global Resolver, DNS
 /// View and firewall-domain-list id lookups), plus every OTHER not-found path of this
-/// service a single request reaches: the domain membership of a list, the firewall rule
-/// read and create, the core network endpoint read, update and delete, the access source
-/// read, and the tag family, which carries the id inside a resource ARN rather than as
-/// an id of its own.
+/// service a single request reaches: the domain membership of a list, the domain list
+/// delete, the firewall rule read and create, the core network endpoint read, create,
+/// update and delete, the access source read and create — which resolves the view it is
+/// defined on out of the request BODY — and the tag family, which carries the id inside a
+/// resource ARN rather than as an id of its own.
 fn routes() -> Vec<NotFoundRoute> {
     let mut routes = not_found_routes();
     routes.extend(vec![
@@ -104,10 +105,51 @@ fn routes() -> Vec<NotFoundRoute> {
             message: |id| not_found_by_id("CoreNetworkEndpoint", id),
         },
         NotFoundRoute {
+            operation: "DeleteFirewallDomainList",
+            method: "DELETE",
+            request: |id| (format!("/firewall-domain-lists/{id}"), None),
+            message: |id| not_found_by_id("FirewallDomainList", id),
+        },
+        NotFoundRoute {
+            // The id the lookup misses on arrives in the request BODY, and names the
+            // PARENT of the endpoint the create would have minted.
+            operation: "CreateCoreNetworkEndpoint",
+            method: "POST",
+            request: |id| {
+                (
+                    "/core-network-endpoints".to_string(),
+                    Some(json!({
+                        "coreNetworkArn": CORE_NETWORK_ARN,
+                        "globalResolverId": id,
+                        "ipAddresses": [{
+                            "ipv4Address": "10.0.0.1",
+                            "dnsLabel": "an-endpoint",
+                            "regionScope": "ALL",
+                        }],
+                    })),
+                )
+            },
+            message: |id| not_found_by_id("GlobalResolver", id),
+        },
+        NotFoundRoute {
             operation: "GetAccessSource",
             method: "GET",
             request: |id| (format!("/access-sources/{id}"), None),
             message: |id| not_found_by_id("AccessSource", id),
+        },
+        NotFoundRoute {
+            // The access source create resolves the DNS View it is defined on out of the
+            // request BODY, so the id the lookup misses on is a member of the payload and
+            // names a different kind than the resource the call would have minted.
+            operation: "CreateAccessSource",
+            method: "POST",
+            request: |id| {
+                (
+                    "/access-sources".to_string(),
+                    Some(json!({ "dnsViewId": id, "protocol": "DO53" })),
+                )
+            },
+            message: |id| not_found_by_id("DnsView", id),
         },
         NotFoundRoute {
             // The tag family names its resource by ARN, so the id reaches the lookup
@@ -153,6 +195,12 @@ fn routes() -> Vec<NotFoundRoute> {
     ]);
     routes
 }
+
+/// A Cloud WAN core network ARN of the form `CreateCoreNetworkEndpoint`'s own member
+/// accepts (`smithy_query(query="operation",operation="CreateCoreNetworkEndpoint")`:
+/// `coreNetworkArn` is a `ResourceArn`), so the create reaches the parent lookup.
+const CORE_NETWORK_ARN: &str =
+    "arn:aws:networkmanager::000000000000:core-network/core-network-0123456789abcdef0";
 
 /// The ARN of a Global Resolver of this service holding `id`, as its own ARN builder
 /// writes one.

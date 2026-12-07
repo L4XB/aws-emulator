@@ -6,8 +6,8 @@
 //! (`cidr`, with the address family it is written in) or a Cloud WAN core network endpoint
 //! and the segment of it the queries arrive on, over one DNS protocol
 //! (`smithy_query(query="shape",shape="AccessSourcesItem")`). The record, the reading of a
-//! create request's members and the refusals that reading settles live here, so the five
-//! operations of the resource — create, get, list, update and delete — cannot disagree
+//! create or update request's members and the refusals that reading settles live here, so the
+//! five operations of the resource — create, get, list, update and delete — cannot disagree
 //! about any of them.
 
 use std::collections::{BTreeMap, HashMap};
@@ -18,8 +18,8 @@ use std::time::SystemTime;
 use ipnet::IpNet;
 
 use crate::ops::types::{
-    AccessSourcesItem, CreateAccessSourceInput, ResourceNotFoundException, ValidationException,
-    DNS_PROTOCOL_VALUES, IP_ADDRESS_TYPE_VALUES,
+    AccessSourcesItem, CreateAccessSourceInput, ResourceNotFoundException, UpdateAccessSourceInput,
+    ValidationException, DNS_PROTOCOL_VALUES, IP_ADDRESS_TYPE_VALUES,
 };
 
 use super::CrResourceStatus;
@@ -247,10 +247,58 @@ impl RequestedAccessSource {
             tags: super::tags_of(input.tags.as_ref()),
         })
     }
+
+    /// What an `UpdateAccessSource` request asks this service to hold: the members the
+    /// request named, read by the SAME rules a create's are, over the members the record
+    /// already holds.
+    ///
+    /// An absent member leaves that part of the source as the store holds it — an update
+    /// states a change, not a whole source — and the members the update models none of
+    /// (the endpoint, the segment and the tags) are carried over untouched.
+    pub fn updated_with(
+        &self,
+        input: &UpdateAccessSourceInput,
+    ) -> Result<Self, AccessSourceRefusal> {
+        let protocol = match input.protocol.as_deref() {
+            None => self.protocol,
+            Some(value) => DnsProtocol::from_wire(value).ok_or_else(|| {
+                AccessSourceRefusal::Member(super::field_validation(
+                    PROTOCOL_MEMBER,
+                    format!("must be one of {}", DNS_PROTOCOL_VALUES.join(", ")),
+                ))
+            })?,
+        };
+        let ip_address_type = match input.ip_address_type.as_deref() {
+            None => self.ip_address_type,
+            Some(value) => IpAddressType::from_wire(value).ok_or_else(|| {
+                AccessSourceRefusal::Member(super::field_validation(
+                    IP_ADDRESS_TYPE_MEMBER,
+                    format!("must be one of {}", IP_ADDRESS_TYPE_VALUES.join(", ")),
+                ))
+            })?,
+        };
+        let cidr = match input.cidr.as_deref() {
+            None => self.cidr.clone(),
+            Some(value) => validated_cidr(Some(value))?,
+        };
+        Ok(Self {
+            dns_view_id: input
+                .dns_view_id
+                .clone()
+                .unwrap_or_else(|| self.dns_view_id.clone()),
+            core_network_endpoint_id: self.core_network_endpoint_id.clone(),
+            segment: self.segment.clone(),
+            name: input.name.clone().or_else(|| self.name.clone()),
+            cidr,
+            ip_address_type,
+            protocol,
+            tags: self.tags.clone(),
+        })
+    }
 }
 
-/// Why this service refuses a `CreateAccessSource` request for its OWN members, ahead of
-/// resolving any id it names.
+/// Why this service refuses a `CreateAccessSource` or `UpdateAccessSource` request for its
+/// OWN members, ahead of resolving any id it names.
 ///
 /// The two kinds differ in the BODY the service answers with, not only in the sentence, which
 /// is why they are not one shape:

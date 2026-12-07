@@ -1734,3 +1734,165 @@ async fn every_fleet_location_reports_whether_player_gateway_is_available_there(
         );
     }
 }
+
+/// Every location a fleet was GIVEN after its create is one the per-location read reports —
+/// the whole set in ONE answer, each entry carrying that location's life-cycle status and its
+/// player-gateway status, and no pagination token, since nothing was held back. Once the fleet
+/// itself is deleted the same read reports the fleet as missing, in the sentence the
+/// per-location plane answers a fleet it cannot find with.
+///
+/// The rows differ along how many locations one `CreateFleetLocations` call adds (one, two,
+/// three), because the rule is about EVERY location the fleet deploys to and not about the
+/// first of them, and each row reads the set twice: unfiltered, and through a `Locations`
+/// filter naming them in an order of the caller's own, which "location data is returned in the
+/// order that it is requested" is the documented reading of.
+#[tokio::test]
+async fn every_location_a_fleet_was_given_is_reported_until_the_fleet_is_deleted() {
+    /// The remote location each fleet below is created with, before any is added to it.
+    const CREATED_WITH: &str = "custom-given-created";
+
+    struct Case {
+        label: &'static str,
+        /// What the one `CreateFleetLocations` call adds, in order.
+        added: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            label: "one location added",
+            added: &["custom-given-a"],
+        },
+        Case {
+            label: "two locations added in one call",
+            added: &["custom-given-a", "custom-given-b"],
+        },
+        Case {
+            label: "three locations added in one call",
+            added: &["custom-given-a", "custom-given-b", "custom-given-c"],
+        },
+    ];
+
+    /// The `(Location, Status, PlayerGatewayStatus)` triples a per-location read reports, in
+    /// the order it reports them — the `LocationState` of each entry, read by the same helper
+    /// the `LocationStateList` projections use.
+    fn read_states(answered: &Value) -> Vec<(String, String, String)> {
+        let states: Vec<Value> = answered["LocationAttributes"]
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| entry["LocationState"].clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        location_states(&Value::Array(states))
+    }
+
+    for case in &cases {
+        let label = case.label;
+        let gamelift = GameLift::new();
+        // An Anywhere fleet is ACTIVE as soon as it is created and owns no instance to start
+        // or shut down, so every location below is ready with the call that records it and no
+        // row waits on a clock-owed change. It enables no player gateway, which is what each
+        // location reporting DISABLED follows from.
+        let fleet_id = create_fleet(
+            &gamelift,
+            anywhere_fleet("given-locations", &[CREATED_WITH]),
+        )
+        .await;
+        let added = gamelift
+            .ok(
+                "CreateFleetLocations",
+                json!({
+                    "FleetId": &fleet_id,
+                    "Locations": case.added
+                        .iter()
+                        .map(|location| json!({"Location": location}))
+                        .collect::<Vec<_>>(),
+                }),
+            )
+            .await;
+        let got = location_states(&added["LocationStates"]);
+        let expected_added: Vec<(String, String, String)> = case
+            .added
+            .iter()
+            .map(|location| {
+                (
+                    (*location).to_string(),
+                    "ACTIVE".to_string(),
+                    "DISABLED".to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got, expected_added,
+            "case {label:?}: the add must report every location it added, got {got:?} ({added})"
+        );
+
+        // The read projects the fleet's REMOTE locations: the one its create recorded, then
+        // the ones the add gave it — the home Region is where the fleet lives rather than a
+        // remote location of it, so it is no part of this answer.
+        let mut held: Vec<&str> = vec![CREATED_WITH];
+        held.extend(case.added.iter().copied());
+        let expected: Vec<(String, String, String)> = held
+            .iter()
+            .map(|location| {
+                (
+                    (*location).to_string(),
+                    "ACTIVE".to_string(),
+                    "DISABLED".to_string(),
+                )
+            })
+            .collect();
+        let described = gamelift
+            .ok(
+                "DescribeFleetLocationAttributes",
+                json!({"FleetId": &fleet_id}),
+            )
+            .await;
+        let got = read_states(&described);
+        assert_eq!(
+            got, expected,
+            "case {label:?}: expected {expected:?} from the unfiltered read, got {got:?} \
+             ({described})"
+        );
+        assert!(
+            described["NextToken"].is_null(),
+            "case {label:?}: the whole set is answered, so no token is handed out, got \
+             {described}"
+        );
+
+        // The same set through the filter, named in an order of the caller's own.
+        let requested: Vec<&str> = held.iter().rev().copied().collect();
+        let described = gamelift
+            .ok(
+                "DescribeFleetLocationAttributes",
+                json!({"FleetId": &fleet_id, "Locations": &requested}),
+            )
+            .await;
+        let got = read_states(&described);
+        let expected: Vec<(String, String, String)> = expected.into_iter().rev().collect();
+        assert_eq!(
+            got, expected,
+            "case {label:?}: expected {expected:?} from the filtered read, got {got:?} \
+             ({described})"
+        );
+
+        // And once the fleet is gone, the read of its locations is refused as naming a fleet
+        // the service does not hold — the same sentence whichever identifier is absent.
+        gamelift.ok("DeleteFleet", json!({"FleetId": &fleet_id})).await;
+        let (status, body) = gamelift
+            .call(
+                "DescribeFleetLocationAttributes",
+                &json!({"FleetId": &fleet_id}),
+            )
+            .await;
+        let got = format!("{}|{}", error_code(&body), error_message(&body));
+        let wanted = format!("NotFoundException|Fleet {fleet_id} is not found");
+        assert_eq!(
+            (status, got.as_str()),
+            (400, wanted.as_str()),
+            "case {label:?}: the read of a deleted fleet must be refused: expected {wanted:?}, \
+             got HTTP {status} with {got:?}"
+        );
+    }
+}

@@ -7,8 +7,9 @@
 //! `StatusReason` of a status it has left, and a write built on the revision read before
 //! the submission is refused.
 //!
-//! Submission is only defined for an application the partner has not submitted yet, so
-//! an application in any other status is refused with the modelled `ConflictException`.
+//! Submission is only defined for an application the partner has not submitted yet
+//! ([`crate::state::SUBMITTABLE_STATUSES`]), so an application in any other status is
+//! refused with the modelled `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -185,17 +186,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .require_application_mut(&input.catalog, &input.identifier)
             .map_err(SubmitBenefitApplicationErrorModeled::ResourceNotFoundException)?;
 
-        if application.status != crate::state::STATUS_PENDING_SUBMISSION {
-            return Err(SubmitBenefitApplicationErrorModeled::ConflictException(
-                ConflictException {
-                    message: crate::state::status_conflict_message(
-                        &application.id,
-                        &application.status,
-                        "submitted",
-                    ),
-                },
-            )
-            .into());
+        // A submission is the partner handing its own DRAFT to AWS, so it is accepted only
+        // while the application has not been submitted yet — see
+        // [`crate::state::SUBMITTABLE_STATUSES`]. The status test and the refusal it is
+        // answered with are the one construction
+        // [`crate::state::status_change_refusal`], which every status-gated operation of
+        // this service reaches with its own status set and its own action word.
+        if let Some(refusal) = crate::state::status_change_refusal(
+            application,
+            crate::state::SUBMITTABLE_STATUSES,
+            "submitted",
+        ) {
+            return Err(SubmitBenefitApplicationErrorModeled::ConflictException(refusal).into());
         }
 
         // The submission carries no reason member, and nothing documents one for an

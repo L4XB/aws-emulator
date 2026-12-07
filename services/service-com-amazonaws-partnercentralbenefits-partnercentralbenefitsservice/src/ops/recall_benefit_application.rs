@@ -270,17 +270,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .require_application_mut(&input.catalog, &input.identifier)
             .map_err(RecallBenefitApplicationErrorModeled::ResourceNotFoundException)?;
 
-        if !application.is_recallable() {
-            return Err(RecallBenefitApplicationErrorModeled::ConflictException(
-                ConflictException {
-                    message: crate::state::status_conflict_message(
-                        &application.id,
-                        &application.status,
-                        "recalled",
-                    ),
-                },
-            )
-            .into());
+        // A recall takes back a SUBMITTED application AWS has not finished with, so it is
+        // accepted only from [`crate::state::RECALLABLE_STATUSES`]. The status test and
+        // the refusal it is answered with are the one construction
+        // [`crate::state::status_change_refusal`], which every status-gated operation of
+        // this service reaches with its own status set and its own action word.
+        if let Some(refusal) = crate::state::status_change_refusal(
+            application,
+            crate::state::RECALLABLE_STATUSES,
+            "recalled",
+        ) {
+            return Err(RecallBenefitApplicationErrorModeled::ConflictException(refusal).into());
         }
 
         // The two caller-chosen strings this operation PERSISTS, bounded at the door of

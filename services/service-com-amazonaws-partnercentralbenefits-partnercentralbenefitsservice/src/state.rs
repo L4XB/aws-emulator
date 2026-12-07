@@ -190,6 +190,15 @@ pub const UPDATABLE_STATUSES: &[&str] = &[STATUS_PENDING_SUBMISSION];
 /// `crate::ops::types::BENEFIT_APPLICATION_STATUS_VALUES`.
 pub const RECALLABLE_STATUSES: &[&str] = &[STATUS_IN_REVIEW, STATUS_ACTION_REQUIRED];
 
+/// The statuses `SubmitBenefitApplication` submits an application from.
+///
+/// A submission is the partner handing its own DRAFT to AWS, so it is accepted exactly
+/// while the application has not been submitted yet — the same single status an update is
+/// accepted from, which is why this names [`UPDATABLE_STATUSES`] rather than spelling the
+/// set out a second time: both gates ask whether the record is still an unsubmitted draft,
+/// so they read ONE set and cannot come to disagree on what a draft is.
+pub const SUBMITTABLE_STATUSES: &[&str] = UPDATABLE_STATUSES;
+
 /// The `BenefitApplicationStage` of an application the partner has not submitted yet: the
 /// record is still the partner's own draft, so AWS's processing workflow has not started
 /// on it.
@@ -1285,16 +1294,30 @@ impl BenefitApplication {
         self.status_reason_codes.clear();
     }
 
+    /// Whether this application's CURRENT status is one of `statuses`: the one membership
+    /// test every status set of this crate is read through, so a status gate
+    /// ([`status_change_refusal`]) and the named predicates below ask the same question of
+    /// the same stored member.
+    pub fn status_is_one_of(&self, statuses: &[&str]) -> bool {
+        statuses.contains(&self.status.as_str())
+    }
+
     /// Whether a recall may take this application back to draft: true exactly for the
     /// statuses in [`RECALLABLE_STATUSES`].
     pub fn is_recallable(&self) -> bool {
-        RECALLABLE_STATUSES.contains(&self.status.as_str())
+        self.status_is_one_of(RECALLABLE_STATUSES)
     }
 
     /// Whether `UpdateBenefitApplication` may rewrite this application's members: true
     /// exactly for the statuses in [`UPDATABLE_STATUSES`].
     pub fn is_updatable(&self) -> bool {
-        UPDATABLE_STATUSES.contains(&self.status.as_str())
+        self.status_is_one_of(UPDATABLE_STATUSES)
+    }
+
+    /// Whether `SubmitBenefitApplication` may submit this application: true exactly for
+    /// the statuses in [`SUBMITTABLE_STATUSES`].
+    pub fn is_submittable(&self) -> bool {
+        self.status_is_one_of(SUBMITTABLE_STATUSES)
     }
 
     /// Whether AWS has finished with this application: true exactly for the statuses in
@@ -1302,7 +1325,7 @@ impl BenefitApplication {
     /// part of that record the change names; see [`terminal_change_refusal`], the refusal
     /// such a change is answered with.
     pub fn is_terminal(&self) -> bool {
-        TERMINAL_STATUSES.contains(&self.status.as_str())
+        self.status_is_one_of(TERMINAL_STATUSES)
     }
 
     /// Whether `client_token` is the token of the recall that is still in effect on this
@@ -3462,6 +3485,27 @@ pub fn terminal_change_refusal(
         .then(|| crate::ops::types::ConflictException {
             message: status_conflict_message(&application.id, &application.status, action),
         })
+}
+
+/// The refusal a change to a stored application is answered with when its CURRENT status
+/// is not one of `allowed`, or `None` while that status admits the change.
+///
+/// The status gate every operation that accepts a change only from its OWN set of statuses
+/// reaches — `UpdateBenefitApplication` ([`UPDATABLE_STATUSES`]),
+/// `SubmitBenefitApplication` ([`SUBMITTABLE_STATUSES`]) and `RecallBenefitApplication`
+/// ([`RECALLABLE_STATUSES`]) — so, exactly as for the state gate above
+/// ([`terminal_change_refusal`]), the comparison and the refusal it is answered with are
+/// one construction every such operation reaches, worded by [`status_conflict_message`]
+/// from the application's id and the status it is actually in. `allowed` is the
+/// operation's own status set and `action` the past participle of the refused change.
+pub fn status_change_refusal(
+    application: &BenefitApplication,
+    allowed: &[&str],
+    action: &str,
+) -> Option<crate::ops::types::ConflictException> {
+    (!application.status_is_one_of(allowed)).then(|| crate::ops::types::ConflictException {
+        message: status_conflict_message(&application.id, &application.status, action),
+    })
 }
 
 /// The message an optimistic-concurrency refusal carries: the application, the revision

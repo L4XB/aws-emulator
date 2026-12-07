@@ -396,18 +396,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is refused and NOTHING below runs — see [`crate::state::UPDATABLE_STATUSES`].
         // Checked before the revision and before the rules on the content this write would
         // store, because the status refuses the request whatever the request carries — the
-        // order `crate::ops::amend_benefit_application` answers the same two rules in.
-        if !application.is_updatable() {
-            return Err(UpdateBenefitApplicationErrorModeled::ConflictException(
-                ConflictException {
-                    message: crate::state::status_conflict_message(
-                        &application.id,
-                        &application.status,
-                        "updated",
-                    ),
-                },
-            )
-            .into());
+        // order `crate::ops::amend_benefit_application` answers the same two rules in. The
+        // status test and the refusal it is answered with are the one construction
+        // [`crate::state::status_change_refusal`], which every status-gated operation of
+        // this service reaches with its own status set and its own action word.
+        if let Some(refusal) = crate::state::status_change_refusal(
+            application,
+            crate::state::UPDATABLE_STATUSES,
+            "updated",
+        ) {
+            return Err(UpdateBenefitApplicationErrorModeled::ConflictException(refusal).into());
         }
 
         // Optimistic concurrency: the request must name the revision the stored record is

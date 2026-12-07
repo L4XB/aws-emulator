@@ -28,6 +28,15 @@ use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::
     service_state, APPLICATION_RESOURCE,
 };
 
+// The sibling rule — that the STATUS-gate refusal is one construction too, answered
+// identically by each operation gated on a status set — is its own suite in the submodule
+// below. `tests/all/application_refusal_one_construction.rs` is itself loaded by `#[path]`
+// from `tests/all.rs`, so a submodule of it is looked up beside it rather than in a
+// directory named after it: the `#[path]` here is what points at
+// `tests/all/application_refusal_one_construction/`.
+#[path = "application_refusal_one_construction/status_gate_one_construction.rs"]
+mod status_gate_one_construction;
+
 use crate::benefit_application_lifecycle::{error_code, text, Harness, ACCOUNT, CATALOG, REGION};
 use crate::service_error_rules::message_of;
 

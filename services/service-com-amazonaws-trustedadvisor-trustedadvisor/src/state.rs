@@ -1214,9 +1214,10 @@ pub struct Classification<'entry> {
 /// The three are modelled under those names on `ListChecks`,
 /// `ListRecommendations` and `ListOrganizationRecommendations`, over members
 /// every one of those entries carries identically, so the predicate is stated
-/// once — by [`Self::keeps`] — as [`ResourceFilters`] already states the
-/// resource lists'. [`RecommendationFilters`] layers the filters only a
-/// recommendation listing models on top of this one and reaches it through
+/// once — by [`Self::keeps`] — and the cursor scope the three contribute once,
+/// by [`Self::scope`], as [`ResourceFilters`] already states the resource
+/// lists'. [`RecommendationFilters`] layers the filters only a recommendation
+/// listing models on top of this one and reaches it through
 /// [`RecommendationFilters::classification_filters`]; the catalog models these
 /// three alone.
 #[derive(Debug, Clone, Copy)]
@@ -1226,7 +1227,7 @@ pub struct ClassificationFilters<'request> {
     pub source: Option<&'request str>,
 }
 
-impl ClassificationFilters<'_> {
+impl<'request> ClassificationFilters<'request> {
     /// Whether this read reports an entry classified as `row`: `pillar` and
     /// `awsService` are MEMBERSHIP tests over the lists the entry holds,
     /// `source` is an EQUALITY test on the entry's own member, and a filter the
@@ -1238,6 +1239,24 @@ impl ClassificationFilters<'_> {
                 .aws_service
                 .is_none_or(|service| row.aws_services.iter().any(|stored| stored == service))
             && self.source.is_none_or(|source| row.source == source)
+    }
+
+    /// These filters as [`list_scope`] names them, under the member names the
+    /// requests carry and in the order every read that models them lists them —
+    /// so a token issued under one filter set cannot resume a differently
+    /// filtered sequence.
+    ///
+    /// The catalog's scope is exactly these three pairs, and
+    /// [`RecommendationFilters::scope`] splices them into the position they
+    /// occupy among the recommendation listings' filters, so the three cannot
+    /// enter one read's scope under a name or in an order they do not enter the
+    /// others' under.
+    pub fn scope(&self) -> Vec<(&'static str, Option<&'request str>)> {
+        vec![
+            ("pillar", self.pillar),
+            ("awsService", self.aws_service),
+            ("source", self.source),
+        ]
     }
 }
 
@@ -1412,23 +1431,25 @@ impl RecommendationFilters<'_> {
     /// set cannot resume a differently filtered sequence. The two timestamp
     /// bounds enter it on the same millisecond scale the predicate compares
     /// them on.
+    ///
+    /// The three classification filters are the catalog's as well, so their
+    /// pairs are SPLICED IN from the predicate that states them for both
+    /// ([`ClassificationFilters::scope`]) at the position they occupy here,
+    /// rather than written out again — the same way [`Self::keeps`] reaches
+    /// their tests.
     pub fn scope(&self, list: &str) -> String {
         let (after, before) = self.bounds_millis();
         let after = after.map(|millis| millis.to_string());
         let before = before.map(|millis| millis.to_string());
-        list_scope(
-            list,
-            &[
-                ("type", self.r#type),
-                ("status", self.status),
-                ("pillar", self.pillar),
-                ("awsService", self.aws_service),
-                ("source", self.source),
-                ("checkIdentifier", self.check_identifier),
-                ("afterLastUpdatedAt", after.as_deref()),
-                ("beforeLastUpdatedAt", before.as_deref()),
-            ],
-        )
+        let mut filters: Vec<(&str, Option<&str>)> =
+            vec![("type", self.r#type), ("status", self.status)];
+        filters.extend(self.classification_filters().scope());
+        filters.extend([
+            ("checkIdentifier", self.check_identifier),
+            ("afterLastUpdatedAt", after.as_deref()),
+            ("beforeLastUpdatedAt", before.as_deref()),
+        ]);
+        list_scope(list, &filters)
     }
 }
 

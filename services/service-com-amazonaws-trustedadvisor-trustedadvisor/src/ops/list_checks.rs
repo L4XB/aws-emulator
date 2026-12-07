@@ -8,10 +8,12 @@
 //! walks the whole catalog exactly once.
 //!
 //! Those three filters are modelled identically on the recommendation
-//! listings, so the tests they select by are not written here: this handler
-//! applies the crate's ONE predicate for them
+//! listings, so neither the tests they select by nor the cursor scope they
+//! contribute is written here: this handler applies the crate's ONE predicate
+//! and ONE scope contribution for them
 //! ([`crate::state::ClassificationFilters`]), which is what keeps the catalog
-//! and the recommendation listings selecting alike.
+//! and the recommendation listings selecting alike and paging under the same
+//! scope.
 //!
 //! `language` SELECTS the text: the catalog holds each check's `name` and
 //! `description` once per `RecommendationLanguage`
@@ -213,15 +215,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // The cursor's scope: this list and every filter in force, built from the
         // request alone, so the refusal it decides below needs nothing off the
-        // store.
-        let scope = crate::state::list_scope(
-            "checks",
-            &[
-                ("pillar", input.pillar.as_deref()),
-                ("awsService", input.aws_service.as_deref()),
-                ("source", input.source.as_deref()),
-            ],
-        );
+        // store. The filters' own contribution comes from the struct that owns
+        // them, exactly as their predicate does, so the names and the order the
+        // three enter a scope under are stated once for every read that models
+        // them.
+        let scope = crate::state::list_scope("checks", &filters.scope());
         // Request well-formedness, ahead of the support-level gate and of every
         // lookup: a `nextToken` that is not a cursor this read issued is one of
         // this service's input-validation refusals (`crate::service::validation`),

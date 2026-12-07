@@ -23,6 +23,15 @@
 //! Each refused row also asserts the other half: the pool holds no account the refused
 //! registration proposed.
 //!
+//! The second suite is the other half of the same rule, over time: because the refusal is
+//! decided BEFORE anything is stored, the username the refused registration proposed is still
+//! free, so a read of it reports the pool holding no such account
+//! (`UserNotFoundException`, "User does not exist.") and the SAME registration re-sent
+//! carrying the value the reply vouched for is served — auto-confirmed and with that value's
+//! verified flag set, because the reply this service could not act on is now one it can. Its
+//! rows differ along which verifiable attribute the reply named and how many values it asked
+//! the pool to vouch for.
+//!
 //! Every row runs a REAL `python3.12` deployment package through the trigger dispatch, over
 //! the fixture the sibling suite `crate::pre_token_generation_overrides` owns, so the reply
 //! each row is refused or served for is that function's own return value. Nothing here
@@ -308,5 +317,154 @@ async fn a_reply_verifying_an_unset_attribute_registers_nobody() {
             Some("true"),
             "case {case:?}: expected {flag} to vouch for the submitted value, got {read}"
         );
+    }
+}
+
+/// The modelled error a read of an account the pool does not hold is reported as, and the one
+/// fixed sentence it states — written out here rather than taken from the service's own
+/// constant, so the wording has something to be wrong about.
+const USER_NOT_FOUND: &str = "UserNotFoundException";
+const USER_NOT_FOUND_MESSAGE: &str = "User does not exist.";
+
+/// The value of the stored attribute `name` of an account a read answered with, or `None`
+/// where the account carries none.
+fn stored_attribute(read: &Value, name: &str) -> Option<String> {
+    read["UserAttributes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|attribute| attribute["Name"] == json!(name))
+        .and_then(|attribute| attribute["Value"].as_str())
+        .map(str::to_string)
+}
+
+/// One row: what the reply asks for, the refusal the registration carrying no such value
+/// earns, and the values the SAME registration is re-sent with, whose flags the stored
+/// account then carries.
+struct Recovery {
+    case: &'static str,
+    /// The response members the function sets, on both attempts.
+    asked: &'static [&'static str],
+    /// The message the first attempt is refused with.
+    refused_with: &'static str,
+    /// The attributes the second attempt submits.
+    retried_with: &'static [(&'static str, &'static str)],
+    /// The verified flags the stored account must then carry.
+    flags: &'static [&'static str],
+}
+
+/// RULE: the refusal is decided before anything is stored, so the username a refused
+/// registration proposed is still free — a read of it reports no such account, and the same
+/// registration carrying the value the reply vouched for is served.
+#[tokio::test]
+async fn a_refused_registration_leaves_its_username_free_for_one_that_carries_the_value() {
+    let router = router();
+    let function = running_function(&router, "pre-sign-up-auto-verify-retry", ASKING_HANDLER).await;
+    let (user_pool_id, client_id) = pool_with_client(
+        &router,
+        "auto-verify-retry",
+        json!({ "PreSignUp": function }),
+    )
+    .await;
+
+    // The rows differ along WHICH verifiable attribute the reply names and how many values it
+    // asks the pool to vouch for; every reply also bypasses the confirmation, so a served
+    // attempt is auto-confirmed.
+    let rows: &[Recovery] = &[
+        Recovery {
+            case: "a reply vouching for the email, re-sent with one",
+            asked: &["autoConfirmUser", "autoVerifyEmail"],
+            refused_with: EMAIL_AUTO_VERIFY_UNSET,
+            retried_with: &[("email", "retried@example.test")],
+            flags: &["email_verified"],
+        },
+        Recovery {
+            case: "a reply vouching for the phone number, re-sent with one",
+            asked: &["autoConfirmUser", "autoVerifyPhone"],
+            refused_with: PHONE_AUTO_VERIFY_UNSET,
+            retried_with: &[("phone_number", PHONE_NUMBER)],
+            flags: &["phone_number_verified"],
+        },
+        Recovery {
+            case: "a reply vouching for both values, re-sent with both",
+            asked: &["autoConfirmUser", "autoVerifyEmail", "autoVerifyPhone"],
+            refused_with: EMAIL_AUTO_VERIFY_UNSET,
+            retried_with: &[
+                ("email", "retried-both@example.test"),
+                ("phone_number", PHONE_NUMBER),
+            ],
+            flags: &["email_verified", "phone_number_verified"],
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let username = format!("retrying{index}");
+        let registration = json!({
+            "ClientId": client_id,
+            "Username": username,
+            "Password": GOOD_PASSWORD,
+            "ValidationData": validation_data(row.asked),
+        });
+
+        // The registration the reply cannot be acted on for.
+        let (status, answered) = cognito(&router, "SignUp", &registration).await;
+        let (code, message) = refusal(&answered);
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (400, INVALID_LAMBDA_RESPONSE, row.refused_with),
+            "case {case:?}: expected the reply to be reported as one this service cannot act \
+             on, got {status} {code:?} {message:?} with {answered}"
+        );
+
+        // Nothing was stored, so the pool holds no account under the proposed username.
+        let (status, read) = cognito(
+            &router,
+            "AdminGetUser",
+            &json!({ "UserPoolId": user_pool_id, "Username": username }),
+        )
+        .await;
+        let (code, message) = refusal(&read);
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (400, USER_NOT_FOUND, USER_NOT_FOUND_MESSAGE),
+            "case {case:?}: expected the pool to hold no such account, got {status} {code:?} \
+             {message:?} with {read}"
+        );
+
+        // The SAME registration, carrying the values the reply vouched for, is served.
+        let mut retried = registration.clone();
+        retried["UserAttributes"] = Value::Array(
+            row.retried_with
+                .iter()
+                .map(|(name, value)| json!({ "Name": name, "Value": value }))
+                .collect(),
+        );
+        let served = ok(&router, "SignUp", &retried).await;
+        assert_eq!(
+            served["UserConfirmed"],
+            json!(true),
+            "case {case:?}: expected the bypassed confirmation to be reported, got {served}"
+        );
+
+        let stored = ok(
+            &router,
+            "AdminGetUser",
+            &json!({ "UserPoolId": user_pool_id, "Username": username }),
+        )
+        .await;
+        assert_eq!(
+            stored["UserStatus"],
+            json!("CONFIRMED"),
+            "case {case:?}: expected the stored account to owe no confirmation, got {stored}"
+        );
+        for flag in row.flags {
+            let held = stored_attribute(&stored, flag);
+            assert_eq!(
+                held.as_deref(),
+                Some("true"),
+                "case {case:?}: expected {flag} to vouch for the submitted value, got {stored}"
+            );
+        }
     }
 }

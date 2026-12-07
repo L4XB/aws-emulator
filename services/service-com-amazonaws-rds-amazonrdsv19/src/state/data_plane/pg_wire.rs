@@ -1550,7 +1550,7 @@ fn refusal_sentence(
         LoginRefusal::NotRunning { status } => (
             "57P03",
             match status.as_str() {
-                "creating" | "starting" | "rebooting" | "modifying" | "backing-up" => {
+                "creating" | "starting" | "rebooting" | "backing-up" => {
                     "the database system is starting up".to_string()
                 }
                 _ => "the database system is shutting down".to_string(),

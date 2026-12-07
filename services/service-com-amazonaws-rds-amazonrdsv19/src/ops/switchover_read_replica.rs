@@ -289,7 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// modification of an instance reports, [`crate::state::STATUS_TRANSITION_DELAY`] apart. A
 /// caller that reads straight after this call therefore still sees the switchover in
 /// progress, exactly as it would against RDS; nothing sleeps for it.
-const SWITCHING_OVER_STATUS: &str = "modifying";
+const SWITCHING_OVER_STATUS: &str = crate::state::DB_INSTANCE_STATUS_MODIFYING;
 
 /// Put `record` into the transient status a switchover runs in, with the settled one owed by
 /// the clock. Applied to BOTH instances, so neither side of the exchange reports a state the

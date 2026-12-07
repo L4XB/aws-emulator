@@ -110,7 +110,7 @@ use super::types::*;
 /// pair the modification path reports, [`crate::state::STATUS_TRANSITION_DELAY`] apart. A
 /// caller that reads straight after this call therefore still sees the promotion in
 /// progress, exactly as it would against RDS; nothing sleeps for it.
-const PROMOTING_STATUS: &str = "modifying";
+const PROMOTING_STATUS: &str = crate::state::DB_INSTANCE_STATUS_MODIFYING;
 
 /// `BackupRetentionPeriod`'s documented default for this operation: "Default: 1".
 ///

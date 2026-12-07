@@ -421,7 +421,7 @@ fn switch_over_clusters(
 /// the deployment's own `SWITCHOVER_COMPLETED` is due at that same instant. A caller that
 /// reads straight after this call therefore still sees the switchover in progress on both the
 /// deployment and its databases; nothing sleeps for it.
-const SWITCHING_OVER_INSTANCE_STATUS: &str = "modifying";
+const SWITCHING_OVER_INSTANCE_STATUS: &str = crate::state::DB_INSTANCE_STATUS_MODIFYING;
 
 /// Put the DB instance `record` into that status, with the settled one owed by the clock.
 fn begin_switchover_of_instance(record: &mut crate::state::DbInstanceRecord) {

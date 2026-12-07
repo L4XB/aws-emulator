@@ -1090,13 +1090,28 @@ pub struct InstanceFacts {
 }
 
 impl InstanceFacts {
-    /// Whether the resource is RUNNING, so there is an engine to connect to: the status
-    /// its own kind of record reports when it is up.
+    /// Whether there is an ENGINE to connect to, which is what every login is judged
+    /// against first ([`precheck`], [`admit`]).
+    ///
+    /// The engine is up in the status its own kind of record reports while it is running,
+    /// and in the status it reports while a modification is being APPLIED to it: that work
+    /// goes on around a database that keeps running — Amazon RDS bills and admits an
+    /// instance that is `modifying`, and a modification "is asynchronously applied as soon
+    /// as possible" without an outage — so a session opened in it is served. Every other
+    /// status this service reports is a resource coming up, going down, down or on its way
+    /// out, where there is no engine behind the endpoint at all
+    /// ([`LoginRefusal::NotRunning`]).
     #[must_use]
-    pub fn is_available(&self) -> bool {
+    pub fn engine_is_up(&self) -> bool {
         match self.kind {
-            EndpointKind::DbInstance => self.status == crate::state::DB_INSTANCE_STATUS_AVAILABLE,
-            EndpointKind::DbCluster => self.status == crate::state::DB_CLUSTER_STATUS_AVAILABLE,
+            EndpointKind::DbInstance => {
+                self.status == crate::state::DB_INSTANCE_STATUS_AVAILABLE
+                    || self.status == crate::state::DB_INSTANCE_STATUS_MODIFYING
+            }
+            EndpointKind::DbCluster => {
+                self.status == crate::state::DB_CLUSTER_STATUS_AVAILABLE
+                    || self.status == crate::state::DB_CLUSTER_STATUS_MODIFYING
+            }
         }
     }
 }
@@ -1104,8 +1119,9 @@ impl InstanceFacts {
 /// Why a login was refused. Each wire words it in its own protocol's terms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginRefusal {
-    /// The instance is not running: it is still coming up, stopped, rebooting or on its
-    /// way out, so there is no engine to connect to.
+    /// The resource is not running: it is still coming up, stopped, rebooting or on its
+    /// way out, so there is no engine to connect to. A resource applying a modification is
+    /// NOT one of them — the engine stays up for that ([`InstanceFacts::engine_is_up`]).
     NotRunning { status: String },
     /// The session is in the clear and the instance's parameter group requires TLS.
     PlaintextRefused,
@@ -1200,7 +1216,7 @@ impl PasswordProof<'_> {
 /// a client its connection is not admitted at all before it asks for a password — and
 /// [`admit`] checks these again, so a wire that only calls `admit` is still correct.
 pub fn precheck(facts: &InstanceFacts, encrypted: bool) -> Result<(), LoginRefusal> {
-    if !facts.is_available() {
+    if !facts.engine_is_up() {
         return Err(LoginRefusal::NotRunning {
             status: facts.status.clone(),
         });
@@ -1237,7 +1253,7 @@ pub fn admit(
     iam: Option<&IamLogin>,
     engine: Option<&InstanceDatabase>,
 ) -> Result<String, LoginRefusal> {
-    if !facts.is_available() {
+    if !facts.engine_is_up() {
         return Err(LoginRefusal::NotRunning {
             status: facts.status.clone(),
         });

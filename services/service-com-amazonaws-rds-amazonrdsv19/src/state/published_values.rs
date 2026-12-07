@@ -76,6 +76,16 @@ pub const DB_INSTANCE_STATUS_STARTING: &str = "starting";
 /// [`STATUS_TRANSITION_DELAY`] later.
 pub const DB_INSTANCE_STATUS_REBOOTING: &str = "rebooting";
 
+/// The status a DB instance reports while a modification it was asked to apply at once is
+/// being applied, as `ModifyDBInstance` answers with it.
+///
+/// Transient: the clock owes [`DB_INSTANCE_STATUS_AVAILABLE`] [`STATUS_TRANSITION_DELAY`]
+/// later. Unlike the statuses above it, the engine is UP throughout — the work is applied to
+/// a running database rather than taking it out of service ("Viewing DB instance status"
+/// bills and admits an instance that is `modifying`), so the instance goes on serving
+/// sessions on its endpoint while it reports this status.
+pub const DB_INSTANCE_STATUS_MODIFYING: &str = "modifying";
+
 /// The one `DBInstanceStatusInfo$StatusType` a DB instance reports: the member documents
 /// "this value is currently \"read replication\"".
 pub const READ_REPLICATION_STATUS_TYPE: &str = "read replication";

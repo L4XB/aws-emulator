@@ -554,7 +554,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the first reads that the third is futile
         // ([`crate::state::modify_db_instance_state_message`]).
         let current_status = store.db_instances[&key].status.clone();
-        if current_status != "available" && current_status != "modifying" {
+        if current_status != crate::state::DB_INSTANCE_STATUS_AVAILABLE
+            && current_status != crate::state::DB_INSTANCE_STATUS_MODIFYING
+        {
             return Err(ModifyDBInstanceErrorModeled::InvalidDBInstanceStateFault(
                 InvalidDBInstanceStateFault {
                     message: Some(crate::state::modify_db_instance_state_message(
@@ -1273,10 +1275,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // round or a reboot applies them. That is what leaves the instance in a state a
             // caller can act on, so the reboot a deferred change waits for — rotating a CA
             // certificate is one — is accepted straight after the modification is staged.
-            record.status = "modifying".to_string();
+            record.status = crate::state::DB_INSTANCE_STATUS_MODIFYING.to_string();
             record.pending_status = Some(crate::state::PendingStatus::in_a_moment_after(
                 accepted_at,
-                "available",
+                crate::state::DB_INSTANCE_STATUS_AVAILABLE,
             ));
         }
 

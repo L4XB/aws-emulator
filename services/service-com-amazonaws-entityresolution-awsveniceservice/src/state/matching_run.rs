@@ -139,14 +139,14 @@ const MATCH_RULE_COLUMN: &str = "MatchRule";
 /// SUCCEEDED is located below the run's folder rather than in it.
 pub(super) const OUTPUT_OUTCOME_FOLDER: &str = "success";
 
-/// The ordinal of the single partition one run writes its output table as: a table small
-/// enough to be written whole is one part, the first.
-const FIRST_PART: &str = "part-00000";
-
 /// What a written part of the output table carries after the id of the write that
-/// produced it: the counter of the file within its partition, then the extension of the
-/// format the table is written in.
-const PART_SUFFIX: &str = "c000.csv";
+/// produced it: the ordinal of the reduce task that wrote the part, a table small enough
+/// to be written whole being written by the first and only one.
+///
+/// A part carries no extension of the format the table is written in: the part is named
+/// after the write that produced it, and the format is the table's rather than the
+/// object name's.
+const PART_ORDINAL: &str = "part-r-00000";
 
 /// What a run needs in order to be performed, copied out of the store under its lock so
 /// nothing is read from the store while Glue or Amazon S3 is being called.
@@ -434,7 +434,7 @@ pub async fn perform<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         &prefix,
         &run.workflow_name,
         &run.job_id,
-        &super::new_write_job_id(),
+        &super::new_write_run_id(),
     );
     if let Err(reason) = write_object(&client, &bucket, &key, document).await {
         return failed(reason);
@@ -543,13 +543,13 @@ pub(super) fn s3_location(path: &str) -> Option<(String, String)> {
 /// is the one a finished job's output is located by: the WORKFLOW and the JOB, so one
 /// run's output never replaces another's and a job's output is addressable from the
 /// workflow name and the `jobId` alone; then [`OUTPUT_OUTCOME_FOLDER`], the outcome the
-/// table was written for; then one part file per written partition, a table written whole
-/// being the first part ([`output_part_name`]).
+/// table was written for; then one part file per write of that table, named after the
+/// write that produced it ([`output_part_name`]).
 pub(super) fn output_key(
     prefix: &str,
     workflow_name: &str,
     job_id: &str,
-    write_job_id: &str,
+    write_run_id: &str,
 ) -> String {
     let mut key = prefix.to_string();
     if !key.is_empty() && !key.ends_with('/') {
@@ -561,21 +561,20 @@ pub(super) fn output_key(
     key.push('/');
     key.push_str(OUTPUT_OUTCOME_FOLDER);
     key.push('/');
-    key.push_str(&output_part_name(write_job_id));
+    key.push_str(&output_part_name(write_run_id));
     key
 }
 
 /// The name of the object one run writes its whole output table as:
-/// `part-00000-<write job id>-c000.csv` — the ordinal of the partition the part holds
-/// ([`FIRST_PART`]), the id of the WRITE that produced it ([`super::new_write_job_id`]),
-/// the counter of the file within that partition and the extension of the format the
-/// table is written in ([`PART_SUFFIX`]).
+/// `run-<write run id>-part-r-00000` — the WRITE that produced the part
+/// ([`super::new_write_run_id`]) and the ordinal of the reduce task that wrote it
+/// ([`PART_ORDINAL`]).
 ///
-/// The id belongs to the WRITE, so two writes into one folder never name the same part
+/// The id belongs to the WRITE, so two writes of one folder never name the same part
 /// file; everything around it is fixed, so a reader selects the parts of a run by the
 /// name a part carries.
-pub(super) fn output_part_name(write_job_id: &str) -> String {
-    format!("{FIRST_PART}-{write_job_id}-{PART_SUFFIX}")
+pub(super) fn output_part_name(write_run_id: &str) -> String {
+    format!("run-{write_run_id}-{PART_ORDINAL}")
 }
 
 /// Resolve every input source in `sources` against the Glue Data Catalog on the shared

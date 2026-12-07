@@ -1380,42 +1380,60 @@ async fn an_output_attribute_marked_hashed_carries_the_digest_of_the_value() {
     }
 }
 
+/// The folder a finished job's output table is written in, below the output path's own
+/// key: the WORKFLOW, then the JOB, then the outcome the table was written for.
+pub(crate) fn output_folder(prefix: &str, workflow: &str, job_id: &str) -> String {
+    let trimmed = prefix.trim_end_matches('/');
+    if trimmed.is_empty() {
+        format!("{workflow}/{job_id}/success/")
+    } else {
+        format!("{trimmed}/{workflow}/{job_id}/success/")
+    }
+}
+
 /// The layout a finished job's output table is written under, asserted over one listed
 /// `key`: the output path's own key, then the WORKFLOW and the JOB, then the outcome the
 /// table was written for, then the part file of the write that produced it —
-/// `<outputS3Path key>/<workflowName>/<jobId>/success/part-00000-<write job id>-c000.csv`.
+/// `<outputS3Path key>/<workflowName>/<jobId>/success/run-<write id>-part-r-00000`.
+/// Answers the id of the write the part is named after.
 ///
-/// Only the id of the WRITE varies: the partition ordinal, the file counter and the
-/// format's extension are fixed, and the id is a hyphenated v4 UUID (its version digit
-/// and variant nibble are part of that form), so a client selects a run's parts by the
-/// name a part carries rather than by a value this emulator chose.
+/// Only that id varies: it is the instant of the write in epoch milliseconds, a plain
+/// decimal number, and the reduce-task ordinal that follows it is fixed, so a client
+/// selects a run's parts by the name a part carries rather than by a value this emulator
+/// chose. A part carries no extension of the format the table is written in.
 pub(crate) fn assert_output_layout(
     case: &str,
     key: &str,
     prefix: &str,
     workflow: &str,
     job_id: &str,
-) {
-    let trimmed = prefix.trim_end_matches('/');
-    let folder = if trimmed.is_empty() {
-        format!("{workflow}/{job_id}/success/")
-    } else {
-        format!("{trimmed}/{workflow}/{job_id}/success/")
-    };
+) -> u64 {
+    let folder = output_folder(prefix, workflow, job_id);
     let part = key.strip_prefix(&folder).unwrap_or_else(|| {
         panic!(
             "case {case:?}: the output table must be written under {folder:?}, got {key:?}"
         )
     });
-    let part_name = ::regex::Regex::new(
-        r"^part-00000-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-c000\.csv$",
-    )
-    .expect("the part-name pattern compiles");
+    let write_id = part
+        .strip_prefix("run-")
+        .and_then(|rest| rest.strip_suffix("-part-r-00000"))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the written partition must be named \
+                 run-<write id>-part-r-00000, got {part:?} (whole key {key:?})"
+            )
+        });
     assert!(
-        part_name.is_match(part),
-        "case {case:?}: the written partition must be named \
-         part-00000-<write job id>-c000.csv, got {part:?} (whole key {key:?})"
+        !write_id.is_empty() && write_id.bytes().all(|byte| byte.is_ascii_digit()),
+        "case {case:?}: the write the part is named after must be identified by a \
+         decimal instant, got {write_id:?} (whole key {key:?})"
     );
+    write_id.parse::<u64>().unwrap_or_else(|error| {
+        panic!(
+            "case {case:?}: the write id {write_id:?} of {key:?} must be a number, got \
+             {error}"
+        )
+    })
 }
 
 /// One row of [`a_runs_output_table_is_written_under_the_runs_own_folder`]: the
@@ -1655,6 +1673,188 @@ async fn two_runs_of_one_workflow_write_two_output_tables() {
             emulator.object_text(OUTPUT_BUCKET, key).await.is_some(),
             "case {run:?}: the output table written at {key:?} must still be readable, \
              the workflow's path holding {keys:?}"
+        );
+    }
+}
+
+/// One row of [`the_outcome_folder_holds_one_part_named_after_the_write`]: an input table
+/// and an output path the naming rule must hold over.
+#[derive(Debug, Clone, Copy)]
+struct PartNameCase {
+    case: &'static str,
+    /// Names this row's input prefix, Glue table, schema mapping and workflow.
+    name: &'static str,
+    /// What follows `s3://<bucket>` in `outputSourceConfig[0].outputS3Path`, which the
+    /// modelled pattern admits as `(/.*)?`
+    /// (`smithy_query(query="shape",shape="JobOutputSource")`).
+    path_tail: &'static str,
+    /// The key prefix that path names: what the run's own folder sits below.
+    prefix: &'static str,
+    /// The data rows of this row's input table, which is what the SIZE of the written
+    /// table varies.
+    rows: &'static str,
+    /// The `id` column of every record the written table must hold.
+    ids: &'static [&'static str],
+}
+
+/// The rows span what the naming rule generalises over: the form of the output path the
+/// request supplies, and how much one run writes — a table of a single record and a table
+/// of several groups are both written as the one part file of one write.
+fn part_name_cases() -> Vec<PartNameCase> {
+    vec![
+        PartNameCase {
+            case: "a single record under a nested output prefix",
+            name: "onepart",
+            path_tail: "/deep/er/matches",
+            prefix: "deep/er/matches",
+            rows: "r1,solo@example.com,555-0100\n",
+            ids: &["r1"],
+        },
+        PartNameCase {
+            case: "several groups written to the bucket itself",
+            name: "manypart",
+            path_tail: "",
+            prefix: "",
+            rows: "r1,ada@example.com,555-0100\n\
+                   r2,ada@example.com,555-0200\n\
+                   r3,grace@example.com,555-0300\n\
+                   r4,grace@example.com,555-0400\n\
+                   r5,alan@example.com,555-0500\n",
+            ids: &["r1", "r2", "r3", "r4", "r5"],
+        },
+        PartNameCase {
+            case: "several groups under an output prefix named with a separator",
+            name: "slashpart",
+            path_tail: "/matches-slash/",
+            prefix: "matches-slash",
+            rows: "r1,ada@example.com,555-0100\n\
+                   r2,ada@example.com,555-0200\n\
+                   r3,alan@example.com,555-0500\n",
+            ids: &["r1", "r2", "r3"],
+        },
+    ]
+}
+
+#[tokio::test]
+async fn the_outcome_folder_holds_one_part_named_after_the_write() {
+    // RULE: a job's output table is written under the job's OWN folder below the
+    // workflow's `outputS3Path` — the workflow name, the `jobId`, then the outcome the
+    // table was written for — as ONE part file named after the write that produced it:
+    // `run-<write id>-part-r-00000`, the id being the instant of the write and the
+    // reduce-task ordinal around it fixed, with no extension of the format the table is
+    // written in. So a client that has the output path, the workflow name and the
+    // `jobId` lists the outcome folder and selects the run's data files by the name a
+    // part carries, whatever the output path's form and however much the run wrote.
+    let emulator = Emulator::new();
+    emulator.given_bucket(INPUT_BUCKET).await;
+    emulator.given_bucket(OUTPUT_BUCKET).await;
+    emulator.given_database().await;
+
+    let mut written: Vec<(&'static str, u64)> = Vec::new();
+    for case in part_name_cases() {
+        let label = case.case;
+        emulator
+            .given_object(
+                INPUT_BUCKET,
+                &format!("{}/people.csv", case.name),
+                &format!("id,email,phone\n{}", case.rows),
+            )
+            .await;
+        emulator
+            .given_table(
+                case.name,
+                &format!("s3://{INPUT_BUCKET}/{}/", case.name),
+                &["id", "email", "phone"],
+                None,
+            )
+            .await;
+        let schema = format!("{}schema", case.name);
+        emulator
+            .given_schema_mapping(&schema, &id_email_phone_fields())
+            .await;
+        let created = emulator
+            .create_workflow(&workflow_request(
+                case.name,
+                &schema,
+                case.name,
+                None,
+                id_email_output(),
+                &format!("s3://{OUTPUT_BUCKET}{}", case.path_tail),
+                rule_based(json!([{ "ruleName": "emailRule", "matchingKeys": ["email"] }])),
+            ))
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {label:?}: the workflow must be created, got {created:?}"
+        );
+        let started = emulator.start_job(case.name).await;
+        assert_eq!(
+            started.status, 200,
+            "case {label:?}: StartMatchingJob must answer 200, got {started:?}"
+        );
+        let job_id = started.text("jobId");
+        let settled = emulator.settle(label, case.name, &job_id).await;
+        assert_eq!(
+            settled.text("status"),
+            "SUCCEEDED",
+            "case {label:?}: the run must succeed, got {:?}",
+            settled.body
+        );
+
+        // What a client does to read a finished run's output: list the outcome folder of
+        // the run's own folder.
+        let folder = output_folder(case.prefix, case.name, &job_id);
+        let keys = emulator.keys_under(OUTPUT_BUCKET, &folder).await;
+        assert_eq!(
+            keys.len(),
+            1,
+            "case {label:?}: the outcome folder {folder:?} must hold exactly the one part \
+             file the write produced, got {keys:?}"
+        );
+        let job_folder = folder
+            .strip_suffix("success/")
+            .unwrap_or_else(|| panic!("case {label:?}: {folder:?} sits below the job's folder"))
+            .to_string();
+        let under_job = emulator.keys_under(OUTPUT_BUCKET, &job_folder).await;
+        assert_eq!(
+            under_job, keys,
+            "case {label:?}: the job's folder {job_folder:?} must hold nothing beside the \
+             part file under its outcome, got {under_job:?}"
+        );
+        let write_id = assert_output_layout(label, &keys[0], case.prefix, case.name, &job_id);
+
+        // Round trip: the part at that key IS the run's output table, read back through
+        // `GetObject`, however many records the run wrote into it.
+        let document = emulator
+            .object_text(OUTPUT_BUCKET, &keys[0])
+            .await
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {label:?}: the output table must be readable at {:?}",
+                    keys[0]
+                )
+            });
+        let output = OutputTable::parse(label, &document);
+        for id in case.ids {
+            assert!(
+                output.row(id).is_some(),
+                "case {label:?}: the part at {:?} must hold the record {id:?}, got {:?}",
+                keys[0],
+                output.rows
+            );
+        }
+        written.push((label, write_id));
+    }
+
+    // The id names the WRITE, so parts written one after another are named in the order
+    // they were written — no case waits for the clock to prove it.
+    for pair in written.windows(2) {
+        let (earlier, earlier_id) = pair[0];
+        let (later, later_id) = pair[1];
+        assert!(
+            earlier_id <= later_id,
+            "case {later:?}: a part written after case {earlier:?} must carry an id no \
+             earlier than its, got {earlier_id} then {later_id}"
         );
     }
 }

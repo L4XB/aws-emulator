@@ -381,12 +381,36 @@ impl KeyPhraseAnalyser {
 /// a run with no head at all — a bare figure, a determiner on its own, an adjective in
 /// a predicate — is no key phrase rather than a one-word phrase invented from it.
 ///
-/// A word the analysis read as the PREDICATIVE complement of its clause
-/// (`detect_syntax::AnalysedToken::predicative`) belongs to that clause's predicate
-/// rather than to the noun phrase standing behind it, so it ends the run in front of
-/// it and opens none of its own: the phrase after it begins at its own first word (`is
-/// due next Friday` holds the phrase `next Friday`), which is what keeps a reported
-/// span bounded by the noun phrase it describes.
+/// Three words of a document bound a phrase where the run of modifier tags alone does
+/// not, which is what keeps a reported span bounded by the noun phrase it describes:
+///
+/// * A word the analysis read as the PREDICATIVE complement of its clause
+///   (`detect_syntax::AnalysedToken::predicative`) belongs to that clause's predicate
+///   rather than to the noun phrase standing behind it, so it ends the run in front of
+///   it and opens none of its own: the phrase after it begins at its own first word
+///   (`is due next Friday` holds the phrase `next Friday`).
+/// * A word whose VERB reading the position it stands in only outweighed
+///   (`detect_syntax::AnalysedToken::verbal_reading_live`) — a gerund or participle
+///   read as part of the nominal compound it stands in — is still a verb form, so it
+///   MODIFIES the phrase without heading one: the phrase ends at the last word of the
+///   run that heads a noun phrase outright and is not extended over the verb form
+///   behind it (`uses machine learning to find insights` holds the phrase `machine`),
+///   while such a word standing INSIDE the run is part of the phrase its head closes
+///   (`the language processing service`).
+/// * A word the document writes unbroken, whose class its own form decided rather than
+///   any word class (`detect_syntax::AnalysedToken::written_unbroken`): a mail address
+///   or a URL names a thing and fills a noun's position, which is why it is read as
+///   the nominal it is, but it is no noun PHRASE of the document — it takes neither a
+///   determiner nor a modifier — so it ends the run in front of it and heads none.
+///
+/// And one word JOINS two runs into ONE phrase: a coordinating conjunction standing
+/// between two BARE COMMON-NOUN phrases — neither opening with a determiner of its own
+/// and each headed by a common noun — coordinates them into the single noun phrase
+/// they form, the conjunction inside its span (`insights and relationships`). What a
+/// determiner opens is a noun phrase of its own (`the departure lounge and the gate`
+/// is two), and a NAME names one thing the document names rather than a kind of thing
+/// a coordination can gather (`Bob Zinn and Eve Sayx` is two), so a conjunction
+/// between either of those joins nothing.
 ///
 /// `Score` is the confidence of the detection, tallied over the phrase's own
 /// characters as the analysis read them, counted in what they NARROW in the document
@@ -407,7 +431,36 @@ fn noun_phrases(text: &str) -> Vec<KeyPhrase> {
     // The document every phrase's own characters are counted against, built once per
     // document and read once per phrase.
     let document = Characters::of(text);
-    let mut phrases: Vec<KeyPhrase> = Vec::new();
+    coordinated(&tokens, noun_phrase_runs(&tokens))
+        .into_iter()
+        .map(|(first, head)| noun_phrase(text, &document, &tokens, first, head))
+        .collect()
+}
+
+/// The tag a coordinating conjunction is reported with, which is what stands between
+/// two coordinated nominals (`crate::ops::detect_syntax` reads `and`, `or` and the
+/// rest of the class).
+const COORDINATION_TAG: &str = "CCONJ";
+
+/// The tag the head of a phrase a coordination can gather carries: a COMMON noun,
+/// which names a kind of thing. A name (`PROPN`) names one particular thing, so two
+/// names a conjunction joins stay the two phrases they are.
+const COORDINATED_HEAD_TAG: &str = "NOUN";
+
+/// The tag a determiner is reported with: the word that OPENS a noun phrase, so the
+/// phrase it opens is one of its own.
+const DETERMINER_TAG: &str = "DET";
+
+/// Every run of `tokens` that holds a noun phrase, as `(the phrase's first word, the
+/// word heading it)`, in document order.
+///
+/// A run that holds no head at all — a bare figure, a determiner on its own, an
+/// adjective in a predicate, a word the document writes unbroken — yields no phrase
+/// rather than one invented from it.
+fn noun_phrase_runs(
+    tokens: &[crate::ops::detect_syntax::AnalysedToken<'_>],
+) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
     // The first token of the run being read, and the last one in it that can head a
     // noun phrase.
     let mut first: Option<usize> = None;
@@ -415,42 +468,86 @@ fn noun_phrases(text: &str) -> Vec<KeyPhrase> {
     for (position, token) in tokens.iter().enumerate() {
         let tag = token.tag();
         if !token.predicative()
+            && !token.written_unbroken()
             && crate::ops::detect_syntax::NOUN_PHRASE_MODIFIER_TAGS.contains(&tag)
         {
             first = first.or(Some(position));
-            if crate::ops::detect_syntax::NOUN_PHRASE_HEAD_TAGS.contains(&tag) {
+            if crate::ops::detect_syntax::NOUN_PHRASE_HEAD_TAGS.contains(&tag)
+                && !token.verbal_reading_live()
+            {
                 head = Some(position);
             }
             continue;
         }
-        push_noun_phrase(
-            text,
-            &document,
-            &tokens,
-            first.take(),
-            head.take(),
-            &mut phrases,
-        );
+        if let (Some(first), Some(head)) = (first.take(), head.take()) {
+            runs.push((first, head));
+        }
     }
-    push_noun_phrase(text, &document, &tokens, first, head, &mut phrases);
+    if let (Some(first), Some(head)) = (first, head) {
+        runs.push((first, head));
+    }
+    runs
+}
+
+/// The runs above with each coordinated pair joined into the ONE noun phrase it is:
+/// the phrase runs from the first run's own first word through the second's head, so
+/// the conjunction between them stands inside the reported span.
+///
+/// Two runs are coordinated when nothing but the conjunction stands between the head
+/// of the first and the start of the second, neither run opens with a determiner of
+/// its own, and both are headed by a common noun — which is what tells a coordinated
+/// nominal from two noun phrases a conjunction merely stands between. A conjunction
+/// coordinating anything else — two clauses, a verb and its sibling — does not stand
+/// in that position at all, so it joins nothing.
+fn coordinated(
+    tokens: &[crate::ops::detect_syntax::AnalysedToken<'_>],
+    runs: Vec<(usize, usize)>,
+) -> Vec<(usize, usize)> {
+    let opens_with_determiner = |position: usize| {
+        tokens
+            .get(position)
+            .is_some_and(|token| token.tag() == DETERMINER_TAG)
+    };
+    let headed_by_a_common_noun = |position: usize| {
+        tokens
+            .get(position)
+            .is_some_and(|token| token.tag() == COORDINATED_HEAD_TAG)
+    };
+    let coordinates = |position: usize| {
+        tokens
+            .get(position)
+            .is_some_and(|token| token.tag() == COORDINATION_TAG)
+    };
+    let mut phrases: Vec<(usize, usize)> = Vec::new();
+    for (first, head) in runs {
+        let coordinates_the_phrase_before = phrases.last().is_some_and(|(opened, closed)| {
+            first == closed + 2
+                && coordinates(closed + 1)
+                && !opens_with_determiner(*opened)
+                && !opens_with_determiner(first)
+                && headed_by_a_common_noun(*closed)
+                && headed_by_a_common_noun(head)
+        });
+        match phrases.last_mut() {
+            Some(previous) if coordinates_the_phrase_before => previous.1 = head,
+            _ => phrases.push((first, head)),
+        }
+    }
     phrases
 }
 
-/// Report the noun phrase a run of tokens holds, when it holds one.
+/// The key phrase the words `first..=head` of a document hold: the characters that
+/// phrase occupies, and the confidence of the analysis that found it.
 ///
-/// `document` is the character distribution of the text the run was analysed in, which
-/// is what each word's characters are counted against.
-fn push_noun_phrase(
+/// `document` is the character distribution of the text the words were analysed in,
+/// which is what each word's characters are counted against.
+fn noun_phrase(
     text: &str,
     document: &Characters,
     tokens: &[crate::ops::detect_syntax::AnalysedToken<'_>],
-    first: Option<usize>,
-    head: Option<usize>,
-    phrases: &mut Vec<KeyPhrase>,
-) {
-    let (Some(first), Some(head)) = (first, head) else {
-        return;
-    };
+    first: usize,
+    head: usize,
+) -> KeyPhrase {
     let span = &tokens[first..=head];
     // The phrase's own characters, as the analysis read them: a character of a word
     // whose class the analysis settled is evidence for the phrase, and one of a word
@@ -470,12 +567,15 @@ fn push_noun_phrase(
         reading.support += characters * settled;
         reading.competing += characters * (1.0 - settled);
     }
-    phrases.push(KeyPhrase {
+    KeyPhrase {
         score: Some(reading.confidence()),
+        // The reported text is the document's own characters between the offsets
+        // reported beside it, so a client slicing its copy of the document at those
+        // offsets gets exactly the phrase back.
         text: Some(text[tokens[first].byte_begin..tokens[head].byte_end].to_string()),
         begin_offset: Some(tokens[first].begin as i32),
         end_offset: Some(tokens[head].end as i32),
-    });
+    }
 }
 
 /// The content-word runs of `text`, in document order, for a language the

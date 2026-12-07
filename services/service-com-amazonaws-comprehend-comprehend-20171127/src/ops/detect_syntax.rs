@@ -1335,6 +1335,22 @@ pub(crate) struct AnalysedToken<'a> {
     /// predicate and not to the noun phrase standing behind it: a phrase chunked over
     /// it would begin one word early and cover text the phrase does not.
     predicative: bool,
+    /// Whether the position this token stands in only PREFERRED the class it is
+    /// reported with, leaving its VERB reading live: a gerund or participle read as
+    /// part of the nominal compound it stands in ([`resolve_noun_phrases`]).
+    ///
+    /// Read by the noun-phrase chunking, because such a word is still a verb form: it
+    /// MODIFIES the phrase it stands in without heading one, so a phrase bounded at it
+    /// would end on a word the phrase does not end on.
+    verbal_reading_live: bool,
+    /// Whether the document writes this token UNBROKEN — a mail address, a URL — so
+    /// that its own FORM decided its class rather than any word class ([`analyse`]).
+    ///
+    /// Read by the noun-phrase chunking: such a word names a thing and fills the
+    /// position a noun fills, which is why it is read as the nominal it is, but it is
+    /// no noun PHRASE of the document — it takes neither a determiner nor a modifier —
+    /// so it heads none.
+    unbroken: bool,
 }
 
 impl AnalysedToken<'_> {
@@ -1356,6 +1372,18 @@ impl AnalysedToken<'_> {
     /// [`AnalysedToken::predicative`] and [`resolve_predicative`].
     pub(crate) fn predicative(&self) -> bool {
         self.predicative
+    }
+
+    /// Whether a VERB reading of this token is still live beside the class it is
+    /// reported with. See [`AnalysedToken::verbal_reading_live`].
+    pub(crate) fn verbal_reading_live(&self) -> bool {
+        self.verbal_reading_live
+    }
+
+    /// Whether the document writes this token unbroken. See
+    /// [`AnalysedToken::unbroken`].
+    pub(crate) fn written_unbroken(&self) -> bool {
+        self.unbroken
     }
 }
 
@@ -1482,6 +1510,8 @@ pub(crate) fn analyse(text: &str) -> Vec<AnalysedToken<'_>> {
             lowercase: piece.to_lowercase(),
             readings,
             predicative: false,
+            verbal_reading_live: false,
+            unbroken: unbroken_end.is_some(),
         });
     }
 
@@ -1871,9 +1901,11 @@ fn resolve_noun_phrases(tokens: &mut [AnalysedToken<'_>]) {
             // the verb reading keeps the share a preference leaves it and the token is
             // reported with the confidence two live readings leave it.
             tokens[position].readings.prefer("NOUN", CUE_CONTEXT);
+            tokens[position].verbal_reading_live = true;
         } else if nominal_modifier && participle {
             // The same preference for a participle describing the head behind it.
             tokens[position].readings.prefer("ADJ", CUE_CONTEXT);
+            tokens[position].verbal_reading_live = true;
         }
     }
 }

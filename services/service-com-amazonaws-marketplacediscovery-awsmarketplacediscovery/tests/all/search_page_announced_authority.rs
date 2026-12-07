@@ -140,11 +140,14 @@ fn continuation(page: &Value) -> Option<String> {
 
 /// The queries whose pages are read below: the shapes of `SearchListings` call a discovery
 /// client makes — the default page, a page refined by a facet the service itself offers, a
-/// keyword page, and the first page of a walk whose page size is smaller than the match set
-/// (whose continuation page is read through the token it hands out).
+/// keyword page, a page of the listings a review source holds reviews OF, and the first page of
+/// a walk whose page size is smaller than the match set (whose continuation page is read through
+/// the token it hands out).
 ///
 /// The facet value is read off `SearchFacets` rather than written here, so the refinement is
-/// one the catalog actually offers.
+/// one the catalog actually offers. The rating-filtered shape is what makes the table span a row
+/// whose reviews page this origin serves: most of the catalog's records carry no customer
+/// reviews, so the head of an unfiltered page need not carry one that does.
 pub(crate) async fn query_shapes(router: &MultiServiceRouter) -> Vec<(String, Value)> {
     let (category, _count) = facet_values(router, "CATEGORY")
         .await
@@ -160,6 +163,15 @@ pub(crate) async fn query_shapes(router: &MultiServiceRouter) -> Vec<(String, Va
         (
             "a keyword search page".to_string(),
             json!({ "searchText": "data", "maxResults": 10 }),
+        ),
+        (
+            "a page of listings a source holds reviews of".to_string(),
+            json!({
+                "filters": [{
+                    "filterType": "MIN_AVERAGE_CUSTOMER_RATING",
+                    "filterValues": ["1.0"],
+                }],
+            }),
         ),
         (
             "the first page of a paginated walk".to_string(),

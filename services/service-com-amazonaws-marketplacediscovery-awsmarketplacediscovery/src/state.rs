@@ -2427,17 +2427,25 @@ fn purchase_option_badge(badge_type: &str, display_name: &str) -> PurchaseOption
 /// page is served by this emulator ([`ReviewRecord::announced`]).
 ///
 /// `also_reported_by` is what the OTHER sources of [`REVIEW_SOURCES`] report about the same
-/// listing, each as `(sourceId, totalReviews)`: the catalog holds listings whose reviews are
-/// aggregated from several sources, as `reviewSourceSummaries` ("Review summaries from
-/// different sources, such as AWS Marketplace, G2, and PeerSpot") states. Each such source
-/// restates the rating the catalog holds for the listing, so the listing-level
-/// review-count-weighted rating ([`average_customer_rating`]) is that rating however many
-/// sources report it.
+/// listing, each as `(sourceId, averageRating, totalReviews)`: the catalog holds listings
+/// whose reviews are aggregated from several sources, as `reviewSourceSummaries` ("Review
+/// summaries from different sources, such as AWS Marketplace, G2, and PeerSpot") states.
+///
+/// Each source states its OWN rating, because `ReviewSourceSummary$averageRating` is "[t]he
+/// average customer rating" OF THAT ENTRY, beside the `totalReviews` that entry reports
+/// (`smithy_query(query="shape",shape="ReviewSourceSummary")`) — an average over the reviews
+/// THAT source holds, which two sources holding different reviews of one listing have no
+/// reason to agree on. So a source is stated with its own rating here rather than restating
+/// another source's, and the listing-level rating the `AVERAGE_CUSTOMER_RATING` sort and the
+/// `MIN`/`MAX_AVERAGE_CUSTOMER_RATING` filters read ([`average_customer_rating`]) is a
+/// genuine review-count-weighted mean across the sources rather than one source's value
+/// repeated. A source holding none of this listing's reviews averages nothing, and states the
+/// zero rating a listing nobody has reviewed states ([`UNREVIEWED`]).
 fn reviews(
     listing_id: &str,
     average_rating: &str,
     total_reviews: i64,
-    also_reported_by: &[(&str, i64)],
+    also_reported_by: &[(&str, &str, i64)],
 ) -> Option<ReviewRecord> {
     let (source_id, source_name) = REVIEW_SOURCE;
     let mut review_source_summaries = vec![ReviewSourceSummary {
@@ -2447,7 +2455,7 @@ fn reviews(
         average_rating: average_rating.to_string(),
         total_reviews,
     }];
-    for (source_id, total_reviews) in also_reported_by {
+    for (source_id, average_rating, total_reviews) in also_reported_by {
         let Some(source_name) = review_source_name(source_id) else {
             continue;
         };
@@ -2455,7 +2463,7 @@ fn reviews(
             source_name: source_name.to_string(),
             source_id: (*source_id).to_string(),
             source_url: None,
-            average_rating: average_rating.to_string(),
+            average_rating: (*average_rating).to_string(),
             total_reviews: *total_reviews,
         });
     }
@@ -2740,7 +2748,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             // read at that source's own site, have no page of reviews to name here. This
             // listing's reviews are aggregated from an outside source as well, which reports
             // its own count and announces no address.
-            reviews: reviews("l-0001-analytics", "4.6", 120, &[("G2", 46)]),
+            reviews: reviews("l-0001-analytics", "4.6", 120, &[("G2", "4.4", 46)]),
         },
     );
     let mut analytics_product_text = Localized {
@@ -2941,7 +2949,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Perimeter security",
                 "Filter inbound and outbound traffic at the VPC edge.",
             )],
-            reviews: reviews("l-0002-firewall", "4.1", 58, &[("G2", 31), ("PEERSPOT", 12)]),
+            reviews: reviews(
+                "l-0002-firewall",
+                "4.1",
+                58,
+                &[("G2", "3.9", 31), ("PEERSPOT", "4.3", 12)],
+            ),
         },
     );
     state.products.insert(
@@ -3060,7 +3073,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Portfolio valuation",
                 "Value portfolios against end-of-day reference prices.",
             )],
-            reviews: reviews("l-0003-datafeed", "3.8", 11, &[("PEERSPOT", 0)]),
+            reviews: reviews("l-0003-datafeed", "3.8", 11, &[("PEERSPOT", "0.0", 0)]),
         },
     );
     state.products.insert(
@@ -3325,7 +3338,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Release automation",
                 "Promote builds between environments with policy gates.",
             )],
-            reviews: reviews("l-0005-devtools", "4.3", 77, &[("PEERSPOT", 25)]),
+            reviews: reviews("l-0005-devtools", "4.3", 77, &[("PEERSPOT", "4.7", 25)]),
         },
     );
     state.products.insert(
@@ -4369,12 +4382,13 @@ pub(crate) struct ReviewSeed {
     /// read at ([`ReviewRecord::of_listing`]).
     pub total_reviews: i64,
     /// The OTHER sources of [`REVIEW_SOURCES`] that report about the row's listing, each as
-    /// `(sourceId, totalReviews)`: a listing's reviews are aggregated from several sources
-    /// ("Review summaries from different sources, such as AWS Marketplace, G2, and
-    /// PeerSpot"), and the reviews of a source whose own site this emulator is not are read
-    /// there rather than here, so such an entry announces no address however many it reports
+    /// `(sourceId, averageRating, totalReviews)`: a listing's reviews are aggregated from
+    /// several sources ("Review summaries from different sources, such as AWS Marketplace, G2,
+    /// and PeerSpot"), each averaging the reviews IT holds, so every source states a rating of
+    /// its own; and the reviews of a source whose own site this emulator is not are read there
+    /// rather than here, so such an entry announces no address however many it reports
     /// ([`serves_the_reviews_of`]).
-    pub also_reported_by: &'static [(&'static str, i64)],
+    pub also_reported_by: &'static [(&'static str, &'static str, i64)],
 }
 
 /// What the review sources hold for a listing NOBODY HAS REVIEWED YET: the marketplace's own
@@ -4399,11 +4413,17 @@ pub(crate) const UNREVIEWED: ReviewSeed = ReviewSeed {
 /// beside it, with two, and with one that holds none of this listing's reviews — so a client
 /// reading a result page meets both an entry that announces where its reviews are read and one
 /// that announces nothing.
+///
+/// Each source of a row states its own rating, and the rows span how those ratings relate: an
+/// outside source rating the listing BELOW the marketplace's own source, one rating it ABOVE,
+/// one of each on the same listing, and sources that agree — so the listing-level
+/// review-count-weighted rating ([`average_customer_rating`]) is a genuine aggregate across
+/// sources on some rows and one source's value on others.
 const BREADTH_REVIEWS: &[ReviewSeed] = &[
     ReviewSeed {
         average_rating: "4.8",
         total_reviews: 310,
-        also_reported_by: &[("G2", 118)],
+        also_reported_by: &[("G2", "4.6", 118)],
     },
     ReviewSeed {
         average_rating: "4.5",
@@ -4413,17 +4433,17 @@ const BREADTH_REVIEWS: &[ReviewSeed] = &[
     ReviewSeed {
         average_rating: "4.1",
         total_reviews: 88,
-        also_reported_by: &[("PEERSPOT", 24)],
+        also_reported_by: &[("PEERSPOT", "4.4", 24)],
     },
     ReviewSeed {
         average_rating: "3.7",
         total_reviews: 42,
-        also_reported_by: &[("G2", 17), ("PEERSPOT", 9)],
+        also_reported_by: &[("G2", "4.2", 17), ("PEERSPOT", "3.1", 9)],
     },
     ReviewSeed {
         average_rating: "3.2",
         total_reviews: 19,
-        also_reported_by: &[("G2", 0)],
+        also_reported_by: &[("G2", "0.0", 0)],
     },
     ReviewSeed {
         average_rating: "2.6",
@@ -4433,7 +4453,7 @@ const BREADTH_REVIEWS: &[ReviewSeed] = &[
     ReviewSeed {
         average_rating: "4.9",
         total_reviews: 7,
-        also_reported_by: &[("PEERSPOT", 3)],
+        also_reported_by: &[("PEERSPOT", "4.9", 3)],
     },
 ];
 

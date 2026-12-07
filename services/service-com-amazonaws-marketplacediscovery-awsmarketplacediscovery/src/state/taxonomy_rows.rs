@@ -58,17 +58,17 @@ const PHONE_AREA_CODES: &[&str] = &["206", "212", "312", "415", "512"];
 /// (`0001..`) and the breadth rows (`0101..`).
 const SEQUENCE_BLOCK: usize = 201;
 
-/// How often a row of this tier is a listing its review source HOLDS REVIEWS OF: one row in
-/// every `REVIEWED_EVERY` carries a review record ([`BREADTH_REVIEWS`]) and the rest are
-/// listings nobody has reviewed yet ([`UNREVIEWED`]).
+/// What the catalog's review sources hold for a row of THIS tier: nothing.
 ///
-/// Customer reviews are the exception in a catalog this wide rather than the rule — most of a
-/// marketplace's records carry none — and this is the tier the catalog's bulk lives in, so most
-/// of its rows announce no reviews page at all while the records the tiers above state row by
-/// row keep theirs. A client reading a page of results therefore meets both kinds: a summary
-/// announcing where its reviews are read, and summaries announcing nothing, which is what tells
-/// it to render no "read the reviews" link.
-const REVIEWED_EVERY: usize = 4;
+/// Customer reviews are the exception in a catalog this wide rather than the rule — the vast
+/// majority of a marketplace's records carry none — and this is the tier the catalog's BULK
+/// lives in, seeded to make the catalog wider than a page rather than to state a record's
+/// reviews. The records whose reviews the catalog does hold are the ones the tiers above state
+/// row by row ([`BREADTH_REVIEWS`] and the hand-written records), so a page of this tier's rows
+/// carries no "read the reviews" link at all, which is what the ABSENT `sourceUrl` tells a
+/// client ([`UNREVIEWED`], [`ReviewRecord::of_listing`]), while a page spanning the catalog
+/// carries both kinds.
+const TIER_REVIEWS: ReviewSeed = UNREVIEWED;
 
 /// What kind of product each row is, cycled over the rows.
 ///
@@ -484,13 +484,10 @@ impl BuiltRow {
             // of where it happens to sit in this tier.
             pricing_model: self.pricing.0,
             pricing_unit: self.pricing.1,
-            // What the catalog's review sources hold for the row's listing: a review record
-            // for one row in every [`REVIEWED_EVERY`], and no reviews at all for the rest,
-            // whose marketplace entry then announces no reviews page ([`UNREVIEWED`]).
-            reviews: match index % REVIEWED_EVERY {
-                0 => BREADTH_REVIEWS[(index + 2) % BREADTH_REVIEWS.len()],
-                _ => UNREVIEWED,
-            },
+            // What the catalog's review sources hold for the row's listing: nothing, so its
+            // marketplace entry reports no reviews and announces no reviews page
+            // ([`TIER_REVIEWS`]).
+            reviews: TIER_REVIEWS,
             support_phone: &self.support_phone,
             // Every sixth row's offer belongs to an offer set, so this tier reaches
             // `OFFERSET` purchase options across the catalog as well.

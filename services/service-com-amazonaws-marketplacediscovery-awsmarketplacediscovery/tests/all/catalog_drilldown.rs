@@ -87,7 +87,7 @@ pub(crate) fn ids(summaries: &[Value], member: &str) -> Vec<String> {
 
 /// The review-count-weighted average rating a listing summary reports, which is what
 /// `sortBy=AVERAGE_CUSTOMER_RATING` orders by.
-fn average_rating(summary: &Value) -> f64 {
+pub(crate) fn average_rating(summary: &Value) -> f64 {
     let sources = summary
         .get("reviewSummary")
         .map(|review| array(review, "reviewSourceSummaries"))

@@ -350,7 +350,10 @@ async fn every_review_summary_entry_announces_a_page_this_origin_serves() {
 /// RULE: the review summary is the RECORD's, so the read that reports one listing states the
 /// same entries the search row did, each announcing the same address.
 ///
-/// Rows: a sample of the catalog's listings, read back through `GetListing`.
+/// Rows: a sample of the catalog's listings SPANNING its tiers, read back through
+/// `GetListing` — the records whose reviews the catalog holds and the records nobody has
+/// reviewed are seeded by different tiers, so the sample strides across the page rather than
+/// taking its head.
 #[tokio::test]
 async fn get_listing_states_the_entries_the_search_row_did() {
     let router = router_served_at(SERVED_BASE);
@@ -361,8 +364,9 @@ async fn get_listing_states_the_entries_the_search_row_did() {
         "case setup: the seeded catalog must report at least {SAMPLED_LISTINGS} listings, got {}",
         summaries.len()
     );
+    let stride = (summaries.len() / SAMPLED_LISTINGS).max(1);
     let mut covered = Covered::default();
-    for summary in summaries.iter().take(SAMPLED_LISTINGS) {
+    for summary in summaries.iter().step_by(stride).take(SAMPLED_LISTINGS) {
         let listing_id = text(summary, "listingId");
         let listing = ok(
             &router,

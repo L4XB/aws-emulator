@@ -340,6 +340,102 @@ fn is_server_function(name: &str) -> bool {
         .any(|server| name.eq_ignore_ascii_case(server))
 }
 
+/// What a session's statement is RUN on.
+///
+/// Normally the engine this module opens for one database resource
+/// ([`DatabaseEngine`]), which is what a resource whose data lives nowhere else
+/// publishes. A resource whose database is owned by ANOTHER service's store —
+/// one front end of a database the owning service already serves through a
+/// second front end — is served by that store instead, so both front ends read
+/// and write one set of tables; the statement is then run on the connection that
+/// store holds ([`execute_on`]) and everything above this trait is unchanged.
+pub trait Statements {
+    /// Run `sql` — ONE statement — under the session view `view`, and answer
+    /// what the engine answered.
+    ///
+    /// BLOCKING: the engine is synchronous, so a caller on an async runtime
+    /// calls it from the blocking pool.
+    fn execute_as(&self, view: &mut EngineView, sql: &str) -> Result<ResultSet, EngineError>;
+}
+
+impl Statements for DatabaseEngine {
+    fn execute_as(&self, view: &mut EngineView, sql: &str) -> Result<ResultSet, EngineError> {
+        DatabaseEngine::execute_as(self, view, sql)
+    }
+}
+
+/// Run one statement on a connection this module did NOT open, and answer what
+/// the engine answered — the same reading of an answer and the same
+/// classification of a refusal [`DatabaseEngine::execute_as`] gives, so a
+/// database served out of another service's store answers a client exactly as
+/// one served out of this module's own engine does.
+///
+/// The statement is held to the same per-statement BOUND the engine this module
+/// opens holds one to ([`STATEMENT_DEADLINE`]): the engine is interrupted once
+/// that deadline has passed, asked every [`PROGRESS_STEPS`] steps, so a
+/// divergent statement — one that allocates nothing and answers one row — is
+/// stopped rather than run for as long as it likes. The bound is armed here
+/// rather than left to the caller, because this is where a caller's SQL reaches
+/// the engine; a statement whose bound could not be installed does NOT run, and
+/// the bound is cleared as soon as the statement returns so no later statement
+/// on the same connection is interrupted by it.
+///
+/// Everything else about the connection is the caller's: its confinement, its
+/// engine limits, the server functions registered on it
+/// ([`install_server_functions`]) and the lock that makes one statement at a
+/// time run on it.
+pub fn execute_on(
+    connection: &mut Connection,
+    view: &mut EngineView,
+    sql: &str,
+) -> Result<ResultSet, EngineError> {
+    let (result, _writes) = under_statement_bound(connection, run_statement, sql)??;
+    if result.last_insert_id != 0 {
+        view.last_insert_id = result.last_insert_id;
+    }
+    Ok(result)
+}
+
+/// Run `work` on a connection this module did not open, under the per-statement
+/// BOUND this module holds every statement to ([`STATEMENT_DEADLINE`]).
+///
+/// The engine is interrupted once that deadline has passed, asked every
+/// [`PROGRESS_STEPS`] steps, so a divergent run — a statement that allocates
+/// nothing, or a walk of a database holding a great many relations — is stopped
+/// rather than left to run for as long as it likes. `work` does NOT run when the
+/// bound could not be installed: it would run unbounded. The bound is cleared as
+/// soon as `work` returns, so no later statement on the same connection is
+/// interrupted by it.
+pub fn under_statement_bound<A, R>(
+    connection: &mut Connection,
+    work: impl FnOnce(&Connection, A) -> R,
+    argument: A,
+) -> Result<R, EngineError> {
+    let deadline = Instant::now() + STATEMENT_DEADLINE;
+    connection
+        .progress_handler(PROGRESS_STEPS, Some(move || Instant::now() >= deadline))
+        .map_err(classify)?;
+    let done = work(connection, argument);
+    let _ = connection.progress_handler(PROGRESS_STEPS, None::<fn() -> bool>);
+    Ok(done)
+}
+
+/// Register the server functions a database engine publishes
+/// ([`SERVER_FUNCTIONS`]) on a connection this module did not open, each
+/// answering from `view`.
+///
+/// What a session served out of another service's store needs before a client's
+/// statement reaches that connection: `version()` names the product the resource
+/// publishes, `current_user()` the user THIS session was admitted as, and
+/// `current_setting()` the value this session holds — none of which the owning
+/// store can answer for a session it did not open.
+pub fn install_server_functions(
+    connection: &Connection,
+    view: &Arc<Mutex<EngineView>>,
+) -> Result<(), EngineError> {
+    register_server_functions(connection, view)
+}
+
 /// The in-process SQL engine of one database resource.
 pub struct DatabaseEngine {
     /// The one connection the database's statements run on, so two sessions of
@@ -1080,6 +1176,18 @@ fn confine_to_the_database(context: AuthContext<'_>) -> Authorization {
 /// An engine that could not be brought up or configured at all.
 fn unavailable(error: ::rusqlite::Error) -> EngineError {
     EngineError::new(EngineErrorKind::Internal, error.to_string())
+}
+
+/// The class and the message the engine's own `error` is reported under, for a
+/// caller that runs statements on a connection this module did not open
+/// ([`execute_on`]) and has to report a failure of its own in the same terms —
+/// a transaction control it ran, a catalogue step it took.
+///
+/// The SENTENCE is the engine's own; the CLASS is what each wire maps to its
+/// protocol's own code, so one reading of a SQLite failure serves every surface.
+#[must_use]
+pub fn classify(error: ::rusqlite::Error) -> EngineError {
+    engine_error(error)
 }
 
 /// The class and the message a failed statement is reported under: the ENGINE's

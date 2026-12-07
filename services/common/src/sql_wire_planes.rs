@@ -91,6 +91,12 @@ pub enum Concurrency {
     /// the commit whose rows another transaction changed first is refused
     /// `serialization_failure` ([`optimistic_writers`]).
     Optimistic,
+    /// Neither applies, because the DATABASE is not this module's: the service
+    /// that owns it holds the connection a transaction lives on, so this wire
+    /// states no concurrency control of its own and hands the transaction
+    /// controls to the owning store instead
+    /// ([`SqlDialect::runs_transaction_control`]).
+    OwnedByTheStore,
 }
 
 /// The host a MySQL refusal names as the client's own.

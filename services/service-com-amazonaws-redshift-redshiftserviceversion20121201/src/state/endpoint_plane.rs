@@ -44,17 +44,17 @@
 //! the cluster does and closes with it: a `DeleteCluster` drops that record and
 //! with it the listener and the engine.
 //!
-//! WHAT THIS PLANE'S ENGINE IS NOT: a cluster's databases as the Redshift Data
-//! API runs statements on them live in that service's own engine
-//! ([`super::cluster_data`]), which is also what a snapshot captures and a
-//! restore writes back. A session on this endpoint therefore reads and writes
-//! the engine behind THIS listener, not that one: a table created here is not
-//! visible to `ExecuteStatement` and is not in a snapshot, and a restored
-//! cluster's copied data is not visible here. Joining them needs a
-//! service-agnostic statement-runner seam in
-//! [`::service_common::sql_wire_planes`] — whose session type is bound to its
-//! own engine — so it is a change to that shared module rather than to this
-//! service, and is left to its own issue.
+//! WHICH DATABASE A SESSION HERE READS: the CLUSTER's own, as the Redshift Data
+//! API holds it ([`super::cluster_data`]) — one database per cluster, with two
+//! front ends onto it. A schema, a table and a row created over either exist for
+//! the other, a snapshot of the cluster captures what both wrote, and a restored
+//! cluster's copied data is what a session here reads. The statements of this
+//! endpoint are run on that database through the seam the crate that owns it
+//! publishes for a native front end
+//! (`::service_com_amazonaws_redshiftdata_redshiftdata::state::wire_front_end`),
+//! and so is the transaction a session opens — so the plane's own engine, which
+//! the shared SQL-wire module opens for every resource, holds nothing a session
+//! of this endpoint ever reads.
 
 use std::sync::Arc;
 
@@ -276,8 +276,17 @@ impl ServedDatabase for ClusterFacts {
     /// whatever another session has open, a `ROLLBACK` leaves the database
     /// exactly as it was — the `CREATE TABLE` inside the transaction included —
     /// and the commit whose rows another transaction changed first is refused.
+    ///
+    /// It is the CLUSTER'S DATABASE that resolves it that way, and that database
+    /// belongs to the store that runs the cluster's statements
+    /// ([`cluster_sql`]): a session's transaction is opened, committed and rolled
+    /// back there, against every other front end of the same database and not
+    /// only against this endpoint's other sessions. So what this states is the
+    /// wire's own share of it — none: the wire hands this endpoint's transaction
+    /// controls to that store ([`SqlDialect::runs_transaction_control`]) rather
+    /// than keeping a concurrency control of its own beside it.
     fn concurrency(&self) -> Concurrency {
-        Concurrency::Optimistic
+        Concurrency::OwnedByTheStore
     }
 }
 
@@ -329,11 +338,70 @@ pub async fn open_cluster_endpoint_plane<Eng: Send + Sync + 'static>(
         clock,
         key: cluster_key.to_string(),
     };
+    // The CLUSTER'S OWN DATABASE, which the service that runs the cluster's
+    // statements holds: a statement of this endpoint and a statement submitted
+    // through the Data API against the same cluster run on one set of tables.
+    // The database is the one the cluster was created with, read off the cluster
+    // record this lookup names.
+    let database = lookup
+        .with_cluster(|stored| stored.cluster.db_name.clone())
+        .flatten()
+        .and_then(|named| {
+            ::service_com_amazonaws_redshiftdata_redshiftdata::state::wire_front_end::WarehouseDatabase::for_cluster(
+                engine,
+                &cluster_identifier_of(&lookup).unwrap_or_default(),
+                &named,
+            )
+        });
     let served = Arc::new(ClusterFacts {
         lookup: lookup.clone(),
-        sql: Arc::new(cluster_sql::ClusterSql::for_cluster(lookup)),
+        sql: Arc::new(cluster_sql::ClusterSql::for_cluster(lookup, database)),
     });
     sql_wire_planes::open_sql_wire_plane(engine, EngineWire::Redshift, served, SIGNING_NAME).await
+}
+
+/// The `ClusterIdentifier` the cluster a plane belongs to was created under,
+/// which is the selector a statement submitted against that cluster carries and
+/// so what names its database.
+///
+/// Read off the cluster RECORD rather than from the plane's key, which is the
+/// cluster's namespace ARN: a `ModifyCluster` that renames the cluster moves the
+/// identifier and leaves the ARN, so the identifier is read when it is needed.
+fn cluster_identifier_of(lookup: &ClusterLookup) -> Option<String> {
+    lookup
+        .with_cluster(|stored| stored.cluster.cluster_identifier.clone())
+        .flatten()
+}
+
+/// Record the database user `db_user` on the cluster's own database, so that
+/// database's catalog of users reports it.
+///
+/// The one way a user the CONTROL PLANE created reaches the database: a cluster's
+/// admin user comes with the cluster and
+/// `GetClusterCredentials$AutoCreate` "creates a new database user", and what a
+/// client then reads back — `PG_USER` through the Redshift Data API, which is
+/// where this emulator serves that catalog view — is the database's own catalogue
+/// of principals. Call it with NO store guard held: it takes the locks of the
+/// store that holds the database.
+pub fn publish_database_user<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    cluster_identifier: &str,
+    db_name: &str,
+    db_user: &str,
+    superuser: bool,
+) {
+    if cluster_identifier.is_empty() || db_name.is_empty() || db_user.is_empty() {
+        return;
+    }
+    if let Some(database) =
+        ::service_com_amazonaws_redshiftdata_redshiftdata::state::wire_front_end::WarehouseDatabase::for_cluster(
+            engine,
+            cluster_identifier,
+            db_name,
+        )
+    {
+        database.record_user(db_user, superuser);
+    }
 }
 
 /// Open the data plane of the cluster `cluster_identifier` and publish it as
@@ -388,6 +456,28 @@ pub async fn attach_cluster_endpoint<Eng: Send + Sync + 'static>(
         {
             stored.publish_endpoint();
         }
+    }
+    // The ADMIN user a cluster is created with is a user of its database from the
+    // moment the cluster exists, so the database's catalog of users reports it.
+    // Read out of the record here and recorded with THIS store released, because
+    // recording it takes the locks of the store that holds the database.
+    let admin = store.clusters.get(position).map(|stored| {
+        (
+            stored.cluster.master_username.clone().unwrap_or_default(),
+            stored.cluster.db_name.clone().unwrap_or_default(),
+        )
+    });
+    drop(store);
+    if let Some((master_username, db_name)) = admin {
+        publish_database_user(
+            engine,
+            cluster_identifier,
+            &db_name,
+            &master_username,
+            // "MasterUsername … the user name associated with the admin user
+            // account for the cluster", which is the warehouse's superuser.
+            true,
+        );
     }
     Ok(())
 }

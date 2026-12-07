@@ -1,33 +1,50 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The SQL a session on a cluster's endpoint speaks: AMAZON REDSHIFT's dialect.
+//! The SQL a session on a cluster's endpoint speaks: AMAZON REDSHIFT's dialect,
+//! over the cluster's OWN database.
 //!
 //! A client that connects to `Cluster$Endpoint` writes Redshift SQL — a
 //! `CREATE TABLE` carrying the storage attributes of this warehouse
 //! (`DISTSTYLE`, `DISTKEY`, `SORTKEY`, `ENCODE`), a `::` cast, a
 //! schema-qualified name, a `LOCK`, a transaction control the warehouse answers
 //! with a warning — and reads the catalogue the warehouse publishes
-//! (`PG_TABLE_DEF`). The engine behind the endpoint
-//! ([`::service_common::sql_wire_planes::sql_engine`]) is a different SQL
-//! engine, so those statements are READ as this dialect before it sees them.
+//! (`PG_TABLE_DEF`). The engine it runs on is a different SQL engine, so those
+//! statements are READ as this dialect before it sees them.
 //!
-//! That reading is NOT written here. The Amazon Redshift Data API runs the same
-//! dialect on the same kind of engine, and its reading of it is this emulator's
-//! one statement of what a Redshift statement means
+//! WHICH DATABASE it runs them on is the point of this module. A provisioned
+//! cluster has ONE database, and the Redshift Data API and a session on this
+//! endpoint are two FRONT ENDS onto it: a schema, a table and a row created over
+//! either exist for the other. So a statement of this endpoint runs on the
+//! cluster's database as the Data API holds it
+//! (`::service_com_amazonaws_redshiftdata_redshiftdata::state::wire_front_end`)
+//! — its pages, its catalogue of schemas, its principals and the storage each of
+//! its tables declared are all that store's, not a second copy here — and the
+//! transaction a session opens is that database's own, so what one session
+//! writes reaches another only when it commits.
+//!
+//! Neither is the READING of a statement written here. The Data API runs the
+//! same dialect, and its reading of it is this emulator's one statement of what
+//! a Redshift statement means
 //! (`::service_com_amazonaws_redshiftdata_redshiftdata::state::redshift_sql`):
-//! this module CALLS it, and does what the reading asks for over the engine
-//! behind this endpoint. A statement no reading applies to goes to the engine
-//! exactly as the client wrote it, and what the engine answers — its rows, its
-//! counts and its own error messages — is what the client is told.
+//! this module CALLS it, and does what the reading asks for over the cluster's
+//! database. A statement no reading applies to goes to the engine exactly as the
+//! client wrote it, and what the engine answers — its rows, its counts and its
+//! own error messages — is what the client is told.
 //!
-//! What this module adds is the half that belongs to the endpoint rather than to
-//! the dialect:
+//! What this module adds is the half that belongs to the ENDPOINT rather than to
+//! the dialect or to the store:
 //!
-//! * the catalogue of schemas and the temporary relations this endpoint's engine
-//!   holds, which is what decides whether a qualified name reaches a schema's
-//!   table ([`Catalogue`]);
-//! * the PRINCIPALS the database holds — its groups, their members and the
-//!   privileges granted to each — and what a session may therefore reach: a
+//! * the temporary relations this endpoint's connection holds, which no other
+//!   front end of the database can resolve ([`Catalogue`]), and who OWNS each
+//!   schema a session of this endpoint created — the one fact a privilege check
+//!   needs that no front end of this database records. A transaction a session
+//!   opens runs on a COPY of the committed database, which carries none of the
+//!   session's temporary relations, so a statement inside one does not resolve a
+//!   temporary relation created before the `BEGIN`; carrying them into a
+//!   transaction's copy is the owning store's to do and is left to its own
+//!   issue;
+//! * what a session may REACH, decided against the principals the database holds
+//!   — its groups, their members and the privileges granted to each: a
 //!   credential the control plane scoped to a database group
 //!   (`GetClusterCredentials$DbGroups`) holds exactly what that group was
 //!   granted, and a session that holds nothing is refused as this warehouse
@@ -42,7 +59,7 @@
 //!   its own issue;
 //! * `PG_TABLE_DEF`, the view a Redshift client reads a table's columns out of,
 //!   and `SVV_TABLE_INFO`, the one it reads a table's own storage out of, both
-//!   materialised from the engine's own catalog
+//!   materialised from the database's own catalog
 //!   ([`::service_common::sql_wire_planes::catalog_views`], the one reading of
 //!   that catalog) immediately before a statement that references them runs,
 //!   beside the DISTRIBUTION and SORT KEY each table declared, which the engine
@@ -56,16 +73,18 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
-use ::service_com_amazonaws_redshiftdata_redshiftdata::state::warehouse_statements::{
-    self, StorageAttributes,
+use ::service_com_amazonaws_redshiftdata_redshiftdata::state::warehouse_statements;
+use ::service_com_amazonaws_redshiftdata_redshiftdata::state::wire_front_end::{
+    WarehouseDatabase, WireSession,
 };
 use ::service_com_amazonaws_redshiftdata_redshiftdata::state::{
-    database_principals, join_planning, query_plan, redshift_sql, table_distribution, TempRelations,
+    database_principals, join_planning, query_plan, redshift_sql, table_distribution,
+    TempRelations, MAX_SCHEMAS_PER_DATABASE,
 };
 use ::service_common::sql_wire_planes::catalog_views;
-use ::service_common::sql_wire_planes::session::Answer;
+use ::service_common::sql_wire_planes::session::{command_tag, Answer};
 use ::service_common::sql_wire_planes::sql_engine::{
-    Cell, Column, DatabaseEngine, EngineError, EngineErrorKind, EngineView, ResultSet,
+    Cell, Column, DatabaseEngine, EngineError, EngineErrorKind, EngineView, ResultSet, Statements,
 };
 use ::service_common::sql_wire_planes::{DialectReading, LoginRefusal, Refusal, SqlDialect};
 
@@ -98,15 +117,13 @@ const TABLE_INFO_VIEW: &str = "svv_table_info";
 /// own catalogue.
 const TEMPORARY_PREFIX: &str = "pg_temp_endpoint";
 
-/// How many schemas the database behind one endpoint may hold.
+/// How many temporary relations the connection behind one endpoint may hold.
 ///
-/// A client creates them one statement at a time, so the catalogue is bounded
-/// like every other thing a caller can multiply; a `CREATE SCHEMA` past this is
-/// refused rather than reported as created.
-const MAX_SCHEMAS: usize = 64;
-
-/// How many temporary relations the connection behind one endpoint may hold,
-/// bounded for the same reason.
+/// A client creates them one statement at a time, so the set is bounded like
+/// every other thing a caller can multiply; one past this is refused rather
+/// than reported as created. The schemas the DATABASE holds are bounded by the
+/// store that holds it ([`MAX_SCHEMAS_PER_DATABASE`]), so both front ends of one
+/// database are held to one bound.
 const MAX_TEMPORARY_RELATIONS: usize = 64;
 
 /// The sentence a Redshift backend reports for itself, which is what `version()`
@@ -129,67 +146,28 @@ fn redshift_version_sentence(server_version: &str) -> String {
     )
 }
 
-/// The catalogue the database behind ONE endpoint holds beside its tables: the
-/// schemas a `CREATE SCHEMA` added, the temporary relations its connection
-/// holds, and how this warehouse stores each of its tables.
+/// The catalogue the ENDPOINT holds beside the database's own: the temporary
+/// relations its connection holds, and who owns each schema a session of it
+/// created.
 ///
-/// All three decide what a statement is ANSWERED, so they are held for as long
-/// as the endpoint is: a qualified name reaches a schema's table only while the
-/// database holds that schema, a temporary relation is resolved only while the
-/// connection holds it, and the catalogue views report a table's keys only while
-/// that table is the one whose declaration named them.
-#[derive(Debug)]
+/// Everything else a statement is resolved against — the schemas the database
+/// holds, its principals and the storage each of its tables declared — belongs
+/// to the DATABASE and lives in the store that holds it
+/// ([`WarehouseDatabase`]), because the Data API resolves a statement against
+/// the same facts. What is left here is what belongs to this endpoint alone.
+#[derive(Debug, Default)]
 struct Catalogue {
-    /// The schemas the database holds, which a qualified name is resolved
-    /// against.
-    schemas: SchemaSet,
-    /// Who OWNS each schema the database holds, by the schema's folded name:
-    /// the session user that created it. "The owner of this schema is the
-    /// issuer of the CREATE SCHEMA command" (the Amazon Redshift `CREATE
+    /// Who OWNS each schema a session of this endpoint created, by the schema's
+    /// folded name: the session user that created it. "The owner of this schema
+    /// is the issuer of the CREATE SCHEMA command" (the Amazon Redshift `CREATE
     /// SCHEMA` reference), and an owner holds every privilege on what it owns —
-    /// which is what a privilege check asks before it reads a grant at all.
+    /// which is what a privilege check asks before it reads a grant at all. A
+    /// schema created through another front end of the database records no owner,
+    /// and a session then holds on it exactly what was GRANTED to it.
     owners: BTreeMap<String, String>,
     /// The temporary relations the endpoint's connection holds, as the caller
     /// named them.
     temporary: BTreeSet<String>,
-    /// How this warehouse STORES each table of the database — the distribution
-    /// and sort attributes the `CREATE TABLE` that made it declared — by the key
-    /// that table's catalog entry is found under
-    /// ([`table_distribution::relation_key`]).
-    ///
-    /// They are not facts of the engine behind this endpoint, which stores a
-    /// table one way and is handed a `CREATE TABLE` with those clauses already
-    /// read off it, so they are held here: the catalogue this warehouse
-    /// publishes ([`materialise_table_def`], [`materialise_table_info`]) is what
-    /// reports them. Written by the create that declares them and only for a
-    /// table the database does not already hold, and the entries of tables the
-    /// database no longer holds are dropped as they are written, so this holds
-    /// at most one record per table of the database ([`record_storage`]).
-    storage: BTreeMap<String, StorageAttributes>,
-    /// The PRINCIPALS the database holds: its groups, their members and the
-    /// privileges granted to each — the state the group statements of this
-    /// dialect write and a privilege check reads
-    /// ([`database_principals`]).
-    principals: Principals,
-}
-
-/// A database holds the CATALOGUE SCHEMAS from the moment it is created: a
-/// client reads `information_schema` without creating anything, so the schema a
-/// statement qualifies those views with is one this database holds — which is
-/// what makes `information_schema.columns` resolve to the view this endpoint
-/// serves rather than to a relation of a schema nobody made.
-impl Default for Catalogue {
-    fn default() -> Self {
-        Self {
-            schemas: [catalog_views::INFORMATION_SCHEMA.to_string()]
-                .into_iter()
-                .collect(),
-            owners: BTreeMap::new(),
-            temporary: BTreeSet::new(),
-            storage: BTreeMap::new(),
-            principals: Principals::new(),
-        }
-    }
 }
 
 /// The dialect of one cluster's engine: Amazon Redshift's.
@@ -202,33 +180,33 @@ pub struct ClusterSql {
     /// (`GetClusterCredentials$DbGroups`). `None` for a dialect standing on its
     /// own, which then decides a statement on its own catalogue alone.
     cluster: Option<super::ClusterLookup>,
+    /// The cluster's own DATABASE: the one store both this endpoint and the Data
+    /// API run the cluster's statements on. `None` for a dialect standing on its
+    /// own, which then runs nothing.
+    database: Option<WarehouseDatabase>,
 }
 
-/// What the engine behind ONE endpoint declares about its relations' columns,
-/// which is what the dialect plans a statement's joins against
+/// What the cluster's database declares about its relations' columns, which is
+/// what the dialect plans a statement's joins against
 /// ([`redshift_sql::translate`]).
 ///
-/// Read through the one reading of this engine's catalog
-/// ([`catalog_views::declared_columns`]), and read at most once per statement:
-/// the first column a planning asks about reads the whole catalog, and a
-/// statement whose joins need no planning reads none of it.
-struct EndpointColumns<'a> {
-    /// The engine whose catalog answers.
-    engine: &'a DatabaseEngine,
-    /// The session view the read runs under — a CLONE of the statement's own, so
-    /// a read made for planning changes nothing about the session.
-    view: RefCell<EngineView>,
+/// Read through the one reading of that database's catalog
+/// ([`WireSession::declared_columns`]), and read at most once per statement: the
+/// first column a planning asks about reads the whole catalog, and a statement
+/// whose joins need no planning reads none of it.
+struct EndpointColumns<'a, 'session> {
+    /// The session whose database's catalog answers.
+    session: &'a WireSession<'session>,
     /// The integer-typed columns of each relation, by the ENGINE name the
     /// relation is held under, once the catalog has been read.
     integer: RefCell<Option<HashMap<String, BTreeSet<String>>>>,
 }
 
-impl<'a> EndpointColumns<'a> {
-    /// Read the declarations of the relations behind this endpoint.
-    fn of(engine: &'a DatabaseEngine, view: &EngineView) -> Self {
+impl<'a, 'session> EndpointColumns<'a, 'session> {
+    /// Read the declarations of the relations this cluster's database holds.
+    fn of(session: &'a WireSession<'session>) -> Self {
         Self {
-            engine,
-            view: RefCell::new(view.clone()),
+            session,
             integer: RefCell::new(None),
         }
     }
@@ -239,13 +217,10 @@ impl<'a> EndpointColumns<'a> {
         if self.integer.borrow().is_some() {
             return;
         }
-        let declared = {
-            let mut view = self.view.borrow_mut();
-            // A catalog this engine could not be read makes no claim about any
-            // column's type, so nothing is planned: a statement whose join the
-            // dialect cannot plan runs exactly as the client wrote it.
-            catalog_views::declared_columns(self.engine, &mut view).unwrap_or_default()
-        };
+        // A catalog that could not be read makes no claim about any column's
+        // type, so nothing is planned: a statement whose join the dialect cannot
+        // plan runs exactly as the client wrote it.
+        let declared = self.session.declared_columns();
         let mut held: HashMap<String, BTreeSet<String>> = HashMap::new();
         for column in declared {
             if !join_planning::declares_integer(&column.declared_type) {
@@ -268,7 +243,7 @@ impl<'a> EndpointColumns<'a> {
     }
 }
 
-impl join_planning::DeclaredColumns for EndpointColumns<'_> {
+impl join_planning::DeclaredColumns for EndpointColumns<'_, '_> {
     fn is_integer(&self, table: &str, column: &str) -> bool {
         self.read();
         let (relation, column) = (table.to_ascii_lowercase(), column.to_ascii_lowercase());
@@ -291,12 +266,15 @@ impl ClusterSql {
     }
 
     /// The dialect of the cluster `lookup` names, whose control-plane record is
-    /// what a session's authorization is decided against.
+    /// what a session's authorization is decided against, serving the cluster's
+    /// own database `database` — the one store the Data API runs that cluster's
+    /// statements on, so both front ends address one set of tables.
     #[must_use]
-    pub fn for_cluster(lookup: super::ClusterLookup) -> Self {
+    pub fn for_cluster(lookup: super::ClusterLookup, database: Option<WarehouseDatabase>) -> Self {
         Self {
             catalogue: Mutex::new(Catalogue::default()),
             cluster: Some(lookup),
+            database,
         }
     }
 
@@ -335,14 +313,14 @@ impl ClusterSql {
     /// runs under the name its credential logs on with while a statement of this
     /// endpoint names the user as the control plane holds it
     /// (`crate::state::database_user_spellings`).
-    fn session_groups(&self, user: &str, held: &Catalogue) -> BTreeSet<String> {
+    fn session_groups(&self, user: &str, held: &Principals) -> BTreeSet<String> {
         let mut joined = self
             .cluster
             .as_ref()
             .and_then(|lookup| lookup.with_cluster(|stored| stored.session_groups(user)))
             .unwrap_or_default();
         for spelling in crate::state::database_user_spellings(user) {
-            joined.extend(held.principals.groups_of(&spelling));
+            joined.extend(held.groups_of(&spelling));
         }
         joined
     }
@@ -363,7 +341,14 @@ impl ClusterSql {
     /// engine is what reports a relation that is not there, and it says so in
     /// its own words. The privileges a WRITE needs on the relation it writes are
     /// recorded but not read here, for the reason this module's header states.
-    fn refused_access(&self, statement: &str, held: &Catalogue, user: &str) -> Option<EngineError> {
+    fn refused_access(
+        &self,
+        statement: &str,
+        held: &Catalogue,
+        schemas: &SchemaSet,
+        principals: &Principals,
+        user: &str,
+    ) -> Option<EngineError> {
         if user.is_empty() || self.admin_user().is_some_and(|admin| admin == user) {
             return None;
         }
@@ -380,7 +365,7 @@ impl ClusterSql {
             };
             if schema.eq_ignore_ascii_case(DEFAULT_SCHEMA)
                 || schema.eq_ignore_ascii_case(catalog_views::INFORMATION_SCHEMA)
-                || !redshift_sql::holds_schema(&held.schemas, schema)
+                || !redshift_sql::holds_schema(schemas, schema)
             {
                 continue;
             }
@@ -391,14 +376,14 @@ impl ClusterSql {
             {
                 continue;
             }
-            let joined = groups.get_or_insert_with(|| self.session_groups(user, held));
-            if !held.principals.may_use_schema(schema, &users, joined) {
+            let joined = groups.get_or_insert_with(|| self.session_groups(user, principals));
+            if !principals.may_use_schema(schema, &users, joined) {
                 return Some(EngineError::new(
                     EngineErrorKind::InsufficientPrivilege,
                     format!("permission denied for schema {schema}"),
                 ));
             }
-            if reads_only && !held.principals.may_read_relation(schema, &parts, &users, joined) {
+            if reads_only && !principals.may_read_relation(schema, &parts, &users, joined) {
                 return Some(EngineError::new(
                     EngineErrorKind::InsufficientPrivilege,
                     format!(
@@ -411,6 +396,211 @@ impl ClusterSql {
         None
     }
 
+    /// Read one statement against the cluster's database, which this session
+    /// holds.
+    ///
+    /// Everything the reading needs of that database — its catalogue of schemas,
+    /// its principals, the columns of its relations and the engine the statement
+    /// runs on — is `session`'s, so the statement, the catalogue views it needs
+    /// and the catalogue it changes are one step as far as every other front end
+    /// of the same database is concerned.
+    fn read_on(
+        &self,
+        statement: &str,
+        session: &WireSession<'_>,
+        view: &mut EngineView,
+    ) -> Reading {
+        let mut held = self.catalogue.lock().unwrap_or_else(PoisonError::into_inner);
+        let schemas = session.schemas();
+        let principals = session.principals();
+        // What the session may reach is decided BEFORE the statement is read as
+        // anything else: a statement that names a schema this session holds no
+        // privilege on is refused rather than run.
+        if let Some(refused) =
+            self.refused_access(statement, &held, &schemas, &principals, &view.user)
+        {
+            return Reading::Answered(DialectReading::Refused(refused));
+        }
+        if let Err(error) = prepare_catalogue(statement, session, view) {
+            return Reading::Answered(DialectReading::Refused(error));
+        }
+        // `EXPLAIN` asks what the engine WILL do rather than for it to be done,
+        // so the statement it names is planned and the plan answered — nothing
+        // of it is run.
+        if let Some(explained) = redshift_sql::explained(statement) {
+            let translated = {
+                let temporary = TempRelations::held_by(TEMPORARY_PREFIX, &held.temporary);
+                redshift_sql::translate(
+                    &explained,
+                    &schemas,
+                    &temporary,
+                    &EndpointColumns::of(session),
+                )
+            };
+            return Reading::Answered(self.explain(&explained, translated, session, view));
+        }
+        let translated = {
+            let temporary = TempRelations::held_by(TEMPORARY_PREFIX, &held.temporary);
+            redshift_sql::translate(
+                statement,
+                &schemas,
+                &temporary,
+                &EndpointColumns::of(session),
+            )
+        };
+        match translated {
+            // A `CREATE TABLE` of this dialect carries the storage attributes of
+            // this warehouse, and the reading above took them off the statement
+            // the engine runs: they are recorded once the table is really there,
+            // because the catalogue this warehouse publishes is what reports
+            // them and the engine keeps no account of them.
+            Translated::Run(sql) => {
+                let ran = run_on_the_database(session, view, statement, &sql);
+                if matches!(&ran, Reading::Answered(DialectReading::Answered(_))) {
+                    if let Some(attributes) = warehouse_statements::storage_attributes(statement) {
+                        session.record_storage(attributes);
+                    }
+                }
+                ran
+            }
+            // A temporary relation belongs to the connection that created it, so
+            // the name the caller gave it is recorded here: the next statement
+            // of this endpoint resolves it to the relation the engine really
+            // holds.
+            Translated::RunCreatingTemp { sql, relation } => {
+                if held.temporary.len() >= MAX_TEMPORARY_RELATIONS {
+                    return Reading::Answered(DialectReading::Refused(EngineError::new(
+                        EngineErrorKind::LimitExceeded,
+                        format!(
+                            "this connection may hold at most {MAX_TEMPORARY_RELATIONS} \
+                             temporary relations at once"
+                        ),
+                    )));
+                }
+                held.temporary.insert(relation.to_ascii_lowercase());
+                run_on_the_database(session, view, statement, &sql)
+            }
+            Translated::CreateSchema {
+                name,
+                if_not_exists,
+            } => Reading::Answered(create_schema(
+                &mut held,
+                session,
+                &name,
+                if_not_exists,
+                &view.user,
+            )),
+            Translated::DropSchema {
+                names,
+                if_exists,
+                cascade,
+            } => Reading::Answered(drop_schemas(
+                &mut held, session, view, &names, if_exists, cascade,
+            )),
+            // "LOCK … Restricts access to a database table": a session on this
+            // endpoint runs its transaction on its OWN copy of the database, so
+            // no other session's statement can see or change what this one
+            // writes for the whole of its transaction, and the access the
+            // statement restricts is already restricted. The tables it names are
+            // RESOLVED all the same — a `LOCK` on a table that is not there is an
+            // error on the real service too — so the statement is reported as
+            // taken only when they are.
+            Translated::Lock { tables, .. } => {
+                Reading::Answered(match resolve_relations(session, view, &tables) {
+                    Ok(()) => DialectReading::Answered(answered("LOCK TABLE")),
+                    Err(error) => DialectReading::Refused(error),
+                })
+            }
+            // A database is a database of the WAREHOUSE, and this endpoint is
+            // the endpoint of ONE of them: the database the cluster was created
+            // with ([`DatabaseFacts::master_database_name`]). Nothing here can
+            // add another, so nothing here claims to.
+            Translated::CreateDatabase { name } => {
+                Reading::Answered(DialectReading::Refused(EngineError::new(
+                    EngineErrorKind::FeatureNotSupported,
+                    format!(
+                        "database \"{name}\" cannot be created on this connection: this endpoint \
+                         serves the database the cluster was created with"
+                    ),
+                )))
+            }
+            // And nothing here can take a database away either, for the same
+            // reason: the databases of the warehouse are the warehouse's.
+            Translated::DropDatabase { names, .. } => {
+                Reading::Answered(DialectReading::Refused(EngineError::new(
+                    EngineErrorKind::FeatureNotSupported,
+                    format!(
+                        "database \"{}\" cannot be dropped on this connection: this endpoint \
+                         serves the database the cluster was created with",
+                        names.first().cloned().unwrap_or_default()
+                    ),
+                )))
+            }
+            // A statement naming a TYPE this warehouse does not define names no
+            // type at all, so there is nothing to run: it is refused with the
+            // sentence the warehouse refuses it with.
+            Translated::Refused(message) => Reading::Answered(DialectReading::Refused(
+                EngineError::new(EngineErrorKind::UndefinedType, message),
+            )),
+            // The controls of a transaction act on the database's own
+            // connections, so they are carried out once this session's hold on
+            // the database is released ([`ClusterSql::transaction`]).
+            Translated::Transaction(control) => Reading::Transaction(control),
+            // The statements of the warehouse's own vocabulary. They are the
+            // Data API's to run — that is where this emulator's loads, exports,
+            // external schemas, session parameters and compression analyses
+            // live — so a session on this endpoint is told so rather than
+            // answered as though one had happened.
+            Translated::Warehouse(statement) => {
+                Reading::Answered(DialectReading::Refused(EngineError::new(
+                    EngineErrorKind::FeatureNotSupported,
+                    format!(
+                        "{} is not served on a session of this cluster's endpoint; submit it \
+                         through the Amazon Redshift Data API",
+                        warehouse_statement_verb(&statement)
+                    ),
+                )))
+            }
+            // A group, its members, or the privileges granted to one: the
+            // database's own catalogue of principals, which every front end of
+            // that database shares and a privilege check reads.
+            Translated::Principal(statement) => Reading::Answered(apply_principal(
+                session,
+                &schemas,
+                view,
+                &statement,
+                self.database_users(),
+            )),
+        }
+    }
+
+    /// Carry out one transaction control on the cluster's database.
+    ///
+    /// "BEGIN … There is no effect on any transaction that is already in
+    /// progress", and a `COMMIT` or `ROLLBACK` outside a transaction is likewise
+    /// answered with a warning rather than an error — so a control with nothing
+    /// to do reports the statement as run, where the engine would refuse it.
+    fn transaction(
+        &self,
+        database: &WarehouseDatabase,
+        connection: &str,
+        control: redshift_sql::TransactionControl,
+    ) -> DialectReading {
+        let verb = control.as_sql();
+        if control.opens() == database.holds_transaction(connection) {
+            return DialectReading::Answered(answered(verb));
+        }
+        let carried = if control.opens() {
+            database.open_transaction(connection)
+        } else {
+            database.close_transaction(connection, control.commits())
+        };
+        match carried {
+            Ok(()) => DialectReading::Answered(answered(verb)),
+            Err(error) => DialectReading::Refused(error),
+        }
+    }
+
     /// The `QUERY PLAN` this endpoint answers an `EXPLAIN` of `statement` with:
     /// the steps its engine STATES for that statement, named in the warehouse's
     /// plan vocabulary, with each join carrying how the rows it needs are moved
@@ -420,23 +610,18 @@ impl ClusterSql {
     /// Nothing of the statement is run — "EXPLAIN … shows the execution plan for
     /// a query statement without running the query" — so the plan is read off
     /// the engine's own statement of what it will do and the warehouse's record
-    /// of how each relation is stored ([`Catalogue::storage`]), which is what
-    /// decides the redistribution a cluster's planner reports.
+    /// of how each relation is stored, which is what decides the redistribution a
+    /// cluster's planner reports.
     ///
     /// A statement this endpoint's engine does not RUN has no plan to state, so
     /// the `EXPLAIN` of one is refused rather than answered with a plan nothing
     /// stands behind, and so is one whose plan would pass the bounds a plan of
     /// this endpoint is held to ([`query_plan::MAX_PLAN_STEPS`]).
-    ///
-    /// The catalogue's lock is NOT held while the plan is built: the statement is
-    /// translated under it and the storage of the relations the plan names is
-    /// read back under it, each a bounded step, so one session's `EXPLAIN`
-    /// cannot stall the statements of the endpoint's other sessions.
     fn explain(
         &self,
         statement: &str,
         translated: Translated,
-        engine: &DatabaseEngine,
+        session: &WireSession<'_>,
         view: &mut EngineView,
     ) -> DialectReading {
         let Translated::Run(sql) = translated else {
@@ -448,7 +633,7 @@ impl ClusterSql {
                 ),
             ));
         };
-        let stated = match engine.execute_as(view, &format!("EXPLAIN QUERY PLAN {sql}")) {
+        let stated = match session.execute_as(view, &format!("EXPLAIN QUERY PLAN {sql}")) {
             Ok(stated) => stated,
             Err(error) => return DialectReading::Refused(error),
         };
@@ -464,10 +649,9 @@ impl ClusterSql {
             .collect();
         let steps = query_plan::steps(&details);
         let joins = query_plan::StatementJoins::of(&sql);
-        // How each relation the plan scans is SPREAD, read off the catalogue in
-        // one short step: at most one entry per step the plan reports, which is
-        // bounded.
-        let spreads = self.spreads_of(&query_plan::scanned_relations(&steps, &joins));
+        // How each relation the plan scans is SPREAD, as the database's record of
+        // its declared storage has it.
+        let spreads = spreads_of(session, &query_plan::scanned_relations(&steps, &joins));
         let Some(mut lines) = query_plan::query_plan(&steps, &joins, &|relation| {
             spreads
                 .get(relation)
@@ -501,185 +685,148 @@ impl ClusterSql {
             },
         })
     }
+}
 
-    /// How each of `relations` is SPREAD, as the warehouse's record of their
-    /// declared storage has it ([`Catalogue::storage`]).
-    ///
-    /// One short critical section over a bounded list of relations, so nothing
-    /// of the plan's own work is done while the catalogue is held.
-    fn spreads_of(&self, relations: &[String]) -> BTreeMap<String, query_plan::Spread> {
-        let held = self.catalogue.lock().unwrap_or_else(PoisonError::into_inner);
-        relations
-            .iter()
-            .map(|relation| {
-                let (schema, table) = relation
-                    .split_once('.')
-                    .unwrap_or((DEFAULT_SCHEMA, relation.as_str()));
-                (
-                    relation.clone(),
-                    query_plan::Spread::of(
-                        held.storage
-                            .get(&table_distribution::relation_key(schema, table)),
-                    ),
-                )
-            })
-            .collect()
+/// How each of `relations` is SPREAD, as the database's record of their declared
+/// storage has it ([`WireSession::declared_storage`]).
+fn spreads_of(
+    session: &WireSession<'_>,
+    relations: &[String],
+) -> BTreeMap<String, query_plan::Spread> {
+    relations
+        .iter()
+        .map(|relation| {
+            let (schema, table) = relation
+                .split_once('.')
+                .unwrap_or((DEFAULT_SCHEMA, relation.as_str()));
+            let declared = session.declared_storage(schema, table);
+            (
+                relation.clone(),
+                query_plan::Spread::of(declared.as_ref()),
+            )
+        })
+        .collect()
+}
+
+/// What one reading of a statement came to: an answer, or the one thing that
+/// cannot be done while the database is held — a transaction control, which acts
+/// on the database's own connections and so takes that lock itself.
+enum Reading {
+    /// What the session is told.
+    Answered(DialectReading),
+    /// A transaction control to carry out once the database is released.
+    Transaction(redshift_sql::TransactionControl),
+}
+
+/// The CONNECTION one session of this endpoint is, as the cluster's database
+/// names it.
+///
+/// Every session on the endpoint is given a connection id of its own
+/// ([`EngineView::connection_id`]), and the transaction a session opens and the
+/// temporary relations it creates belong to that connection and to no other.
+fn session_connection(view: &EngineView) -> String {
+    format!("{TEMPORARY_PREFIX}-{}", view.connection_id)
+}
+
+/// The answer a statement the database RAN is reported as: the tag the wire
+/// reports it under, and the rows or the counts it produced.
+///
+/// The row id belongs to the statement that minted one: a server reports it for
+/// an insert and zero for everything else.
+fn answer_of(statement: &str, result: ResultSet) -> Answer {
+    let verb = command_tag(statement);
+    let last_insert_id = if verb.starts_with("INSERT") || verb.starts_with("REPLACE") {
+        result.last_insert_id
+    } else {
+        0
+    };
+    if result.columns.is_empty() {
+        return Answer {
+            verb,
+            result: ResultSet {
+                affected: result.affected,
+                last_insert_id,
+                ..ResultSet::default()
+            },
+        };
     }
+    Answer { verb, result }
+}
+
+/// Run `sql` on the cluster's database and report what it answered.
+///
+/// A statement the engine answered with a COUNT rather than with a result set is
+/// what CHANGED the database, which is the same rule a statement submitted
+/// through the other front end is accounted under: a read changed nothing, and
+/// neither did a statement the engine refused.
+fn run_on_the_database(
+    session: &WireSession<'_>,
+    view: &mut EngineView,
+    statement: &str,
+    sql: &str,
+) -> Reading {
+    Reading::Answered(match session.execute_as(view, sql) {
+        Ok(result) => {
+            if result.columns.is_empty() {
+                session.note_changed();
+                // The creator of a relation this statement made is its OWNER,
+                // which the system catalog reports and the engine keeps no
+                // account of: recorded on the database, so a relation created
+                // through this front end is owned by the session that created it
+                // whichever front end reads it back.
+                session.attribute_created(&view.user);
+            }
+            DialectReading::Answered(answer_of(statement, result))
+        }
+        Err(error) => DialectReading::Refused(error),
+    })
 }
 
 impl SqlDialect for ClusterSql {
     fn read(
         &self,
         statement: &str,
-        engine: &DatabaseEngine,
+        _engine: &DatabaseEngine,
         view: &mut EngineView,
     ) -> DialectReading {
-        let mut held = self.catalogue.lock().unwrap_or_else(PoisonError::into_inner);
-        // What the session may reach is decided BEFORE the statement is read as
-        // anything else: a statement that names a schema this session holds no
-        // privilege on is refused rather than run.
-        if let Some(refused) = self.refused_access(statement, &held, &view.user) {
-            return DialectReading::Refused(refused);
-        }
-        if let Err(error) = prepare_catalogue(statement, engine, view, &held.storage) {
-            return DialectReading::Refused(error);
-        }
-        // `EXPLAIN` asks what the engine WILL do rather than for it to be done,
-        // so the statement it names is planned and the plan answered — nothing
-        // of it is run. The statement is translated under the catalogue's lock,
-        // like every other, and the lock is RELEASED before the plan is built.
-        if let Some(explained) = redshift_sql::explained(statement) {
-            let translated = {
-                let temporary = TempRelations::held_by(TEMPORARY_PREFIX, &held.temporary);
-                redshift_sql::translate(
-                    &explained,
-                    &held.schemas,
-                    &temporary,
-                    &EndpointColumns::of(engine, view),
-                )
-            };
-            drop(held);
-            return self.explain(&explained, translated, engine, view);
-        }
-        let translated = {
-            let temporary = TempRelations::held_by(TEMPORARY_PREFIX, &held.temporary);
-            redshift_sql::translate(
-                statement,
-                &held.schemas,
-                &temporary,
-                &EndpointColumns::of(engine, view),
-            )
+        // The database this endpoint serves is the CLUSTER's own, held by the
+        // service that runs its statements: an endpoint with none to reach
+        // serves no statement, rather than answering out of a second database of
+        // its own that no other front end can see.
+        let Some(database) = self.database.as_ref() else {
+            return DialectReading::Refused(EngineError::new(
+                EngineErrorKind::FeatureNotSupported,
+                "this cluster's database is not reachable from this emulator".to_string(),
+            ));
         };
-        match translated {
-            // A `CREATE TABLE` of this dialect carries the storage attributes of
-            // this warehouse, and the reading above took them off the statement
-            // the engine runs: they are recorded here, because the catalogue this
-            // warehouse publishes is what reports them and the engine keeps no
-            // account of them.
-            Translated::Run(sql) => {
-                if let Some(attributes) = warehouse_statements::storage_attributes(statement) {
-                    record_storage(&mut held, engine, view, attributes);
-                }
-                DialectReading::Run(sql)
+        let connection = session_connection(view);
+        let read = database.with_connection(&connection, |session| {
+            self.read_on(statement, session, view)
+        });
+        match read {
+            Ok(Reading::Answered(reading)) => reading,
+            // The controls of a transaction act on the database's own
+            // connections, so they are carried out with the database released.
+            Ok(Reading::Transaction(control)) => {
+                self.transaction(database, &connection, control)
             }
-            // A temporary relation belongs to the connection that created it, so
-            // the name the caller gave it is recorded here: the next statement
-            // of this endpoint resolves it to the relation the engine really
-            // holds.
-            Translated::RunCreatingTemp { sql, relation } => {
-                if held.temporary.len() >= MAX_TEMPORARY_RELATIONS {
-                    return DialectReading::Refused(EngineError::new(
-                        EngineErrorKind::LimitExceeded,
-                        format!(
-                            "this connection may hold at most {MAX_TEMPORARY_RELATIONS} \
-                             temporary relations at once"
-                        ),
-                    ));
-                }
-                held.temporary.insert(relation.to_ascii_lowercase());
-                DialectReading::Run(sql)
-            }
-            Translated::CreateSchema {
-                name,
-                if_not_exists,
-            } => create_schema(&mut held, &name, if_not_exists, &view.user),
-            Translated::DropSchema {
-                names,
-                if_exists,
-                cascade,
-            } => drop_schemas(&mut held, engine, view, &names, if_exists, cascade),
-            // "LOCK … Restricts access to a database table": a session on this
-            // endpoint runs its transaction on its OWN view of the database
-            // ([`super::ClusterFacts::concurrency`]), so no other session's
-            // statement can see or change what this one writes for the whole of
-            // its transaction, and the access the statement restricts is
-            // already restricted. The tables it names are RESOLVED all the
-            // same — a `LOCK` on a table that is not there is an error on the
-            // real service too — so the statement is reported as taken only
-            // when they are.
-            Translated::Lock { tables, .. } => match resolve_relations(engine, view, &tables) {
-                Ok(()) => DialectReading::Answered(answered("LOCK TABLE")),
-                Err(error) => DialectReading::Refused(error),
-            },
-            // A database is a database of the WAREHOUSE, and this endpoint is
-            // the endpoint of ONE of them: the database the cluster was created
-            // with ([`DatabaseFacts::master_database_name`]). Nothing here can
-            // add another, so nothing here claims to.
-            Translated::CreateDatabase { name } => DialectReading::Refused(EngineError::new(
-                EngineErrorKind::FeatureNotSupported,
-                format!(
-                    "database \"{name}\" cannot be created on this connection: this endpoint \
-                     serves the database the cluster was created with"
-                ),
-            )),
-            // And nothing here can take a database away either, for the same
-            // reason: the databases of the warehouse are the warehouse's.
-            Translated::DropDatabase { names, .. } => DialectReading::Refused(EngineError::new(
-                EngineErrorKind::FeatureNotSupported,
-                format!(
-                    "database \"{}\" cannot be dropped on this connection: this endpoint serves \
-                     the database the cluster was created with",
-                    names.first().cloned().unwrap_or_default()
-                ),
-            )),
-            // A statement naming a TYPE this warehouse does not define names no
-            // type at all, so there is nothing to run: it is refused with the
-            // sentence the warehouse refuses it with.
-            Translated::Refused(message) => DialectReading::Refused(EngineError::new(
-                EngineErrorKind::UndefinedType,
-                message,
-            )),
-            // "BEGIN … There is no effect on any transaction that is already in
-            // progress", and a `COMMIT` or `ROLLBACK` outside a transaction is
-            // likewise answered with a warning rather than an error — so a
-            // control with nothing to do reports the statement as run, where
-            // the engine would refuse it.
-            Translated::Transaction(control) => {
-                let verb = control.as_sql();
-                if control.opens() == !engine.is_autocommit() {
-                    return DialectReading::Answered(answered(verb));
-                }
-                DialectReading::Run(verb.to_string())
-            }
-            // The statements of the warehouse's own vocabulary. They are the
-            // Data API's to run — that is where this emulator's loads, exports,
-            // external schemas, session parameters and compression analyses
-            // live — so a session on this endpoint is told so rather than
-            // answered as though one had happened.
-            Translated::Warehouse(statement) => DialectReading::Refused(EngineError::new(
-                EngineErrorKind::FeatureNotSupported,
-                format!(
-                    "{} is not served on a session of this cluster's endpoint; submit it through \
-                     the Amazon Redshift Data API",
-                    warehouse_statement_verb(&statement)
-                ),
-            )),
-            // A group, its members, or the privileges granted to one: the
-            // database's own catalogue of principals, which this endpoint's
-            // sessions share and a privilege check reads.
-            Translated::Principal(statement) => {
-                apply_principal(&mut held, engine, view, &statement, self.database_users())
-            }
+            Err(error) => DialectReading::Refused(error),
+        }
+    }
+
+    /// The transaction a session of this endpoint opens is the CLUSTER
+    /// DATABASE's own, held by the store that holds that database — so the
+    /// controls of it are read here and carried out there, and what one session
+    /// writes inside one reaches another only when it commits.
+    fn runs_transaction_control(&self) -> bool {
+        true
+    }
+
+    /// A session that went away with a transaction open has it rolled back,
+    /// where the database that holds it can do so.
+    fn session_ended(&self, view: &EngineView) {
+        if let Some(database) = self.database.as_ref() {
+            database.connection_closed(&session_connection(view));
         }
     }
 
@@ -899,11 +1046,12 @@ fn answered(verb: &str) -> Answer {
 /// a grant.
 fn create_schema(
     held: &mut Catalogue,
+    session: &WireSession<'_>,
     name: &str,
     if_not_exists: bool,
     owner: &str,
 ) -> DialectReading {
-    if redshift_sql::holds_schema(&held.schemas, name) {
+    if session.holds_schema(name) {
         // "IF NOT EXISTS … the command makes no changes and returns a message
         // that the schema exists, rather than terminating with an error."
         if if_not_exists {
@@ -914,13 +1062,20 @@ fn create_schema(
             format!("schema \"{name}\" already exists"),
         ));
     }
-    if held.schemas.len() >= MAX_SCHEMAS {
+    if session.schema_count() >= MAX_SCHEMAS_PER_DATABASE {
         return DialectReading::Refused(EngineError::new(
             EngineErrorKind::LimitExceeded,
-            format!("schema limit exceeded: a database holds at most {MAX_SCHEMAS} schemas"),
+            format!(
+                "schema limit exceeded: a database holds at most \
+                 {MAX_SCHEMAS_PER_DATABASE} schemas"
+            ),
         ));
     }
-    held.schemas.insert(name.to_string());
+    session.add_schema(name);
+    // The catalogue of the database is one schema richer, which is a change to
+    // it: recorded only now, because every path out above refused and changed
+    // nothing.
+    session.note_changed();
     held.owners
         .insert(name.to_ascii_lowercase(), owner.to_string());
     DialectReading::Answered(answered("CREATE SCHEMA"))
@@ -933,14 +1088,14 @@ fn create_schema(
 /// holds objects, so nothing is dropped silently.
 fn drop_schemas(
     held: &mut Catalogue,
-    engine: &DatabaseEngine,
+    session: &WireSession<'_>,
     view: &mut EngineView,
     names: &[String],
     if_exists: bool,
     cascade: bool,
 ) -> DialectReading {
     for name in names {
-        if !redshift_sql::holds_schema(&held.schemas, name) {
+        if !session.holds_schema(name) {
             if if_exists {
                 continue;
             }
@@ -949,7 +1104,7 @@ fn drop_schemas(
                 format!("schema \"{name}\" does not exist"),
             ));
         }
-        let objects = match schema_objects(engine, view, name) {
+        let objects = match schema_objects(session, view, name) {
             Ok(objects) => objects,
             Err(error) => return DialectReading::Refused(error),
         };
@@ -964,17 +1119,20 @@ fn drop_schemas(
                 "view" => format!("DROP VIEW {}", quoted(&object)),
                 _ => format!("DROP TABLE {}", quoted(&object)),
             };
-            if let Err(error) = engine.execute_as(view, &statement) {
+            if let Err(error) = session.execute_as(view, &statement) {
                 return DialectReading::Refused(error);
             }
+            // The relation is gone, which is a change to the database — recorded
+            // as each drop really happens, so a drop that then fails leaves the
+            // ones before it accounted for.
+            session.note_changed();
         }
-        held.schemas
-            .retain(|schema| !schema.eq_ignore_ascii_case(name));
         // The schema is gone, and so is everything that was true of it: who
         // owned it, and the privileges granted on it and on the relations it
         // held. A schema created under the same name later is a new schema.
+        session.remove_schema(name);
+        session.note_changed();
         held.owners.remove(&name.to_ascii_lowercase());
-        held.principals.forget_schema(name);
     }
     DialectReading::Answered(answered("DROP SCHEMA"))
 }
@@ -987,8 +1145,8 @@ fn drop_schemas(
 /// read, and the real service refuses the statement for it — and the engine's
 /// own message is what reports the name it does not hold.
 fn apply_principal(
-    held: &mut Catalogue,
-    engine: &DatabaseEngine,
+    session: &WireSession<'_>,
+    schemas: &SchemaSet,
     view: &mut EngineView,
     statement: &PrincipalStatement,
     users: Option<BTreeSet<String>>,
@@ -996,21 +1154,25 @@ fn apply_principal(
     let named: Vec<String> = statement
         .named_relations()
         .iter()
-        .map(|parts| redshift_sql::engine_table_name(parts, &held.schemas))
+        .map(|parts| redshift_sql::engine_table_name(parts, schemas))
         .collect();
-    if let Err(error) = resolve_relations(engine, view, &named) {
+    if let Err(error) = resolve_relations(session, view, &named) {
         return DialectReading::Refused(error);
     }
     let catalogue = DatabasePrincipals {
-        schemas: held.schemas.clone(),
+        schemas: schemas.clone(),
         users,
     };
-    match held.principals.apply(statement, &catalogue) {
-        Ok(()) => DialectReading::Answered(answered(statement.verb())),
-        Err(refusal) => {
-            DialectReading::Refused(EngineError::new(refusal.kind, refusal.message))
-        }
-    }
+    session.apply_principal(statement, &catalogue).map_or_else(
+        |refusal| DialectReading::Refused(EngineError::new(refusal.kind, refusal.message)),
+        |()| {
+            // The catalogue of principals really changed, which a transaction
+            // that opened earlier cannot land over; a REFUSED statement changed
+            // nothing.
+            session.note_changed();
+            DialectReading::Answered(answered(statement.verb()))
+        },
+    )
 }
 
 /// What a statement about principals is resolved against: the schemas this
@@ -1049,11 +1211,11 @@ impl database_principals::DatabaseCatalog for DatabasePrincipals {
 /// held under that schema's qualified prefix, read from the engine's own
 /// catalog.
 fn schema_objects(
-    engine: &DatabaseEngine,
+    session: &WireSession<'_>,
     view: &mut EngineView,
     schema: &str,
 ) -> Result<Vec<(String, String)>, EngineError> {
-    let listing = engine.execute_as(
+    let listing = session.execute_as(
         view,
         &format!(
             "SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') \
@@ -1076,12 +1238,12 @@ fn schema_objects(
 /// Resolve the relations a statement names against the engine's own catalog,
 /// answering the engine's own message for one it does not hold.
 fn resolve_relations(
-    engine: &DatabaseEngine,
+    session: &WireSession<'_>,
     view: &mut EngineView,
     relations: &[String],
 ) -> Result<(), EngineError> {
     for relation in relations {
-        engine.execute_as(view, &format!("SELECT 1 FROM {} LIMIT 0", quoted(relation)))?;
+        session.execute_as(view, &format!("SELECT 1 FROM {} LIMIT 0", quoted(relation)))?;
     }
     Ok(())
 }
@@ -1094,66 +1256,37 @@ fn resolve_relations(
 /// statement read it. A statement that references none of them prepares nothing.
 fn prepare_catalogue(
     statement: &str,
-    engine: &DatabaseEngine,
+    session: &WireSession<'_>,
     view: &mut EngineView,
-    storage: &BTreeMap<String, StorageAttributes>,
 ) -> Result<(), EngineError> {
     let relations = redshift_sql::referenced_relations(statement);
     if relations.is_empty() {
         return Ok(());
     }
     let standard = catalog_views::referenced(&relations);
-    if !standard.is_empty() {
-        let catalog = view.database.clone();
-        catalog_views::materialise(engine, view, &catalog, &standard)?;
-    }
     let references = |view: &str| {
         relations
             .iter()
             .any(|relation| relation.eq_ignore_ascii_case(view))
     };
+    let wanted = !standard.is_empty() || references(TABLE_DEF_VIEW) || references(TABLE_INFO_VIEW);
+    if !wanted {
+        return Ok(());
+    }
+    // ONE reading of the database's catalog, which every view a statement
+    // references is built from.
+    let declared = session.declared_columns();
+    if !standard.is_empty() {
+        let catalog = view.database.clone();
+        catalog_views::materialise_with(session, view, &catalog, &standard, &declared)?;
+    }
     if references(TABLE_DEF_VIEW) {
-        materialise_table_def(engine, view, storage)?;
+        materialise_table_def(session, view, &declared)?;
     }
     if references(TABLE_INFO_VIEW) {
-        materialise_table_info(engine, view, storage)?;
+        materialise_table_info(session, view, &declared)?;
     }
     Ok(())
-}
-
-/// Record how this warehouse stores the table a `CREATE TABLE` declares.
-///
-/// The record is that DECLARATION's, so it is written only for a table the
-/// database does not hold yet: a create naming one it already holds is refused,
-/// and the table that is there keeps the attributes it was made with. The
-/// records of tables the database no longer holds go at the same time, so a name
-/// that is created again is reported from the declaration that created it and
-/// never from one that is gone.
-///
-/// A catalog this engine could not be read says nothing about which tables the
-/// database holds, so nothing is recorded and nothing is dropped: the statement
-/// still runs, and the views report what the catalog does answer for.
-fn record_storage(
-    held: &mut Catalogue,
-    engine: &DatabaseEngine,
-    view: &mut EngineView,
-    attributes: StorageAttributes,
-) {
-    let Ok(declared) = catalog_views::declared_columns(engine, view) else {
-        return;
-    };
-    let holds: BTreeSet<String> = declared
-        .iter()
-        .map(|column| table_distribution::relation_key(&column.table_schema, &column.table_name))
-        .collect();
-    held.storage.retain(|key, _| holds.contains(key));
-    let Some(key) = table_distribution::declaration_key(&attributes) else {
-        return;
-    };
-    if holds.contains(&key) {
-        return;
-    }
-    held.storage.insert(key, attributes);
 }
 
 /// `PG_TABLE_DEF`: one row for each column of each table the database holds.
@@ -1161,31 +1294,27 @@ fn record_storage(
 /// Every column of the view, and every column's type, is the one the Amazon
 /// Redshift *System catalog tables* reference publishes for it: `schemaname`,
 /// `tablename`, `column`, `type`, `encoding`, `distkey`, `sortkey` and
-/// `notnull`. The rows are the engine's own catalog, read through the one
-/// reading of it ([`catalog_views::declared_columns`]), with each column's type
-/// under the name the warehouse reports it by.
+/// `notnull`. The rows are `declared`, the database's own catalog read once for
+/// this statement, with each column's type under the name the warehouse reports
+/// it by.
 ///
 /// `distkey` and `sortkey` describe how a CLUSTER STORES the column, which the
-/// `CREATE TABLE` that declared the table said and the engine behind this
-/// endpoint keeps no account of: they are reported from the record that create
-/// left ([`Catalogue::storage`]), so the keys a client declared are the keys the
-/// catalogue reports — and a table that declared none reports none, which is
-/// what a column of a table with no distribution or sort key has. `encoding` is
-/// the compression of the column, and every column of this engine is stored
-/// uncompressed ([`NO_COMPRESSION_ENCODING`]).
+/// `CREATE TABLE` that declared the table said and the engine keeps no account
+/// of: they are reported from the record that create left on the database
+/// ([`WireSession::declared_storage`]), so the keys a client declared are the
+/// keys the catalogue reports — and a table that declared none reports none,
+/// which is what a column of a table with no distribution or sort key has.
+/// `encoding` is the compression of the column, and every column of this engine
+/// is stored uncompressed ([`NO_COMPRESSION_ENCODING`]).
 fn materialise_table_def(
-    engine: &DatabaseEngine,
+    session: &WireSession<'_>,
     view: &mut EngineView,
-    storage: &BTreeMap<String, StorageAttributes>,
+    declared: &[catalog_views::DeclaredColumn],
 ) -> Result<(), EngineError> {
-    let declared = catalog_views::declared_columns(engine, view)?;
     let rows: Vec<String> = declared
         .iter()
         .map(|column| {
-            let stored = storage.get(&table_distribution::relation_key(
-                &column.table_schema,
-                &column.table_name,
-            ));
+            let stored = session.declared_storage(&column.table_schema, &column.table_name);
             format!(
                 "({}, {}, {}, {}, {}, {}, {}, {})",
                 literal(&column.table_schema),
@@ -1194,16 +1323,16 @@ fn materialise_table_def(
                 literal(&column.full_data_type()),
                 literal(NO_COMPRESSION_ENCODING),
                 i64::from(table_distribution::reported_distkey(
-                    stored,
+                    stored.as_ref(),
                     &column.column_name
                 )),
-                table_distribution::reported_sortkey(stored, &column.column_name),
+                table_distribution::reported_sortkey(stored.as_ref(), &column.column_name),
                 i64::from(column.not_null),
             )
         })
         .collect();
     catalog_views::rebuild(
-        engine,
+        session,
         view,
         TABLE_DEF_VIEW,
         "schemaname VARCHAR(128), tablename VARCHAR(128), \"column\" VARCHAR(128), type TEXT, \
@@ -1229,15 +1358,14 @@ fn materialise_table_def(
 /// with a guess, which is the rule the standard catalog views are built under
 /// ([`catalog_views`]).
 fn materialise_table_info(
-    engine: &DatabaseEngine,
+    session: &WireSession<'_>,
     view: &mut EngineView,
-    storage: &BTreeMap<String, StorageAttributes>,
+    declared: &[catalog_views::DeclaredColumn],
 ) -> Result<(), EngineError> {
-    let declared = catalog_views::declared_columns(engine, view)?;
     let catalog = view.database.clone();
     let mut rows: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    for column in &declared {
+    for column in declared {
         // A view declares columns but holds no storage of its own, so the
         // reference's "tables in the database" is the tables.
         if column.table_type != BASE_TABLE {
@@ -1259,9 +1387,9 @@ fn materialise_table_info(
             .filter_map(|held| held.character_maximum_length())
             .max()
             .unwrap_or(0);
-        let stored = storage.get(&key);
+        let stored = session.declared_storage(&column.table_schema, &column.table_name);
         let held_rows = table_rows(
-            engine,
+            session,
             view,
             &engine_relation_name(&column.table_schema, &column.table_name),
         )?;
@@ -1271,14 +1399,14 @@ fn materialise_table_info(
             literal(&column.table_schema),
             literal(&column.table_name),
             literal(NOT_ENCODED),
-            literal(&table_distribution::reported_diststyle(stored)),
-            table_distribution::reported_sortkey1(stored)
+            literal(&table_distribution::reported_diststyle(stored.as_ref())),
+            table_distribution::reported_sortkey1(stored.as_ref())
                 .map_or_else(|| "NULL".to_string(), literal),
-            table_distribution::reported_sortkey_num(stored),
+            table_distribution::reported_sortkey_num(stored.as_ref()),
         ));
     }
     catalog_views::rebuild(
-        engine,
+        session,
         view,
         TABLE_INFO_VIEW,
         "database VARCHAR(128), schema VARCHAR(128), \"table\" VARCHAR(128), \
@@ -1291,12 +1419,12 @@ fn materialise_table_info(
 /// How many rows the relation the engine holds as `relation` holds, which is
 /// what `SVV_TABLE_INFO.tbl_rows` reports ("total number of rows in the table").
 fn table_rows(
-    engine: &DatabaseEngine,
+    session: &WireSession<'_>,
     view: &mut EngineView,
     relation: &str,
 ) -> Result<i64, EngineError> {
     let answered =
-        engine.execute_as(view, &format!("SELECT count(*) FROM {}", quoted(relation)))?;
+        session.execute_as(view, &format!("SELECT count(*) FROM {}", quoted(relation)))?;
     Ok(match answered.rows.first().and_then(|row| row.first()) {
         Some(Cell::Integer(count)) => *count,
         _ => 0,

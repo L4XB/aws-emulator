@@ -255,6 +255,42 @@ struct Group {
     members: BTreeSet<String>,
 }
 
+/// The database USERS one database holds, which is what its catalog of users
+/// reports.
+///
+/// A user is a PRINCIPAL of the database like a group is: it is granted
+/// privileges, it joins groups, and the database's own catalog lists it. Who
+/// CREATES one is the warehouse's control plane — a provisioned cluster's admin
+/// user comes with the cluster and `GetClusterCredentials$AutoCreate` "creates a
+/// new database user" — so the names are recorded here by the service that mints
+/// them and read back by every front end of this database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseUser {
+    /// The user's name, as the service that created it spelled it.
+    pub name: String,
+    /// The identifier the database gave it, which its catalog reports as
+    /// `usesysid`. Counted on from [`FIRST_DATABASE_USER_ID`] in the order the
+    /// users were created, so two users never share one.
+    pub id: i64,
+    /// Whether the user is a SUPERUSER — the admin account a warehouse is
+    /// created with, which "can bypass all permission checks".
+    pub superuser: bool,
+}
+
+/// The identifier the FIRST database user of a warehouse is given.
+///
+/// Source: the Amazon Redshift *System tables and views* reference — the
+/// superuser is user 1 and "Amazon Redshift numbers the first user created with
+/// a cluster 100", which is the same number this engine reports as the user that
+/// generated a system-table entry
+/// ([`super::system_tables::DATABASE_USER_ID`]).
+pub const FIRST_DATABASE_USER_ID: i64 = 100;
+
+/// How many database USERS one database's catalogue holds. A warehouse's control
+/// plane creates them one call at a time, so the map is bounded as every other
+/// map this service grows on request is.
+pub const MAX_DATABASE_USERS: usize = 512;
+
 /// The groups one database holds and the privileges granted to each principal.
 ///
 /// Ordered, so a walk of either is in name order whatever order the statements
@@ -267,9 +303,62 @@ pub struct Principals {
     /// object's: the privilege names as the statements that granted them wrote
     /// them, folded upper-case.
     granted: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    /// The database USERS it holds, by folded name
+    /// ([`DatabaseUser`]). Bounded by [`MAX_DATABASE_USERS`].
+    users: BTreeMap<String, DatabaseUser>,
+    /// The identifier the next user created is given, counted on from
+    /// [`FIRST_DATABASE_USER_ID`] so no two users of one database share one even
+    /// after a user has been dropped.
+    next_user_id: i64,
 }
 
 impl Principals {
+    /// Record that the database holds the user `name`, and answer whether it was
+    /// added — `false` for a user it already held and for one past the bound.
+    ///
+    /// Called by the service that CREATES the user, which is the warehouse's own
+    /// control plane: the name it created is the name the database's catalog
+    /// reports, and asking again for a user already held changes nothing.
+    pub fn record_user(&mut self, name: &str, superuser: bool) -> bool {
+        let key = folded(name);
+        if self.users.contains_key(&key) {
+            return false;
+        }
+        if self.users.len() >= MAX_DATABASE_USERS {
+            return false;
+        }
+        let id = self
+            .next_user_id
+            .max(FIRST_DATABASE_USER_ID);
+        self.next_user_id = id.saturating_add(1);
+        self.users.insert(
+            key,
+            DatabaseUser {
+                name: name.to_string(),
+                id,
+                superuser,
+            },
+        );
+        true
+    }
+
+    /// Forget the user `name`, for a warehouse whose control plane dropped it.
+    pub fn forget_user(&mut self, name: &str) {
+        self.users.remove(&folded(name));
+    }
+
+    /// The database users it holds, in name order.
+    #[must_use]
+    pub fn users(&self) -> Vec<DatabaseUser> {
+        self.users.values().cloned().collect()
+    }
+
+    /// Whether it holds a user that `name` names.
+    #[must_use]
+    pub fn holds_user(&self, name: &str) -> bool {
+        self.users.contains_key(&folded(name))
+    }
+
     /// A catalogue holding no group and no grant, which is what a database holds
     /// when it is created.
     #[must_use]

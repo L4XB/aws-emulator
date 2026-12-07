@@ -26,7 +26,7 @@
 //! ([`super::SqlDialect`]), and a dialect that serves one builds it from the
 //! same reading of the catalog ([`DECLARED_COLUMNS_QUERY`]).
 
-use super::sql_engine::{Cell, DatabaseEngine, EngineError, EngineView};
+use super::sql_engine::{Cell, EngineError, EngineView, Statements};
 
 /// The schema the standard catalog views live in, which is the name a client
 /// qualifies them with.
@@ -226,7 +226,7 @@ pub fn canonical_type_name(declared: &str) -> String {
 /// The columns of every relation this database holds, read through
 /// [`DECLARED_COLUMNS_QUERY`].
 pub fn declared_columns(
-    engine: &DatabaseEngine,
+    engine: &dyn Statements,
     session: &mut EngineView,
 ) -> Result<Vec<DeclaredColumn>, EngineError> {
     let answered = engine.execute_as(session, DECLARED_COLUMNS_QUERY)?;
@@ -271,7 +271,7 @@ fn number(cell: Option<&Cell>) -> Option<i64> {
 /// Dropped and rebuilt per statement, because the catalog has moved on since the
 /// last statement read it.
 pub fn materialise(
-    engine: &DatabaseEngine,
+    engine: &dyn Statements,
     session: &mut EngineView,
     catalog: &str,
     views: &[&'static str],
@@ -280,13 +280,29 @@ pub fn materialise(
         return Ok(());
     }
     let columns = declared_columns(engine, session)?;
+    materialise_with(engine, session, catalog, views, &columns)
+}
+
+/// [`materialise`] over a reading of the catalog the caller has ALREADY made.
+///
+/// What needs it is a database whose catalog is read some other way than through
+/// [`DECLARED_COLUMNS_QUERY`]: a store that owns the connection and reads the
+/// columns its own way answers the same [`DeclaredColumn`] rows, and the views
+/// built from them are these same views.
+pub fn materialise_with(
+    engine: &dyn Statements,
+    session: &mut EngineView,
+    catalog: &str,
+    views: &[&'static str],
+    columns: &[DeclaredColumn],
+) -> Result<(), EngineError> {
     for view in views {
         match *view {
             "information_schema.tables" => {
-                materialise_tables(engine, session, catalog, &columns)?;
+                materialise_tables(engine, session, catalog, columns)?;
             }
             "information_schema.columns" => {
-                materialise_columns(engine, session, catalog, &columns)?;
+                materialise_columns(engine, session, catalog, columns)?;
             }
             _ => {}
         }
@@ -297,7 +313,7 @@ pub fn materialise(
 /// `information_schema.tables` — one row for each table or view in the current
 /// database.
 fn materialise_tables(
-    engine: &DatabaseEngine,
+    engine: &dyn Statements,
     session: &mut EngineView,
     catalog: &str,
     columns: &[DeclaredColumn],
@@ -335,7 +351,7 @@ fn materialise_tables(
 /// its type under the standard's own name, and the length or the precision and
 /// scale that type's declaration carried.
 fn materialise_columns(
-    engine: &DatabaseEngine,
+    engine: &dyn Statements,
     session: &mut EngineView,
     catalog: &str,
     columns: &[DeclaredColumn],
@@ -382,7 +398,7 @@ fn materialise_columns(
 /// view's columns are declared with the type the standard names for them rather
 /// than left to the storage class of whatever the catalog answered.
 pub fn rebuild(
-    engine: &DatabaseEngine,
+    engine: &dyn Statements,
     session: &mut EngineView,
     name: &str,
     columns: &str,
@@ -425,7 +441,7 @@ fn literal(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sql_wire_planes::sql_engine::Cell;
+    use crate::sql_wire_planes::sql_engine::{Cell, DatabaseEngine};
 
     /// A session view for a statement of the database `database`.
     fn view_of(database: &str) -> EngineView {

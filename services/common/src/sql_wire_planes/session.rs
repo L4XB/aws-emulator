@@ -322,6 +322,19 @@ impl Session {
     /// the engine.
     async fn run_one(&mut self, statement: &str) -> Result<Answer, EngineError> {
         let (verb, rest) = split_verb(statement);
+        // A product whose own store holds this session's transaction is handed
+        // the transaction controls too ([`SqlDialect::runs_transaction_control`]):
+        // the transaction lives on that store's connection, so a `BEGIN` run
+        // here would open one on an engine the statements do not run on. What
+        // stays this session's is the status flag the wire reports, which is
+        // what the control just set.
+        if self.engine_runs_transactions() {
+            if let Some(opens) = transaction_control(&verb, self.wire) {
+                let answer = self.run_statement(statement).await?;
+                self.in_transaction = opens;
+                return Ok(answer);
+            }
+        }
         match verb.as_str() {
             "SET" => self.set(&rest).await,
             "SHOW" => self.show(&rest).await,
@@ -403,6 +416,15 @@ impl Session {
             Some(transaction) => transaction.engine(),
             None => &self.engine,
         }
+    }
+
+    /// Whether the PRODUCT's own store holds this session's transaction, so the
+    /// transaction controls are the dialect's to carry out
+    /// ([`SqlDialect::runs_transaction_control`]).
+    fn engine_runs_transactions(&self) -> bool {
+        self.dialect
+            .as_ref()
+            .is_some_and(|dialect| dialect.runs_transaction_control())
     }
 
     /// `SET <name> = <value>`, and the forms each engine spells it in
@@ -728,6 +750,24 @@ impl Session {
 /// await, so it goes to the blocking pool.
 impl Drop for Session {
     fn drop(&mut self) {
+        // A session whose transaction lives in the PRODUCT's own store is ended
+        // there: that store holds the connection the transaction is open on, and
+        // only it can roll one back ([`SqlDialect::session_ended`]).
+        if let Some(dialect) = self
+            .dialect
+            .clone()
+            .filter(|dialect| dialect.runs_transaction_control())
+        {
+            let view = self.view.clone();
+            let ended = move || dialect.session_ended(&view);
+            match ::tokio::runtime::Handle::try_current() {
+                Ok(handle) => {
+                    handle.spawn_blocking(ended);
+                }
+                Err(_) => ended(),
+            }
+            return;
+        }
         // A session whose transaction is its OWN holds the only copy of what it
         // wrote, so dropping it IS the rollback: the shared database was never
         // left mid-transaction.
@@ -836,6 +876,34 @@ fn command_tag_verb(statement: &str, verb: &str) -> String {
         return verb.to_string();
     }
     format!("{verb} {object}")
+}
+
+/// The tag `statement` is reported under, as the wire's own `CommandComplete`
+/// carries it.
+///
+/// What a DIALECT that answers a statement itself reports it under: the tag is
+/// the WIRE's form and not any one product's, so a dialect reads it from here
+/// rather than spelling one of its own.
+#[must_use]
+pub fn command_tag(statement: &str) -> String {
+    let (verb, _) = split_verb(statement);
+    command_tag_verb(statement, &verb)
+}
+
+/// Whether `verb` is a TRANSACTION CONTROL on `wire`, and whether it leaves a
+/// transaction OPEN.
+///
+/// The statements a database SERVER implements rather than its engine, which a
+/// dialect whose own store holds the session's transaction is handed instead
+/// ([`SqlDialect::runs_transaction_control`]). `ABORT` is the PostgreSQL
+/// family's own spelling of `ROLLBACK` and is not a statement of MySQL's.
+fn transaction_control(verb: &str, wire: EngineWire) -> Option<bool> {
+    match verb {
+        "BEGIN" | "START" => Some(true),
+        "COMMIT" | "ROLLBACK" | "END" => Some(false),
+        "ABORT" if wire.is_postgres_protocol() => Some(false),
+        _ => None,
+    }
 }
 
 /// The name a `SET` or a `SHOW` named, without the sigils each engine's own

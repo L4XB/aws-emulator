@@ -133,6 +133,31 @@ pub trait SqlDialect: Send + Sync + 'static {
         let _ = (refusal, user);
         None
     }
+
+    /// Whether the TRANSACTION a session opens belongs to this product's engine
+    /// rather than to the wire's own session state, so the transaction-control
+    /// statements are handed to [`SqlDialect::read`] like every other statement.
+    ///
+    /// What needs it is a database this module does not own the engine of: the
+    /// resource's own store holds the connection a transaction lives on, so a
+    /// `BEGIN`, a `COMMIT`, a `ROLLBACK` and an `ABORT` have to reach that store
+    /// instead of the engine behind this endpoint. A service that leaves this
+    /// `false` keeps the wire's own transaction handling.
+    fn runs_transaction_control(&self) -> bool {
+        false
+    }
+
+    /// One SESSION on this endpoint has ENDED, and whatever it had not committed
+    /// goes with it.
+    ///
+    /// Called once per session, on the blocking pool, for a dialect whose engine
+    /// holds that session's transaction ([`SqlDialect::runs_transaction_control`]):
+    /// closing a connection with a transaction open rolls that transaction back,
+    /// and the store that holds it is the only thing that can. `view` identifies
+    /// the session that ended, by the connection id it was given.
+    fn session_ended(&self, view: &EngineView) {
+        let _ = view;
+    }
 }
 
 /// The PostgreSQL session functions a client writes as RESERVED WORDS, without

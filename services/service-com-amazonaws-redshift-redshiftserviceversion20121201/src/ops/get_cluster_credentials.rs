@@ -351,6 +351,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "issued temporary database credentials for a provisioned cluster"
         );
 
+        // A user this call CREATED is a user of the cluster's own DATABASE from
+        // now on, so that database's catalog of users reports it — which is what
+        // a client reads `PG_USER` for. Read out of the record here and recorded
+        // with THIS store released, because recording it takes the locks of the
+        // store that holds the database.
+        let created = auto_create
+            .then(|| {
+                store.clusters.get(position).map(|stored| {
+                    (
+                        stored
+                            .cluster
+                            .cluster_identifier
+                            .clone()
+                            .unwrap_or_default(),
+                        stored.cluster.db_name.clone().unwrap_or_default(),
+                    )
+                })
+            })
+            .flatten();
+        drop(store);
+        if let Some((cluster_identifier, db_name)) = created {
+            // The user the request named, which is the name "a database user
+            // with the name specified for the user named in DbUser" is created
+            // under — not the prefixed name the response reports it logs on as.
+            // It is a user of the database and not its admin account, so it is
+            // no superuser.
+            st::publish_database_user(
+                &*self.engine,
+                &cluster_identifier,
+                &db_name,
+                &input.db_user,
+                false,
+            );
+        }
+
         Ok(GetClusterCredentialsOutput {
             // "A database user name that is authorized to log on to the database
             // DbName", reported with the prefix the operation documents for this

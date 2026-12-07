@@ -905,6 +905,31 @@ impl VisitorMut for Rewriter<'_> {
             return ControlFlow::Continue(());
         }
         match expr {
+            // `ILIKE` is this dialect's CASE-INSENSITIVE pattern match
+            // ("ILIKE … case-insensitive", the Amazon Redshift *LIKE*
+            // reference), which the engine spells `LIKE`: its `LIKE` compares
+            // the ASCII letters of a pattern without regard to case, which is
+            // the comparison `ILIKE` asks for.
+            Expr::ILike { .. } => {
+                let taken = std::mem::replace(expr, Expr::Identifier(Ident::new("")));
+                if let Expr::ILike {
+                    negated,
+                    any,
+                    expr: matched,
+                    pattern,
+                    escape_char,
+                } = taken
+                {
+                    *expr = Expr::Like {
+                        negated,
+                        any,
+                        expr: matched,
+                        pattern,
+                        escape_char,
+                    };
+                    self.changed = true;
+                }
+            }
             // `<expr>::<type>` is the same cast the standard spells
             // `CAST(<expr> AS <type>)`, which is what the engine reads.
             Expr::Cast { kind, .. } if *kind == CastKind::DoubleColon => {

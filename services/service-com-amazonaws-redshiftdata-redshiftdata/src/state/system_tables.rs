@@ -45,6 +45,7 @@ pub const SYSTEM_TABLES: &[&str] = &[
     "svv_table_info",
     "pg_table_def",
     "pg_tables",
+    "pg_user",
 ];
 
 /// The schema the system catalog's tables and views live in, which is the name a
@@ -282,6 +283,7 @@ pub fn materialise(
                 materialise_table_def(connection, storage.encodings, storage.distribution)?
             }
             "pg_tables" => materialise_pg_tables(connection, storage)?,
+            "pg_user" => materialise_pg_user(connection, storage)?,
             _ => {}
         }
         // Each of these relations belongs to the system catalog's own schema, so
@@ -393,6 +395,9 @@ pub struct CatalogueFacts<'a> {
     /// creator for — every one it creates is recorded as it is created, and this
     /// column carries no null.
     pub session_user: &'a str,
+    /// The PRINCIPALS the database holds, whose database USERS its catalog of
+    /// users reports ([`super::database_principals`]).
+    pub principals: &'a super::database_principals::Principals,
 }
 
 impl CatalogueFacts<'_> {
@@ -402,6 +407,62 @@ impl CatalogueFacts<'_> {
         self.owners.owner(name).unwrap_or(self.session_user)
     }
 }
+
+/// `PG_USER`: the catalog view of the DATABASE USERS the warehouse holds.
+///
+/// One row per user the warehouse's control plane created — a provisioned
+/// cluster's admin user comes with the cluster and
+/// `GetClusterCredentials$AutoCreate` "creates a new database user" — recorded on
+/// the database by that control plane and read back here
+/// ([`super::database_principals::Principals::users`]). A user nothing created
+/// is in no answer.
+///
+/// The columns are the ones the view carries on the PostgreSQL release Amazon
+/// Redshift is based on (8.0.2, the version its own `version()` reports):
+///
+/// * `usename`: the user's name, and `usesysid` the identifier the database gave
+///   it.
+/// * `usecreatedb`, `usesuper`: whether the user may create databases and
+///   whether it is a superuser. The admin account a warehouse is created with is
+///   the superuser and may create databases; every user created on the way in is
+///   neither until it is granted it.
+/// * `usecatupd`: whether the user may update the system catalogs directly,
+///   which no user of this warehouse may.
+/// * `passwd`: masked, which is what the view reports for every caller — the
+///   password itself is never readable.
+/// * `valuntil`, `useconfig`: null. A password this warehouse holds for a user
+///   carries no expiry of its own (a TEMPORARY credential's expiry belongs to
+///   that credential and not to the user), and no session default is set for a
+///   user here.
+fn materialise_pg_user(
+    connection: &rusqlite::Connection,
+    facts: &CatalogueFacts<'_>,
+) -> rusqlite::Result<()> {
+    create(
+        connection,
+        "pg_user",
+        "usename VARCHAR(128), usesysid INTEGER, usecreatedb BOOLEAN, usesuper BOOLEAN, \
+         usecatupd BOOLEAN, passwd VARCHAR(128), valuntil TIMESTAMP, useconfig VARCHAR(128)",
+    )?;
+    let mut insert = connection.prepare(
+        "INSERT INTO temp.pg_user (usename, usesysid, usecreatedb, usesuper, usecatupd, passwd, \
+         valuntil, useconfig) VALUES (?1, ?2, ?3, ?4, 0, ?5, NULL, NULL)",
+    )?;
+    for user in facts.principals.users() {
+        insert.execute(rusqlite::params![
+            user.name,
+            user.id,
+            i64::from(user.superuser),
+            i64::from(user.superuser),
+            MASKED_PASSWORD,
+        ])?;
+    }
+    Ok(())
+}
+
+/// What `PG_USER.passwd` reports for every user, which is what PostgreSQL's own
+/// view reports: the password is not readable through the catalog.
+const MASKED_PASSWORD: &str = "********";
 
 /// `PG_TABLE_DEF`: "information about table columns".
 ///

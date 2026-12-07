@@ -183,6 +183,15 @@ pub mod statement_events;
 /// at most the `WaitTimeSeconds` its caller asked for.
 pub mod completion_wait;
 
+/// The warehouse's database as a NATIVE SQL session reads and writes it, for the
+/// service that serves that warehouse's own endpoint: one database, two front
+/// ends.
+pub mod wire_front_end;
+
+/// WHICH SQL functions a statement running on one of this service's databases
+/// may call — an allow-list, which is what the engine's authorizer answers from.
+mod sql_functions;
+
 /// Taking and restoring a snapshot of a warehouse's databases, for the control
 /// planes that own the warehouses.
 mod capture;
@@ -1373,13 +1382,16 @@ fn authorize(context: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Auth
         // A virtual table module is an arbitrary extension point, some of whose
         // implementations read the filesystem.
         AuthAction::CreateVtable { .. } | AuthAction::DropVtable { .. } => Authorization::Deny,
-        // A function whose whole purpose is to reach outside the database.
-        AuthAction::Function { function_name, .. }
-            if DENIED_SQL_FUNCTIONS
-                .iter()
-                .any(|denied| function_name.eq_ignore_ascii_case(denied)) =>
-        {
-            Authorization::Deny
+        // A function a statement may CALL: the allow-list this service's
+        // databases publish ([`sql_functions`]), so a function nothing here
+        // considered — including one a later engine build introduces — is
+        // refused rather than reached.
+        AuthAction::Function { function_name, .. } => {
+            if sql_functions::permitted(function_name) {
+                Authorization::Allow
+            } else {
+                Authorization::Deny
+            }
         }
         // The SQL a Data API statement legitimately runs: query, modify and
         // define objects inside this one database.
@@ -1409,8 +1421,7 @@ fn authorize(context: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Auth
         | AuthAction::Analyze { .. }
         | AuthAction::Transaction { .. }
         | AuthAction::Savepoint { .. }
-        | AuthAction::Recursive
-        | AuthAction::Function { .. } => Authorization::Allow,
+        | AuthAction::Recursive => Authorization::Allow,
         // Anything else, including an action this engine version does not yet
         // name: refused rather than allowed by omission.
         _ => Authorization::Deny,
@@ -2575,11 +2586,14 @@ fn principal_statement(
 /// What a statement about principals is resolved against on THIS plane: the
 /// schemas the database holds.
 ///
-/// It reports no catalogue of USERS, because this plane holds none: a submission
-/// names the database user it runs as (`ExecuteStatement$DbUser`) and no
-/// statement here creates or drops one, so a membership this plane is told to
-/// record is recorded as asked rather than refused against a list of users
-/// nothing maintains.
+/// It resolves no catalogue of USERS: a submission names the database user it
+/// runs as (`ExecuteStatement$DbUser`) and no statement here creates or drops
+/// one, so a membership this plane is told to record is recorded as asked rather
+/// than refused. The users the database's own catalog reports are the ones the
+/// warehouse's CONTROL PLANE created
+/// ([`database_principals::Principals::users`]), and a warehouse whose control
+/// plane records none would otherwise have every membership refused against an
+/// empty list.
 struct DatabaseSchemas {
     /// The schemas, as the database's catalogue holds them.
     schemas: redshift_sql::SchemaSet,
@@ -2813,6 +2827,7 @@ fn prepare_references(
                 distribution: &database.distribution,
                 owners: &database.owners,
                 session_user: &plane.facts.user,
+                principals: &database.principals,
             },
             plane.facts.slices,
             &system,

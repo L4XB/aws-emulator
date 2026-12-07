@@ -158,12 +158,19 @@ fn swap_installed(database: &mut Database, scope: &ConnectionScope) {
 /// has really let go of is closed here.
 pub(super) fn retire_closed(database: &mut Database, scope: &ConnectionScope) {
     for key in scope.retired_transactions() {
-        if let Some(open) = database.transactions.remove(key) {
-            // The copy goes with the connection, so nothing it held is
-            // committed. The engine's transaction is ended first, so the
-            // connection is dropped the way a closed one is.
-            let _rolled_back = open.connection.execute_batch("ROLLBACK");
-        }
+        retire_connection(database, key);
+    }
+}
+
+/// Roll back and drop the transaction the connection `key` has open, if it has
+/// one, because that connection is GONE.
+///
+/// The copy goes with the connection, so nothing it held is committed. The
+/// engine's transaction is ended first, so the connection is dropped the way a
+/// closed one is.
+pub(super) fn retire_connection(database: &mut Database, key: &str) {
+    if let Some(open) = database.transactions.remove(key) {
+        let _rolled_back = open.connection.execute_batch("ROLLBACK");
     }
 }
 

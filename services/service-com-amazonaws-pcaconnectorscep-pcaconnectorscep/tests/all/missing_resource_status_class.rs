@@ -220,16 +220,7 @@ impl Tagging {
                 )
                 .await
             }
-            Self::Untag => {
-                harness::call(
-                    router,
-                    REGION,
-                    "DELETE",
-                    &format!("/tags/{encoded}?tagKeys=owner"),
-                    None,
-                )
-                .await
-            }
+            Self::Untag => harness::untag_resource(router, REGION, arn, &["owner"]).await,
         }
     }
 }

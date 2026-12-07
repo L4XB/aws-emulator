@@ -97,22 +97,7 @@ async fn tagging_call(
             )
             .await
         }
-        Tagging::Untag => {
-            // `TagKeys` is bound to the `tagKeys` query parameter, so each key is one
-            // repetition of it, percent-encoded the way an SDK encodes a query value.
-            let query: Vec<String> = keys
-                .iter()
-                .map(|key| format!("tagKeys={}", label(key)))
-                .collect();
-            harness::call(
-                router,
-                REGION,
-                "DELETE",
-                &format!("/tags/{encoded}?{}", query.join("&")),
-                None,
-            )
-            .await
-        }
+        Tagging::Untag => harness::untag_resource(router, REGION, arn, keys).await,
     }
 }
 

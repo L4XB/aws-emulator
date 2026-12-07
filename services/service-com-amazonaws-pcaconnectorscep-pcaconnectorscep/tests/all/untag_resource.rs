@@ -109,19 +109,10 @@ async fn tag_resource(router: &MultiServiceRouter, arn: &str, tags: &[(String, S
     .await
 }
 
-/// One `UntagResource` call: `TagKeys` is bound to the `tagKeys` query parameter, so each key
-/// is one repetition of it, percent-encoded the way an SDK encodes a query value.
+/// One `UntagResource` call, through the harness's one spelling of that request line
+/// ([`harness::untag_resource`]).
 async fn untag_resource(router: &MultiServiceRouter, arn: &str, keys: &[String]) -> Answer {
-    let query: Vec<String> = keys
-        .iter()
-        .map(|key| format!("tagKeys={}", label(key)))
-        .collect();
-    let path = if query.is_empty() {
-        format!("/tags/{}", label(arn))
-    } else {
-        format!("/tags/{}?{}", label(arn), query.join("&"))
-    };
-    harness::call(router, REGION, "DELETE", &path, None).await
+    harness::untag_resource(router, REGION, arn, keys).await
 }
 
 fn owned(values: &[&str]) -> Vec<String> {

@@ -70,14 +70,7 @@ async fn tag_resource(router: &MultiServiceRouter, arn: &str, tags: Value) -> An
 }
 
 async fn untag_resource(router: &MultiServiceRouter, arn: &str) -> Answer {
-    harness::call(
-        router,
-        REGION,
-        "DELETE",
-        &format!("/tags/{}?tagKeys=owner", label(arn)),
-        None,
-    )
-    .await
+    harness::untag_resource(router, REGION, arn, &["owner"]).await
 }
 
 /// The three answers to one `ResourceArn`, one per operation sharing the route.

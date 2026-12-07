@@ -352,6 +352,12 @@ async fn a_connector_is_listed_only_through_the_region_it_was_created_in() {
 /// only: a read is 404, a tagging call is the tagging layer's own not-found refusal, a delete
 /// is the accepted no-op — and none of them changes anything, so the owning Region still
 /// serves the resource untouched.
+///
+/// "Every operation" includes all three tagging calls, on BOTH resource kinds: the two that
+/// WRITE tags (`TagResource`, `UntagResource`) as well as the one that reads them, because a
+/// write addressed at a Region that does not hold the resource is the half of the rule whose
+/// failure would be destructive — `UntagResource` in particular would drop another Region's
+/// tags.
 #[tokio::test]
 async fn every_operation_refuses_an_arn_of_another_region() {
     for row in ROWS {
@@ -389,6 +395,23 @@ async fn every_operation_refuses_an_arn_of_another_region() {
             "case {case:?}: expected 204 from TagResource in {}, got {} / {:?}",
             row.home, tagged.status, tagged.body
         );
+        // The challenges carry tags of their own, so the tagging WRITE a foreign Region is
+        // refused below has something of theirs it would have dropped.
+        for challenge_arn in &challenge_arns {
+            let tagged = tag_resource(
+                &router,
+                row.home,
+                challenge_arn,
+                json!({ "owner": "home-region", "scope": "challenge" }),
+            )
+            .await;
+            assert_eq!(
+                tagged.status, 204,
+                "case {case:?}: expected 204 from TagResource on {challenge_arn:?} in {}, got \
+                 {} / {:?}",
+                row.home, tagged.status, tagged.body
+            );
+        }
 
         // Every reader and writer of the connector, addressed at the foreign Region.
         let foreign = row.foreign;
@@ -433,6 +456,10 @@ async fn every_operation_refuses_an_arn_of_another_region() {
             &tag_resource(&router, foreign, &connector_arn, json!({ "owner": "foreign" })).await,
             &format!("{case}: TagResource"),
         );
+        harness::assert_tagging_not_found(
+            &harness::untag_resource(&router, foreign, &connector_arn, &["owner"]).await,
+            &format!("{case}: UntagResource"),
+        );
         assert_accepted(
             &delete_connector(&router, foreign, &connector_arn).await,
             case,
@@ -460,6 +487,15 @@ async fn every_operation_refuses_an_arn_of_another_region() {
                 &list_tags(&router, foreign, challenge_arn).await,
                 &format!("{case}: ListTagsForResource (challenge)"),
             );
+            harness::assert_tagging_not_found(
+                &tag_resource(&router, foreign, challenge_arn, json!({ "owner": "foreign" })).await,
+                &format!("{case}: TagResource (challenge)"),
+            );
+            harness::assert_tagging_not_found(
+                &harness::untag_resource(&router, foreign, challenge_arn, &["owner", "scope"])
+                    .await,
+                &format!("{case}: UntagResource (challenge)"),
+            );
             assert_accepted(
                 &delete_challenge(&router, foreign, challenge_arn).await,
                 case,
@@ -486,7 +522,8 @@ async fn every_operation_refuses_an_arn_of_another_region() {
         assert_eq!(
             tags.body["Tags"],
             json!({ "owner": "home-region" }),
-            "case {case:?}: a foreign-Region TagResource must write nothing, got {:?}",
+            "case {case:?}: a foreign-Region TagResource or UntagResource must write nothing, \
+             got {:?}",
             tags.body
         );
         for challenge_arn in &challenge_arns {
@@ -496,6 +533,14 @@ async fn every_operation_refuses_an_arn_of_another_region() {
                 "case {case:?}: a foreign-Region DeleteChallenge must not remove {challenge_arn:?}, \
                  got {} / {:?}",
                 password.status, password.body
+            );
+            let tags = list_tags(&router, row.home, challenge_arn).await;
+            assert_eq!(
+                tags.body["Tags"],
+                json!({ "owner": "home-region", "scope": "challenge" }),
+                "case {case:?}: a foreign-Region TagResource or UntagResource must leave \
+                 {challenge_arn:?} carrying exactly the tags its own Region wrote, got {:?}",
+                tags.body
             );
         }
     }

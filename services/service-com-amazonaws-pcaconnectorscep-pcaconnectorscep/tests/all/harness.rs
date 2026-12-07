@@ -12,6 +12,8 @@
 //!   through the same `MultiServiceRouter` the emulator boots, carrying the SigV4 credential
 //!   scope a handler reads the caller's Region out of, and what came back.
 //! * [`label`]: the `@httpLabel` percent-encoding rule.
+//! * [`untag_resource`]: the one `UntagResource` request line, whose `TagKeys` is a repeated
+//!   query parameter rather than a body member, so no suite spells that binding itself.
 //! * [`assert_tagging_not_found`], [`assert_tagging_bad_request`] and
 //!   [`assert_tagging_limit_exceeded`]: the refusals the tagging endpoints answer with, which
 //!   are the tagging layer's own error classes and not this service's.
@@ -187,6 +189,33 @@ pub async fn call_with_scope(
         raw,
         body,
     }
+}
+
+/// One `UntagResource` request, addressed at `region` and signed for it.
+///
+/// `UntagResource` is the one tagging call whose input does not travel in the body: it is
+/// `DELETE /tags/{ResourceArn}` with `TagKeys` bound to the `tagKeys` query parameter
+/// (smithy_query operation=UntagResource), so each key is ONE repetition of that parameter,
+/// percent-encoded by [`label`] the way an SDK encodes a query value. That request line is a
+/// rule, so it lives here once: a suite that spelled it itself could drift from the binding
+/// the model declares. A call naming no key carries no query string at all, rather than a
+/// bare `?`.
+pub async fn untag_resource<K: AsRef<str>>(
+    router: &MultiServiceRouter,
+    region: &str,
+    arn: &str,
+    keys: &[K],
+) -> Answer {
+    let query: Vec<String> = keys
+        .iter()
+        .map(|key| format!("tagKeys={}", label(key.as_ref())))
+        .collect();
+    let path = if query.is_empty() {
+        format!("/tags/{}", label(arn))
+    } else {
+        format!("/tags/{}?{}", label(arn), query.join("&"))
+    };
+    call(router, region, "DELETE", &path, None).await
 }
 
 /// Assert `answer` is the refusal the resource-tagging endpoints (`/tags/{ResourceArn}`, by

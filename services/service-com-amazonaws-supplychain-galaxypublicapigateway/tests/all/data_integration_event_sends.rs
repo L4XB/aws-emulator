@@ -474,8 +474,13 @@ async fn an_event_targeting_a_dataset_that_does_not_exist_is_refused() {
 
     // Rows differ along WHY the target names no dataset: a dataset never created under a
     // namespace the instance has, one under a namespace it does not have, and an ARN of
-    // another instance.
-    let other_instance = "00000000-0000-4000-8000-000000000000";
+    // another instance. That last instance is LIVE and really HOLDS the dataset its row
+    // names, so the row is about the instance boundary rather than about plain
+    // non-existence.
+    let other_instance = emulator.given_instance().await;
+    emulator
+        .given_dataset(&other_instance, "default", "shipments")
+        .await;
     let rows = [
         (
             "a dataset that was never created",
@@ -487,7 +492,7 @@ async fn an_event_targeting_a_dataset_that_does_not_exist_is_refused() {
         ),
         (
             "a dataset of another instance",
-            dataset_arn(other_instance, "default", "shipments"),
+            dataset_arn(&other_instance, "default", "shipments"),
         ),
     ];
 
@@ -524,6 +529,14 @@ async fn an_event_targeting_a_dataset_that_does_not_exist_is_refused() {
             .await
             .is_empty(),
         "case \"the refused sends\": a refused send must record nothing"
+    );
+    assert!(
+        emulator
+            .listed_events("the refused sends", &other_instance)
+            .await
+            .is_empty(),
+        "case \"the refused sends\": a send addressed to one instance must record nothing for \
+         the instance whose dataset its target named"
     );
 
     // The identical send is accepted once the dataset exists, and the event reports the

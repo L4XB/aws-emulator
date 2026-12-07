@@ -227,9 +227,15 @@ fn events_path(instance_id: &str) -> String {
 /// built for a triple the data lake need not hold — which is how a case names a target
 /// that resolves to nothing.
 fn dataset_arn(instance_id: &str, namespace: &str, name: &str) -> String {
+    dataset_arn_of(engine::emulator_account_id(), instance_id, namespace, name)
+}
+
+/// The same ARN form as [`dataset_arn`], with the ACCOUNT spelled out — the field a case
+/// varies to name a dataset of an account whose resources this emulator holds none of.
+fn dataset_arn_of(account: &str, instance_id: &str, namespace: &str, name: &str) -> String {
     format!(
-        "arn:aws:scn:{REGION}:{}:instance/{instance_id}/namespaces/{namespace}/datasets/{name}",
-        engine::emulator_account_id()
+        "arn:aws:scn:{REGION}:{account}:instance/{instance_id}/namespaces/{namespace}/datasets/\
+         {name}"
     )
 }
 
@@ -971,6 +977,136 @@ async fn a_target_naming_another_instances_dataset_is_refused_and_records_nothin
         assert!(
             !body.to_string().contains(group.as_str()),
             "case {case:?}: the refused send must leave no event to list, got {body}"
+        );
+    }
+}
+
+/// RULE: a `datasetTarget.datasetIdentifier` is resolved against the data lake of the
+/// instance the send ADDRESSES, keyed by the dataset's own identity — the account, the
+/// instance, the namespace and the name the ARN spells — so an identifier whose account or
+/// instance segment is not the addressed instance's names a dataset of another account or
+/// another tenant, resolves to nothing here, and is refused exactly as a name the addressed
+/// lake never held.
+///
+/// The rows differ along WHICH field of the identifier is moved away from a dataset the
+/// addressed lake really holds: none, the account, the instance, and the dataset name. The
+/// instance row points at a LIVE second instance holding a dataset of the very same
+/// namespace and name, so only the instance segment distinguishes its identifier from the
+/// accepted one.
+#[tokio::test]
+async fn a_target_is_resolved_by_the_addressed_instance_and_its_account() {
+    let emulator = Emulator::new();
+    let addressed = emulator.given_instance("addressed instance").await;
+    let owner = emulator.given_instance("owning instance").await;
+    // The same namespace and name in both lakes, so the two ARNs differ in one field only.
+    let namespace = "default";
+    let name = "shipments";
+    emulator
+        .given_dataset("addressed instance", &addressed, namespace, name)
+        .await;
+    emulator
+        .given_dataset("owning instance", &owner, namespace, name)
+        .await;
+
+    let account = engine::emulator_account_id();
+    // An account that is not the one this emulator's resources belong to, and so one whose
+    // datasets it holds none of. The modelled `DataIntegrationDatasetArn` pattern admits any
+    // account (its `([0-9]+)` field), so the row reaches the handler rather than the shape's
+    // own validation.
+    let other_account = "123456789012";
+    let rows = [
+        (
+            "the addressed lake's own dataset",
+            dataset_arn_of(account, &addressed, namespace, name),
+            200,
+        ),
+        (
+            "that same dataset spelled under another account",
+            dataset_arn_of(other_account, &addressed, namespace, name),
+            404,
+        ),
+        (
+            "a live instance's dataset of the same namespace and name",
+            dataset_arn_of(account, &owner, namespace, name),
+            404,
+        ),
+        (
+            "a name the addressed lake never held",
+            dataset_arn_of(account, &addressed, namespace, "never_created"),
+            404,
+        ),
+    ];
+
+    let mut recorded = 0;
+    for (case, arn, expected) in rows {
+        let (status, body) = emulator
+            .send_event(
+                &addressed,
+                json!({
+                    "eventType": DATASET_EVENT_TYPE,
+                    "eventGroupId": format!("group-{case}"),
+                    "data": one_record().to_string(),
+                    "datasetTarget": {
+                        "datasetIdentifier": arn,
+                        "operationType": "APPEND",
+                    },
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected {expected}, got {status} with {body}"
+        );
+        if expected == 200 {
+            // The accepted send recorded exactly one event, and the read answers from that
+            // record: the load names the identifier the request carried and succeeded.
+            recorded += 1;
+            let event_id = event_id_of(case, &body);
+            let (status, body) = emulator.get_event(&addressed, &event_id).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: GetDataIntegrationEvent expected 200, got {status} with {body}"
+            );
+            let event = event_of(case, &body);
+            assert_eq!(
+                event
+                    .get("datasetTargetDetails")
+                    .and_then(|details| details.get("datasetIdentifier"))
+                    .and_then(Value::as_str),
+                Some(arn.as_str()),
+                "case {case:?}: the recorded event must name the target the send carried, got \
+                 {event}"
+            );
+            assert_eq!(
+                load_status(case, &event),
+                DATASET_LOAD_STATUS_SUCCEEDED,
+                "case {case:?}: the load into a dataset the addressed lake holds must have \
+                 succeeded, got {event}"
+            );
+        } else {
+            assert_eq!(
+                error_code(case, &body),
+                "ResourceNotFoundException",
+                "case {case:?}: expected a ResourceNotFoundException envelope, got {body}"
+            );
+            let expected_message = target_not_valid_sentence(&arn);
+            let message = message_of(case, &body);
+            assert_eq!(
+                message, expected_message,
+                "case {case:?}: expected {expected_message:?}, got {message:?}"
+            );
+        }
+        assert_eq!(
+            emulator.stored_events(&addressed),
+            recorded,
+            "case {case:?}: only a send whose target the addressed lake holds records an event"
+        );
+        // Nothing was ever sent to the second instance, so no send addressed to its
+        // neighbour may leave an event in its store.
+        assert_eq!(
+            emulator.stored_events(&owner),
+            0,
+            "case {case:?}: a send addressed to one instance must record nothing for another"
         );
     }
 }

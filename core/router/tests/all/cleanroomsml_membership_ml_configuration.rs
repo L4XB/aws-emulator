@@ -5,8 +5,8 @@
 //! RULE: a membership holds AT MOST ONE ML configuration at a Clean Rooms ML endpoint:
 //! `PutMLConfiguration` assigns the default output location of the membership in its path —
 //! a second assignment REPLACES the location the previous one carried rather than adding a
-//! configuration beside it, keeping the instant the membership was first configured and
-//! moving the instant it was last assigned — `GetMLConfiguration` reports that one record,
+//! configuration beside it — `GetMLConfiguration` reports that one record, in the two members
+//! the service puts on the wire (the membership and that location, and nothing else),
 //! `DeleteMLConfiguration` releases it, and a membership the endpoint holds no configuration
 //! for is refused `ResourceNotFoundException` (HTTP 404) by both of those rather than
 //! answered a location nothing assigned.
@@ -94,13 +94,6 @@ impl Answer {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string()
-    }
-
-    fn at(&self, member: &str) -> Value {
-        self.body
-            .get(member)
-            .cloned()
-            .unwrap_or(Value::Null)
     }
 }
 
@@ -274,60 +267,39 @@ fn output_location(role: &str, s3_uri: Option<&str>) -> Value {
     }
 }
 
-/// The instant `value` names, in seconds since the Unix epoch. A modelled `Timestamp` reaches
-/// the wire either as an epoch-seconds number or as the RFC 3339 string
-/// `@timestampFormat("date-time")` asks for, so both forms are read here.
-fn instant(case: &str, member: &str, value: &Value) -> f64 {
-    if let Some(seconds) = value.as_f64() {
-        return seconds;
-    }
-    let text = value
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: expected {member} to be a timestamp, got {value:?}"));
-    aws_smithy_types::DateTime::from_str(text, aws_smithy_types::date_time::Format::DateTime)
-        .unwrap_or_else(|error| {
-            panic!(
-                "case {case:?}: expected {member} to be an epoch-seconds number or an RFC 3339 \
-                 instant ({error}), got {text:?}"
-            )
-        })
-        .as_secs_f64()
-}
-
-/// Assert `answer` reports exactly the configuration `expected` assigned to `membership`, and
-/// hand back its `(createTime, updateTime)` instants.
-fn assert_reports(case: &str, answer: &Answer, membership: &str, expected: &Value) -> (f64, f64) {
+/// Assert `answer` reports exactly the configuration `expected` assigned to `membership`: the
+/// WHOLE 200 body is the membership it belongs to and the location the last assignment
+/// supplied, and no member besides.
+///
+/// `GetMLConfigurationResponse` also models `createTime` and `updateTime`, both `@required`,
+/// and the service puts NEITHER on the wire for this resource, so a body carrying either is a
+/// body no client reads back from AWS: one that compares the read with what it put, or feeds
+/// it to `PutMLConfiguration`, whose input shape accepts neither, is handed a member it never
+/// sent. The instants stay on the stored record, where the service crate's own suite asserts
+/// the first assignment's create instant survives every replacement.
+fn assert_reports(case: &str, answer: &Answer, membership: &str, expected: &Value) {
     assert_eq!(
         answer.status, 200,
         "case {case:?}: expected GetMLConfiguration to report the assigned configuration, got \
          {}: {:?}",
         answer.status, answer.body
     );
+    let body = json!({
+        "membershipIdentifier": membership,
+        "defaultOutputLocation": expected,
+    });
     assert_eq!(
-        answer.at("membershipIdentifier"),
-        Value::String(membership.to_string()),
-        "case {case:?}: expected the configuration of membership {membership:?}, got {:?}",
+        answer.body, body,
+        "case {case:?}: expected the reported body {body:?}, got {:?}",
         answer.body
     );
-    assert_eq!(
-        &answer.at("defaultOutputLocation"),
-        expected,
-        "case {case:?}: expected the assigned location {expected:?}, got {:?}",
-        answer.at("defaultOutputLocation")
-    );
-    let created = instant(case, "createTime", &answer.at("createTime"));
-    let updated = instant(case, "updateTime", &answer.at("updateTime"));
-    assert!(
-        updated >= created,
-        "case {case:?}: expected updateTime at or after createTime, got {created} and {updated}"
-    );
-    (created, updated)
 }
 
 /// A membership holds at most one ML configuration: the assignment round-trips through the
-/// read, a second assignment replaces the first under the same `createTime`, the delete
-/// releases it, and a membership holding none is refused `ResourceNotFoundException` by both
-/// the read and the delete.
+/// read, a second assignment REPLACES the location the first carried, the delete releases it,
+/// and a membership holding none is refused `ResourceNotFoundException` by both the read and
+/// the delete. Each read is asserted member for member, because the body AWS answers carries
+/// the membership and the location and nothing else.
 ///
 /// The rows differ along the two configurations assigned — whether each names a destination,
 /// which S3 URI it names and which role it carries — so no handler can serve one shape of
@@ -378,7 +350,7 @@ async fn an_ml_configuration_is_one_per_membership_and_a_put_replaces_it() {
             assigned.status, assigned.body
         );
         let reported = get_configuration(&router, REGION, &membership).await;
-        let (created, first_update) = assert_reports(case, &reported, &membership, &first);
+        assert_reports(case, &reported, &membership, &first);
 
         let replaced = put_configuration(&router, REGION, &membership, second.clone()).await;
         assert_eq!(
@@ -387,17 +359,7 @@ async fn an_ml_configuration_is_one_per_membership_and_a_put_replaces_it() {
             replaced.status, replaced.body
         );
         let after = get_configuration(&router, REGION, &membership).await;
-        let (created_again, second_update) = assert_reports(case, &after, &membership, &second);
-        assert_eq!(
-            created, created_again,
-            "case {case:?}: a replacement must keep the createTime of the first assignment, got \
-             {created} then {created_again}"
-        );
-        assert!(
-            second_update >= first_update,
-            "case {case:?}: a replacement must not move updateTime backwards, got {first_update} \
-             then {second_update}"
-        );
+        assert_reports(case, &after, &membership, &second);
 
         let released = delete_configuration(&router, REGION, &membership).await;
         assert_eq!(

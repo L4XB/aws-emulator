@@ -17,12 +17,25 @@ pub struct GetMLConfigurationInput {
     pub membership_identifier: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cleanroomsml#GetMLConfigurationResponse")]
+/// The two members `GetMLConfiguration` answers with: the membership the configuration
+/// belongs to and the output location it carries.
+///
+/// `GetMLConfigurationResponse` also declares `createTime` and `updateTime`, both
+/// `@required` — yet the live service puts NEITHER on the wire for this resource, so the
+/// recorded 200 body carries these two keys and no others. A member the generated struct
+/// declares is written on every response, so the two the service does not emit are listed
+/// in `unsupported = [..]` instead, which keeps them out of the schema the framework
+/// serializes from and so out of the body. The instants themselves stay on the stored
+/// record (`crate::state::MlConfiguration`), where the assignment that first configured
+/// the membership and every replacement of its location keep them: they are simply not
+/// reported.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cleanroomsml#GetMLConfigurationResponse",
+    unsupported = ["createTime", "updateTime"]
+)]
 #[derive(Debug, Clone)]
 pub struct GetMLConfigurationOutput {
     pub membership_identifier: String,
     pub default_output_location: MLOutputConfiguration,
-    pub create_time: ::aws_smithy_types::DateTime,
-    pub update_time: ::aws_smithy_types::DateTime,
 }
 

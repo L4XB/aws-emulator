@@ -8,6 +8,11 @@
 //! that holds none — never configured, or configured and since released by
 //! `DeleteMLConfiguration` — is refused the modelled `ResourceNotFoundException` (404).
 //!
+//! The 200 carries the membership and that location and nothing else: the response shape also
+//! declares `createTime` and `updateTime`, but the service emits neither for this resource, so
+//! both are kept off the wire by [`GetMLConfigurationOutput`] while staying on the stored
+//! record.
+//!
 //! ## Reaching this service's state
 //!
 //! The engine is held on `self` (constructor-injected), NOT passed per request — so
@@ -162,11 +167,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // Both members this answers are read off the record the assignment persisted. The
+        // record's `create_time` and `update_time` are deliberately NOT carried: see
+        // `GetMLConfigurationOutput` for why this body has exactly these two members.
         Ok(GetMLConfigurationOutput {
             membership_identifier: configuration.membership_identifier.clone(),
             default_output_location: configuration.default_output_location.clone(),
-            create_time: ::aws_smithy_types::DateTime::from(configuration.create_time),
-            update_time: ::aws_smithy_types::DateTime::from(configuration.update_time),
         })
     }
 }

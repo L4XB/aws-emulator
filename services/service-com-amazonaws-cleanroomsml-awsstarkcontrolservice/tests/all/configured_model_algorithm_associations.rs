@@ -27,11 +27,13 @@
 //! it is the other resource of this service addressed by a membership alone and it is
 //! driven through the same two-service harness: `PutMLConfiguration` assigns the one
 //! configuration a membership holds, a second assignment replaces the location the first
-//! carried, `GetMLConfiguration` reports that record and `DeleteMLConfiguration` releases
-//! it. (It lives beside the association rather than in a suite of its own because this
-//! crate still declares its suites by hand in `tests/all.rs`, which a fix may not edit.)
+//! carried, `GetMLConfiguration` reports that record — in exactly the members the service
+//! puts on the wire, the membership and the location and nothing else — and
+//! `DeleteMLConfiguration` releases it. (It lives beside the association rather than in a
+//! suite of its own because this crate still declares its suites by hand in
+//! `tests/all.rs`, which a fix may not edit.)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -1262,6 +1264,63 @@ async fn delete_ml_configuration(
     .await
 }
 
+/// The members a reported ML configuration carries: the membership it belongs to and the
+/// output location assigned to it, and NOTHING else.
+///
+/// `GetMLConfigurationResponse` also models `createTime` and `updateTime`, both `@required`,
+/// but the service puts neither on the wire for this resource: a client that compares the
+/// read back with what it put, or re-feeds it to `PutMLConfiguration`, must see exactly the
+/// members the assignment carried.
+const REPORTED_MEMBERS: [&str; 2] = ["membershipIdentifier", "defaultOutputLocation"];
+
+/// Assert the 200 body of a read carries exactly the membership and the location, by VALUE
+/// and by member set — the whole body, the way a round-tripping client reads it.
+fn assert_reported_configuration(case: &str, membership: &str, location: &Value, answer: &Answer) {
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: expected the assigned configuration to be reported, got {} with {:?}",
+        answer.status, answer.body
+    );
+    let reported: BTreeSet<String> = answer
+        .body
+        .as_object()
+        .map(|members| members.keys().cloned().collect())
+        .unwrap_or_default();
+    let expected: BTreeSet<String> = REPORTED_MEMBERS.iter().map(|m| (*m).to_string()).collect();
+    assert_eq!(
+        reported, expected,
+        "case {case:?}: expected the body to carry exactly {expected:?}, got {reported:?} in \
+         {:?}",
+        answer.body
+    );
+    let expected_body = json!({
+        "membershipIdentifier": membership,
+        "defaultOutputLocation": location,
+    });
+    assert_eq!(
+        answer.body, expected_body,
+        "case {case:?}: expected the body {expected_body:?}, got {:?}",
+        answer.body
+    );
+}
+
+/// The instants the STORED ML configuration record carries, read where they live: the read
+/// reports neither (see [`assert_reported_configuration`]), while the record keeps the
+/// instant of the assignment that first configured the membership and the instant of the
+/// most recent one.
+fn held_configuration_instants(
+    engine: &engine::InMemoryEngine,
+    region: &str,
+    membership: &str,
+) -> (SystemTime, SystemTime) {
+    let state = engine.state::<ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState>();
+    let store = state.lock();
+    let held = store
+        .ml_configuration(membership, region)
+        .unwrap_or_else(|| panic!("the store must hold a configuration for {membership}"));
+    (held.create_time, held.update_time)
+}
+
 /// Assert `answer` is the refusal a membership holding no ML configuration is answered
 /// with: `ResourceNotFoundException` (404) naming the membership the request carried.
 fn assert_no_ml_configuration(case: &str, membership: &str, answer: &Answer) {
@@ -1282,16 +1341,16 @@ fn assert_no_ml_configuration(case: &str, membership: &str, answer: &Answer) {
 }
 
 /// A membership holds AT MOST ONE ML configuration: the assignment round-trips through the
-/// read, a second assignment replaces the location the first carried under the same
-/// `createTime`, the delete releases it, and a membership holding none is refused
-/// `ResourceNotFoundException` (404) by both the read and the delete.
+/// read, a second assignment replaces the location the first carried while the record keeps
+/// the create instant of the first, the delete releases it, and a membership holding none is
+/// refused `ResourceNotFoundException` (404) by both the read and the delete.
 ///
 /// The rows differ along the two locations assigned — whether each names a destination,
 /// which Amazon S3 URI it names and which role it carries — so no handler can serve one
 /// shape of output configuration, and along the membership each lands in.
 #[tokio::test]
 async fn a_memberships_ml_configuration_is_assigned_read_replaced_and_released() {
-    let router = emulator();
+    let (router, engine) = two_service_emulator();
 
     for (case, first, second) in [
         (
@@ -1331,36 +1390,29 @@ async fn a_memberships_ml_configuration_is_assigned_read_replaced_and_released()
         );
 
         let reported = get_ml_configuration(&router, REGION, &membership).await;
-        assert_eq!(
-            reported.status, 200,
-            "case {case:?}: expected the assigned configuration to be reported, got {} with \
-             {:?}",
-            reported.status, reported.body
-        );
-        assert_eq!(
-            reported.at("membershipIdentifier").as_str().unwrap_or_default(),
-            membership,
-            "case {case:?}: expected the configuration of membership {membership:?}, got {:?}",
-            reported.body
-        );
+        assert_reported_configuration(case, &membership, &first, &reported);
         assert_member_round_trips(
             case,
             "defaultOutputLocation",
             &first,
             &reported.at("defaultOutputLocation"),
         );
-        for member in ["createTime", "updateTime"] {
-            assert!(
-                is_timestamp(&reported.at(member)),
-                "case {case:?}: expected {member} to be a modelled timestamp, got {:?}",
-                reported.at(member)
-            );
-        }
-        let created = timestamp_seconds(&reported.at("createTime"));
+        // The record's own instants are read from the store, because the response carries
+        // neither: the assignment's clock set both.
+        let (create_time, update_time) = held_configuration_instants(&engine, REGION, &membership);
+        let created = create_time
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("the stored create instant is after the epoch")
+            .as_secs_f64();
         assert!(
             created >= opened - 1.0,
-            "case {case:?}: expected createTime at or after the assignment, got {created} \
-             against {opened}"
+            "case {case:?}: expected the stored create instant at or after the assignment, got \
+             {created} against {opened}"
+        );
+        assert_eq!(
+            create_time, update_time,
+            "case {case:?}: the first assignment must set both instants to its own clock, got \
+             {create_time:?} and {update_time:?}"
         );
 
         let replaced = put_ml_configuration(&router, REGION, &membership, second.clone()).await;
@@ -1371,24 +1423,24 @@ async fn a_memberships_ml_configuration_is_assigned_read_replaced_and_released()
             replaced.status, replaced.body
         );
         let after = get_ml_configuration(&router, REGION, &membership).await;
+        assert_reported_configuration(case, &membership, &second, &after);
         assert_member_round_trips(
             case,
             "defaultOutputLocation",
             &second,
             &after.at("defaultOutputLocation"),
         );
+        let (create_after, update_after) =
+            held_configuration_instants(&engine, REGION, &membership);
         assert_eq!(
-            timestamp_seconds(&after.at("createTime")),
-            created,
-            "case {case:?}: a replacement must keep the createTime of the first assignment, \
-             got {:?}",
-            after.at("createTime")
+            create_after, create_time,
+            "case {case:?}: a replacement must keep the create instant of the first \
+             assignment, got {create_after:?} against {create_time:?}"
         );
         assert!(
-            timestamp_seconds(&after.at("updateTime")) >= created,
-            "case {case:?}: expected updateTime at or after createTime, got {:?} against \
-             {created}",
-            after.at("updateTime")
+            update_after >= create_after,
+            "case {case:?}: expected the update instant at or after the create instant, got \
+             {update_after:?} against {create_after:?}"
         );
 
         // Another region's endpoint holds nothing for this membership: a Clean Rooms ML
@@ -1414,6 +1466,90 @@ async fn a_memberships_ml_configuration_is_assigned_read_replaced_and_released()
             case,
             &membership,
             &delete_ml_configuration(&router, REGION, &membership).await,
+        );
+    }
+}
+
+/// The 200 a read of a membership's ML configuration answers carries exactly the membership
+/// it belongs to and the output location the last assignment supplied, member for member:
+/// the two timestamps `GetMLConfigurationResponse` models are not on the wire, so a client
+/// that compares the read back with what it put — or re-feeds that body to
+/// `PutMLConfiguration`, whose input shape accepts neither — is handed no member it never
+/// sent. The record behind the body keeps both instants, which is asserted where they live.
+///
+/// The rows differ along what the rule generalises over: the form of the location (a prefix,
+/// a bucket root, a deep path, no destination at all), the role it carries, HOW MANY
+/// successive assignments the configuration has been through, and the region the membership
+/// and the requests belong to.
+#[tokio::test]
+async fn a_reported_ml_configuration_carries_the_membership_and_the_location_only() {
+    let (router, engine) = two_service_emulator();
+
+    for (case, region, assignments) in [
+        (
+            "one-assignment-naming-a-prefix",
+            REGION,
+            vec![ml_output_location(ROLE_ARN, Some("s3://ml-members/runs/"))],
+        ),
+        (
+            "two-assignments-prefix-then-bucket-root",
+            REGION,
+            vec![
+                ml_output_location(ROLE_ARN, Some("s3://ml-members/first/")),
+                ml_output_location(
+                    &format!("arn:aws:iam::{OTHER_ACCOUNT}:role/writer"),
+                    Some("s3://ml-members"),
+                ),
+            ],
+        ),
+        (
+            "three-assignments-ending-with-no-destination",
+            OTHER_REGION,
+            vec![
+                ml_output_location(ROLE_ARN, Some("s3://ml-members/deep/path/under/it")),
+                ml_output_location(
+                    &format!("arn:aws:iam::{ACCOUNT}:role/service-role/writer"),
+                    Some("s3://bucket.with.dots/runs/"),
+                ),
+                ml_output_location(ROLE_ARN, None),
+            ],
+        ),
+        (
+            "one-assignment-with-no-destination",
+            OTHER_REGION,
+            vec![ml_output_location(
+                &format!("arn:aws:iam::{ACCOUNT}:role/service-role/reader"),
+                None,
+            )],
+        ),
+    ] {
+        let (_, membership) = collaboration_with_membership(&router, region, case).await;
+
+        for (index, location) in assignments.iter().enumerate() {
+            let assigned =
+                put_ml_configuration(&router, region, &membership, location.clone()).await;
+            assert_eq!(
+                assigned.status, 200,
+                "case {case:?} assignment {index}: expected {location:?} to be accepted, got {} \
+                 with {:?}",
+                assigned.status, assigned.body
+            );
+            let reported = get_ml_configuration(&router, region, &membership).await;
+            assert_reported_configuration(
+                &format!("{case} assignment {index}"),
+                &membership,
+                location,
+                &reported,
+            );
+        }
+
+        // The instants the response does not carry are still kept on the record every one of
+        // those reads answered from.
+        let (create_time, update_time) = held_configuration_instants(&engine, region, &membership);
+        assert!(
+            update_time >= create_time,
+            "case {case:?}: the record must keep both instants, with the update at or after \
+             the create, got {update_time:?} against {create_time:?}"
         );
     }
 }
@@ -1514,13 +1650,13 @@ async fn an_output_location_nothing_can_be_asked_about_is_assigned() {
              assignment must be accepted, got {} with {:?}",
             assigned.status, assigned.body
         );
+        let reported = get_ml_configuration(&router, REGION, &membership).await;
+        assert_reported_configuration(case, &membership, &location, &reported);
         assert_member_round_trips(
             case,
             "defaultOutputLocation",
             &location,
-            &get_ml_configuration(&router, REGION, &membership)
-                .await
-                .at("defaultOutputLocation"),
+            &reported.at("defaultOutputLocation"),
         );
     }
 }

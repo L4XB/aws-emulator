@@ -58,8 +58,13 @@ def _raised(error):
     return raised(str((error or {}).get("message") or ""))
 
 
-def run(text, database):
+def run(text, database, views=None):
     """What the engine answered for the statement `text`, run with `database` current.
+
+    `views` are the session's own relations — the datasets it registered as temporary views
+    ([`pyspark.sql`]) — each carrying its name, its scope, its columns and its rows: the engine
+    RESOLVES the names a statement carries, and a temporary view is a relation of the session
+    rather than of the metastore, so the session is what supplies it.
 
     The answer is `(columns, rows)`: one entry per column of the answer, carrying the name the
     engine reports it under and the type it holds where the engine states one, and the rows
@@ -69,7 +74,13 @@ def run(text, database):
     """
     import json
 
-    submitted = json.dumps({"query": str(text), "database": str(database or "")})
+    submitted = json.dumps(
+        {
+            "query": str(text),
+            "database": str(database or ""),
+            "views": list(views or []),
+        }
+    )
     answered = json.loads(getattr(_engine(), HOST_FUNCTION)(submitted))
     error = answered.get("error")
     if error:

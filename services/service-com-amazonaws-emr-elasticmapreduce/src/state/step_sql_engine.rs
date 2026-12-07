@@ -30,6 +30,12 @@
 //! the object an insert WRITES is laid out by that same module's inverse of the first, so one
 //! table cannot be written one way and read another.
 //!
+//! A statement submitted by a Spark SESSION may also name a relation the session itself holds —
+//! a dataset the program registered as a temporary view ([`SessionView`]) — which is resolved in
+//! that session rather than in the metastore, ahead of a table of the same name, and loaded into
+//! the same engine the statement is planned and run in. Its rows come from the session, so a
+//! statement over one costs the catalog nothing and asks nothing of the role's permissions.
+//!
 //! Everything else is a statement nothing here performs, and the client answers for nothing
 //! of it ([`SqlFault::NotPerformed`]), so its step reports that its work was not run rather
 //! than a success for an effect nobody applied.
@@ -41,7 +47,8 @@ use ::service_com_amazonaws_glue_awsglue::state as glue_state;
 use ::service_common::catalog_table_rows as catalog_rows;
 use ::service_common::sql_wire_planes::sql_engine::{Cell, DatabaseEngine, EngineView, ResultSet};
 use sqlparser::ast::{
-    visit_relations_mut, Insert, ObjectName, ObjectNamePart, Statement, TableObject,
+    visit_relations, visit_relations_mut, Insert, ObjectName, ObjectNamePart, Statement,
+    TableObject,
 };
 
 use super::*;
@@ -62,6 +69,11 @@ const MAX_OBJECTS_PER_LOCATION: usize = 32;
 /// How many rows of one relation one statement reads. CHOSEN: a bound on what this process
 /// holds for one statement.
 const MAX_ROWS_PER_RELATION: usize = 20_000;
+
+/// The database a GLOBAL temporary view of a session is addressed in, which is the database
+/// such a view "is tied to" (`DataFrame.createGlobalTempView`) — a view of the session itself
+/// is addressed by its name alone.
+const GLOBAL_TEMP_DATABASE: &str = "global_temp";
 
 /// How many rows of an ANSWER one client invocation prints, beside the engine's own ceiling on
 /// the rows and the bytes one answer may hold at all
@@ -126,6 +138,184 @@ impl SqlFault {
     }
 }
 
+/// One relation of the SESSION a statement was submitted from: a dataset the program
+/// registered as a temporary view ([`super::spark_session_sql`]).
+///
+/// Such a view is held by the session, not by the metastore, so the session is what supplies
+/// its columns and its rows — and a statement that names one is run over exactly those rows,
+/// in the same engine and by the same plan as a relation read off the catalog.
+#[derive(Debug, Clone)]
+pub(super) struct SessionView {
+    /// The name the session registered the view under.
+    pub(super) name: String,
+    /// Whether it is a GLOBAL temporary view, which a statement addresses in
+    /// [`GLOBAL_TEMP_DATABASE`] rather than by its name alone.
+    pub(super) global: bool,
+    /// Its columns in order, each with the type the dataset holds it as.
+    pub(super) columns: Vec<(String, String)>,
+    /// Its rows, each value as the text the relation holds it as — the reading every other
+    /// relation this engine loads is held under.
+    pub(super) rows: Vec<Vec<Option<String>>>,
+}
+
+/// Every relation reference of `statement` that is resolved in the METASTORE: the tables it
+/// names, less the names the session's own temporary views answer for.
+///
+/// A temporary view shadows a metastore table of the same name, because a session resolves its
+/// own relations before it reaches the metastore at all — so nothing about such a name is asked
+/// of the catalog, neither its definition nor whether the role may read it.
+pub(super) fn catalog_references(
+    statement: &Statement,
+    database: &str,
+    views: &[SessionView],
+) -> Vec<TableReference> {
+    let mut references = statement_tables(statement, database);
+    if views.is_empty() {
+        return references;
+    }
+    let held = view_references(statement, database, views);
+    references.retain(|reference| !held.contains(reference));
+    references
+}
+
+/// The references the session's own views answer for, as [`statement_tables`] renders them.
+fn view_references(
+    statement: &Statement,
+    database: &str,
+    views: &[SessionView],
+) -> Vec<TableReference> {
+    let defined = cte_names(statement);
+    let mut held: Vec<TableReference> = Vec::new();
+    let _: ::std::ops::ControlFlow<()> = visit_relations(statement, |name| {
+        if session_view_named(name, &defined, views).is_some() {
+            if let Some(reference) = table_reference(name, database, &defined) {
+                if !held.contains(&reference) {
+                    held.push(reference);
+                }
+            }
+        }
+        ::std::ops::ControlFlow::Continue(())
+    });
+    held
+}
+
+/// Which of the session's views a relation name is answered by, as its place in `views`.
+///
+/// A LOCAL temporary view answers a name spelled by ITSELF and a GLOBAL one a name spelled in
+/// the database such views are tied to, which is the scope a session resolves either in: a name
+/// the statement qualifies with any other database is the metastore's. The name is matched
+/// without regard to case, as every other relation name of a session is, and a name the
+/// statement DEFINES itself (a common table expression) names no view.
+fn session_view_named(
+    name: &ObjectName,
+    defined: &[String],
+    views: &[SessionView],
+) -> Option<usize> {
+    let rendered = name.to_string();
+    let parts: Vec<&str> = rendered.split('.').map(unquote).collect();
+    let (named, global) = match parts.as_slice() {
+        [table] => {
+            if defined.contains(&glue_state::fold_name(table)) {
+                return None;
+            }
+            (*table, false)
+        }
+        [qualifier, table] if glue_state::fold_name(qualifier) == GLOBAL_TEMP_DATABASE => {
+            (*table, true)
+        }
+        _ => return None,
+    };
+    if named.is_empty() {
+        return None;
+    }
+    views.iter().position(|view| {
+        view.global == global && glue_state::fold_name(&view.name) == glue_state::fold_name(named)
+    })
+}
+
+/// The session's views as ONE statement sees them: the views the session holds, and the engine
+/// table each view the statement NAMES was loaded in.
+struct SessionRelations<'a> {
+    /// Every view the session registered, in the order it supplied them.
+    registered: &'a [SessionView],
+    /// The engine table each named view is held in, by that view's place in `registered`.
+    held: HashMap<usize, String>,
+}
+
+impl<'a> SessionRelations<'a> {
+    /// Hold every view `statement` names in the engine, so the statement can be rewritten to
+    /// name the tables they were loaded in.
+    ///
+    /// Only the views the statement NAMES are loaded: a session may hold many, and what a
+    /// statement is planned over is the relations it carries. A view holding more rows than one
+    /// relation of a statement is read with is one this statement could only be run over part
+    /// of, and part of a relation is no answer about it.
+    fn loaded(
+        statement: &Statement,
+        views: &'a [SessionView],
+        engine: &DatabaseEngine,
+        view: &mut EngineView,
+    ) -> Result<Self, SqlFault> {
+        let mut held = HashMap::new();
+        if views.is_empty() {
+            return Ok(Self {
+                registered: views,
+                held,
+            });
+        }
+        let defined = cte_names(statement);
+        let mut named: Vec<usize> = Vec::new();
+        let _: ::std::ops::ControlFlow<()> = visit_relations(statement, |name| {
+            if let Some(index) = session_view_named(name, &defined, views) {
+                if !named.contains(&index) {
+                    named.push(index);
+                }
+            }
+            ::std::ops::ControlFlow::Continue(())
+        });
+        if named.len() > MAX_RELATIONS_PER_STATEMENT {
+            return Err(SqlFault::NotPerformed);
+        }
+        for (position, index) in named.into_iter().enumerate() {
+            let Some(registered) = views.get(index) else {
+                continue;
+            };
+            if registered.rows.len() > MAX_ROWS_PER_RELATION {
+                return Err(SqlFault::NotPerformed);
+            }
+            let engine_name = format!("session_view_{position}");
+            catalog_rows::load_relation(
+                engine,
+                view,
+                &engine_name,
+                &registered.columns,
+                &registered.rows,
+            )
+            .map_err(|error| {
+                SqlFault::driver(
+                    QUERY_FAILED_REASON,
+                    format!(
+                        "Failed to read temporary view {}: {}",
+                        registered.name, error.message
+                    ),
+                )
+            })?;
+            held.insert(index, engine_name);
+        }
+        Ok(Self {
+            registered: views,
+            held,
+        })
+    }
+
+    /// The engine table a relation name is held in by one of these views, or `None` for a name
+    /// no view of the session answers for.
+    fn engine_name(&self, name: &ObjectName, defined: &[String]) -> Option<&str> {
+        let index = session_view_named(name, defined, self.registered)?;
+        self.held.get(&index).map(String::as_str)
+    }
+}
+
 /// Run ONE statement and answer what it came to.
 ///
 /// `database` is the session's current database, which an unqualified name resolves in;
@@ -143,7 +333,9 @@ pub(super) fn run_statement(
     database: &str,
     now: SystemTime,
 ) -> Result<StatementAnswer, SqlFault> {
-    match run_statement_for(catalog, objects, access, statement, database, now)? {
+    // A step's SQL CLIENT submits its statements from a command line rather than from a Spark
+    // session, so there is no session holding temporary views for one of them to name.
+    match run_statement_for(catalog, objects, access, statement, database, now, &[])? {
         StatementResult::Applied => Ok(StatementAnswer::Applied),
         StatementResult::Answered(answered) => {
             printed_rows(&answered.rows).map(StatementAnswer::Rows)
@@ -155,6 +347,10 @@ pub(super) fn run_statement(
 /// statement's answer as the columns and values it holds rather than as printed lines
 /// ([`StatementResult`]). Every decision above is this function's; [`run_statement`] is this
 /// one with the answer rendered the way a SQL client prints it.
+///
+/// `views` are the relations the SESSION that submitted the statement holds — the datasets a
+/// program registered as temporary views ([`SessionView`]) — which a name of the statement is
+/// resolved against before the metastore is reached.
 pub(super) fn run_statement_for(
     catalog: &::engine::ServiceState<glue_state::ComAmazonawsGlueAwsglueState>,
     objects: Option<&StepObjectCli>,
@@ -162,6 +358,7 @@ pub(super) fn run_statement_for(
     statement: &Statement,
     database: &str,
     now: SystemTime,
+    views: &[SessionView],
 ) -> Result<StatementResult, SqlFault> {
     let catalog_id = glue_state::resolve_catalog_id(None);
     if let Some(change) = metastore_change(statement, database) {
@@ -173,23 +370,29 @@ pub(super) fn run_statement_for(
             Err(failure) => Err(SqlFault::Driver(failure)),
         };
     }
+    let metastore = Metastore {
+        catalog,
+        catalog_id: &catalog_id,
+        objects,
+    };
     if let Some(insert) = relation_insert(statement) {
-        return perform_insert(catalog, &catalog_id, objects, access, insert, database);
+        return perform_insert(&metastore, access, insert, database, views);
     }
     if !reads_only(statement) {
         return Err(SqlFault::NotPerformed);
     }
     if let Some(access) = access {
-        // Every table the read resolves, in the order the client resolves them: the first one
-        // the role may not read is where the client stops.
-        for reference in statement_tables(statement, database) {
+        // Every table the read resolves IN THE METASTORE, in the order the client resolves
+        // them: the first one the role may not read is where the client stops. A name the
+        // session's own views answer for reaches no metastore, so the role's permissions over
+        // it are not asked about.
+        for reference in catalog_references(statement, database, views) {
             if let Some(refused) = access.table_refusal(&reference) {
                 return Err(SqlFault::Driver(refused));
             }
         }
     }
-    answer_query(catalog, &catalog_id, objects, statement, database)
-        .map(StatementResult::Answered)
+    answer_query(&metastore, statement, database, views).map(StatementResult::Answered)
 }
 
 /// One relation of a statement, as the catalog describes it: the table the engine holds it
@@ -211,26 +414,34 @@ struct RelationPlan {
     sources: Vec<(String, Vec<Option<String>>)>,
 }
 
+/// WHERE a statement's relations are resolved and read: the metastore this emulator holds, the
+/// catalog its entries live under, and the store the relations' data is read out of as the role
+/// the step runs as.
+///
+/// The three travel together because they are one question — what a relation IS and where its
+/// rows live — asked by each of the paths below.
+struct Metastore<'a> {
+    /// The AWS Glue Data Catalog of this emulator, which is the cluster's Hive metastore.
+    catalog: &'a ::engine::ServiceState<glue_state::ComAmazonawsGlueAwsglueState>,
+    /// The catalog its databases and tables live under.
+    catalog_id: &'a str,
+    /// What the relations' data is read out of, and `None` for a command with no program that
+    /// reaches the object store.
+    objects: Option<&'a StepObjectCli>,
+}
+
 /// Compute what a read-only statement answers over the metastore's own data.
 fn answer_query(
-    catalog: &::engine::ServiceState<glue_state::ComAmazonawsGlueAwsglueState>,
-    catalog_id: &str,
-    objects: Option<&StepObjectCli>,
+    metastore: &Metastore<'_>,
     statement: &Statement,
     database: &str,
+    views: &[SessionView],
 ) -> Result<ResultSet, SqlFault> {
     let engine = DatabaseEngine::open().map_err(|_| SqlFault::NotPerformed)?;
     let mut view = EngineView::default();
-    let plans = loaded_relations(
-        catalog,
-        catalog_id,
-        objects,
-        statement,
-        database,
-        &engine,
-        &mut view,
-    )?;
-    let rewritten = rewritten_statement(statement, database, &plans);
+    let session = SessionRelations::loaded(statement, views, &engine, &mut view)?;
+    let plans = loaded_relations(metastore, statement, database, views, &engine, &mut view)?;
+    let rewritten = rewritten_statement(statement, database, &plans, &session);
     // WHAT THE RUN MAY COST is the engine's own, and none of it is reachable from the
     // statement: it interrupts a statement that outlives its deadline
     // (`sql_engine::STATEMENT_DEADLINE`, checked by the engine's progress handler), and refuses
@@ -249,39 +460,40 @@ fn answer_query(
 /// The relations are described under the catalog's guard and their DATA is read with it
 /// released: the read reaches the object store, which is another service of this emulator.
 fn loaded_relations(
-    catalog: &::engine::ServiceState<glue_state::ComAmazonawsGlueAwsglueState>,
-    catalog_id: &str,
-    objects: Option<&StepObjectCli>,
+    metastore: &Metastore<'_>,
     statement: &Statement,
     database: &str,
+    views: &[SessionView],
     engine: &DatabaseEngine,
     view: &mut EngineView,
 ) -> Result<Vec<(TableReference, RelationPlan)>, SqlFault> {
     // The relations the statement names, each ONCE: the walk that collects them keeps a name
     // it has already seen out ([`statement_tables`]), so a self-join or a name used in two
-    // subqueries is one relation here — read, loaded and counted against the bound once.
-    let references = statement_tables(statement, database);
+    // subqueries is one relation here — read, loaded and counted against the bound once. A name
+    // the session's own views answer for is none of the metastore's
+    // ([`catalog_references`]).
+    let references = catalog_references(statement, database, views);
     if references.len() > MAX_RELATIONS_PER_STATEMENT {
         return Err(SqlFault::NotPerformed);
     }
     let plans: Vec<(TableReference, RelationPlan)> = {
-        let held = catalog.lock();
+        let held = metastore.catalog.lock();
         references
             .iter()
             .enumerate()
             .map(|(index, reference)| {
-                planned_relation(&held, catalog_id, reference, index)
+                planned_relation(&held, metastore.catalog_id, reference, index)
                     .map(|plan| (reference.clone(), plan))
             })
             .collect::<Result<Vec<(TableReference, RelationPlan)>, SqlFault>>()?
     };
-    if !plans.is_empty() && objects.is_none() {
+    if !plans.is_empty() && metastore.objects.is_none() {
         // There is nothing to read the relations' data out of, so nothing computed this
         // statement.
         return Err(SqlFault::NotPerformed);
     }
     for (reference, plan) in &plans {
-        let rows = relation_rows(objects, plan)?;
+        let rows = relation_rows(metastore.objects, plan)?;
         catalog_rows::load_relation(engine, view, &plan.engine_name, &plan.columns, &rows)
             .map_err(|error| {
                 SqlFault::driver(
@@ -353,12 +565,11 @@ pub(super) fn writes_relation_data(statement: &Statement) -> bool {
 /// decided against that role's permissions before anything is read or written, exactly as a
 /// read is.
 fn perform_insert(
-    catalog: &::engine::ServiceState<glue_state::ComAmazonawsGlueAwsglueState>,
-    catalog_id: &str,
-    objects: Option<&StepObjectCli>,
+    metastore: &Metastore<'_>,
     access: Option<&StepCatalogAccess>,
     insert: &Insert,
     database: &str,
+    views: &[SessionView],
 ) -> Result<StatementResult, SqlFault> {
     let TableObject::TableName(name) = &insert.table else {
         return Err(SqlFault::NotPerformed);
@@ -370,7 +581,8 @@ fn perform_insert(
         // The table written to is resolved first, as the client resolves it, and then every
         // relation the source reads: the first one the role may not reach is where the client
         // stops, and nothing is read or written at all.
-        for reference in ::std::iter::once(target.clone()).chain(statement_tables(&read, database))
+        for reference in ::std::iter::once(target.clone())
+            .chain(catalog_references(&read, database, views))
         {
             if let Some(refused) = access.table_refusal(&reference) {
                 return Err(SqlFault::Driver(refused));
@@ -379,21 +591,14 @@ fn perform_insert(
     }
     // The write is made through the ONE program of the command's environment that reaches the
     // object store, so a command with none reaches it here either.
-    let objects = objects.ok_or(SqlFault::NotPerformed)?;
+    let objects = metastore.objects.ok_or(SqlFault::NotPerformed)?;
     let engine = DatabaseEngine::open().map_err(|_| SqlFault::NotPerformed)?;
     let mut view = EngineView::default();
-    let plans = loaded_relations(
-        catalog,
-        catalog_id,
-        Some(objects),
-        &read,
-        database,
-        &engine,
-        &mut view,
-    )?;
+    let session = SessionRelations::loaded(&read, views, &engine, &mut view)?;
+    let plans = loaded_relations(metastore, &read, database, views, &engine, &mut view)?;
     let written = {
-        let held = catalog.lock();
-        planned_relation(&held, catalog_id, &target, plans.len())?
+        let held = metastore.catalog.lock();
+        planned_relation(&held, metastore.catalog_id, &target, plans.len())?
     };
     // A table whose rows live under a PARTITION's own location is one an insert carrying no
     // partition spec places nowhere, so nothing of it is performed.
@@ -417,7 +622,7 @@ fn perform_insert(
     engine
         .execute_as(
             &mut view,
-            &engine_insert(&written, insert, &read, database, &plans),
+            &engine_insert(&written, insert, &read, database, &plans, &session),
         )
         .map_err(|error| SqlFault::driver(QUERY_FAILED_REASON, error.message))?;
     let held = engine
@@ -486,6 +691,7 @@ fn engine_insert(
     read: &Statement,
     database: &str,
     plans: &[(TableReference, RelationPlan)],
+    session: &SessionRelations<'_>,
 ) -> String {
     let named: Vec<String> = insert
         .columns
@@ -501,7 +707,7 @@ fn engine_insert(
         "INSERT INTO {}{} {}",
         catalog_rows::quote_identifier(&written.engine_name),
         columns,
-        rewritten_statement(read, database, plans)
+        rewritten_statement(read, database, plans, session)
     )
 }
 
@@ -709,14 +915,25 @@ fn relation_rows(
 
 /// `statement` with every relation it names rewritten to the table the engine holds that
 /// relation in, rendered as the SQL the engine is handed.
+///
+/// A name the SESSION's own views answer for is rewritten to the table that view was loaded in,
+/// and before any metastore name is considered: a temporary view shadows a metastore table of
+/// the same name, which is the order a session resolves a relation in.
 fn rewritten_statement(
     statement: &Statement,
     database: &str,
     plans: &[(TableReference, RelationPlan)],
+    session: &SessionRelations<'_>,
 ) -> String {
     let mut rewritten = statement.clone();
     let defined = cte_names(statement);
     let _: ::std::ops::ControlFlow<()> = visit_relations_mut(&mut rewritten, |name| {
+        if let Some(engine_name) = session.engine_name(name, &defined) {
+            *name = ObjectName(vec![ObjectNamePart::Identifier(
+                sqlparser::ast::Ident::with_quote('"', engine_name.to_string()),
+            )]);
+            return ::std::ops::ControlFlow::Continue(());
+        }
         if let Some(reference) = table_reference(name, database, &defined) {
             if let Some((_, plan)) = plans.iter().find(|(planned, _)| *planned == reference) {
                 *name = ObjectName(vec![ObjectNamePart::Identifier(

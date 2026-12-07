@@ -406,6 +406,23 @@ class Catalog(object):
         return database_exists(_unquoted(dbName))
 
     def tableExists(self, tableName, dbName=None):
+        # A name the session holds a temporary VIEW under is a name a table exists under, which
+        # is what a session answers before it reaches the catalog at all.
+        if self._session._temporary_view(tableName) is not None:
+            return True
         database_name, name = resolve(tableName, dbName or self._current)
         return table(database_name, name) is not None
+
+    def dropTempView(self, viewName):
+        """Drop the local temporary view `viewName`.
+
+        "Returns true if this view is dropped successfully, false otherwise" — a view the
+        session holds none of is nothing to drop, and the view is the session's own, so no
+        metastore is reached either way.
+        """
+        return self._session._drop_view(viewName, False)
+
+    def dropGlobalTempView(self, viewName):
+        """Drop the global temporary view `viewName`, answering whether one was held."""
+        return self._session._drop_view(viewName, True)
 "#;

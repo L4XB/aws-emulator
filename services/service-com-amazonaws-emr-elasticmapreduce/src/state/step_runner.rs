@@ -432,7 +432,7 @@ pub(super) fn cte_names(statement: &Statement) -> Vec<String> {
 }
 
 /// An identifier as the parse renders it, without the quoting a dialect spells it with.
-fn unquote(value: &str) -> &str {
+pub(super) fn unquote(value: &str) -> &str {
     value.trim_matches(|character| character == '`' || character == '"' || character == '\'')
 }
 

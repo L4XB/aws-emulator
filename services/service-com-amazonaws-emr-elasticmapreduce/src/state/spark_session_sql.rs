@@ -22,6 +22,12 @@
 //! on: an analysis failure over a table the catalog holds none of apart from a failure of the
 //! engine itself.
 //!
+//! A relation the SESSION itself holds is resolved in the session rather than in that
+//! metastore: a dataset the program registered as a temporary view travels with the statement
+//! that names it, and is loaded into the same engine and planned over by the same statement as
+//! a table read off the catalog — ahead of a table of the same name, which is the order a
+//! session resolves a relation in.
+//!
 //! A statement nothing here ran — one on a cluster whose metastore this emulator does not hold,
 //! one whose effect is of a class this crate does not apply, one past a bound below — is
 //! answered by the refusal that says so. It is never answered with an empty result, which
@@ -32,7 +38,7 @@ use ::service_common::spark_runtime::{
 };
 use ::service_com_amazonaws_glue_awsglue::state as glue_state;
 
-use super::step_sql_engine::{self, SqlFault, StatementResult};
+use super::step_sql_engine::{self, SessionView, SqlFault, StatementResult};
 use super::*;
 
 /// How many bytes of statement text ONE submission may carry.
@@ -53,6 +59,14 @@ const MAX_ROWS_HANDED: usize = 10_000;
 
 /// How many bytes that document may hold, for the same reason.
 const MAX_ANSWER_BYTES: usize = 8 * 1024 * 1024;
+
+/// How many TEMPORARY VIEWS of the session ONE submission carries.
+///
+/// CHOSEN, in the units everything else crossing this seam is bounded in: the session's views
+/// travel with the statement as one document, so how many relations a session hands one
+/// statement is bounded here as well as by the memory ceiling the run itself is given —
+/// generous beside any program's own count of named datasets.
+const MAX_VIEWS_CARRIED: usize = 256;
 
 /// The ENGINE one submitted Spark application's session runs its statements on.
 ///
@@ -113,7 +127,7 @@ impl SessionSql for SparkSessionSql {
             // nothing ran.
             return refused(ENGINE_FAILURE_CLASS, &not_run_message());
         };
-        match self.answer(&asked.query, &asked.database) {
+        match self.answer(&asked.query, &asked.database, &asked.views) {
             Ok(StatementResult::Applied) => applied_answer(),
             Ok(StatementResult::Answered(answered)) => {
                 rendered_answer(&answered).unwrap_or_else(|| refused(
@@ -128,13 +142,21 @@ impl SessionSql for SparkSessionSql {
 }
 
 impl SparkSessionSql {
-    /// What the engine answered for ONE statement, with `database` the session's current one.
+    /// What the engine answered for ONE statement, with `database` the session's current one and
+    /// `views` the relations the session itself holds — the datasets the program registered as
+    /// temporary views, which a name of the statement resolves to before any metastore is
+    /// reached.
     ///
     /// The statement is read by the same grammar a step's SQL client reads one by
     /// ([`parse_statements`]) and run by the same engine ([`step_sql_engine::run_statement_for`]),
     /// so the one statement text has one reading and one answer however it was submitted.
-    fn answer(&self, text: &str, database: &str) -> Result<StatementResult, SqlFault> {
-        if text.len() > MAX_STATEMENT_BYTES {
+    fn answer(
+        &self,
+        text: &str,
+        database: &str,
+        views: &[SessionView],
+    ) -> Result<StatementResult, SqlFault> {
+        if text.len() > MAX_STATEMENT_BYTES || views.len() > MAX_VIEWS_CARRIED {
             return Err(SqlFault::NotPerformed);
         }
         let statements = parse_statements(text).ok_or(SqlFault::NotPerformed)?;
@@ -146,10 +168,11 @@ impl SparkSessionSql {
         let catalog = self.catalog.as_ref().ok_or(SqlFault::NotPerformed)?;
         // A cluster whose Hive metastore is NOT the catalog this emulator holds resolves no
         // relation and applies no change in it: such a statement is run by nothing. One that
-        // names no relation and changes no metastore asks for no metastore at all, so it runs
-        // on any cluster.
+        // names no relation OF THE METASTORE and changes no metastore asks for no metastore at
+        // all — a statement over the session's own temporary views among them — so it runs on
+        // any cluster.
         if !self.metastore_is_the_catalog
-            && (!statement_tables(statement, database).is_empty()
+            && (!step_sql_engine::catalog_references(statement, database, views).is_empty()
                 || metastore_change(statement, database).is_some())
         {
             return Err(SqlFault::NotPerformed);
@@ -167,15 +190,19 @@ impl SparkSessionSql {
             statement,
             database,
             SystemTime::now(),
+            views,
         )
     }
 }
 
-/// One submission of the seam: the statement, and the database an unqualified name in it
-/// resolves in.
+/// One submission of the seam: the statement, the database an unqualified name in it
+/// resolves in, and the relations the session itself holds.
 struct Submitted {
     query: String,
     database: String,
+    /// The datasets the program registered as temporary views, which are relations of the
+    /// SESSION rather than of the metastore and so travel with the statement that names them.
+    views: Vec<SessionView>,
 }
 
 impl Submitted {
@@ -189,7 +216,79 @@ impl Submitted {
             .filter(|database| !database.is_empty())
             .unwrap_or(DEFAULT_DATABASE)
             .to_string();
-        Some(Self { query, database })
+        let views = held
+            .get("views")
+            .and_then(::serde_json::Value::as_array)
+            .map(|views| views.iter().filter_map(session_view).collect())
+            .unwrap_or_default();
+        Some(Self {
+            query,
+            database,
+            views,
+        })
+    }
+}
+
+/// One registered temporary view as the seam carries it, or `None` for an entry that is no
+/// view: its name, the scope it was registered in, its columns and its rows.
+fn session_view(held: &::serde_json::Value) -> Option<SessionView> {
+    let name = held.get("name")?.as_str()?.to_string();
+    if name.is_empty() {
+        return None;
+    }
+    // A GLOBAL temporary view is addressed in the database such views are tied to, which is the
+    // database the session states for it; one of the session's own states none.
+    let global = held
+        .get("database")
+        .and_then(::serde_json::Value::as_str)
+        .is_some_and(|database| !database.is_empty());
+    let columns: Vec<(String, String)> = held
+        .get("columns")
+        .and_then(::serde_json::Value::as_array)
+        .map(|columns| {
+            columns
+                .iter()
+                .filter_map(|column| {
+                    let name = column.get("name")?.as_str()?.to_string();
+                    let declared = column
+                        .get("type")
+                        .and_then(::serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    Some((name, declared))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let rows: Vec<Vec<Option<String>>> = held
+        .get("rows")
+        .and_then(::serde_json::Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(::serde_json::Value::as_array)
+                .map(|row| row.iter().map(view_cell).collect())
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(SessionView {
+        name,
+        global,
+        columns,
+        rows,
+    })
+}
+
+/// One cell of a registered view as the relation holds it: the text the value spells, and
+/// nothing for a value the row does not hold. The column's own type is what reads a numeric
+/// value out of that text, exactly as it is for a relation read off the metastore
+/// (`::service_common::catalog_table_rows::storage_class`).
+fn view_cell(value: &::serde_json::Value) -> Option<String> {
+    match value {
+        ::serde_json::Value::Null => None,
+        ::serde_json::Value::Bool(held) => Some(held.to_string()),
+        ::serde_json::Value::Number(held) => Some(held.to_string()),
+        ::serde_json::Value::String(held) => Some(held.clone()),
+        other => Some(other.to_string()),
     }
 }
 

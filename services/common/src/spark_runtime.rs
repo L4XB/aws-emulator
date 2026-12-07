@@ -96,8 +96,13 @@ pub const ENGINE_FAILURE_CLASS: &str = "SparkException";
 /// both as JSON documents, for the reason every other guest-to-host seam of this workspace
 /// carries documents rather than objects.
 ///
-/// What arrives: `{"query": "<the statement>", "database": "<the session's current
-/// database>"}`.
+/// What arrives: `{"query": "<the statement>", "database": "<the session's current database>",
+/// "views": [{"name": "<the name it was registered under>", "database": "<the database a
+/// GLOBAL temporary view is addressed in, empty for a session's own>", "columns": [{"name":
+/// "<name>", "type": "<the Spark type it holds>"}], "rows": [[<value>, …]]}]}` — the views are
+/// the SESSION's own relations, the datasets the program registered as temporary views, which
+/// are resolved in the session rather than in any metastore and so travel with the statement
+/// that names them.
 ///
 /// What goes back, either the answer
 /// `{"columns": [{"name": "<name>", "type": "<the Spark type it holds, where the engine states

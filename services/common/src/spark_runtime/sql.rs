@@ -112,6 +112,15 @@ MALFORMED_RECORD = (
 # is what a partition column holding no value is written under and read back from.
 HIVE_NULL_PARTITION = "__HIVE_DEFAULT_PARTITION__"
 
+# The database a GLOBAL temporary view is addressed in: such a view "is tied to a system
+# preserved database `global_temp`" (`DataFrame.createGlobalTempView`), so a statement names it
+# with that qualifier while a LOCAL temporary view is named by itself.
+GLOBAL_TEMP_DATABASE = "global_temp"
+
+# What creating a temporary view under a name the session already holds one under is refused
+# with, as Spark words that refusal — the form that REPLACES one takes any name.
+TEMP_VIEW_EXISTS = "Cannot create the temporary view %s because it already exists."
+
 # How a part file of a write is NAMED: the `part-` prefix, the zero-padded index of the task
 # that wrote it, the UUID the write job was minted with, the `-c` file counter of that task,
 # and the extension of the format the part was written in. That is the template Spark's file
@@ -1167,6 +1176,45 @@ class DataFrame(object):
         return self._derived(
             DataFrame(self._rows, self._columns, partitions, None, self._types)
         )
+
+    def createOrReplaceTempView(self, name):
+        """Register this dataset as the session's temporary view `name`.
+
+        "Creates or replaces a local temporary view with this DataFrame. The lifetime of this
+        temporary table is tied to the SparkSession that was used to create this DataFrame"
+        (`createOrReplaceTempView`): the view is a relation of the SESSION, so a statement the
+        session runs resolves that name to THIS dataset's rows rather than in the metastore —
+        which is what makes `spark.sql` over a named dataset the bridge from the dataset API to
+        SQL. A name the session already holds a view under is replaced.
+        """
+        _registering_session()._register_view(name, self, True, False)
+        return None
+
+    def createTempView(self, name):
+        """The same registration, for a name the session holds no view under yet.
+
+        "Creates a local temporary view with this DataFrame. … throws TempTableAlreadyExists
+        exception, if the view name already exists in the catalog" (`createTempView`), which is
+        the one difference from the form that replaces one.
+        """
+        _registering_session()._register_view(name, self, False, False)
+        return None
+
+    def createOrReplaceGlobalTempView(self, name):
+        """Register this dataset as the GLOBAL temporary view `name`.
+
+        "Creates or replaces a global temporary view using the given name. The lifetime of this
+        temporary view is tied to this Spark application" — so it is held for every session of
+        the application and addressed in the database such views are tied to
+        ([`GLOBAL_TEMP_DATABASE`]).
+        """
+        _registering_session()._register_view(name, self, True, True)
+        return None
+
+    def createGlobalTempView(self, name):
+        """The same global registration, for a name no global temporary view is held under."""
+        _registering_session()._register_view(name, self, False, True)
+        return None
 
     @property
     def write(self):
@@ -2243,6 +2291,72 @@ def _shuffle_partitions(held):
     return asked if asked > 0 else held
 
 
+# How many rows of ONE temporary view travel with a statement, with one row to spare, so a view
+# past the bound is known to be past it rather than carried short. CHOSEN, in the units the
+# engine that plans the statement bounds a relation in: a view's rows are carried into that
+# engine as one document, exactly as a relation read off the metastore is loaded into it.
+MAX_VIEW_ROWS = 20000
+
+
+def _registering_session():
+    """The session a temporary view is registered in: the one this application is running in.
+
+    A temporary view is a relation of a SESSION, so registering one needs a running session;
+    an application whose session has been stopped has nowhere to hold a view.
+    """
+    session = SparkSession.getActiveSession()
+    if session is None:
+        raise SparkException(
+            "a temporary view is registered in a session, and this application is running none"
+        )
+    return session
+
+
+def _identifier(name):
+    """One name as the identifier it is, with the quoting a statement may spell it with off."""
+    held = str(name).strip()
+    if len(held) >= 2 and held[:1] in ("`", '"') and held[-1:] == held[:1]:
+        return held[1:-1]
+    return held
+
+
+def _view_value(value):
+    """One cell of a registered view, as the statement seam carries it.
+
+    A number, a string, a boolean and the absent value travel as themselves; every other value
+    travels as the text it spells, which is the reading the engine gives a value of any other
+    relation it loads. A float that is no finite number is text for the same reason: the
+    document the seam carries holds numbers alone.
+    """
+    if value is None or isinstance(value, bool) or isinstance(value, str):
+        return value
+    if isinstance(value, float):
+        return value if value == value and abs(value) != float("inf") else str(value)
+    if isinstance(value, int):
+        return value
+    return str(value)
+
+
+def _view_document(name, frame, scope_global):
+    """One temporary view as the statement seam carries it: its name, its scope, the columns it
+    holds with the type each carries, and its rows.
+
+    The ROWS travel with the statement because the engine that plans and runs it is the one
+    that resolves the statement's relations ([`pyspark.sql.statements`]): a temporary view is a
+    relation of the session rather than of the metastore, so the session is what supplies its
+    data. One row past the bound is carried as well, so an engine handed the document can tell
+    a view it may not plan over from one it read whole.
+    """
+    rows = frame.take(MAX_VIEW_ROWS + 1)
+    columns = frame.columns
+    return {
+        "name": name,
+        "database": GLOBAL_TEMP_DATABASE if scope_global else "",
+        "columns": [{"name": column, "type": kind} for column, kind in frame.dtypes],
+        "rows": [[_view_value(row[column]) for column in columns] for row in rows],
+    }
+
+
 class SparkSession(object):
     """The session an application runs in, as `SparkSession.builder` hands one out."""
 
@@ -2287,13 +2401,77 @@ class SparkSession(object):
 
     _active = None
 
+    # The GLOBAL temporary views of the application: one registered as global "is tied to this
+    # Spark application" rather than to the session that registered it
+    # (`createGlobalTempView`), so every session of the application resolves it.
+    _global_views = {}
+
     def __init__(self, sparkContext):
         self._context = sparkContext
         self._jvm_gateway = gateway()
         self._java_context = JavaSparkContext(sparkContext.getConf())
         self._stopped = False
         self._catalog = None
+        # The temporary views registered in THIS session, by their folded name: a view name is
+        # resolved the way every other relation name of a session is, which is without regard
+        # to case.
+        self._views = {}
         SparkSession._active = self
+
+    def _register_view(self, name, frame, replace, scope_global):
+        """Hold `frame` as the temporary view `name` of this session, or of the application
+        where `scope_global`.
+
+        A registration that may not REPLACE one is refused where the name is taken, which is
+        what `createTempView` answers for a name the session already holds a view under.
+        """
+        held = _identifier(name)
+        views = SparkSession._global_views if scope_global else self._views
+        folded = held.lower()
+        if not replace and folded in views:
+            raise AnalysisException(TEMP_VIEW_EXISTS % (held,))
+        views[folded] = (held, frame)
+        return None
+
+    def _drop_view(self, name, scope_global):
+        """Drop the temporary view `name`, answering whether this session held one."""
+        views = SparkSession._global_views if scope_global else self._views
+        return views.pop(_identifier(name).lower(), None) is not None
+
+    def _held_view(self, name, scope_global):
+        """The dataset held under the temporary view `name`, or None where none is."""
+        views = SparkSession._global_views if scope_global else self._views
+        held = views.get(_identifier(name).lower())
+        return held[1] if held is not None else None
+
+    def _temporary_view(self, tableName):
+        """The temporary view a TABLE NAME addresses, or None where the session holds none.
+
+        A LOCAL temporary view is addressed by its name alone and a GLOBAL one by that name in
+        the database such views are tied to ([`GLOBAL_TEMP_DATABASE`]), which is how a session
+        resolves either — and why a name qualified with a database of the metastore is never a
+        local view's.
+        """
+        text = str(tableName).strip()
+        if "." in text:
+            qualifier, _marker, held = text.partition(".")
+            if _identifier(qualifier).lower() != GLOBAL_TEMP_DATABASE:
+                return None
+            return self._held_view(held, True)
+        return self._held_view(text, False)
+
+    def _view_documents(self):
+        """The temporary views a statement of this session is planned over
+        ([`_view_document`]): the session's own, and the application's global ones.
+        """
+        held = [
+            _view_document(name, frame, False) for name, frame in self._views.values()
+        ]
+        held.extend(
+            _view_document(name, frame, True)
+            for name, frame in SparkSession._global_views.values()
+        )
+        return held
 
     @property
     def sparkContext(self):
@@ -2353,15 +2531,29 @@ class SparkSession(object):
             raise SparkException(
                 "this engine runs a statement as it stands, so a parameterised one is not run"
             )
-        return _frame_of(_submitted_statement(sqlQuery, self.catalog.currentDatabase()))
+        return _frame_of(
+            _submitted_statement(
+                sqlQuery, self.catalog.currentDatabase(), self._view_documents()
+            )
+        )
 
     def table(self, tableName):
         """Returns the specified table as a `DataFrame`.
 
         The table is the one the session's catalog holds under that name — the database it
         names, or the session's current one — and its rows are read the way the statement that
-        names it reads them.
+        names it reads them. A name the session holds a TEMPORARY VIEW under is that view,
+        which is what a session resolves such a name as before any metastore is reached.
         """
+        if self._temporary_view(tableName) is not None:
+            held = str(tableName).strip()
+            if "." in held:
+                _qualifier, _marker, named = held.partition(".")
+                return self.sql(
+                    "SELECT * FROM `%s`.`%s`"
+                    % (GLOBAL_TEMP_DATABASE, _identifier(named))
+                )
+            return self.sql("SELECT * FROM `%s`" % (_identifier(held),))
         database, name = catalog.resolve(tableName, self.catalog.currentDatabase())
         return self.sql("SELECT * FROM `%s`.`%s`" % (database, name))
 

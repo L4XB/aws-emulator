@@ -102,8 +102,12 @@ async fn sources(router: &MultiServiceRouter, tag: &str) -> Sources {
     }
 }
 
-/// Create the DB cluster `identifier`, poll it to `available`, and answer the ARN Amazon RDS
-/// minted for it.
+/// Create the DB cluster `identifier`, give it the member DB instance a cluster export is read
+/// through, poll it to `available`, and answer the ARN Amazon RDS minted for it.
+///
+/// An export of a DB cluster reads the cluster where it stands, through a member DB instance, so
+/// a cluster a row exports holds one — a cluster with none is a source whose state no export can
+/// read, which is the owning service's own suite's subject.
 async fn available_cluster(router: &MultiServiceRouter, identifier: &str) -> String {
     let case = "the DB cluster a row exports";
     served(
@@ -116,6 +120,20 @@ async fn available_cluster(router: &MultiServiceRouter, identifier: &str) -> Str
                 "Engine" => "aurora-mysql",
                 "MasterUsername" => MASTER_USER,
                 "MasterUserPassword" => MASTER_PASSWORD,
+            ],
+        )
+        .await,
+    );
+    served(
+        case,
+        rds(
+            router,
+            "CreateDBInstance",
+            &params![
+                "DBInstanceIdentifier" => format!("{identifier}-member"),
+                "Engine" => "aurora-mysql",
+                "DBInstanceClass" => "db.r6g.large",
+                "DBClusterIdentifier" => identifier,
             ],
         )
         .await,

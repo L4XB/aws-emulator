@@ -41,11 +41,13 @@ const ACCOUNT: &str = "000000000000";
 const MASTER_USER: &str = "emuadmin";
 const MASTER_PASSWORD: &str = "emu-Secret-99";
 
-/// The DB instance the DB snapshot is taken of, the snapshot itself, and the DB cluster and
-/// its snapshot: lower case throughout, as the identifiers of this API are stored.
+/// The DB instance the DB snapshot is taken of, the snapshot itself, and the DB cluster, its
+/// member DB instance and its snapshot: lower case throughout, as the identifiers of this API
+/// are stored.
 const INSTANCE: &str = "emu-source-state-instance";
 const SNAPSHOT: &str = "emu-source-state-snapshot";
 const CLUSTER: &str = "emu-source-state-cluster";
+const CLUSTER_MEMBER: &str = "emu-source-state-cluster-member";
 const CLUSTER_SNAPSHOT: &str = "emu-source-state-cluster-snapshot";
 
 /// The sentence `InvalidExportSourceStateFault` carries, as this service's model states that
@@ -244,6 +246,25 @@ async fn fixture() -> Fixture {
         "the rows' DB cluster",
         SourceKind::Cluster,
         st::DB_CLUSTER_STATUS_AVAILABLE,
+    );
+    // The member DB instance the cluster is read THROUGH: an export of a DB cluster reads it
+    // where it stands, so a cluster with no member is a source nothing can be exported from
+    // whatever its status is ([`crate::export_cluster_member_instance`], whose subject that
+    // is). Here the subject is the STATE the source is in, so the cluster holds a member and
+    // every row's outcome is decided by the status alone.
+    expect_ok(
+        "the rows' member DB instance",
+        call(
+            &fixture.router,
+            "CreateDBInstance",
+            &params![
+                "DBInstanceIdentifier" => CLUSTER_MEMBER,
+                "Engine" => "aurora-mysql",
+                "DBInstanceClass" => "db.r6g.large",
+                "DBClusterIdentifier" => CLUSTER,
+            ],
+        )
+        .await,
     );
     expect_ok(
         "the rows' DB cluster snapshot",

@@ -384,6 +384,27 @@ pub fn export_source_cluster_not_found_message(identifier: &str) -> String {
     format!("DB cluster {identifier} was not found.")
 }
 
+/// What `InvalidExportSourceStateFault` carries for an export whose SOURCE DB CLUSTER holds
+/// no member DB instance.
+///
+/// An export of a DB cluster reads the cluster where it stands, and a DB cluster is read
+/// THROUGH a member DB instance — "each Aurora DB cluster consists of one or more DB
+/// instances" — so a cluster whose `DBClusterMembers` is empty is in a state nothing can be
+/// exported from, whatever its own status says. Recorded behavior words it as a statement
+/// about that cluster: the fixed text is `The source cluster ` and
+/// ` can't be exported because it doesn't have an instance.`, and the only variable part is
+/// the cluster's ARN.
+///
+/// It is this condition's OWN sentence rather than the one a source whose status the export
+/// cannot read carries ([`invalid_export_source_state_message`]): both are the same fault,
+/// and Amazon RDS says which of the two conditions stopped the export.
+#[must_use]
+pub fn export_source_cluster_without_instance_message(cluster_arn: &str) -> String {
+    format!(
+        "The source cluster {cluster_arn} can't be exported because it doesn't have an instance."
+    )
+}
+
 /// What the not-found fault of an export's SOURCE SNAPSHOT carries: the snapshot the export
 /// would have read is not there, stated in the `<resource type> <identifier> not found.` form
 /// this front door words a call that REPORTS a resource with, and naming the IDENTIFIER

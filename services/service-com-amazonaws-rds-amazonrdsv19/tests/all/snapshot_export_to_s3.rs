@@ -338,6 +338,30 @@ async fn available_cluster(destination: &Destination, case: &str, identifier: &s
     .await;
 }
 
+/// Create the member DB instance `identifier` of `cluster`: an export of a DB cluster reads
+/// the cluster through a member, so a cluster a row exports where it stands holds one.
+async fn cluster_member(
+    destination: &Destination,
+    case: &str,
+    cluster: &str,
+    identifier: &str,
+) {
+    expect_ok(
+        case,
+        call(
+            &destination.router,
+            "CreateDBInstance",
+            &params![
+                "DBInstanceIdentifier" => identifier,
+                "Engine" => "aurora-mysql",
+                "DBInstanceClass" => "db.r6g.large",
+                "DBClusterIdentifier" => cluster,
+            ],
+        )
+        .await,
+    );
+}
+
 /// The engine database a DB instance runs on.
 fn instance_database(
     destination: &Destination,
@@ -546,6 +570,9 @@ async fn an_export_writes_a_parquet_object_for_every_table_of_every_source_kind(
             SourceKind::Cluster => {
                 let cluster = "emu-layout-cluster";
                 available_cluster(&destination, case, cluster).await;
+                // A DB CLUSTER source is read through a member DB instance, so the cluster
+                // this row exports holds one ([`crate::export_cluster_member_instance`]).
+                cluster_member(&destination, case, cluster, "emu-layout-cluster-member").await;
                 seed(&cluster_database(&destination, cluster), SEEDED);
                 format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:{cluster}")
             }

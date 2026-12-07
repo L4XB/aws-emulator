@@ -1073,6 +1073,28 @@ fn resolve_export_source(
                 )
                 .into());
             }
+            // And the cluster has to HOLD a DB instance to be read through: an Aurora DB
+            // cluster "consists of one or more DB instances and a cluster volume", and an
+            // export of the cluster itself reads it where it stands rather than from a
+            // snapshot of it, so a cluster whose `DBClusterMembers` is empty — the members
+            // being the instances that name it ([`crate::state::cluster_members`], the one
+            // place that membership is read) — is a source in a state no export can read.
+            // It is the same modelled `InvalidExportSourceStateFault`, in the sentence that
+            // states THIS condition, and it is answered here, as the source resolves: the
+            // destination bucket, the export role and the grant on the key are all
+            // questions about a request whose source could be exported at all.
+            if store.cluster_members(cluster).is_empty() {
+                return Err(StartExportTaskErrorModeled::InvalidExportSourceStateFault(
+                    InvalidExportSourceStateFault {
+                        message: Some(
+                            crate::state::export_source_cluster_without_instance_message(
+                                &cluster.arn(),
+                            ),
+                        ),
+                    },
+                )
+                .into());
+            }
             // The cluster's data lives on its own cluster VOLUME — "each Aurora DB cluster
             // hosts copies of its data" and every member is opened onto that volume — so
             // that is the database an export of the cluster reads, and a cluster whose

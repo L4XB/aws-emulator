@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListNotebooks
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListNotebooks`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListNotebooks::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one `NotebookSummary` per PERSISTED notebook of ONE project of ONE domain, with
+//! the modelled `status` and `type` filters applied, in the order `sortBy`/`sortOrder` name,
+//! and `@paginated` `nextToken` pages over that order.
+//!
+//! It is a `@readonly` reporting operation (smithy_query operation="ListNotebooks"): the
+//! only write it makes is materialising the domain lifecycle steps the clock already owed.
+//!
+//! The operation models NO `ResourceNotFoundException`, so the two resources the request
+//! names are refused as bad INPUT when the store holds neither: a domain on its way out no
+//! longer holds its contents (the refusal [`crate::ops::list_projects`] answers for the same
+//! miss), and a project the domain has no record of owns nothing to list — reporting either
+//! as an empty page would claim a resource that is not there.
 //!
 //! ## Shape of an operation
 //!
@@ -148,6 +152,61 @@ impl<Eng> ListNotebooks<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50
+/// on `MaxResults`). A request naming no `maxResults` gets the top of the range.
+///
+/// A value OUTSIDE the range never reaches this handler — the generated boundary validator
+/// refuses it against the modelled `@range` first — so the clamp below is not a live
+/// defence against `maxResults=0`; it is what lets the page token be computed from
+/// `page_size - 1` without that subtraction ever underflowing.
+const MIN_MAX_RESULTS: usize = 1;
+/// The top of that same range, which is also the page size a request naming none gets.
+const MAX_MAX_RESULTS: usize = 50;
+
+/// The key this listing orders and pages a notebook by: the instant `sortBy` names, then
+/// the notebook's own id.
+///
+/// `SortKey` is CREATED_AT | UPDATED_AT (smithy_query shape="SortKey"), so the instant is
+/// when the notebook was last updated when the request asks for that field and when it was
+/// created otherwise — a request naming no `sortBy` is answered in creation order, which is
+/// also the order the store keys notebooks under. A notebook nothing has updated has no
+/// `updatedAt` of its own, so under UPDATED_AT it stands at its creation instant, which is
+/// when it last became what it is.
+///
+/// The id after the instant is what makes the key a TOTAL order ([`instant_order_key`]),
+/// so two notebooks sharing an instant still have one stable position each and a page's
+/// token (which carries this key) resumes after exactly one of them.
+fn notebook_order_key(notebook: &crate::state::Notebook, by_updated_at: bool) -> String {
+    let instant = if by_updated_at {
+        notebook.updated_at_ms.unwrap_or(notebook.created_at_ms)
+    } else {
+        notebook.created_at_ms
+    };
+    crate::state::instant_order_key(instant, &notebook.id)
+}
+
+/// One stored notebook, as this listing reports it.
+///
+/// Every member is read off the stored record, so a row of this listing and the
+/// `GetNotebook` of the same notebook cannot describe it differently. `NotebookSummary`
+/// declares no cells, metadata, parameters or lock members (smithy_query
+/// shape="NotebookSummary"), so a summary carries what it declares and nothing else.
+fn notebook_summary(notebook: &crate::state::Notebook) -> NotebookSummary {
+    NotebookSummary {
+        id: notebook.id.clone(),
+        name: notebook.name.clone(),
+        owning_project_id: notebook.owning_project_id.clone(),
+        domain_id: notebook.domain_id.clone(),
+        status: notebook.status.clone(),
+        r#type: notebook.notebook_type.clone(),
+        description: notebook.description.clone(),
+        created_at: Some(notebook.created_at()),
+        created_by: Some(notebook.created_by.clone()),
+        updated_at: notebook.updated_at(),
+        updated_by: notebook.updated_by.clone(),
+    }
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListNotebooks<Eng>
 {
@@ -165,18 +224,147 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListNotebooks` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListNotebooksErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListNotebooks"))
+        use crate::state::{
+            decode_page_token, encode_page_token, now_ms, SORT_KEY_UPDATED_AT,
+            SORT_ORDER_DESCENDING,
+        };
+        let _ = ctx;
+
+        // Every member this request carries beyond the two identifiers is bound to the
+        // QUERY and targets a modelled enum (`NotebookStatus`, `NotebookType`, `SortKey`,
+        // `SortOrder` — smithy_query operation="ListNotebooks"), and the centralized
+        // request walk refuses a value outside one of those member sets before this handler
+        // runs. So reaching here means each named filter and each named sort member IS a
+        // member of its enum, and what is left to decide is which notebooks they keep and
+        // in what order.
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListNotebooksErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise the domain lifecycle
+        // steps the clock already owed at this instant.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the listing is denied
+        // before any pagination token is decoded or any resource looked up, rather than
+        // reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(ListNotebooksErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled length,
+        // so it is refused HERE — by the handler, after authorization — and not by the
+        // validation stage. It carries the key the previous page ended on, and the refusal
+        // is the one wording every paginated operation of this service answers.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+                ListNotebooksErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string(),
+                })
+            })?),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+        let descending = input.sort_order.as_deref() == Some(SORT_ORDER_DESCENDING);
+        let by_updated_at = input.sort_by.as_deref() == Some(SORT_KEY_UPDATED_AT);
+
+        // The listing is scoped to a project OF a domain, and `owningProjectIdentifier` is
+        // required. A domain on its way out no longer holds its contents, and a project
+        // this domain has no record of owns no notebook to report; this operation models
+        // no `ResourceNotFoundException` (smithy_query operation="ListNotebooks"), so each
+        // miss is refused as input naming a resource that is not there rather than
+        // answered as an owner with nothing.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            ListNotebooksErrorModeled::ValidationException(ValidationException {
+                message: format!(
+                    "domainIdentifier {} does not identify a domain",
+                    input.domain_identifier
+                ),
+            })
+        })?;
+        if !domain.projects.contains_key(&input.owning_project_identifier) {
+            return Err(ListNotebooksErrorModeled::ValidationException(
+                ValidationException {
+                    message: format!(
+                        "owningProjectIdentifier {} does not identify a project",
+                        input.owning_project_identifier
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // One total order over the notebooks every filter keeps, by the key
+        // [`notebook_order_key`] states; `DESCENDING` walks that same sequence backwards.
+        // Each filter the request carries narrows the result, so a notebook is reported
+        // only when it satisfies all of them — and a notebook carrying no `type` at all is
+        // not one of a named type.
+        let mut ordered: Vec<(String, &crate::state::Notebook)> = domain
+            .notebooks
+            .values()
+            .filter(|notebook| notebook.owning_project_id == input.owning_project_identifier)
+            .filter(|notebook| {
+                input
+                    .status
+                    .as_deref()
+                    .is_none_or(|named| notebook.status == named)
+            })
+            .filter(|notebook| {
+                input
+                    .r#type
+                    .as_deref()
+                    .is_none_or(|named| notebook.notebook_type.as_deref() == Some(named))
+            })
+            .map(|notebook| (notebook_order_key(notebook, by_updated_at), notebook))
+            .collect();
+        ordered.sort_by(|(left, _), (right, _)| left.cmp(right));
+        if descending {
+            ordered.reverse();
+        }
+        // Resume AFTER the key the previous page ended on, in whichever direction this page
+        // runs — located by comparison, so a notebook created or changed between two pages
+        // cannot make the next page skip or repeat a different one.
+        let start = match resume_after.as_deref() {
+            Some(after) => ordered.partition_point(|(key, _)| {
+                if descending {
+                    key.as_str() >= after
+                } else {
+                    key.as_str() <= after
+                }
+            }),
+            None => 0,
+        };
+        let remaining = &ordered[start..];
+
+        let items: Vec<NotebookSummary> = remaining
+            .iter()
+            .take(page_size)
+            .map(|(_, notebook)| notebook_summary(notebook))
+            .collect();
+        // A token only when a notebook is left over, and it names the key this page ended
+        // on, so the next call resumes exactly after it.
+        let next_token = remaining
+            .get(page_size)
+            .and(remaining.get(page_size - 1))
+            .map(|(key, _)| encode_page_token(key));
+
+        Ok(ListNotebooksOutput {
+            items: Some(items),
+            next_token,
+        })
     }
 }

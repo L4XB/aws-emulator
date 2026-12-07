@@ -187,6 +187,12 @@ pub const SORT_ORDER_DESCENDING: &str = "DESCENDING";
 /// `SortFieldProject` are each just NAME).
 pub const SORT_FIELD_NAME: &str = "NAME";
 
+/// The `SortKey` member that orders a listing by when each resource was last CHANGED,
+/// rather than by when it was created (model enum `com.amazonaws.datazone#SortKey`:
+/// CREATED_AT | UPDATED_AT). Shared by every listing whose `sortBy` targets that enum, so
+/// they cannot read the same member differently.
+pub const SORT_KEY_UPDATED_AT: &str = "UPDATED_AT";
+
 /// The `DomainVersion` a domain gets when the request names none (model enum
 /// `com.amazonaws.datazone#DomainVersion`: V1 | V2).
 pub const DEFAULT_DOMAIN_VERSION: &str = "V1";

@@ -79,6 +79,13 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The model's name for this operation's input, the key its own page-size facts are recorded
+/// under ([`crate::state::ENFORCED_PAGE_SIZE_MINIMUMS`],
+/// [`crate::state::RECORDED_PAGE_SIZE_WORDINGS`]) — the one key that names a member of THIS
+/// operation, so neither the floor enforced nor the sentence stated can be another
+/// operation's.
+const INPUT_SHAPE_NAME: &str = "GetIpamDiscoveredAccountsRequest";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -167,6 +174,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .ok_or_else(|| crate::state::invalid_pagination_token_for(token))?,
             ),
         };
+
+        // "The maximum number of discovered accounts to return in one page of results"
+        // (`GetIpamDiscoveredAccountsRequest$MaxResults`). The member's `IpamMaxResults` range
+        // is the ENVELOPE the boundary walk holds a request to; this read pages with no page
+        // smaller than the floor it publishes, so a smaller one is refused here — off the
+        // request alone, before any state is read, in that operation's own code and sentence
+        // ([`crate::state::ENFORCED_PAGE_SIZE_MINIMUMS`]).
+        crate::state::require_page_size_at_enforced_minimum(
+            INPUT_SHAPE_NAME,
+            input.max_results,
+        )?;
 
         // "A resource discovery ID"
         // (`GetIpamDiscoveredAccountsRequest$IpamResourceDiscoveryId`, required): something

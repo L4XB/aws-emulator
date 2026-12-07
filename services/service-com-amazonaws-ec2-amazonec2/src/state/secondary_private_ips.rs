@@ -82,15 +82,32 @@ pub fn private_ips_not_assigned_to_interface<E>(network_interface_id: &str) -> S
 /// and cannot be left without — `AssignPrivateIpAddresses` will not move it off one either
 /// (`crate::ops::assign_private_ip_addresses`) — so it is not an address this call can take
 /// off, and the service answers that refusal as its own class rather than as an address the
-/// interface does not hold ([`private_ips_not_assigned_to_interface`]). The sentence states
-/// that rule, with the interface the request named as its only variable part.
+/// interface does not hold ([`private_ips_not_assigned_to_interface`]).
+///
+/// Worded in EC2's own template for a member's VALUE — the value, the parameter as the ec2Query
+/// wire spells it and the sentence stating what is wrong with it — so the ONE variable part is
+/// the address the REQUEST named, the address being refused, rather than any resource of the
+/// store: a caller submitting a batch of `PrivateIpAddresses` reads which one was rejected out
+/// of the quoted value. The value is echoed through [`echoed_resource_id`], so quoting it
+/// cannot amplify a request into an arbitrarily long response.
 ///
 /// The ONE wording site for that refusal.
-pub fn primary_private_ip_is_not_unassignable<E>(network_interface_id: &str) -> Scaffolded<E> {
+pub fn primary_private_ip_is_not_unassignable<E>(private_ip_address: &str) -> Scaffolded<E> {
     invalid_parameter_value(format!(
-        "The primary IP address of interface {network_interface_id} cannot be unassigned"
+        "Value ({}) for parameter {PRIVATE_IP_ADDRESS_PARAMETER} is invalid. The primary IP \
+         address of an interface cannot be unassigned.",
+        echoed_resource_id(private_ip_address)
     ))
 }
+
+/// How the ec2Query wire spells the member that carries ONE private IPv4 address of a request
+/// about an interface's addresses: `privateIpAddress`, the `@xmlName` of
+/// `UnassignPrivateIpAddressesRequest$PrivateIpAddresses`
+/// (`smithy_query(query="shape",shape="UnassignPrivateIpAddressesRequest")`).
+///
+/// EC2's value template names the parameter as the WIRE carries it, so the refusals that quote
+/// one of those addresses name it this way.
+pub const PRIVATE_IP_ADDRESS_PARAMETER: &str = "privateIpAddress";
 
 impl ComAmazonawsEc2Amazonec2State {
     /// Which network interface OF THE VPC `vpc_id` names holds `address` as a private IPv4

@@ -97,7 +97,11 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 /// the ec2Query wire carries `UnassignPrivateIpAddressesRequest$PrivateIpAddresses` under
 /// (its `@xmlName`, `smithy_query(query="operation",operation="UnassignPrivateIpAddresses")`),
 /// which is how EC2's core parameter validator names a parameter.
-const PRIVATE_IP_ADDRESSES_PARAMETER: &str = "privateIpAddress";
+///
+/// The ONE definition of that spelling is [`crate::state::PRIVATE_IP_ADDRESS_PARAMETER`], which
+/// the refusals this crate words for one of those addresses name it by, so this handler's own
+/// sentences and theirs cannot drift apart.
+const PRIVATE_IP_ADDRESSES_PARAMETER: &str = crate::state::PRIVATE_IP_ADDRESS_PARAMETER;
 
 #[derive(Debug, Clone, Default)]
 pub struct UnassignPrivateIpAddressesOutput;
@@ -279,13 +283,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // leaves every address it named exactly where it was.
         let held = store.secondary_private_ips_of_interface(network_interface_id);
         let held_all = store.private_ip_addresses_of_interface(network_interface_id);
-        if wanted
+        if let Some(primary) = wanted
             .iter()
-            .any(|address| held_all.contains(address) && !held.contains(address))
+            .find(|address| held_all.contains(*address) && !held.contains(*address))
         {
-            return Err(state::primary_private_ip_is_not_unassignable(
-                network_interface_id,
-            ));
+            // EC2 quotes the ADDRESS it is refusing, so the refusal names the first address
+            // the request listed that the interface holds as its primary one.
+            return Err(state::primary_private_ip_is_not_unassignable(primary));
         }
         if wanted.iter().any(|address| !held.contains(address)) {
             return Err(state::private_ips_not_assigned_to_interface(

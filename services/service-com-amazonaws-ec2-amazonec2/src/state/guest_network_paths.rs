@@ -382,15 +382,18 @@ impl ComAmazonawsEc2Amazonec2State {
                     (&subnet, &vpc, &instance.private_ip),
                 );
                 // Whether the network carries packets between the two at all: each side's own
-                // subnet has to hold a route to the other's address, read the one way this
-                // crate resolves a route ([`Self::route_to_address`]) — so a path a describe
-                // reports as a blackhole carries nothing here either, and a peering with a
-                // route on one side only carries nothing in either direction.
+                // subnet has to forward the other's address through a target that can DELIVER
+                // it there, read the one way this crate asks that
+                // ([`Self::route_delivering_to_address`]) — so a path a describe reports as a
+                // blackhole carries nothing here either, a peering with a route on one side
+                // only carries nothing in either direction, and a side whose only matching
+                // route sends private traffic to an internet-facing gateway carries nothing
+                // either.
                 let carries_packets = self
-                    .route_to_address(&source_subnet, &source_vpc, &instance.private_ip)
+                    .route_delivering_to_address(&source_subnet, &source_vpc, &instance.private_ip)
                     .is_some()
                     && self
-                        .route_to_address(&subnet, &vpc, &source.private_ip)
+                        .route_delivering_to_address(&subnet, &vpc, &source.private_ip)
                         .is_some();
                 ReachableHost {
                     addresses,

@@ -483,10 +483,15 @@ impl ComAmazonawsEc2Amazonec2State {
 
         // 1. The source interface itself, and the route its subnet has for the destination.
         walk.hop(self.endpoint_component(source));
-        match self.route_to_address(&source.subnet_id, &source.vpc_id, &destination_address) {
+        match self.route_delivering_to_address(
+            &source.subnet_id,
+            &source.vpc_id,
+            &destination_address,
+        ) {
             Some((route_table_id, route)) => walk.hop(route_component(&route_table_id, &route)),
             None => {
-                // Nothing forwards the packet out of the source subnet.
+                // Nothing forwards the packet out of the source subnet to where the
+                // destination is.
                 let explanation = self.no_route_explanation(source, &to_destination, None);
                 return walk.stopped(PathComponent::default(), explanation);
             }
@@ -749,6 +754,69 @@ impl ComAmazonawsEc2Amazonec2State {
             .map(|(_, route)| (route_table_id.clone(), route.clone()))
     }
 
+    /// The route the subnet `subnet_id` forwards `address` through, WHERE THAT ROUTE'S TARGET
+    /// CAN DELIVER THE PACKET THERE — `None` when the subnet forwards the address through
+    /// nothing, or through a target that cannot deliver it ([`route_target_delivers_to`]).
+    ///
+    /// Two questions, asked in the order a packet meets them: which route a subnet follows for
+    /// an address ([`Self::route_to_address`], the most specific match whose target is
+    /// available), and whether THAT target reaches the network the address belongs to. A route
+    /// that matched is not a route that delivers: a default route to an internet-facing target
+    /// carries a packet addressed to a VPC's own private space nowhere, because such an address
+    /// is not routable on the internet. The route a packet follows is still the one a describe
+    /// reports, so a client reading the table sees exactly the route asked about here.
+    ///
+    /// The ONE reading of "the network carries this packet", so every reader of it — the path a
+    /// Reachability Analyzer analysis walks and the connection a guest's own program opens —
+    /// answers the same question the same way.
+    pub fn route_delivering_to_address(
+        &self,
+        subnet_id: &str,
+        vpc_id: &str,
+        address: &str,
+    ) -> Option<(String, Route)> {
+        let (route_table_id, route) = self.route_to_address(subnet_id, vpc_id, address)?;
+        self.route_target_delivers_to(&route, address)
+            .then_some((route_table_id, route))
+    }
+
+    /// Whether `route`'s TARGET can deliver a packet addressed to `address`.
+    ///
+    /// A route that MATCHED an address is not a route that delivers it: what a target can reach
+    /// is a fact of the target. An INTERNET-FACING one — an internet gateway, an egress-only
+    /// internet gateway, a NAT gateway or a carrier gateway — sends the packet towards the
+    /// internet, which carries nothing to an address outside its own routable space
+    /// ([`address_is_not_internet_routable`]), so a default route through one delivers NOTHING
+    /// between two machines on such addresses, whichever prefix it matched. Every other target
+    /// reaches a network of the account — the VPC's own `local` route, the attachments that join
+    /// two of them (a peering connection, a transit gateway), an appliance or an endpoint in the
+    /// path — so a route through one delivers.
+    ///
+    /// Which gateway a `Route$GatewayId` names is asked of the STORE, through the one reader of
+    /// that question this crate has
+    /// ([`ComAmazonawsEc2Amazonec2State::route_next_hop_is_internet_gateway`]): that member
+    /// carries an internet gateway, a virtual private gateway and a VPC endpoint alike, so the
+    /// class of the next hop is a fact of what the account holds the id as rather than of how
+    /// the id is spelled.
+    ///
+    /// An address the internet DOES carry is the other way round: it is exactly what an
+    /// internet-facing target reaches, so no target is excluded for one.
+    fn route_target_delivers_to(&self, route: &Route, address: &str) -> bool {
+        if !address_is_not_internet_routable(address) {
+            return true;
+        }
+        let internet_facing = [
+            route.egress_only_internet_gateway_id.as_deref(),
+            route.nat_gateway_id.as_deref(),
+            route.carrier_gateway_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|target| !target.is_empty())
+            || self.route_next_hop_is_internet_gateway(route);
+        !internet_facing
+    }
+
     /// The route the subnet `subnet_id` forwards traffic to the GATEWAY `gateway_id` through,
     /// with the table it is in.
     ///
@@ -983,6 +1051,38 @@ fn route_target_names(route: &Route, target_id: &str) -> bool {
     .into_iter()
     .flatten()
     .any(|named| named == target_id)
+}
+
+/// Whether `address` is in one of the address spaces a packet cannot be routed to ACROSS the
+/// public internet, which is what makes an internet-facing next hop unable to deliver to it.
+///
+/// A VPC's own space is the case this answers: "we recommend that you specify a CIDR block from
+/// the private IPv4 address ranges" and those addresses "are not globally unique" (Amazon VPC
+/// User Guide, "VPC CIDR blocks"), beside the two other spaces an account's own networks draw
+/// from and the internet does not carry — the shared address space AWS hands out for
+/// carrier-grade translation, and IPv6 unique-local addresses. An IPv6 address AWS assigns a VPC
+/// from its own pools is a GLOBAL unicast address, so it is not in this class and nothing is
+/// excluded for one.
+fn address_is_not_internet_routable(address: &str) -> bool {
+    match address.trim().parse::<::std::net::IpAddr>() {
+        Ok(::std::net::IpAddr::V4(address)) => {
+            let [first, second, _, _] = address.octets();
+            address.is_private()
+                || address.is_link_local()
+                || address.is_loopback()
+                // The shared address space, `100.64.0.0/10`.
+                || (first == 100 && (64..=127).contains(&second))
+        }
+        Ok(::std::net::IpAddr::V6(address)) => {
+            let leading = address.segments()[0];
+            address.is_loopback()
+                // Unique-local addresses, `fc00::/7`, and link-local ones, `fe80::/10`.
+                || leading & 0xfe00 == 0xfc00
+                || leading & 0xffc0 == 0xfe80
+        }
+        // Not an address at all: nothing to exclude a target for.
+        Err(_) => false,
+    }
 }
 
 /// The route `route`, in the table `route_table_id`, as a hop of the forward path: the table

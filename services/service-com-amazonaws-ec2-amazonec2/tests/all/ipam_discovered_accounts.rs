@@ -483,10 +483,11 @@ async fn max_results_pages_the_report_and_the_walk_ends() {
     let discovery = default_discovery(case, &router, &[]).await;
     let account = engine::emulator_account_id().to_string();
 
-    // The model's own range for the member is 1..1000
-    // (`smithy_query(query="operation",operation="GetIpamDiscoveredAccounts")`), so 1 is the
-    // smallest page a request may ask for and 1000 the largest.
-    for size in [1_usize, 2, 999, 1000] {
+    // The page sizes this read SERVES: its own floor is 100 and its ceiling the 1000 its
+    // `MaxResults` publishes (`crate::state::ENFORCED_PAGE_SIZE_MINIMUMS` holds the floor the
+    // service enforces above the member's modelled range), so 100 is the smallest page a
+    // request may ask for and 1000 the largest.
+    for size in [100_usize, 101, 999, 1000] {
         let row = format!("MaxResults={size}");
         let mut walked: Vec<String> = Vec::new();
         let mut token: Option<String> = None;

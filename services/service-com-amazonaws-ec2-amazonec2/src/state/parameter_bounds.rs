@@ -609,6 +609,70 @@ pub const NETWORK_INSIGHTS_PAGE_SIZE_RANGE: (i32, i32) = (1, 100);
 /// cannot drift apart.
 pub const IPAM_DISCOVERY_STATED_PAGE_SIZE_RANGE: (i32, i32) = (100, 1000);
 
+/// The page-size FLOOR the service behind an operation enforces ABOVE the minimum its
+/// `MaxResults` member's own `@range` publishes, keyed to the INPUT SHAPE — the one key that
+/// names a member of ONE operation, exactly as the page-size codes and sentences are keyed
+/// ([`RECORDED_PAGE_SIZE_WORDINGS`]).
+///
+/// A member's `@range` is the ENVELOPE a request has to stay inside, which the boundary walk
+/// already enforces; the operation behind it may page with no page smaller than its own floor,
+/// and a request asking for a smaller one is REFUSED rather than served a page the operation
+/// does not serve. Keyed per operation because EC2 is not uniform here: an operation not named
+/// carries only its member's published minimum.
+///
+/// The IPAM resource-discovery read of the accounts a discovery monitors is recorded refusing a
+/// page size below 100 while its member's `IpamMaxResults` publishes a minimum of 1
+/// (`smithy_query(query="operation",operation="GetIpamDiscoveredAccounts")`), stating the floor
+/// and the ceiling its own sentence carries ([`IPAM_DISCOVERY_STATED_PAGE_SIZE_RANGE`]), so the
+/// bound enforced is the one that sentence states.
+pub const ENFORCED_PAGE_SIZE_MINIMUMS: &[(&str, i32)] = &[(
+    "GetIpamDiscoveredAccountsRequest",
+    IPAM_DISCOVERY_STATED_PAGE_SIZE_RANGE.0,
+)];
+
+/// The floor the operation reading `input_shape` enforces on its page size
+/// ([`ENFORCED_PAGE_SIZE_MINIMUMS`]), or `None` when it publishes none above its member's own
+/// `@range`.
+pub fn enforced_page_size_minimum(input_shape: &str) -> Option<i32> {
+    ENFORCED_PAGE_SIZE_MINIMUMS
+        .iter()
+        .find(|(shape, _)| *shape == input_shape)
+        .map(|(_, minimum)| *minimum)
+}
+
+/// Hold a request's `MaxResults` to the floor the operation reading `input_shape` enforces,
+/// refusing a smaller page with that operation's own recorded page-size code and sentence
+/// ([`recorded_page_size_code`], [`page_size_outside_range_message`]).
+///
+/// `Ok(())` for a request naming no page size — one that asks for no page size is not asking
+/// for a page the operation will not serve — and for every operation that publishes no floor
+/// above its member's `@range`. Judged from the REQUEST alone, so a handler answers it before
+/// it reads any state: the value is outside what the operation pages with whatever the store
+/// holds.
+pub fn require_page_size_at_enforced_minimum<E>(
+    input_shape: &str,
+    max_results: Option<i32>,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    let (Some(max_results), Some(minimum)) = (max_results, enforced_page_size_minimum(input_shape))
+    else {
+        return Ok(());
+    };
+    if max_results >= minimum {
+        return Ok(());
+    }
+    Err(crate::scaffolded::Scaffolded::service_error(
+        recorded_page_size_code(Some(input_shape), PageSizeBound::Smallest)
+            .unwrap_or(INVALID_MAX_RESULTS),
+        400,
+        page_size_outside_range_message(
+            Some(input_shape),
+            &max_results.to_string(),
+            &minimum.to_string(),
+            PageSizeBound::Smallest,
+        ),
+    ))
+}
+
 /// The `(parameter spelling, comparison clause)` a paged operation whose own wording is not
 /// recorded answers: the member in the lowerCamel the rest of this service's `maxResults`
 /// sentences name it in ([`max_results_below_bound_message`]), and the bound admitted — the

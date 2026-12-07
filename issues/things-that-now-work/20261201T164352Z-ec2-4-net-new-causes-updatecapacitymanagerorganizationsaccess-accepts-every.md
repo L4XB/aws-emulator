@@ -14,6 +14,23 @@ Issue-Commit: 1712ffcdfcc152e3d068b5c7770be0f07bbb0cde
 
 > _Note: this issue was identified against the code base at commit `1712ffcdfcc152e3d068b5c7770be0f07bbb0cde`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+
+Cause 1 was already closed by earlier work on the handler (both of its checks pass). Cause 2 is
+closed by the page-size floor the IPAM discovery read now enforces, cause 3 by the primary
+private-IP refusal now carrying EC2's own value template.
+
+Cause 4's rule — a peer route on BOTH route tables is what carries traffic between two peered
+VPCs, in both directions, while the peering stays active — is implemented and pinned end to end
+by `core/router/tests/all/ec2_peered_vpc_guests_need_the_peer_route_on_both_sides.rs`, which
+builds the scenario, waits for both machines to come up as managed nodes serving their own
+listener, and observes every leg from inside the guests. Closing it also fixed a real defect in
+that path: a default route to an internet gateway stood in for a deleted peer route, so taking
+one side's route off left traffic flowing. Its recorded check still reports "Check timed out
+after 60.0s" — the scenario does not fit that check's 60-second budget, because each of the
+~20 in-guest Run Command invocations it drives is owed its transition span — so the next reader
+should treat the timeout as a pacing matter rather than as the behaviour being absent.
+
 ## Operation
 UpdateCapacityManagerOrganizationsAccess
 

@@ -526,10 +526,15 @@ async fn a_refused_unassignment_says_why_and_takes_nothing_off() {
         primary, not_held,
         "the primary address must be refused as its own class, both answered {primary:?}"
     );
-    assert!(
-        primary.contains(&subject),
-        "case \"the primary address\": the refusal must name the interface the request asked \
-         about, got {primary:?}"
+    // EC2 words that refusal in its template for a member's VALUE, whose one variable part is
+    // the ADDRESS the request named — the offending value, which is what a caller submitting a
+    // batch of addresses reads to learn which one was rejected.
+    assert_eq!(
+        primary,
+        "Value (10.90.31.100) for parameter privateIpAddress is invalid. The primary IP \
+         address of an interface cannot be unassigned.",
+        "case \"the primary address\": the refusal must quote the address the request named, \
+         got {primary:?}"
     );
 
     // A request that omits the interface entirely never reaches the operation:

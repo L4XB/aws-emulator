@@ -29,12 +29,14 @@
 //! so a window no longer than one step is answered in ONE page carrying every
 //! trace it holds — a trace just accepted is in the answer to the minutes-wide
 //! window that covers it. `ApproximateTime` labels the answer with the start of
-//! the RESULTS THAT PAGE SERVES: the start of the page's own step, which is the
-//! `StartTime` the request named for a window answered in one page and one
-//! step-length further back per page after that
-//! ([`crate::state::page_approximate_time`]), so the label is always an instant
-//! the request's own bounds name and never a boundary of a grid the query did
-//! not ask about. A `NextToken` is due while the query has
+//! the stretch of time THAT PAGE READS ITS RESULTS OUT OF, which is its own step
+//! of the requested window: the start of the bucket of the clock that step ends
+//! in while the step is a whole bucket long, and where the stretch begins when
+//! it is shorter — the step reaching the requested `StartTime`, and a window
+//! narrower than one bucket
+//! ([`crate::state::WindowPage::approximate_time`]) — so the label is always an
+//! instant inside the window the request's own bounds name, one bucket earlier
+//! per page, and never the clock. A `NextToken` is due while the query has
 //! anything left to serve — the rest of
 //! a step holding more summaries than one page carries
 //! ([`TRACE_SUMMARIES_PAGE_SIZE`]), or the step before it while the window
@@ -571,18 +573,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetTraceSummariesOutput {
             trace_summaries: Some(selected),
-            // "The start time of this page of results": the start of the step
-            // this page serves, which is where the results it carries begin —
-            // the `StartTime` the request named for a window answered in one
-            // page, and one step-length further back per page after that
-            // ([`crate::state::page_approximate_time`]). Read off the requested
-            // bounds alone, so the label is an instant the query itself named
-            // and never a boundary of a grid it did not ask about. Never the
-            // clock: when this response was built is not a time any result was
-            // recorded at.
-            approximate_time: Some(crate::state::timestamp_of(
-                crate::state::page_approximate_time(start, end, page.map_or(0, |page| page.index)),
-            )),
+            // "The start time of this page of results": where the stretch of
+            // time THIS PAGE reads its results out of begins — its own step of
+            // the requested window, labelled by the bucket of the clock that
+            // step ends in while the step is a whole bucket long, and by where
+            // the stretch begins when it is shorter, which is what the step
+            // reaching the requested `StartTime` and a window narrower than one
+            // bucket are ([`crate::state::WindowPage::approximate_time`]). Read
+            // off the requested bounds and the cursor alone, so the identical
+            // query is labelled identically. Never the clock: when this response
+            // was built is not a time any result was recorded at.
+            approximate_time: Some(crate::state::timestamp_of(page.map_or_else(
+                || crate::state::window_approximate_time(start, end),
+                |page| page.approximate_time(),
+            ))),
             traces_processed_count: Some(traces_processed),
             next_token,
         })

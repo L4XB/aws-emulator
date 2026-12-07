@@ -7,26 +7,34 @@
 //! One rule: `ApproximateTime` is "the start time of this page of results"
 //! (`smithy_query(query="shape",shape="GetTraceSummariesResult",
 //! model_path="services/service-com-amazonaws-xray-awsxray/smithy-model/com-amazonaws-xray-awsxray.json")`)
-//! — the start of the RESULTS THAT PAGE SERVES, which is the start of the page's
-//! own step of the requested window: the `StartTime` the request named for a
-//! window no longer than one step, and one step-length per page back from the
-//! requested `EndTime` beyond that. It is therefore an instant the request's own
-//! bounds name, never a boundary of a clock grid the query did not ask about and
-//! never later than the window asked about.
+//! — where the stretch of time THAT PAGE reads its results out of begins, which
+//! is its own step of the requested window. A step a whole page-length long is
+//! read out of the page-length bucket of the clock it ends in, so it is labelled
+//! by the start of that bucket; a step shorter than that — the step that reaches
+//! the requested `StartTime`, and a whole window narrower than a page-length —
+//! is read out as the stretch it is, so it is labelled by where that stretch
+//! begins. Either way the label lies inside the window asked about and follows
+//! from the requested bounds alone, never from the clock the answer was built
+//! at. The rule itself is written out once, in
+//! [`super::trace_summaries_reported_instant::reported_instant`], and imported
+//! here, so the two suites cannot drift apart on the arithmetic.
 //!
-//! The rows differ along what the rule generalises over: how the window sits
-//! relative to the absolute hour grid (a boundary inside it, a boundary just
-//! past its end, wholly inside one hour, starting on a boundary), its width (a
-//! minute, ten minutes, part of an hour, two steps) and whether the window holds
-//! a stored trace at all. The grid value each row would be labelled with is
-//! written out beside the rule's own label, so a row only passes when the two
-//! differ and the rule's one is reported.
+//! The rows differ along what the rule generalises over: the WIDTH of the window
+//! (a minute, ten minutes, part of an hour, exactly one page-length, an hour and
+//! a half, two page-lengths) and how it sits relative to the absolute hour grid
+//! (a boundary inside it, a boundary just past its end, wholly inside one hour,
+//! starting on a boundary, ending on one), and whether the window holds a stored
+//! trace at all. Which branch of the rule each PAGE falls in is asserted on the
+//! answered value: a stretch shorter than a page-length is NOT snapped to a
+//! boundary it straddles, and a whole-bucket step IS read off that grid.
 
+use super::trace_summaries_reported_instant::{bucket_start, reported_instant, step_of};
 use super::xray_wire::{
     array, close, root_document, summaries_body, trace_id, Xray, ALIGNED, HOUR,
 };
 
-/// One requested window, and what the rule says its first page is labelled with.
+/// One requested window, and what the rule says each page of a query over it is
+/// labelled with.
 struct Case {
     label: &'static str,
     /// The window's bounds, as offsets from the hour boundary [`ALIGNED`].
@@ -37,8 +45,8 @@ struct Case {
 }
 
 /// The windows every row below asks about: each is minutes to hours wide and
-/// placed so the hour boundary it is near is NOT the instant the rule labels it
-/// with, except where the request's own `StartTime` is that boundary.
+/// placed so that which branch of the rule each of its pages falls in, and
+/// whether that branch reads the clock grid, is visible in the row itself.
 fn cases() -> Vec<Case> {
     vec![
         Case {
@@ -72,7 +80,19 @@ fn cases() -> Vec<Case> {
             seeded: true,
         },
         Case {
-            label: "two steps, off the grid by ten minutes",
+            label: "exactly one page-length, off the grid by ten minutes",
+            start: 600.0,
+            end: 600.0 + HOUR,
+            seeded: true,
+        },
+        Case {
+            label: "an hour and a half, ending exactly on an hour boundary",
+            start: -1.5 * HOUR,
+            end: 0.0,
+            seeded: true,
+        },
+        Case {
+            label: "two page-lengths, off the grid by ten minutes",
             start: 600.0,
             end: 600.0 + 2.0 * HOUR,
             seeded: true,
@@ -80,35 +100,8 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-/// What the rule says the `index`th page of `[start, end)` is labelled with: the
-/// start of the step that page serves, clipped to the requested `StartTime`.
-///
-/// Written out here rather than imported from the service, so the assertion
-/// cannot agree with an implementation that is wrong.
-fn served_start(start: f64, end: f64, index: usize) -> f64 {
-    #[allow(clippy::cast_precision_loss)]
-    let steps = (index + 1) as f64;
-    let step_start = end - HOUR * steps;
-    if step_start < start {
-        return start;
-    }
-    step_start
-}
-
-/// The start of the absolute hour bucket the window ending at `end` closes in —
-/// the label this read must NOT carry, written out so each row proves the two
-/// values differ.
-fn hour_bucket(end: f64) -> f64 {
-    let floor = (end / HOUR).floor() * HOUR;
-    if close(floor, end) {
-        floor - HOUR
-    } else {
-        floor
-    }
-}
-
 #[tokio::test]
-async fn a_page_is_labelled_with_the_start_of_the_results_it_serves() {
+async fn a_page_is_labelled_with_the_start_of_the_stretch_it_reads() {
     for case in cases() {
         let xray = Xray::new();
         let label = case.label;
@@ -141,25 +134,36 @@ async fn a_page_is_labelled_with_the_start_of_the_results_it_serves() {
                 .get("ApproximateTime")
                 .as_f64()
                 .unwrap_or_else(|| panic!("case {label:?}: page {index} reports an instant"));
-            let expected = served_start(start, end, index);
+            let expected = reported_instant(start, end, index);
             assert!(
                 close(at, expected),
                 "case {label:?}: page {index} must be labelled {expected} (the start of the \
-                 results it serves), got {at}"
+                 stretch it reads), got {at}"
             );
             assert!(
                 at >= start && at <= end,
                 "case {label:?}: page {index} must be labelled inside [{start}, {end}], got {at}"
             );
-            // The defect this pins: the label is read off the requested bounds,
-            // so it is not the absolute hour bucket the window closes in unless
-            // the request itself named that instant.
-            let bucket = hour_bucket(end);
-            assert!(
-                close(at, expected) && (!close(bucket, at) || close(bucket, start)),
-                "case {label:?}: page {index} must not be labelled by the hour bucket {bucket}, \
-                 got {at}"
-            );
+            // WHICH branch of the rule this page falls in, asserted on the
+            // answered value: a step shorter than one page-length reports where
+            // its own stretch begins, which the grid boundary it straddles is
+            // not unless the request named that instant too; a whole-bucket
+            // step reports the boundary its own end falls past.
+            let (step_start, step_end) = step_of(start, end, index);
+            let bucket = bucket_start(step_end);
+            if step_end - step_start < HOUR {
+                assert!(
+                    close(at, step_start) && (!close(at, bucket) || close(step_start, bucket)),
+                    "case {label:?}: page {index} must be labelled by the start {step_start} of \
+                     the stretch it reads, not by the bucket {bucket}, got {at}"
+                );
+            } else {
+                assert!(
+                    close(at, bucket) && close(at % HOUR, 0.0),
+                    "case {label:?}: page {index} must be labelled by the bucket {bucket} its \
+                     step ends in, got {at}"
+                );
+            }
         }
 
         // The traces the window holds are still served, so labelling the answer

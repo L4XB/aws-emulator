@@ -12,9 +12,10 @@
 //!   ONE page carrying every trace it holds, wherever its bounds fall relative
 //!   to the top of an hour, and that page carries no `NextToken`;
 //! * `ApproximateTime` ("the start time of this page of results") is read off
-//!   the REQUESTED bounds like the steps themselves — the start of the step
-//!   served, which is the rule [`super::trace_summaries_reported_instant`]
-//!   asserts — so it always lies inside the window asked about;
+//!   the REQUESTED bounds — the start of the stretch of time THAT PAGE reads its
+//!   results out of, which is the rule
+//!   [`super::trace_summaries_reported_instant`] asserts — so it always lies
+//!   inside the window asked about;
 //! * a `NextToken` is due while the query has anything left to serve: the rest of
 //!   a step holding more summaries than one page carries, or the step before this
 //!   one while the window reaches into it;
@@ -38,8 +39,8 @@
 //! * and because every one of those is read from the REQUESTED window and from
 //!   the summaries it holds, translating a whole query — its window and the
 //!   traces that window covers — across an absolute hour boundary answers it
-//!   identically, member for member of the envelope, every instant in it moving
-//!   with the window.
+//!   the same way: the same traces on the same pages under the same tokens, and
+//!   the label the one the rule gives the translated window.
 //!
 //! The rows differ along what the rule generalises over: the WIDTH of the window
 //! (nothing, a second, part of an hour, an hour, several hours, the widest window
@@ -124,9 +125,10 @@ struct WindowCase {
     label: &'static str,
     start: f64,
     end: f64,
-    /// `ApproximateTime` the rule requires: the start of the step the first
-    /// page serves — one page-length back from the requested `EndTime`, clipped
-    /// to the requested `StartTime` for a window no longer than one step
+    /// `ApproximateTime` the rule requires: the start of the stretch of time
+    /// the first page reads its results out of — the bucket of the clock its
+    /// own step ends in, or where that step begins when it is shorter than one
+    /// step
     /// ([`super::trace_summaries_reported_instant::reported_instant`]).
     reported: f64,
     /// Whether the window reaches into a step before the one it ends in.
@@ -181,14 +183,14 @@ fn window_cases() -> Vec<WindowCase> {
             label: "exactly one step, off the grid",
             start: ALIGNED + 600.0,
             end: ALIGNED + HOUR + 600.0,
-            reported: ALIGNED + 600.0,
+            reported: ALIGNED + HOUR,
             earlier_step: false,
         },
         WindowCase {
             label: "one second longer than a step",
             start: ALIGNED,
             end: ALIGNED + HOUR + 1.0,
-            reported: ALIGNED + 1.0,
+            reported: ALIGNED + HOUR,
             earlier_step: true,
         },
         WindowCase {
@@ -202,7 +204,7 @@ fn window_cases() -> Vec<WindowCase> {
             label: "several steps, off the grid",
             start: ALIGNED + 600.0,
             end: ALIGNED + 3.0 * HOUR + 600.0,
-            reported: ALIGNED + 2.0 * HOUR + 600.0,
+            reported: ALIGNED + 3.0 * HOUR,
             earlier_step: true,
         },
         WindowCase {
@@ -231,8 +233,8 @@ async fn the_first_page_serves_the_windows_last_step() {
         let at = approximate_time(&answered);
         assert!(
             at.is_some_and(|at| close(at, case.reported)),
-            "case {label:?}: expected ApproximateTime {} (the start of the step the first page \
-             serves), got {at:?}",
+            "case {label:?}: expected ApproximateTime {} (the start of the stretch the first \
+             page reads), got {at:?}",
             case.reported
         );
         assert!(
@@ -284,16 +286,25 @@ async fn the_pages_walk_the_window_one_step_at_a_time_newest_first() {
     .await;
     let (start, end) = (ALIGNED + 1_800.0, ALIGNED + 1_800.0 + 3.0 * HOUR);
 
-    // The pages, newest step first: each step's own start, which is the instant
-    // the step's answer is labelled by, and the trace that step holds.
+    // The pages, newest step first: each step's own start, the instant that
+    // page is labelled by — the bucket of the clock its own step ends in — and
+    // the trace that step holds.
     let expected: Vec<(f64, f64, Vec<String>)> = vec![
-        (end - HOUR, end - HOUR, vec![stored[2].clone()]),
+        (
+            end - HOUR,
+            reported_instant(start, end, 0),
+            vec![stored[2].clone()],
+        ),
         (
             end - 2.0 * HOUR,
-            end - 2.0 * HOUR,
+            reported_instant(start, end, 1),
             vec![stored[1].clone()],
         ),
-        (end - 3.0 * HOUR, end - 3.0 * HOUR, vec![stored[0].clone()]),
+        (
+            end - 3.0 * HOUR,
+            reported_instant(start, end, 2),
+            vec![stored[0].clone()],
+        ),
     ];
 
     let mut token: Option<String> = None;
@@ -306,8 +317,8 @@ async fn the_pages_walk_the_window_one_step_at_a_time_newest_first() {
         );
         assert!(
             approximate_time(&answered).is_some_and(|at| close(at, *reports)),
-            "page {page}: expected ApproximateTime {reports} (the start of the step this page \
-             serves), got {answered:?}"
+            "page {page}: expected ApproximateTime {reports} (the start of the stretch this \
+             page reads), got {answered:?}"
         );
         assert_eq!(
             &reported(&answered),
@@ -744,14 +755,19 @@ async fn the_steps_are_cut_on_the_instant_the_request_windows_on() {
     let put = xray.put_segments(&[document]).await;
     assert_eq!(put.status, 200, "seeding the trace must succeed, got {put:?}");
 
-    // Rows: the range type, and which step of the window the trace then falls
-    // in — the one holding its start time, or the one holding its segment end
-    // time. (`Event` windows on the trace's UPDATE time, which is when this
-    // service accepted the segment rather than an instant the document carries,
-    // so it has no place in a table of windows in the past.)
-    let rows: [(&str, f64); 2] = [("TraceId", ALIGNED), ("Service", ALIGNED + HOUR)];
+    // Rows: the range type, which step of the window the trace then falls in —
+    // the one holding its start time, or the one holding its segment end time —
+    // and which page of the query serves that step, the pages being steps of the
+    // window walked back from its end. (`Event` windows on the trace's UPDATE
+    // time, which is when this service accepted the segment rather than an
+    // instant the document carries, so it has no place in a table of windows in
+    // the past.)
+    let rows: [(&str, f64, usize); 2] = [
+        ("TraceId", ALIGNED, 1),
+        ("Service", ALIGNED + HOUR, 0),
+    ];
 
-    for (range_type, step_start) in rows {
+    for (range_type, step_start, serves_on) in rows {
         let body = json!({
             "StartTime": ALIGNED,
             "EndTime": ALIGNED + 2.0 * HOUR,
@@ -762,8 +778,7 @@ async fn the_steps_are_cut_on_the_instant_the_request_windows_on() {
             first.status, 200,
             "case {range_type:?}: the window must be answered, got {first:?}"
         );
-        let newest_step = ALIGNED + HOUR;
-        let on_first_page = (step_start - newest_step).abs() < 1e-6;
+        let on_first_page = serves_on == 0;
         assert_eq!(
             reported(&first),
             if on_first_page {
@@ -777,8 +792,10 @@ async fn the_steps_are_cut_on_the_instant_the_request_windows_on() {
         // And the page of the step it does belong to reports it, whichever page
         // that is.
         let mut token = next_token(&first);
-        let mut found_on: Option<f64> = on_first_page.then_some(newest_step);
+        let mut found_on: Option<usize> = on_first_page.then_some(0);
+        let mut index = 0;
         while let Some(resume) = token {
+            index += 1;
             let page = xray
                 .call(
                     "/TraceSummaries",
@@ -794,14 +811,15 @@ async fn the_steps_are_cut_on_the_instant_the_request_windows_on() {
                 "case {range_type:?}: the resumed page must be served, got {page:?}"
             );
             if reported(&page) == vec![id.clone()] {
-                found_on = approximate_time(&page);
+                found_on = Some(index);
             }
             token = next_token(&page);
         }
-        assert!(
-            found_on.is_some_and(|at| (at - step_start).abs() < 1e-6),
-            "case {range_type:?}: the trace must be served on the page of the step at \
-             {step_start}, got {found_on:?}"
+        assert_eq!(
+            found_on,
+            Some(serves_on),
+            "case {range_type:?}: the trace must be served on page {serves_on}, the page of the \
+             step at {step_start}"
         );
     }
 }
@@ -911,8 +929,8 @@ async fn a_translated_multi_step_window_pages_identically_whatever_the_grid() {
             let at = approximate_time(page);
             assert!(
                 at.is_some_and(|at| close(at, expected)),
-                "case {label:?}: page {index} must be labelled {expected}, where the step \
-                 [{step_start}, {step_end}) begins, got {at:?}"
+                "case {label:?}: page {index} must be labelled {expected}, the start of the \
+                 stretch it reads while serving the step [{step_start}, {step_end}), got {at:?}"
             );
             assert_eq!(
                 reported(page),

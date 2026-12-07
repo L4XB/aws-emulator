@@ -3646,8 +3646,12 @@ impl ComAmazonawsMpaAwsfluffycoreserviceState {
         self.idempotency_tokens
             .retain(|_, first| first.arn != arn);
         // A session asks ONE team's approvers, so it cannot outlive that team: when the
-        // team is gone its sessions name nobody, and `GetSession` answers for them the
-        // same 404 `GetApprovalTeam` answers for the team. The identity-source references
+        // team is gone its sessions name nobody, and every operation addressed by one of
+        // their ARNs answers what any session ARN this store holds nothing under earns —
+        // `AccessDeniedException` (403)
+        // ([`ComAmazonawsMpaAwsfluffycoreserviceState::visible_session`]), never the 404
+        // `GetApprovalTeam` answers for the team itself, because whether a session exists
+        // is not something this service tells a caller. The identity-source references
         // those session records held go with them, which is what makes deleting the team
         // the remedy the in-use refusal names
         // ([`ComAmazonawsMpaAwsfluffycoreserviceState::team_arn_using_identity_source`]).

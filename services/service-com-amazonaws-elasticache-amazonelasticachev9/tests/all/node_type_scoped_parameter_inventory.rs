@@ -212,7 +212,7 @@ async fn every_published_node_type_carries_a_value_in_every_node_type_scoped_par
                 assert_eq!(
                     node_types,
                     published,
-                    "case {case}: expected a value for every published node type, got {:?}",
+                    "case {case}: expected a value for every node type this line runs, got {:?}",
                     reported_pairs
                 );
                 assert_eq!(

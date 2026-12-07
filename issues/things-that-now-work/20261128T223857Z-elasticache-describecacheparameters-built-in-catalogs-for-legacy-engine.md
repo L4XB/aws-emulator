@@ -96,3 +96,53 @@ Model evidence: Smithy com.amazonaws.elasticache#CacheParameterGroupDetails decl
 7. Cause 5: replay task#8 ('4.0.9'); compare CacheNodeTypeSpecificParameters and Parameters[0..51]. task#9 is in the same cluster.
 8. Cause 6: replay task#10 ('5.0.0'); compare CacheNodeTypeSpecificParameters and Parameters[0..56]. task#11 is in the same cluster.
 9. All six steps answer 200 in both the recording and the emulator; the divergence is entirely in the body.
+
+## Resolution
+
+All six causes are the same fault on six datasets, and the fault is the one the resolved
+20261206T201956Z records for the whole published set of families, legacy lines included: the
+`CacheNodeTypeSpecificParameters` member itself is served (and has been since 20261121T135312Z),
+so "the response carries NO CacheNodeTypeSpecificParameters list at all" no longer reproduces —
+each legacy line reports the entries its own catalog publishes, with the entry counts these causes
+state (2 for the Memcached catalog, 3 for the Redis OSS-compatible lines), the `AllowedValues`
+each cause pins (`1-100000` for the Memcached cache size, `0-` for the memory bound and the
+replica output-buffer bounds), the `MinimumEngineVersion` its line floor gives a setting older
+than the line (1.4.5, 2.6.13, 2.8.6, 3.2.4, 4.0.9 and 5.0.0 respectively) and no single
+`ParameterValue` on an entry whose value the node type fixes.
+
+The rule the six datasets are held to: **a parameter whose value the cache node type fixes reports
+one `CacheNodeType`/`Value` pair per cache node type the family's own engine LINE can run, each
+value that node type's published capacity or the share of it the parameter is** — the Memcached
+cache size the capacity in mebibytes and its thread count one per vCPU, the Redis OSS-compatible
+memory bound the whole capacity in bytes and a replica's output-buffer bound a tenth of it. A node
+type family the service publishes only from a later engine release onward is therefore reported by
+the lines that reach that release and by no line below it, which is why a legacy line's coverage
+is narrower than a current line's rather than every family answering with one list. The releases
+are the model's own, through the one reading this crate holds of them: the node-type catalogue
+(`ops::list_allowed_node_type_modifications::NODE_TYPE_FAMILIES`) flags the families
+`CreateCacheClusterMessage$CacheNodeType` gates — M6g, R6g and T4g, "available only for Redis OSS
+engine version 5.0.6 onward and for Memcached engine version 1.5.16 onward" — and gates no other
+family, so every line reports the rest. Both reads that carry the list
+(`DescribeCacheParameters` and `DescribeEngineDefaultParameters`), through a family default group,
+a cluster-mode-on default and a group created from the family, project the published capacity
+table through that same gate.
+
+What this change adds is the coverage of that rule on the six LEGACY lines these causes name,
+pinned over the wire for each of them through all three reads
+(`tests/all/node_type_generation_engine_releases.rs`): the entry set and its published order, each
+entry's `AllowedValues`, its line-floor `MinimumEngineVersion`, its `Source` and its absence from
+the plain `Parameters`; the node types each line runs, with a generation no release gates present
+on every line and the Graviton2 generation present exactly on the line that reaches its release;
+and the value a node type fixes, on ten (family, parameter, node type) rows spanning the previous,
+fourth and fifth generations at their smallest and largest sizes.
+
+Declined residual, on the ground the resolved 20261206T201956Z, 20261203T040249Z and
+20261129T101236Z record, for all six causes: the per-family plain `Parameters` INVENTORY — its row
+set, its length and its per-row `Description` text. That dataset is recorded behaviour only
+(nothing in the model enumerates a catalog's contents), the recording is not readable from here,
+and `state::ParameterRow` records that a row is finished by transcribing the published wording and
+never by composing a sentence about the parameter — so closing the gap by authoring prose would
+add more emulator-authored text, which is the defect itself. The trace sweep re-files that residue
+under its own replay key (`$...Parameters.Parameter[*]`), not this issue's
+(`$...CacheNodeTypeSpecificParameters.CacheNodeTypeSpecificParameter[*]`), for as long as it
+stands.

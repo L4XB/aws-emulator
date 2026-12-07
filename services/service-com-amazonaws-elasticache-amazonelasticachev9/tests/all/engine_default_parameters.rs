@@ -553,7 +553,9 @@ async fn a_node_type_specific_parameter_carries_one_value_per_published_node_typ
         ),
         ("memcached1.6", &["max_cache_memory", "num_threads"]),
     ];
-    let published: BTreeSet<&str> = state::NODE_TYPE_CAPACITIES
+    // Every cache node type this service publishes a capacity for, which each
+    // family's own line then narrows to the ones it can run.
+    let capacities: BTreeSet<&str> = state::NODE_TYPE_CAPACITIES
         .iter()
         .map(|(node_type, _, _)| *node_type)
         .collect();
@@ -563,7 +565,7 @@ async fn a_node_type_specific_parameter_carries_one_value_per_published_node_typ
         // lines that reach it and by no line below it, so the count and the set
         // below are the line's and not the whole capacity table's.
         let line_runs = expected_node_types(family);
-        let published: BTreeSet<&str> = published
+        let published: BTreeSet<&str> = capacities
             .iter()
             .copied()
             .filter(|node_type| line_runs.contains(*node_type))
@@ -597,7 +599,7 @@ async fn a_node_type_specific_parameter_carries_one_value_per_published_node_typ
         assert_eq!(
             node_types.len(),
             published.len() * expected.len(),
-            "case {family}: expected one value per published node type for each of \
+            "case {family}: expected one value per node type this line offers for each of \
              {expected:?}, got {node_types:?}"
         );
         assert_eq!(
@@ -608,7 +610,7 @@ async fn a_node_type_specific_parameter_carries_one_value_per_published_node_typ
         let reported: BTreeSet<&str> = node_types.into_iter().collect();
         assert_eq!(
             reported, published,
-            "case {family}: the node types must be the ones this service publishes, \
+            "case {family}: the node types must be the ones this family's line offers, \
              got {reported:?}"
         );
         for value in &values {

@@ -231,8 +231,8 @@ async fn every_family_reports_its_node_type_scoped_parameters_as_a_populated_lis
         assert_eq!(
             node_types.len(),
             published.len() * scoped.len(),
-            "case {family}: expected one pair per published node type for each of {:?}, got \
-             {node_types:?}",
+            "case {family}: expected one pair per node type this line offers for each of {:?}, \
+             got {node_types:?}",
             scoped.iter().map(|row| &row.name).collect::<Vec<_>>()
         );
         assert_eq!(
@@ -243,7 +243,7 @@ async fn every_family_reports_its_node_type_scoped_parameters_as_a_populated_lis
         assert_eq!(
             node_types.iter().copied().collect::<BTreeSet<&str>>(),
             published,
-            "case {family}: the node types are the ones this service publishes, got {}",
+            "case {family}: the node types are the ones this family's line offers, got {}",
             reply.body
         );
         for (index, value) in values.iter().enumerate() {

@@ -11,6 +11,12 @@
 //! metadata about the call: it never carries the contact's own data, and nothing about
 //! it reaches the answer or the store.
 //!
+//! A record is about a call that RAN: a request the shape refuses is answered at the
+//! boundary, before any handler of this service is reached, so it attempts no change and
+//! records nothing — whether the constraint it broke is one the framework's walk applies
+//! or one this service applies itself
+//! ([`a_request_refused_at_the_boundary_records_nothing`]).
+//!
 //! The rows below span what the rule generalises over: the six operations of this
 //! service that write ([`CreateEmailContact`, `SendActivationCode`,
 //! `ActivateEmailContact`, `TagResource`, `UntagResource`, `DeleteEmailContact`]), the
@@ -27,6 +33,7 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_notificationscontacts_notificationscontacts::state::MAX_EMAIL_CONTACTS;
 
 use super::{
     call_signed_for, emulator, emulator_with_notifications, issued_code, label, unknown_arn,
@@ -45,6 +52,7 @@ const CONTACT_LIFECYCLE_AKID: &str = "AKIDAUDITLIFECYCLE";
 const ACTIVATION_AKID: &str = "AKIDAUDITACTIVATION";
 const TAG_WRITE_AKID: &str = "AKIDAUDITTAGS";
 const REFUSAL_AKID: &str = "AKIDAUDITREFUSALS";
+const BOUNDARY_REFUSAL_AKID: &str = "AKIDAUDITBOUNDARY";
 const REPORTING_AKID: &str = "AKIDAUDITREPORTING";
 const FIRST_IDENTITY_AKID: &str = "AKIDAUDITFIRSTCALLER";
 const SECOND_IDENTITY_AKID: &str = "AKIDAUDITSECONDCALLER";
@@ -460,15 +468,22 @@ async fn a_refused_state_change_is_attributed_too() {
     let missing = unknown_arn('z');
     let _ = capture.drain_for(akid);
 
-    // A create the handler refuses on the contact-name pattern it applies itself.
-    let (status, body) = create_as(&em, akid, "a name with spaces", "spaced@example.com").await;
+    // A create the handler refuses on the published per-account email-contact quota: the
+    // store is what refuses it, so the call RAN and owes a record. (A create the SHAPE
+    // refuses never reaches the handler — see
+    // [`a_request_refused_at_the_boundary_records_nothing`].)
+    for index in 0..MAX_EMAIL_CONTACTS {
+        let _ = create_ok_as(&em, akid, &format!("held-{index}")).await;
+    }
+    let _ = capture.drain_for(akid);
+    let (status, body) = create_as(&em, akid, "past-the-quota", "past@example.com").await;
     assert_eq!(
-        status, 400,
-        "a name outside the modelled pattern must be refused, got {status} / {body:?}"
+        status, 402,
+        "a create past the per-account quota must be refused, got {status} / {body:?}"
     );
     assert_attributed(
         &capture.drain_for(akid),
-        "a create refused on its name",
+        "a create refused on the per-account quota",
         "CreateEmailContact",
         akid,
         "refused",
@@ -504,6 +519,61 @@ async fn a_refused_state_change_is_attributed_too() {
             akid,
             "refused",
             0,
+        );
+    }
+}
+
+/// RULE (the other side of it): a request the SHAPE refuses is answered at the boundary,
+/// before any handler of this service runs, so it attempted no change and records nothing.
+///
+/// The rows differ along what that rule generalises over: which operation the request named,
+/// which member carries the offending value, and WHICH applier the broken constraint belongs
+/// to — one the framework's centralized walk applies itself (a `@length`, an ARN expression)
+/// and one this service has to apply (the `EmailContactName` class, the reserved tag-key
+/// prefix), including a request that breaks one of each. Whichever it is, the answer is the
+/// modelled 400 and the audit trail stays empty.
+#[tokio::test]
+async fn a_request_refused_at_the_boundary_records_nothing() {
+    let capture = audit_capture();
+    let em = emulator();
+    let akid = BOUNDARY_REFUSAL_AKID;
+    let arn = create_ok_as(&em, akid, "boundary").await;
+    let _ = capture.drain_for(akid);
+
+    // (case, the call)
+    let rows: Vec<(&str, (u16, Value))> = vec![
+        (
+            "a create whose name is outside the class the model declares",
+            create_as(&em, akid, "a name with spaces", "spaced@example.com").await,
+        ),
+        (
+            "a create whose name is past its modelled length",
+            create_as(&em, akid, &"n".repeat(65), "long@example.com").await,
+        ),
+        (
+            "a create breaking a walk-applied length and a hand-applied expression at once",
+            create_as(&em, akid, &"n".repeat(65), "missing-the-separator").await,
+        ),
+        (
+            "a tag write naming a key in the reserved namespace",
+            tag_as(&em, akid, &arn, "aws:owner", "infra").await,
+        ),
+        (
+            "a tag removal naming a key in the reserved namespace",
+            untag_as(&em, akid, &arn, "aws:owner").await,
+        ),
+    ];
+
+    for (case, (status, body)) in rows {
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a request the shape refuses must be a 400, got {status} / {body:?}"
+        );
+        let records = capture.drain_for(akid);
+        assert!(
+            records.is_empty(),
+            "case {case:?}: a request refused before any handler ran attempts no change, so it \
+             records nothing, got {records:?}"
         );
     }
 }

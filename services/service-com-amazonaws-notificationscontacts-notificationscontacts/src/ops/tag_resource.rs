@@ -121,6 +121,23 @@ impl From<TagResourceErrorModeled> for TagResourceError {
     }
 }
 
+/// Every violation of a modelled `@pattern` of this operation's input the framework's
+/// centralized walk cannot find: one for the `tags` member when a KEY of the map is outside
+/// the modelled `TagKey` expression (see `crate::state::satisfies_tag_key_pattern` for why
+/// the walk cannot apply it, and `crate::state::tag_map_key_violations` for why a map blames
+/// the member rather than a position in it).
+///
+/// The ONE place this operation's hand-applied expressions are judged, so the refusal the
+/// boundary front words before the handler runs
+/// (`crate::service::validation::ModelledValidation`, which states these beside the
+/// violations the walk DID find, in one answer) and the one this handler words for a
+/// request that reached it cannot judge different values.
+pub(crate) fn hand_applied_pattern_violations(
+    input: &TagResourceInput,
+) -> Vec<crate::state::PatternViolation> {
+    crate::state::tag_map_key_violations("tags", input.tags.keys().map(String::as_str))
+}
+
 /// The `TagResource` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -169,11 +186,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // `arn`'s pattern and the `tags` map's own 0..200 length and value length are
-        // modelled in a form the centralized walk applies, so anything outside them is
-        // already a 400 before this body runs. The KEY pattern is not: the walk captures
-        // no map-key constraints and could not compile this one anyway, so this handler
-        // applies it (see `crate::state::satisfies_tag_key_pattern`) before anything
-        // else — an input the shape refuses is a 400 whatever resource the request names.
+        // modelled in a form the centralized walk applies. The KEY pattern is not: the
+        // walk captures no map-key constraints and could not compile this one anyway, so
+        // this operation states it itself ([`hand_applied_pattern_violations`]). Both are
+        // judged BEFORE the request reaches this body, by the boundary front that states
+        // what the walk found and what this operation found in one refusal
+        // (`crate::service::validation::ModelledValidation`), so a request breaking one of
+        // each is answered once. The check stays here as the second line of defence for a
+        // request that reaches the handler without passing that front — an input the shape
+        // refuses is a 400 whatever resource the request names.
         // This call changes stored state, so it is ATTRIBUTED to the identity the request
         // presented, the way every state-changing call of this service is
         // ([`crate::state::audit`]); nothing about that identity reaches the answer or the
@@ -181,7 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are attributable too.
         let mut audited = crate::state::audit::AuditedCall::attempt(Self::NAME, ctx.parts());
 
-        crate::state::check_tag_map_keys("tags", input.tags.keys().map(String::as_str))
+        crate::state::refuse_pattern_violations(&hand_applied_pattern_violations(&input))
             .map_err(TagResourceErrorModeled::ValidationException)?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

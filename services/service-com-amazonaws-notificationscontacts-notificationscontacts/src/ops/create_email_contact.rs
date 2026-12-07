@@ -115,6 +115,38 @@ impl From<CreateEmailContactErrorModeled> for CreateEmailContactError {
     }
 }
 
+/// Every violation of a modelled `@pattern` of this operation's input the framework's
+/// centralized walk cannot reproduce, in the order the input shape declares the members
+/// they belong to: `name` against `EmailContactName`'s character class, `emailAddress`
+/// against `EmailContactAddress`' expression read with the ECMA-262 `.` the model means,
+/// and the KEYS of `tags` against `TagKey`'s expression. Each applier states why the walk
+/// cannot apply its expression (`crate::state::satisfies_email_contact_name_pattern`,
+/// `crate::state::satisfies_email_contact_address_pattern`,
+/// `crate::state::satisfies_tag_key_pattern`).
+///
+/// The ONE place this operation's hand-applied expressions are judged, so the refusal the
+/// boundary front words before the handler runs
+/// (`crate::service::validation::ModelledValidation`, which states these beside the
+/// violations the walk DID find, in one answer) and the one this handler words for a
+/// request that reached it cannot judge different values. All of them are judged before any
+/// is refused, so a request outside several of these expressions is told about every one.
+pub(crate) fn hand_applied_pattern_violations(
+    input: &CreateEmailContactInput,
+) -> Vec<crate::state::PatternViolation> {
+    let mut offences = crate::state::email_contact_name_violations("name", &input.name);
+    offences.extend(crate::state::email_contact_address_violations(
+        "emailAddress",
+        &input.email_address,
+    ));
+    if let Some(tags) = input.tags.as_ref() {
+        offences.extend(crate::state::tag_map_key_violations(
+            "tags",
+            tags.keys().map(String::as_str),
+        ));
+    }
+    offences
+}
+
 /// The `CreateEmailContact` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -153,24 +185,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `name`'s 1..64 length, `emailAddress`'s 6..254 length and the `tags` map's
         // 0..200 length and value length are modelled in a form the centralized walk
-        // applies, so a value outside them is already a 400 `ValidationException` before
-        // this body runs. Every modelled `@pattern` in this input is applied HERE
-        // instead, because the walk's engine does not reproduce the modelled expression
-        // for any of them: it captures no map-key constraints for the tag KEY pattern
-        // (and could not compile its look-ahead anyway), it cannot compile `name`'s
-        // `EmailContactName` character class at all — a pattern it cannot compile is
-        // treated there as matching every value — and it reads the `.` of
-        // `emailAddress`'s `^(.+)@(.+)$` as excluding a line feed alone, where the
-        // modelled ECMA-262 expression's `.` excludes every line terminator. So this
-        // handler applies all three (see `crate::state::email_contact_name_violations`,
-        // `crate::state::email_contact_address_violations` and
-        // `crate::state::satisfies_tag_key_pattern`) before it touches the store,
-        // because a create the shape refuses persists nothing. All three are JUDGED
-        // before any of them is refused, in the order the walk visits the input's
-        // members in, and the refusal states every violation they found — the way the
-        // walk answers a request that breaks several constraints it can apply itself,
-        // collecting them into one envelope instead of making the caller discover them
-        // one round trip at a time.
+        // applies. Every modelled `@pattern` in this input is one that walk's engine does
+        // not reproduce, so this operation states all three itself
+        // ([`hand_applied_pattern_violations`]). Both kinds are judged BEFORE the request
+        // reaches this body, by the boundary front that states what the walk found and
+        // what this operation found in ONE refusal
+        // (`crate::service::validation::ModelledValidation`) rather than making the caller
+        // discover them one round trip at a time. The check stays here as the second line
+        // of defence for a request that reaches the handler without passing that front,
+        // and it runs before the store is touched, because a create the shape refuses
+        // persists nothing.
         // This call changes stored state, so it is ATTRIBUTED to the identity the request
         // presented, the way every state-changing call of this service is
         // ([`crate::state::audit`]); nothing about that identity reaches the answer or the
@@ -178,18 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are attributable too.
         let mut audited = crate::state::audit::AuditedCall::attempt(Self::NAME, ctx.parts());
 
-        let mut offences = crate::state::email_contact_name_violations("name", &input.name);
-        offences.extend(crate::state::email_contact_address_violations(
-            "emailAddress",
-            &input.email_address,
-        ));
-        if let Some(tags) = input.tags.as_ref() {
-            offences.extend(crate::state::tag_map_key_violations(
-                "tags",
-                tags.keys().map(String::as_str),
-            ));
-        }
-        crate::state::refuse_pattern_violations(&offences)
+        crate::state::refuse_pattern_violations(&hand_applied_pattern_violations(&input))
             .map_err(CreateEmailContactErrorModeled::ValidationException)?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

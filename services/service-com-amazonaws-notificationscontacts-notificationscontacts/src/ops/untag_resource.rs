@@ -121,6 +121,22 @@ impl From<UntagResourceErrorModeled> for UntagResourceError {
     }
 }
 
+/// Every violation of a modelled `@pattern` of this operation's input the framework's
+/// centralized walk cannot find: one per ELEMENT of `tagKeys` outside the modelled `TagKey`
+/// expression (see `crate::state::satisfies_tag_key_pattern` for why the walk cannot apply
+/// it).
+///
+/// The ONE place this operation's hand-applied expressions are judged, so the refusal the
+/// boundary front words before the handler runs
+/// (`crate::service::validation::ModelledValidation`, which states these beside the
+/// violations the walk DID find, in one answer) and the one this handler words for a
+/// request that reached it cannot judge different values.
+pub(crate) fn hand_applied_pattern_violations(
+    input: &UntagResourceInput,
+) -> Vec<crate::state::PatternViolation> {
+    crate::state::tag_key_list_violations("tagKeys", input.tag_keys.iter().map(String::as_str))
+}
+
 /// The `UntagResource` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -166,12 +182,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `arn`'s pattern is modelled in a form the centralized walk applies, so a
-        // malformed ARN is already a 400 before this body runs. `tagKeys`' ELEMENT
-        // pattern is not — the walk cannot compile its leading look-ahead and treats it
-        // as matching every value — so this handler applies it (see
-        // `crate::state::satisfies_tag_key_pattern`) before anything else: an input the
-        // shape refuses is a 400 whatever resource the request names.
+        // `arn`'s pattern is modelled in a form the centralized walk applies, and
+        // `tagKeys`' ELEMENT pattern is not — the walk cannot compile its leading
+        // look-ahead and treats it as matching every value — so this operation states the
+        // second itself ([`hand_applied_pattern_violations`]). Both are judged BEFORE the
+        // request reaches this body, by the boundary front that states what the walk found
+        // and what this operation found in one refusal
+        // (`crate::service::validation::ModelledValidation`), so a request breaking one of
+        // each is answered once. The check stays here as the second line of defence for a
+        // request that reaches the handler without passing that front: an input the shape
+        // refuses is a 400 whatever resource the request names.
         // This call changes stored state, so it is ATTRIBUTED to the identity the request
         // presented, the way every state-changing call of this service is
         // ([`crate::state::audit`]); nothing about that identity reaches the answer or the
@@ -179,7 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are attributable too.
         let mut audited = crate::state::audit::AuditedCall::attempt(Self::NAME, ctx.parts());
 
-        crate::state::check_tag_key_list("tagKeys", input.tag_keys.iter().map(String::as_str))
+        crate::state::refuse_pattern_violations(&hand_applied_pattern_violations(&input))
             .map_err(UntagResourceErrorModeled::ValidationException)?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

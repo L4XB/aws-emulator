@@ -40,20 +40,36 @@
 //! [`ModelledValidation`] closes that gap. Every modelled operation is served through it,
 //! and a request it finds refusable is answered in the modelled `ValidationException`
 //! instead — the same `message` [`refused`] states, plus the modelled members built from
-//! the same violations ([`boundary_exception`]). The violations come from the tree's
-//! shared collector ([`service_common::validation::refusing_violations`], which drives the
-//! protocol's own deserializer and the framework's `constraints::validate` over the built
-//! input), so this front cannot refuse a different set of requests than the walk behind
-//! it — only state them in the modelled shape. [`refused`] stays as the second line of
+//! the same violations ([`boundary_exception`]). The violations it states come from the
+//! appliers the service has, never from a reading of its own: the tree's shared collector
+//! ([`service_common::validation::refusing_violations`], which drives the protocol's own
+//! deserializer and the framework's `constraints::validate` over the built input) and, for
+//! the modelled expressions that walk cannot reproduce, the operation's own judge (see the
+//! section below). So this front refuses exactly the requests this service's constraints
+//! refuse — and states them in the modelled shape. [`refused`] stays as the second line of
 //! defence for a refusal this front declines (one whose request names no modelled
 //! operation).
+//!
+//! # Every violation of ONE request, in ONE answer
+//!
+//! That collector carries the violations the walk can FIND, and a modelled `@pattern` whose
+//! expression the walk's engine cannot reproduce is not among them: those are applied by
+//! this service itself (`crate::state::satisfies_tag_key_pattern` and its siblings), per
+//! operation, over that operation's own input. A request breaking one constraint of each
+//! kind carries violations of both, and it is ONE request: this front therefore collects
+//! both before it words anything and states them TOGETHER
+//! ([`service_common::unapplied_patterns::stated_together`] merges them, placing each clause
+//! where its member sits among the members the input shape declares), so the count word, the
+//! clauses and the blamed fields are about every violation the REQUEST carries rather than
+//! about the half one applier happened to see. Nothing else about the answer changes: the
+//! two sets of violations are worded by the one renderer below, so which applier found a
+//! violation cannot be read off the refusal.
 
 use std::collections::HashMap;
-use std::marker::PhantomData;
 
 use smithy_server_runtime::{
-    BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Refused, ServerHttpProtocol,
-    Service, Violation, ViolationKind,
+    BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext, Refusal,
+    Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
 };
 
 use crate::ops::types::{ValidationException, ValidationExceptionField};
@@ -138,43 +154,117 @@ fn blamed_field(violation: &Violation) -> ValidationExceptionField {
 /// under a key the router will not resolve. Every modelled operation is listed, because a
 /// request's input constraints are a shape fact: which operation a refused request happened
 /// to name changes nothing about how the refusal is stated.
+///
+/// An operation whose input declares a `@pattern` this service has to apply ITSELF is
+/// registered WITH the judge its own module states for its input, so the front states that
+/// operation's hand-applied violations beside the walk's. `None` is an operation with none
+/// to state — every constraint of its input is one the walk applies.
 pub(crate) fn boundary_front<Eng: Send + Sync + 'static>(
 ) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
     let mut front: HashMap<&'static str, Box<dyn ErasedOperation>> = HashMap::new();
-    register::<crate::ops::activate_email_contact::ActivateEmailContact<Eng>>(&mut front);
-    register::<crate::ops::create_email_contact::CreateEmailContact<Eng>>(&mut front);
-    register::<crate::ops::delete_email_contact::DeleteEmailContact<Eng>>(&mut front);
-    register::<crate::ops::get_email_contact::GetEmailContact<Eng>>(&mut front);
-    register::<crate::ops::list_email_contacts::ListEmailContacts<Eng>>(&mut front);
-    register::<crate::ops::list_tags_for_resource::ListTagsForResource<Eng>>(&mut front);
-    register::<crate::ops::send_activation_code::SendActivationCode<Eng>>(&mut front);
-    register::<crate::ops::tag_resource::TagResource<Eng>>(&mut front);
-    register::<crate::ops::untag_resource::UntagResource<Eng>>(&mut front);
+    register::<crate::ops::activate_email_contact::ActivateEmailContact<Eng>>(&mut front, None);
+    register::<crate::ops::create_email_contact::CreateEmailContact<Eng>>(
+        &mut front,
+        Some(crate::ops::create_email_contact::hand_applied_pattern_violations),
+    );
+    register::<crate::ops::delete_email_contact::DeleteEmailContact<Eng>>(&mut front, None);
+    register::<crate::ops::get_email_contact::GetEmailContact<Eng>>(&mut front, None);
+    register::<crate::ops::list_email_contacts::ListEmailContacts<Eng>>(&mut front, None);
+    register::<crate::ops::list_tags_for_resource::ListTagsForResource<Eng>>(&mut front, None);
+    register::<crate::ops::send_activation_code::SendActivationCode<Eng>>(&mut front, None);
+    register::<crate::ops::tag_resource::TagResource<Eng>>(
+        &mut front,
+        Some(crate::ops::tag_resource::hand_applied_pattern_violations),
+    );
+    register::<crate::ops::untag_resource::UntagResource<Eng>>(
+        &mut front,
+        Some(crate::ops::untag_resource::hand_applied_pattern_violations),
+    );
     front
 }
 
 /// Register one operation's modelled-refusal front under the key the model names that
-/// operation by.
-fn register<Op: Operation>(front: &mut HashMap<&'static str, Box<dyn ErasedOperation>>) {
-    front.insert(Op::NAME, Box::new(ModelledValidation::<Op>(PhantomData)));
+/// operation by, judging its input by `hand_applied` as well as by the walk.
+fn register<Op: Operation>(
+    front: &mut HashMap<&'static str, Box<dyn ErasedOperation>>,
+    hand_applied: Option<HandAppliedPatterns<Op>>,
+) {
+    front.insert(Op::NAME, Box::new(ModelledValidation::<Op>(hand_applied)));
 }
+
+/// How one operation judges its own input against the modelled `@pattern`s the walk behind
+/// this front cannot apply: the violations of ONE built input, as that operation's module
+/// states them (`crate::ops::<operation>::hand_applied_pattern_violations`).
+///
+/// A function of the INPUT alone — no engine, no store, no request — because a `@pattern` is
+/// a rule about the request and about nothing this service holds.
+type HandAppliedPatterns<Op> = fn(&<Op as Operation>::Input) -> Vec<crate::state::PatternViolation>;
 
 /// One modelled operation, served so that a request refused BEFORE its handler runs is
 /// answered in this service's modelled `ValidationException` — the `reason` the model
 /// marks `@required` and the `fieldList` of blamed members included — rather than in the
 /// framework's refusal body, which carries an error code and a message and nothing else.
 ///
-/// Zero-sized: it holds no engine and no operation instance. It carries the operation TYPE,
-/// which is all it needs — the input shape to read the request into and the input `Schema`
-/// to read it against — and hands a request the model accepts to the one operation instance
-/// the generated routing table built from the shared engine, so there is no second instance
-/// of any operation and no second store.
+/// It holds no engine and no operation instance — only the operation TYPE, which is most of
+/// what it needs (the input shape to read the request into and the input `Schema` to read it
+/// against), and the judge that operation states for the `@pattern`s this service applies
+/// itself. A request the model accepts is handed to the one operation instance the generated
+/// routing table built from the shared engine, so there is no second instance of any
+/// operation and no second store.
 ///
 /// A request this front does not refuse is READ TWICE, once here and once in the operation's
 /// own sequence, because the framework hands no already-built input to an operation. That
 /// cost is bounded by the body limits the transport already enforces, and it is what buys
 /// the refusal the shape only the handler side could otherwise have.
-pub(crate) struct ModelledValidation<Op>(PhantomData<fn() -> Op>);
+pub(crate) struct ModelledValidation<Op: Operation>(Option<HandAppliedPatterns<Op>>);
+
+impl<Op: Operation> ModelledValidation<Op> {
+    /// The violations of `req` this service's own appliers find and the walk did NOT —
+    /// empty for an operation that registered no judge, and empty when every value is
+    /// inside the expression its member declares.
+    ///
+    /// The input is read the way the framework reads one, through the protocol the request
+    /// is served in, and the judge is handed the BUILT input, so a hand-applied expression
+    /// sees exactly the values the walk's own constraint pass sees. A request the codec
+    /// cannot read yields nothing here: that is a refusal the collecting walk already
+    /// states, and this front states none of its own.
+    ///
+    /// `walked` is what that walk found, and a violation it already carries is dropped:
+    /// one broken expression of one value is ONE clause, whichever applier noticed it.
+    /// Two appliers can notice one value, because a service applies an expression ITSELF
+    /// wherever the walk's reading of it is looser than the model's — not only where the
+    /// walk cannot read that expression at all.
+    fn hand_applied_violations(
+        &self,
+        protocol: &dyn ServerHttpProtocol,
+        req: &aws_smithy_runtime_api::http::Request,
+        walked: &[Violation],
+    ) -> Vec<Violation> {
+        let Some(judge) = self.0 else {
+            return Vec::new();
+        };
+        let Ok(mut deserializer) = protocol.deserialize_input(req, Op::INPUT_SCHEMA) else {
+            return Vec::new();
+        };
+        let Ok(input) = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer) else {
+            return Vec::new();
+        };
+        crate::state::declared_violations(&judge(&input))
+            .into_iter()
+            .filter(|found| !walked.iter().any(|stated| already_stated(stated, found)))
+            .collect()
+    }
+}
+
+/// Whether `stated` is the violation `found` is: the same member path held to the same
+/// requirement.
+///
+/// What a clause is ABOUT is the member and the requirement it broke — never which applier
+/// noticed it, and never the value, which no clause of this service states. So a value two
+/// appliers both refuse against one expression is one clause rather than two identical ones.
+fn already_stated(stated: &Violation, found: &Violation) -> bool {
+    stated.path == found.path && stated.kind == found.kind
+}
 
 impl<Op: Operation> ErasedOperation for ModelledValidation<Op> {
     fn run<'r>(
@@ -200,8 +290,16 @@ impl<Op: Operation> ErasedOperation for ModelledValidation<Op> {
                 // operation's input shape, then walk the constraint traits over what was
                 // read. A failure that is not a refusal — a body the codec cannot read at
                 // all — yields no violation and keeps the framework's own rendering.
-                let violations =
-                    service_common::validation::refusing_violations::<Op>(protocol, req);
+                let walked = service_common::validation::refusing_violations::<Op>(protocol, req);
+                // Both appliers judge the request before any of it is worded, and the
+                // answer states what they found TOGETHER: one request is one refusal,
+                // whichever of its constraints the walk could apply itself.
+                let hand_applied = self.hand_applied_violations(protocol, req, &walked);
+                let violations = service_common::unapplied_patterns::stated_together(
+                    Op::INPUT_SCHEMA,
+                    walked,
+                    hand_applied,
+                );
                 match boundary_exception(&violations) {
                     Some(exception) => match protocol.serialize_error(
                         &exception,

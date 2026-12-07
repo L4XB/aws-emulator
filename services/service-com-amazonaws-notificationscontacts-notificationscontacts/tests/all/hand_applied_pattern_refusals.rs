@@ -22,6 +22,11 @@
 //! rows of the table above each carrying exactly ONE offending value so that each
 //! transcribes one clause.
 //!
+//! That count is over EVERY violation of the request, whichever applier found it: a request
+//! breaking one constraint the framework's centralized walk applies and one only this
+//! service can apply is one request and one refusal, stating both clauses — which is what
+//! [`a_request_breaking_a_walk_applied_and_a_hand_applied_constraint_states_both`] drives.
+//!
 //! THREE modelled patterns reach this service by hand, for reasons that are the
 //! framework's rather than the model's: `EmailContactName`'s `[\w-.~]+`, whose character
 //! class the walk's regex engine refuses; `TagKey`'s `^(?!aws:).{1,128}$`, a map-key
@@ -52,7 +57,7 @@ use service_com_amazonaws_notificationscontacts_notificationscontacts::state::{
 // one a refusal this service words itself is bounded by too.
 use service_common::validation::MAX_VIOLATIONS;
 
-use crate::email_contacts::{create, emulator, error_code, list, Emulator};
+use crate::email_contacts::{create, emulator, error_code, list, unknown_arn, Emulator};
 use crate::resource_tag_writes::{tag, untag, TAG_MUTATION_SUCCESS_STATUS};
 use crate::resource_tags::{create_tagged, pair, tag_map, tags_ok};
 
@@ -866,25 +871,37 @@ async fn refused_several(em: &Emulator, index: usize, request: &Several) -> (u16
 /// TRANSCRIBED, like [`transcribed`]: the PLURAL form of that envelope is part of the rule
 /// under test, so it is written out here rather than produced by the code that renders it.
 fn transcribed_envelope(clauses: &[(&str, &str)]) -> (String, Vec<String>) {
-    let requirements: Vec<String> = clauses
+    let blamed: Vec<(&str, String)> = clauses
         .iter()
-        .map(|(_, pattern)| format!("Member must satisfy regular expression pattern: {pattern}"))
+        .map(|(path, pattern)| (*path, pattern_requirement(pattern)))
         .collect();
+    let envelope = envelope_around(&blamed);
+    let requirements = blamed.into_iter().map(|(_, stated)| stated).collect();
+    (envelope, requirements)
+}
+
+/// The requirement half of the clause a member outside `pattern` earns. TRANSCRIBED.
+fn pattern_requirement(pattern: &str) -> String {
+    format!("Member must satisfy regular expression pattern: {pattern}")
+}
+
+/// AWS's envelope around one clause per `(member path, requirement)` pair, counting every
+/// one of them: `1 validation error detected: …` for a single violation and
+/// `N validation errors detected: …; …` for several.
+///
+/// TRANSCRIBED \u2014 both forms of that envelope, and the count word that tells them apart, are
+/// part of the rule under test.
+fn envelope_around(clauses: &[(&str, String)]) -> String {
     let stated: Vec<String> = clauses
         .iter()
-        .zip(&requirements)
-        .map(|((path, _), requirement)| {
+        .map(|(path, requirement)| {
             format!("Value at '{path}'{CONSTRAINT_SEPARATOR}{requirement}")
         })
         .collect();
-    let envelope = match stated.len() {
+    match stated.len() {
         1 => format!("1 validation error detected: {}", stated[0]),
-        count => format!(
-            "{count} validation errors detected: {}",
-            stated.join("; ")
-        ),
-    };
-    (envelope, requirements)
+        count => format!("{count} validation errors detected: {}", stated.join("; ")),
+    }
 }
 
 /// A request breaking several of the patterns this service applies by hand is answered
@@ -1030,3 +1047,311 @@ async fn an_aggregated_refusal_states_no_more_clauses_than_the_walk_collects() {
          got {reported:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// One request, both appliers: the violations the centralized walk finds and the ones only
+// this service can find, stated together.
+// ---------------------------------------------------------------------------
+
+/// The expression a refusal of an `arn` label ADVERTISES: the modelled `EmailContactArn`
+/// expression without the whole-value anchors it is written with, transcribed like the three
+/// above (`smithy_query(query="shape",shape="EmailContactArn")`). This one the walk applies
+/// itself.
+const PUBLISHED_ARN_PATTERN: &str =
+    r"arn:aws:notifications-contacts::[0-9]{12}:emailcontact/[a-z0-9]{27}";
+
+/// `EmailContactName`'s modelled `@length` maximum, which the walk applies beside the class
+/// this service applies (`smithy_query(query="operation",operation="CreateEmailContact")`).
+const MAX_NAME_LEN: usize = 64;
+
+/// `EmailContactAddress`' modelled `@length` minimum, from the same operation.
+const MIN_ADDRESS_LEN: usize = 6;
+
+/// The modelled `TagMap` VALUE maximum, which the walk applies beside the KEY expression
+/// this service applies (`smithy_query(query="shape",shape="TagMap")`).
+const MAX_TAG_VALUE_LEN: usize = 256;
+
+/// How a request breaking a constraint of EACH applier reaches the service.
+enum Mixed {
+    /// `CreateEmailContact` with this body.
+    Create(Value),
+    /// `TagResource` on this ARN with these pairs.
+    Tag {
+        arn: String,
+        tags: std::collections::BTreeMap<String, String>,
+    },
+    /// `UntagResource` on this ARN naming these keys, in this order.
+    Untag { arn: String, keys: Vec<String> },
+}
+
+/// One request breaking a constraint the centralized walk applies AND one only this service
+/// applies, and the clauses its ONE answer must state, in order.
+struct MixedCase {
+    /// What this row varies, named in every assertion.
+    what: &'static str,
+    request: Mixed,
+    /// Each clause as the member path blamed and the requirement stated for it, in the
+    /// order the answer states them.
+    clauses: Vec<(&'static str, String)>,
+}
+
+/// The ARN forms a row sends: one outside the modelled expression, so the walk refuses it,
+/// and one inside it naming nothing, so only the request's other member can be refused.
+fn malformed_arn() -> String {
+    format!(
+        "arn:aws:notifications-contacts::{}:emailcontact/abc",
+        engine::EMULATOR_ACCOUNT_ID
+    )
+}
+
+/// Every row is ONE request breaking a constraint the framework's walk applies and one only
+/// this service applies, the rows differing along what the rule generalises over: which
+/// operation carries the request, which members the two violations travel through, the
+/// CLASS of the walk's clause (an expression, a length maximum, a length minimum), which of
+/// the two appliers found the member stated FIRST, how many violations of each the request
+/// carries, and whether the two clauses blame different members or the same one.
+fn mixed_table() -> Vec<MixedCase> {
+    let tag_key_requirement = pattern_requirement(PUBLISHED_TAG_KEY_PATTERN);
+    let arn_requirement = pattern_requirement(PUBLISHED_ARN_PATTERN);
+    let over_long_name = "n".repeat(MAX_NAME_LEN + 1);
+    // 65 characters, one of which the name class does not admit: the same value breaks the
+    // member's length maximum and its expression at once.
+    let over_long_and_spaced = format!("{} {}", "n".repeat(32), "n".repeat(32));
+    vec![
+        MixedCase {
+            what: "a malformed arn and a reserved tag key, in one untag",
+            request: Mixed::Untag {
+                arn: malformed_arn(),
+                keys: keys(&["aws:owner"]),
+            },
+            clauses: vec![
+                ("arn", arn_requirement.clone()),
+                ("tagKeys.1.member", tag_key_requirement.clone()),
+            ],
+        },
+        MixedCase {
+            what: "a malformed arn and two refused elements among legal ones",
+            request: Mixed::Untag {
+                arn: "just-a-name".to_string(),
+                keys: keys(&["team", "aws:owner", "env", "line\u{2029}break"]),
+            },
+            clauses: vec![
+                ("arn", arn_requirement.clone()),
+                ("tagKeys.2.member", tag_key_requirement.clone()),
+                ("tagKeys.4.member", tag_key_requirement.clone()),
+            ],
+        },
+        MixedCase {
+            what: "a malformed arn and a reserved tag key, in one tag write",
+            request: Mixed::Tag {
+                arn: malformed_arn(),
+                tags: tag_map([pair("aws:owner", "infra")]),
+            },
+            clauses: vec![
+                ("arn", arn_requirement),
+                ("tags", tag_key_requirement.clone()),
+            ],
+        },
+        MixedCase {
+            what: "a tag value past its modelled maximum and a reserved key, on an arn \
+                   naming nothing",
+            request: Mixed::Tag {
+                // A well-formed ARN this store never minted: the shape is refused before
+                // the resource is resolved, so the answer is the 400 and not a 404.
+                arn: unknown_arn('5'),
+                tags: tag_map([
+                    pair("team", &"v".repeat(MAX_TAG_VALUE_LEN + 1)),
+                    pair("aws:owner", "infra"),
+                ]),
+            },
+            clauses: vec![
+                ("tags", tag_key_requirement.clone()),
+                (
+                    "tags.team",
+                    format!("Member must have length less than or equal to {MAX_TAG_VALUE_LEN}"),
+                ),
+            ],
+        },
+        MixedCase {
+            what: "a name past its modelled maximum and an address only this service refuses",
+            request: Mixed::Create(json!({
+                "name": over_long_name.clone(),
+                "emailAddress": "on\u{2028}call@example.com",
+            })),
+            clauses: vec![
+                (
+                    "name",
+                    format!("Member must have length less than or equal to {MAX_NAME_LEN}"),
+                ),
+                ("emailAddress", pattern_requirement(PUBLISHED_ADDRESS_PATTERN)),
+            ],
+        },
+        MixedCase {
+            what: "one name both past its maximum and outside its class",
+            request: Mixed::Create(json!({
+                "name": over_long_and_spaced,
+                "emailAddress": "oncall@example.com",
+            })),
+            clauses: vec![
+                ("name", pattern_requirement(PUBLISHED_NAME_PATTERN)),
+                (
+                    "name",
+                    format!("Member must have length less than or equal to {MAX_NAME_LEN}"),
+                ),
+            ],
+        },
+        MixedCase {
+            what: "a name outside its class and an address under its modelled minimum",
+            request: Mixed::Create(json!({ "name": "a/b", "emailAddress": "a@b" })),
+            clauses: vec![
+                ("name", pattern_requirement(PUBLISHED_NAME_PATTERN)),
+                (
+                    "emailAddress",
+                    format!("Member must have length greater than or equal to {MIN_ADDRESS_LEN}"),
+                ),
+            ],
+        },
+        MixedCase {
+            what: "a name past its modelled maximum and a reserved tag key, in one create",
+            request: Mixed::Create(json!({
+                "name": over_long_name,
+                "emailAddress": "oncall@example.com",
+                "tags": { "aws:cost": "v" },
+            })),
+            clauses: vec![
+                (
+                    "name",
+                    format!("Member must have length less than or equal to {MAX_NAME_LEN}"),
+                ),
+                ("tags", tag_key_requirement),
+            ],
+        },
+    ]
+}
+
+/// Drive one such request and return its status and body.
+async fn refused_mixed(em: &Emulator, request: &Mixed) -> (u16, Value) {
+    match request {
+        Mixed::Create(body) => create(em, body).await,
+        Mixed::Tag { arn, tags } => tag(em, arn, tags).await,
+        Mixed::Untag { arn, keys } => untag(em, arn, keys).await,
+    }
+}
+
+/// A request breaking a constraint the centralized walk applies AND one this service has to
+/// apply itself is answered ONCE, stating every violation the REQUEST carries: the envelope
+/// counts them all, a clause names each member path and the requirement it broke, and
+/// `fieldList` blames one field per clause — so a caller is never told about one broken
+/// member and left to discover the other on a second round trip.
+///
+/// The clauses are stated in the order the operation's input shape declares the members
+/// they blame — which applier found a violation changes nothing about where its clause
+/// sits — and the clauses about ONE member state its expression before its bound.
+#[tokio::test]
+async fn a_request_breaking_a_walk_applied_and_a_hand_applied_constraint_states_both() {
+    for case in mixed_table() {
+        let em = emulator();
+        let (status, body) = refused_mixed(&em, &case.request).await;
+
+        assert_eq!(
+            status, 400,
+            "case {:?}: a request outside its modelled constraints must be refused, got \
+             {status} / {body:?}",
+            case.what
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {:?}: expected ValidationException, got {body:?}",
+            case.what
+        );
+
+        let stated = message(&body);
+        let expected = envelope_around(&case.clauses);
+        assert_eq!(
+            stated, expected,
+            "case {:?}: expected {expected:?}, got {stated:?}",
+            case.what
+        );
+
+        let fields = body
+            .get("fieldList")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {:?}: expected a fieldList, got {body:?}", case.what));
+        assert_eq!(
+            fields.len(),
+            case.clauses.len(),
+            "case {:?}: every clause blames a field, got {fields:?}",
+            case.what
+        );
+        for (position, (path, requirement)) in case.clauses.iter().enumerate() {
+            let field = &fields[position];
+            assert_eq!(
+                field.get("name").and_then(Value::as_str),
+                Some(*path),
+                "case {:?}: field {position} must blame {path:?}, got {field:?}",
+                case.what
+            );
+            assert_eq!(
+                field.get("message").and_then(Value::as_str),
+                Some(requirement.as_str()),
+                "case {:?}: field {position} must carry the requirement half of its clause, got \
+                 {field:?}",
+                case.what
+            );
+        }
+
+        // A refused create persists nothing, however many of its members were refused and
+        // whichever applier refused them.
+        if matches!(case.request, Mixed::Create(_)) {
+            let (status, listed) = list(&em, "").await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: the listing must answer, got {status} / {listed:?}",
+                case.what
+            );
+            assert_eq!(
+                listed["emailContacts"].as_array().map(Vec::len),
+                Some(0),
+                "case {:?}: a refused create must store no contact, got {listed:?}",
+                case.what
+            );
+        }
+    }
+}
+
+/// The same request with the member the walk refuses PUT RIGHT is refused on the remaining
+/// violation alone — and the request with both put right succeeds. So the answer above
+/// states the violations of the request rather than a fixed pair of clauses, and the merged
+/// refusal has not started refusing requests the model admits.
+#[tokio::test]
+async fn fixing_the_walk_applied_member_leaves_the_hand_applied_clause_alone() {
+    let em = emulator();
+    let arn = create_tagged(&em, "mixed", Some(&starting_tags())).await;
+
+    let (status, body) = untag(&em, &arn, &keys(&["aws:owner"])).await;
+    assert_eq!(
+        status, 400,
+        "case \"a well-formed arn and a reserved tag key\": expected 400, got {status} / {body:?}"
+    );
+    let stated = message(&body);
+    let (expected, _) = transcribed("tagKeys.1.member", PUBLISHED_TAG_KEY_PATTERN);
+    assert_eq!(
+        stated, expected,
+        "case \"a well-formed arn and a reserved tag key\": expected {expected:?}, got {stated:?}"
+    );
+
+    let (status, body) = untag(&em, &arn, &keys(&["keep"])).await;
+    assert_eq!(
+        status, TAG_MUTATION_SUCCESS_STATUS,
+        "case \"a well-formed arn and a legal tag key\": expected \
+         {TAG_MUTATION_SUCCESS_STATUS}, got {status} / {body:?}"
+    );
+    let reported = tags_ok(&em, &arn).await;
+    assert!(
+        reported.is_empty(),
+        "case \"a well-formed arn and a legal tag key\": the named key must be removed, got \
+         {reported:?}"
+    );
+}
+

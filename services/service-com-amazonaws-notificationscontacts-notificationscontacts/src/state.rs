@@ -198,29 +198,19 @@ pub const PATTERN_DOT_EXCLUDED_CHARS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2
 ///
 /// WHICH of those parts a key broke is deliberately not reported: the model declares ONE
 /// expression for this member, so a key outside it is refused with that expression —
-/// see [`pattern_validation_failure`] — exactly as a `@pattern` the walk could apply is.
+/// see [`refuse_pattern_violations`] — exactly as a `@pattern` the walk could apply is.
 pub fn satisfies_tag_key_pattern(key: &str) -> bool {
     !key.starts_with(RESERVED_TAG_KEY_PREFIX)
         && (MIN_TAG_KEY_LEN..=MAX_TAG_KEY_LEN).contains(&key.chars().count())
         && !carries_excluded_char(key)
 }
 
-/// `Ok` when every KEY of a `TagMap` member in `keys` satisfies [`TAG_KEY_PATTERN`],
-/// else the modelled 400 blaming that member.
-///
-/// For a handler whose tag map is the only member it applies a pattern to by hand. One
-/// that applies several hands [`refuse_pattern_violations`] what
-/// [`tag_map_key_violations`] and its siblings found together, so one request is refused
-/// once whichever of them it broke.
-pub fn check_tag_map_keys<'a, I>(member: &str, keys: I) -> Result<(), ValidationException>
-where
-    I: IntoIterator<Item = &'a str>,
-{
-    refuse_pattern_violations(&tag_map_key_violations(member, keys))
-}
-
 /// Every violation of [`TAG_KEY_PATTERN`] a `TagMap` member carrying `keys` has — at most
 /// one, for the reason below.
+///
+/// What an operation that accepts a tag MAP hands [`refuse_pattern_violations`], together
+/// with what its siblings found for the other members of the same input, so one request is
+/// refused once whichever of them it broke.
 ///
 /// `member` is the map member the keys arrived through (`tags`), and that member is the
 /// path a clause blames: the centralized walk visits no map key at all, so there is no
@@ -237,15 +227,6 @@ where
         .filter(|key| !satisfies_tag_key_pattern(key))
         .min();
     pattern_violations(TAG_KEY_PATTERN, refused.map(|_| member.to_string()))
-}
-
-/// `Ok` when every ELEMENT of a `TagKeys` member in `keys` satisfies
-/// [`TAG_KEY_PATTERN`], else the modelled 400 stating every offending one.
-pub fn check_tag_key_list<'a, I>(member: &str, keys: I) -> Result<(), ValidationException>
-where
-    I: IntoIterator<Item = &'a str>,
-{
-    refuse_pattern_violations(&tag_key_list_violations(member, keys))
 }
 
 /// Every violation of [`TAG_KEY_PATTERN`] a `TagKeys` member carrying `keys` has: one per
@@ -311,19 +292,62 @@ where
         .collect()
 }
 
-/// `Ok` when `offences` is empty, else the ONE modelled 400 that
-/// [`pattern_validation_failure`] words for every violation they carry.
+/// `Ok` when `offences` is empty, else the ONE modelled 400 stating every violation they
+/// carry.
 ///
 /// The ONE refusal path for the `@pattern`s this service has to apply by hand, so no
 /// caller of it can word such a refusal its own way — and a caller that applies several
 /// of them judges them all and refuses once, rather than answering for the first and
 /// leaving the rest for a second round trip. It carries the paths and not the offending
 /// values, because a clause states the member and the constraint and never the value.
+///
+/// The words are the ones [`crate::service::validation::boundary_exception`] states for a
+/// violation the framework's own walk found ([`declared_violations`] is the shape they are
+/// handed over in), so a `@pattern` this service applies ITSELF is refused in exactly the
+/// words one the walk applied is — the same envelope, the same clause, the same blamed
+/// field — and a request whose violations the two find TOGETHER is stated in one answer.
 pub fn refuse_pattern_violations(offences: &[PatternViolation]) -> Result<(), ValidationException> {
-    if offences.is_empty() {
-        return Ok(());
+    // `None` is "nothing to state", which for these violations is an empty slice: every
+    // value is inside the expression its member declares.
+    match crate::service::validation::boundary_exception(&declared_violations(offences)) {
+        Some(exception) => Err(exception),
+        None => Ok(()),
     }
-    Err(pattern_validation_failure(offences))
+}
+
+/// Each of `offences` as the framework's OWN violation: the member path a clause blames,
+/// the expression the model declares for that member as the model WRITES it, and no value.
+///
+/// The shape a violation of a hand-applied `@pattern` is handed on in, so it travels the
+/// same path as one the centralized walk found — the merge that states one request's
+/// violations together ([`service_common::unapplied_patterns::stated_together`], which
+/// `crate::service::validation` drives for every request) and the one renderer that words
+/// them. The expression is left as the model writes it, anchors and all, because the
+/// renderer is what decides the form a clause advertises it in
+/// ([`service_common::validation::unanchored`]) — for a walk-applied expression and a
+/// hand-applied one alike.
+///
+/// `value` is `None` and the violation is marked as withholding one, because the request
+/// DID submit a value and no clause of this service states it.
+///
+/// Bounded by the ceiling the framework's own walk collects violations under, so the size
+/// of a refusal stays a constant of this crate rather than something one request chooses
+/// by writing a longer collection.
+pub fn declared_violations(
+    offences: &[PatternViolation],
+) -> Vec<::aws_smithy_schema_server::Violation> {
+    offences
+        .iter()
+        .take(::service_common::validation::MAX_VIOLATIONS)
+        .map(|offence| ::aws_smithy_schema_server::Violation {
+            path: offence.path.clone(),
+            kind: ::aws_smithy_schema_server::ViolationKind::Pattern(offence.pattern.to_string()),
+            // The request DID carry a value — it is simply not stated, which is what this
+            // marks: a clause that reported it as absent would state a different fact.
+            value: None,
+            sensitive: true,
+        })
+        .collect()
 }
 
 /// The modelled `EmailContactName` pattern, verbatim
@@ -411,7 +435,8 @@ pub const EMAIL_CONTACT_ADDRESS_SEPARATOR: char = '@';
 ///
 /// WHICH part a value broke is deliberately not reported, for the reason
 /// [`satisfies_tag_key_pattern`] gives: the model declares ONE expression for this
-/// member, so a value outside it is refused with that expression.
+/// member, so a value outside it is refused with that expression
+/// ([`refuse_pattern_violations`]).
 pub fn satisfies_email_contact_address_pattern(address: &str) -> bool {
     if carries_excluded_char(address) {
         return false;
@@ -948,68 +973,6 @@ pub fn activation_token_mismatch(arn: &str) -> ValidationException {
             name: ACTIVATION_CODE_MEMBER.to_string(),
             message: stated,
         }]),
-    }
-}
-
-/// The modelled 400 for values outside the `@pattern`s their members declare: EVERY
-/// violation `offences` carries, stated in one answer.
-///
-/// The sentence is NOT written here: the expression a clause advertises, the clause, the
-/// envelope and the requirement half are the framework's and the cross-service
-/// validation-message renderings', so a `@pattern` this service has to apply itself is
-/// refused in exactly the words a `@pattern` the centralized walk could apply is. That
-/// holds of how MANY constraints one answer states as much as of each clause: the
-/// envelope is rendered over every violation of the request — with the count word and the
-/// separator the framework's own envelope carries — exactly as the walk's is over the
-/// violations one walk collected. No clause of this service states the value that broke
-/// the constraint, so none is passed here.
-///
-/// The clause count is BOUNDED by the ceiling the framework's own walk collects under, so
-/// the size of a refusal stays a constant of this crate rather than something one request
-/// chooses by writing a longer collection.
-fn pattern_validation_failure(offences: &[PatternViolation]) -> ValidationException {
-    // The expression a clause advertises, the clause itself, the envelope around them and
-    // the requirement half `fieldList` blames a member with are every one of them the
-    // framework's or the cross-service renderings' — nothing about this sentence is
-    // written here, so a `@pattern` applied by hand cannot be worded differently from one
-    // the centralized walk applied.
-    let stated: Vec<::aws_smithy_schema_server::Violation> = offences
-        .iter()
-        .take(::service_common::validation::MAX_VIOLATIONS)
-        .map(|offence| ::aws_smithy_schema_server::Violation {
-            path: offence.path.clone(),
-            kind: ::aws_smithy_schema_server::ViolationKind::Pattern(
-                ::service_common::validation::unanchored(offence.pattern),
-            ),
-            // The request DID carry a value — it is simply not stated, which is what this
-            // marks: a clause that reported it as absent would state a different fact.
-            value: None,
-            sensitive: true,
-        })
-        .collect();
-    let clauses: Vec<String> = stated
-        .iter()
-        .map(::aws_smithy_schema_server::Violation::message)
-        .collect();
-    ValidationException {
-        message: ::service_common::validation_message::envelope_over(&clauses)
-            // Unreachable for the non-empty slice every caller passes, and still the
-            // framework's own envelope over the same violations rather than a sentence
-            // spelled here.
-            .or_else(|| ::aws_smithy_schema_server::envelope(&stated))
-            .unwrap_or_default(),
-        reason: VALIDATION_REASON_FIELD.to_string(),
-        // One blamed field per clause, in the clauses' own order: the members a caller has
-        // to fix are the members the sentence named, all of them.
-        field_list: Some(
-            stated
-                .into_iter()
-                .map(|violation| ValidationExceptionField {
-                    name: violation.path,
-                    message: ::service_common::validation_message::requirement(violation.kind),
-                })
-                .collect(),
-        ),
     }
 }
 

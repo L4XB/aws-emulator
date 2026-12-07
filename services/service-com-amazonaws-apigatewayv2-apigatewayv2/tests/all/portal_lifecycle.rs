@@ -867,6 +867,9 @@ pub(crate) fn assert_announced_default_domain(case: &str, value: &str, portal_id
         (min..=max).contains(&length),
         "case {case:?}: expected a value of {min}..{max} characters, got {length} in {value:?}"
     );
+    // A domain NAME is written as host labels, which is what rules a `host:port` authority and
+    // an address literal out of the member whatever else the value looks like.
+    assert_domain_name_labels(case, value);
     assert!(
         !value.contains("://")
             && !value.contains(' ')
@@ -899,6 +902,52 @@ pub(crate) fn assert_announced_default_domain(case: &str, value: &str, portal_id
         "case {case:?}: expected the portal's own Region between the generated labels, got \
          {region:?} in {value:?}"
     );
+}
+
+/// Assert `value` is written as a DOMAIN NAME: at least two dot-separated labels, each a host
+/// label of letters, digits and hyphens within the octets RFC 1035 allows
+/// (`service_common::data_plane_addressing::MAX_DNS_LABEL_LENGTH`) and starting and ending with
+/// neither hyphen, and the value as a whole not an address literal — which carries no name and
+/// names an interface rather than a host.
+///
+/// The tree's ONE reading of "is this value a name" for a modelled domain-name member of this
+/// service, called by [`assert_announced_default_domain`]: a `host:port` authority fails it on
+/// the port's `:`, which belongs to no label, and an IP literal on the address check — the two
+/// forms a generated name is not.
+pub(crate) fn assert_domain_name_labels(case: &str, value: &str) {
+    assert!(
+        value
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_err(),
+        "case {case:?}: expected a generated domain name rather than an address literal, got \
+         {value:?}"
+    );
+    let labels: Vec<&str> = value.trim_end_matches('.').split('.').collect();
+    assert!(
+        labels.len() >= 2,
+        "case {case:?}: expected a dot-separated domain name, got {value:?}"
+    );
+    let longest = ::service_common::data_plane_addressing::MAX_DNS_LABEL_LENGTH;
+    for label in &labels {
+        assert!(
+            !label.is_empty() && label.len() <= longest,
+            "case {case:?}: expected labels of 1..{longest} octets, got {label:?} in {value:?}"
+        );
+        assert!(
+            !label.starts_with('-') && !label.ends_with('-'),
+            "case {case:?}: expected labels that neither start nor end with a hyphen, got \
+             {label:?} in {value:?}"
+        );
+        assert!(
+            label
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'),
+            "case {case:?}: expected labels written with letters, digits and hyphens only — a \
+             scheme, userinfo, a path or a port is no part of a name — got {label:?} in \
+             {value:?}"
+        );
+    }
 }
 
 /// The host of a published domain, without the port one of this emulator's own addresses
@@ -961,8 +1010,10 @@ pub(crate) fn assert_generated_domain_name(case: &str, value: &str, portal_id: &
     );
 }
 
-/// The default domain name a portal body reports.
-fn default_domain_name(case: &str, body: &Value) -> String {
+/// The default domain name a portal body reports — the accessor every suite asserting on this
+/// member reads it through, since the member is `@required` on `EndpointConfigurationResponse`
+/// and so is a value every view of a portal carries.
+pub(crate) fn default_domain_name(case: &str, body: &Value) -> String {
     as_str(&endpoint_configuration(case, body), "portalDefaultDomainName")
 }
 
@@ -970,11 +1021,17 @@ fn default_domain_name(case: &str, body: &Value) -> String {
 /// alternative of `EndpointConfigurationRequest`, whose `AcmManaged` members are both
 /// required.
 fn brought_domain() -> Value {
+    brought_domain_in(REGION)
+}
+
+/// [`brought_domain`] with the certificate in `region`, for a suite whose rows span the Region
+/// the calls are signed for: a certificate ARN names the Region its certificate lives in.
+pub(crate) fn brought_domain_in(region: &str) -> Value {
     json!({
         "acmManaged": {
             "domainName": "developers.example.com",
             "certificateArn": format!(
-                "arn:aws:acm:{REGION}:{ACCOUNT_ID}:certificate/\
+                "arn:aws:acm:{region}:{ACCOUNT_ID}:certificate/\
                  11111111-2222-3333-4444-555555555555"
             )
         }

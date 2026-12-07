@@ -1701,6 +1701,18 @@ const INSTANCE_NAME_MAX_LENGTH: usize = 63;
 /// declares no `@length` at all.
 const WEB_APP_DNS_DOMAIN_PATTERN: &str = "^(?![-])[a-zA-Z0-9-]{1,62}[a-zA-Z0-9]$";
 
+/// The fewest characters [`WEB_APP_DNS_DOMAIN_PATTERN`] admits, read off the expression
+/// itself: one character of `[a-zA-Z0-9-]{1,62}` and the alphanumeric the value closes on.
+///
+/// `InstanceWebAppDnsDomain` declares NO `@length` (the shape query above answers a
+/// `pattern` and no `length` key), so the expression is the only bound the model puts on the
+/// member — and the only requirement that can refuse a value for its SIZE.
+const WEB_APP_DNS_DOMAIN_MIN_LENGTH: usize = 2;
+
+/// The most characters the same expression admits: 62 of that class plus the closing
+/// alphanumeric.
+const WEB_APP_DNS_DOMAIN_MAX_LENGTH: usize = 63;
+
 /// The `@pattern` of `InstanceDescription`, the shape both instance writes bind their
 /// `instanceDescription` member to (the same query with `shape="InstanceDescription"`): an
 /// expression with no look-around, so the boundary walk applies it — the control that one
@@ -2082,6 +2094,202 @@ async fn a_value_the_look_around_expression_admits_is_served_and_persisted() {
         stored["instance"]["instanceName"].as_str(),
         Some("renamed 100% ok"),
         "case rename: GetInstance must show the persisted name, got {stored}"
+    );
+}
+
+/// RULE: a modelled `@pattern` bounds the SIZE of a value as well as its characters, so a
+/// member whose shape declares no `@length` is still refused for a value longer — or shorter
+/// — than its expression admits, and that bound reaches the request however far past it the
+/// value is.
+///
+/// One row per size the class divides at: each bound the expression publishes, one character
+/// outside each of them, and sizes well past the maximum, which no `@length` on this shape
+/// could have refused because it declares none.
+#[tokio::test]
+async fn the_expression_is_the_only_size_bound_a_label_has_and_it_is_applied() {
+    let emulator = Emulator::new();
+    let domain_clause = clause(
+        "webAppDnsDomain",
+        &pattern_requirement(WEB_APP_DNS_DOMAIN_PATTERN),
+    );
+
+    // (case, how many characters the label carries, whether the expression admits it).
+    let sizes: [(&str, usize, bool); 7] = [
+        (
+            "one character, below the expression's minimum",
+            WEB_APP_DNS_DOMAIN_MIN_LENGTH - 1,
+            false,
+        ),
+        (
+            "the expression's published minimum",
+            WEB_APP_DNS_DOMAIN_MIN_LENGTH,
+            true,
+        ),
+        (
+            "one character inside the expression's maximum",
+            WEB_APP_DNS_DOMAIN_MAX_LENGTH - 1,
+            true,
+        ),
+        (
+            "the expression's published maximum",
+            WEB_APP_DNS_DOMAIN_MAX_LENGTH,
+            true,
+        ),
+        (
+            "one character past the expression's maximum",
+            WEB_APP_DNS_DOMAIN_MAX_LENGTH + 1,
+            false,
+        ),
+        (
+            "twice the expression's maximum",
+            WEB_APP_DNS_DOMAIN_MAX_LENGTH * 2,
+            false,
+        ),
+        ("far past the expression's maximum", 300, false),
+    ];
+
+    let mut served = 0usize;
+    for (case, length, admitted) in sizes {
+        // Every character is one the expression's class admits, and the value neither opens
+        // nor closes on a hyphen: its SIZE is the only thing a refusal can be about.
+        let label = "a".repeat(length);
+        let (status, _, body) = emulator
+            .send_detailed(
+                "POST",
+                "/api/instance",
+                Some(json!({ "webAppDnsDomain": label })),
+            )
+            .await;
+        if admitted {
+            served += 1;
+            assert_eq!(
+                status, 200,
+                "case {case:?} ({length} characters): CreateInstance expected 200, got {status} \
+                 with {body}"
+            );
+            assert_eq!(
+                body["instance"]["webAppDnsDomain"].as_str(),
+                Some(label.as_str()),
+                "case {case:?} ({length} characters): the requested label must be reported, got \
+                 {body}"
+            );
+            continue;
+        }
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?} ({length} characters): expected 400 ValidationException, got {status} \
+             with {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            one_error(&domain_clause),
+            "case {case:?} ({length} characters): expected the webAppDnsDomain clause, got {body}"
+        );
+    }
+
+    // Only the rows the expression admits were served: a refused create persists nothing.
+    let (status, body) = emulator
+        .send("GET", "/api/instance?maxResults=20", None)
+        .await;
+    assert_eq!(
+        status, 200,
+        "case after the refusals: ListInstances expected 200, got {status} with {body}"
+    );
+    let listed = body["instances"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case after the refusals: no instances member in {body}"));
+    assert_eq!(
+        listed.len(),
+        served,
+        "case after the refusals: expected only the {served} admitted creates to have been \
+         served, got {body}"
+    );
+}
+
+/// The path a clause names element `position` (0-BASED) of the `instanceNameFilter` list at:
+/// the member, the element's 1-BASED position and the collection step, which is how the
+/// framework's own constraint walk spells a position inside a collection.
+fn filter_element_path(position: usize) -> String {
+    format!("instanceNameFilter.{}.member", position + 1)
+}
+
+/// RULE, the third position of this model the same requirement reaches: a member whose shape
+/// is a LIST of a shape carrying such an expression is held to it per ELEMENT, so a filter
+/// value the expression refuses is refused at that element's own position and the listing
+/// never runs.
+///
+/// `ListInstances$instanceNameFilter` targets `InstanceNameList`, whose element targets
+/// `InstanceName` — the same look-around expression, reached through a collection
+/// (`smithy_query(query="shape", shape="InstanceNameList", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`).
+/// The rows differ in WHICH element breaks it, so the clause names the position rather than
+/// the member alone.
+#[tokio::test]
+async fn a_look_around_expression_is_applied_to_every_element_of_a_list_member() {
+    let emulator = Emulator::new();
+    // An instance the listing would answer a page of, so a refusal below is the expression's
+    // and not an empty store's.
+    emulator.given_instance().await;
+    let requirement = pattern_requirement(INSTANCE_NAME_PATTERN);
+
+    // (case, the filter values the query carries, the position of the one value the
+    // expression refuses). Every value is spelt with characters a query string carries
+    // literally, so what a row varies is the value's form and its POSITION.
+    let rows: Vec<(&str, Vec<&str>, usize)> = vec![
+        ("a leading underscore, alone", vec!["_leading"], 0),
+        ("a trailing hyphen, alone", vec!["trailing-"], 0),
+        (
+            "a path separator the class excludes, alone",
+            vec!["bad/name"],
+            0,
+        ),
+        (
+            "a refused value after one the expression admits",
+            vec!["orders-2026", "-leading"],
+            1,
+        ),
+        (
+            "a refused value after two the expression admits",
+            vec!["orders-2026", "a", "dotted.name"],
+            2,
+        ),
+    ];
+    for (case, values, refused_at) in rows {
+        let query = values
+            .iter()
+            .map(|value| format!("instanceNameFilter={value}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        let (status, _, body) = emulator
+            .send_detailed("GET", &format!("/api/instance?{query}"), None)
+            .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status} with {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            one_error(&clause(&filter_element_path(refused_at), &requirement)),
+            "case {case:?}: expected the clause to name element {refused_at}, got {body}"
+        );
+    }
+
+    // The control: a filter every element of which the expression admits is served.
+    let (status, body) = emulator
+        .send(
+            "GET",
+            "/api/instance?instanceNameFilter=orders-2026&instanceNameFilter=a",
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case an admitted filter: ListInstances expected 200, got {status} with {body}"
+    );
+    assert!(
+        body["instances"].is_array(),
+        "case an admitted filter: expected a page of instances, got {body}"
     );
 }
 

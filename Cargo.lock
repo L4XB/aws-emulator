@@ -14385,6 +14385,7 @@ dependencies = [
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-ecs-amazonec2containerservicev20141113",
  "service-com-amazonaws-lambda-awsgirapiservice",
+ "service-com-amazonaws-organizations-awsorganizationsv20161128",
  "service-com-amazonaws-rds-amazonrdsv19",
  "service-com-amazonaws-s3-amazons3",
  "sha2 0.10.9",

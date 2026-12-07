@@ -201,7 +201,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // InvalidParameterValueException takes precedence over the opt-in gate below, as
         // it does in this service's other readers; so is every request that asks about an
         // account this service cannot answer for (see [`foreign_account`]).
-        let account_id = requested_account_id(&state, input.account_ids.as_deref())?;
+        let account_id = requested_account_id(
+            &crate::state::organization_membership(&*self.engine),
+            input.account_ids.as_deref(),
+        )?;
         let requested_volumes =
             requested_volume_ids(input.volume_arns.as_deref(), &account_id, &region)?;
         let filters = volume_filters(input.filters.as_deref())?;
@@ -409,10 +412,10 @@ fn foreign_account() -> GetEBSVolumeRecommendationsError {
 /// [`foreign_account`]. This wrapper only lifts the reason into this operation's error
 /// channel.
 fn requested_account_id(
-    state: &crate::state::ServiceStore,
+    membership: &crate::state::OrganizationMembership,
     account_ids: Option<&[String]>,
 ) -> Result<String, GetEBSVolumeRecommendationsError> {
-    crate::state::requested_account_id(state, account_ids).map_err(invalid_parameter)
+    crate::state::requested_account_id(membership, account_ids).map_err(invalid_parameter)
 }
 
 /// The volumes this request asks about, as the SET of volume ids it names, or `None` when it

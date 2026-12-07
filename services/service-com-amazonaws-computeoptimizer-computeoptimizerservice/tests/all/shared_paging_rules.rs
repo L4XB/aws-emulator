@@ -54,7 +54,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
-    service_state, AnalysedResource, MemberAccountEnrollment, CPU_ARCHITECTURE_AWS_ARM64,
+    service_state, AnalysedResource, CPU_ARCHITECTURE_AWS_ARM64,
     CPU_ARCHITECTURE_CURRENT, DEFAULT_PAGE_SIZE, ENROLLMENT_STATUSES_MAX_PAGE_SIZE,
     IDLE_MAX_PAGE_SIZE, INVALID_NEXT_TOKEN_MESSAGE, MAX_PAGE_SIZE, ORDER_DESC,
     RESOURCE_TYPE_EBS_VOLUME, SCOPE_ACCOUNT_ID, SCOPE_ORGANIZATION, SCOPE_RESOURCE_ARN,
@@ -65,7 +65,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::harness::{
     call, call_ecs, call_in_region, create_bucket, emulator_with_analysed_services_and_engine,
     error_code, instance_arn, make_analysis_due, opt_in, put_preference,
-    register_analysed_functions, seed_cloudwatch_series, ACCOUNT, REGION,
+    record_organization_accounts, register_analysed_functions, seed_cloudwatch_series, ACCOUNT,
+    REGION,
 };
 
 /// The destination bucket the export jobs below are created against. Compute Optimizer does
@@ -1501,16 +1502,14 @@ async fn paged_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 }
 
 /// Record member accounts for the organization, the way AWS Organizations would: no operation
-/// of THIS API creates one, and `GetEnrollmentStatusesForOrganization` reports one row per
-/// member account the store holds.
+/// of THIS API creates one, so they go into the AWS Organizations store that records which
+/// accounts an organization holds ([`record_organization_accounts`]), and
+/// `GetEnrollmentStatusesForOrganization` reports one row per member account that store holds.
 fn record_organization(engine: &Arc<engine::InMemoryEngine>) {
-    let state = service_state(&**engine).expect("the engine bears this service's state");
-    let mut guard = state.lock();
-    for account_id in ["200000000001", "200000000002", "200000000003"] {
-        guard
-            .organization_members
-            .insert(MemberAccountEnrollment::new(account_id));
-    }
+    record_organization_accounts(
+        engine,
+        &["200000000001", "200000000002", "200000000003"].map(str::to_string),
+    );
 }
 
 /// Record two analysed Amazon Aurora or RDS databases into the findings catalog, the way

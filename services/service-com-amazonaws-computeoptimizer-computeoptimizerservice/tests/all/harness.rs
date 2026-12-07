@@ -904,6 +904,38 @@ pub(crate) async fn call_ecs(
     .await
 }
 
+/// Call one AWS Organizations operation (`awsJson1_1`), for a suite that records the
+/// organization the way a client does: WHICH accounts an organization holds is that service's
+/// record, and this service reads it rather than holding one of its own.
+pub(crate) async fn call_organizations(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: Value,
+) -> (u16, Value) {
+    dispatch(
+        router,
+        REGION,
+        "organizations",
+        "application/x-amz-json-1.1",
+        &format!("AWSOrganizationsV20161128.{operation}"),
+        body,
+    )
+    .await
+}
+
+/// Compute Optimizer and AWS Organizations over ONE engine: the emulator a suite needs to
+/// create the organization over AWS Organizations' own wire, the way a client does, and then
+/// read the Compute Optimizer surfaces that are answered against it.
+pub(crate) fn emulator_with_organizations() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let (mut router, engine) = emulator_with_engine();
+    router.register_service(
+        service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    (router, engine)
+}
+
 /// Dispatch one request, returning the HTTP status and the parsed JSON body.
 async fn dispatch(
     router: &MultiServiceRouter,
@@ -1051,19 +1083,94 @@ pub(crate) fn assert_figure(
 }
 
 /// Record `members` as the member accounts of the caller's organization, the way AWS
-/// Organizations would: no operation of THIS API creates one, and this service's store holding
-/// member accounts is exactly what makes the account it presents an organization's management
-/// account (`manages_an_organization`). A suite needs it to reach any surface served only to a
-/// management account — the organization's enrollment statuses, the organization-wide
-/// `includeMemberAccounts`, and a preference created at the organization-level scope.
+/// Organizations would: WHICH accounts an organization holds is that service's record and no
+/// operation of THIS API creates one, so the organization is written into the AWS Organizations
+/// store — an organization this account created, holding its management account and each of
+/// `members` — which is exactly what makes the account this emulator presents an organization's
+/// management account (`organization_membership`). The enrollment each `MemberAccountEnrollment`
+/// carries is written into THIS service's store, which is the only thing this API records about
+/// a member account.
+///
+/// A suite needs it to reach any surface served only to a management account — the
+/// organization's enrollment statuses, the organization-wide `includeMemberAccounts`, and a
+/// preference created at the organization-level scope.
 pub(crate) fn record_organization(
     engine: &Arc<engine::InMemoryEngine>,
     members: &[MemberAccountEnrollment],
 ) {
+    record_organization_accounts(
+        engine,
+        &members
+            .iter()
+            .map(|member| member.account_id.clone())
+            .collect::<Vec<String>>(),
+    );
     let state = service_state(&**engine).expect("the engine bears this service's state");
     let mut guard = state.lock();
     for member in members {
         guard.organization_members.insert(member.clone());
+    }
+}
+
+/// Record an organization this account MANAGES, holding `member_account_ids` besides its own
+/// management account, in the AWS Organizations store that owns that record — the way that
+/// service writes it: the organization its management account created
+/// (`create_organization`), with one account record and one hierarchy edge under the root per
+/// member account.
+///
+/// Recording a member account twice leaves one record, and recording members into an
+/// organization that already exists adds to it rather than replacing it.
+pub(crate) fn record_organization_accounts(
+    engine: &Arc<engine::InMemoryEngine>,
+    member_account_ids: &[String],
+) {
+    use service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations;
+
+    let state = organizations::service_state(&**engine)
+        .expect("the engine bears the AWS Organizations store");
+    let mut guard = state.lock();
+    if guard.organization.is_none() {
+        guard.create_organization(organizations::DEFAULT_FEATURE_SET);
+    }
+    let organization_id = guard
+        .organization
+        .as_ref()
+        .expect("the organization was just created")
+        .id
+        .clone();
+    let root_id = guard
+        .root()
+        .expect("the created organization has one root")
+        .id
+        .clone();
+    for account_id in member_account_ids {
+        if guard.accounts.contains_key(account_id) {
+            continue;
+        }
+        guard.accounts.insert(
+            account_id.clone(),
+            organizations::AccountRecord {
+                arn: engine::emulator_arn(
+                    organizations::ARN_SERVICE,
+                    organizations::ARN_REGION,
+                    &format!("account/{organization_id}/{account_id}"),
+                ),
+                id: account_id.clone(),
+                email: format!("{account_id}@example.com"),
+                name: format!("Member account {account_id}"),
+                status: organizations::ACCOUNT_STATUS_ACTIVE.to_string(),
+                joined_method: organizations::ACCOUNT_JOINED_METHOD_CREATED.to_string(),
+                joined_timestamp: DateTime::from(std::time::SystemTime::now()),
+            },
+        );
+        guard
+            .children
+            .entry(root_id.clone())
+            .or_default()
+            .push(organizations::ChildRef {
+                id: account_id.clone(),
+                child_type: organizations::CHILD_TYPE_ACCOUNT.to_string(),
+            });
     }
 }
 

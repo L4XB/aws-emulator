@@ -174,20 +174,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A pure report: the enrollment record moves only when a client calls
         // `UpdateEnrollmentStatus`, so reading it must leave it exactly as it is.
+        //
+        // WHICH accounts the organization holds is AWS Organizations' record, read before this
+        // service's store is locked so no two stores are held at once
+        // (`crate::state::organization_membership`).
         let now = crate::state::now_secs();
+        let membership = crate::state::organization_membership(&*self.engine);
         let guard = state.lock();
         let enrollment = guard.enrollment.clone();
         // "The count of organization member accounts that are opted in to the service":
         // counted over the member accounts themselves, so this count and the rows
         // `GetEnrollmentStatusesForOrganization` reports cannot disagree.
-        let number_of_member_accounts_opted_in = guard.member_accounts_opted_in(now);
+        let number_of_member_accounts_opted_in = guard.member_accounts_opted_in(&membership, now);
         // "Confirms the enrollment status of member accounts of the organization": a statement
         // about those accounts, so it is read off their records too
         // (`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::member_accounts_enrolled`)
         // rather than off what any one `UpdateEnrollmentStatus` call asked for — which is why
         // this body can never confirm that no member account is enrolled while counting some
         // of them as opted in.
-        let member_accounts_enrolled = guard.member_accounts_enrolled();
+        let member_accounts_enrolled = guard.member_accounts_enrolled(&membership);
         drop(guard);
         Ok(GetEnrollmentStatusOutput {
             status: Some(enrollment.status),

@@ -16,11 +16,13 @@
 //! identifier ([`boundary_page`], which [`decode_resource_page_token`] says where to start,
 //! and [`boundary_page_tail`] for a reader whose page reports only some of the items it
 //! reaches).
-//! The ORGANIZATION's member accounts live here
-//! too ([`OrganizationMemberStore`]): AWS Organizations records which accounts an
-//! organization holds, so no operation of this API creates one, while an
-//! `UpdateEnrollmentStatus` call that includes them writes their enrollment — which
-//! `GetEnrollmentStatusesForOrganization` reports and `GetEnrollmentStatus` counts over.
+//! The ORGANIZATION's member accounts are NOT recorded here: AWS Organizations records which
+//! accounts an organization holds, so no operation of this API creates one and the roster a
+//! request is answered against is read from that service's store when the request asks for it
+//! ([`organization_membership`]), as every other foreign-owned resource this service reports
+//! is. What lives here is the ENROLLMENT this API writes for those accounts
+//! ([`OrganizationMemberStore`]), through an `UpdateEnrollmentStatus` call that includes them —
+//! which `GetEnrollmentStatusesForOrganization` reports and `GetEnrollmentStatus` counts over.
 //!
 //! The analysis output this service REPORTS lives here too. The FINDINGS CATALOG holds one
 //! row per resource Compute Optimizer has analysed for the account (its finding, its reason
@@ -82,6 +84,10 @@ mod ec2_inventory;
 // The Lambda function versions the account HOLDS, analysed from the AWS Lambda inventory that
 // holds them, the utilization published for them and the run reports their invocations left.
 mod lambda_inventory;
+// WHICH organization the account belongs to and which accounts it holds, read from the AWS
+// Organizations store that records membership.
+mod organization_inventory;
+pub use organization_inventory::*;
 // How a preferred-resource preference's include and exclude lists resolve into the effective
 // set of recommendation candidates, and the instance-type catalog they resolve against.
 mod preferred_resources;
@@ -385,8 +391,10 @@ pub fn enrollment_status_reason(status: &str) -> String {
 // status of organization member accounts", so what it reports is one row per member account
 // of the organization — never the account's own record, which `GetEnrollmentStatus` reports.
 // Which accounts an organization HOLDS is recorded by AWS Organizations, so no operation of
-// THIS API creates one ([`OrganizationMemberStore`]); what this API writes is their
-// ENROLLMENT, through the `includeMemberAccounts` of an `UpdateEnrollmentStatus` call.
+// THIS API creates one and none is stored here: the roster is READ from that service's store
+// when a request asks for it ([`organization_membership`]). What this API writes is their
+// ENROLLMENT, through the `includeMemberAccounts` of an `UpdateEnrollmentStatus` call
+// ([`OrganizationMemberStore`]).
 // ---------------------------------------------------------------------------
 
 /// The one `EnrollmentFilterName` the model declares
@@ -511,54 +519,67 @@ impl MemberAccountEnrollment {
     }
 }
 
-/// The organization's member accounts, keyed by account id, which is also the order a page
-/// walks them in — so a page boundary a reader hands out stays where it was.
+/// The ENROLLMENT this API has written for member accounts of the organization, keyed by
+/// account id, which is also the order a page walks them in — so a page boundary a reader
+/// hands out stays where it was.
 ///
-/// AWS Organizations is what records an account's membership of an organization, so NO
-/// operation of this API creates a member account: this store is what
-/// `GetEnrollmentStatusesForOrganization` filters and pages over, and an emulator that
-/// records no organization holds none, which is the empty list that reader answers. What
-/// this API does write is a stored member account's ENROLLMENT ([`Self::enroll_all`]).
+/// WHICH accounts the organization holds is NOT this store's: AWS Organizations records an
+/// account's membership of an organization, so no operation of this API creates a member
+/// account and the roster a reader walks is read from that service's store
+/// ([`organization_membership`]). This store holds only what THIS API writes about those
+/// accounts — their enrollment ([`Self::enroll_all`]) — so a member account nobody has
+/// enrolled has no record here at all and reports the enrollment an account starts with
+/// ([`MemberAccountEnrollment::new`], through
+/// [`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::member_enrollment`]).
 #[derive(Debug, Default)]
 pub struct OrganizationMemberStore {
     members: BTreeMap<String, MemberAccountEnrollment>,
 }
 
 impl OrganizationMemberStore {
-    /// Record `member` as an account of the organization. Recording the same account id
-    /// again replaces the stored record.
+    /// Record `member` as the enrollment held for its account id. Recording the same account
+    /// id again replaces the stored record.
     pub fn insert(&mut self, member: MemberAccountEnrollment) {
         self.members.insert(member.account_id.clone(), member);
     }
 
-    /// The record held for `account_id`, or `None` when the organization holds no such
-    /// member account.
+    /// The enrollment record held for `account_id`, or `None` when this API has written none
+    /// for it.
     pub fn get(&self, account_id: &str) -> Option<&MemberAccountEnrollment> {
         self.members.get(account_id)
     }
 
-    /// Every member account, in account-id order.
+    /// Every enrollment record this API has written, in account-id order.
     pub fn iter_in_order(&self) -> impl Iterator<Item = &MemberAccountEnrollment> {
         self.members.values()
     }
 
-    /// How many member accounts the organization holds.
+    /// How many member accounts this API has written an enrollment for.
     pub fn len(&self) -> usize {
         self.members.len()
     }
 
-    /// Whether the organization holds no member account at all — an emulator that records
-    /// no organization.
+    /// Whether this API has written no member account enrollment at all.
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
     }
 
-    /// Enroll every member account at `status`, as of `now`: what an
+    /// Enroll each of `member_account_ids` at `status`, as of `now`: what an
     /// `UpdateEnrollmentStatus` call that "include[s] member accounts of the organization"
     /// asks for.
-    pub fn enroll_all(&mut self, status: &str, now: f64) {
-        for member in self.members.values_mut() {
-            member.enroll(status, now);
+    ///
+    /// The accounts are the organization's own roster at the instant of the call
+    /// ([`OrganizationMembership::member_account_ids`], already bounded by
+    /// [`MAX_ORGANIZATION_MEMBER_ACCOUNTS`]), so an account that has since left the
+    /// organization keeps whatever was last written for it and is reported by nothing, and an
+    /// account that has since joined has no enrollment written for it until the next such
+    /// call.
+    pub fn enroll_all(&mut self, member_account_ids: &[String], status: &str, now: f64) {
+        for account_id in member_account_ids {
+            self.members
+                .entry(account_id.clone())
+                .or_insert_with(|| MemberAccountEnrollment::new(account_id))
+                .enroll(status, now);
         }
     }
 }
@@ -1109,21 +1130,21 @@ pub fn arn_names_no_account(arn_account_id: &str) -> bool {
 /// member account for which you want to return \<resource\> recommendations. Only one
 /// account ID can be specified per request", and an account id is "a 12-digit Amazon Web
 /// Services account ID" (`Scope$value`). So the accounts a request may name are the caller's
-/// own and the member accounts of the organization this service records
-/// ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::answers_for_account`]); a
+/// own and the member accounts of the organization AWS Organizations records for it
+/// ([`OrganizationMembership::answers_for_account`]); a
 /// well-formed id naming any account outside that set asks about an account this service
 /// cannot report on and is refused with [`CROSS_ACCOUNT_MESSAGE`], never used as a filter key
 /// and answered with an empty selection a client would read as "that account has no
 /// recommendations".
 ///
-/// The store is read for the LAST of those checks only, so a malformed `accountIds` is still
-/// refused before anything is read, and the refusal still precedes every gate that depends on
-/// what the store holds for the caller.
+/// The organization is consulted for the LAST of those checks only, so a malformed
+/// `accountIds` is still refused before anything is read, and the refusal still precedes every
+/// gate that depends on what the store holds for the caller.
 ///
 /// Shared by every reader that takes `accountIds` so one cannot accept what another
 /// refuses.
 pub fn requested_account_id(
-    state: &ServiceStore,
+    membership: &OrganizationMembership,
     account_ids: Option<&[String]>,
 ) -> Result<String, String> {
     let account_ids = account_ids.unwrap_or_default();
@@ -1143,7 +1164,7 @@ pub fn requested_account_id(
              12-digit Amazon Web Services account ID."
         ));
     }
-    if is_foreign_account(account_id) && !state.lock().answers_for_account(account_id) {
+    if is_foreign_account(account_id) && !membership.answers_for_account(account_id) {
         return Err(CROSS_ACCOUNT_MESSAGE.to_string());
     }
     Ok(account_id.clone())
@@ -4023,10 +4044,12 @@ pub struct ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// The account's enrollment record, written by `UpdateEnrollmentStatus` and reported
     /// by `GetEnrollmentStatus`.
     pub enrollment: Enrollment,
-    /// The organization's member accounts and their enrollment, which
+    /// The enrollment this API has written for the organization's member accounts, which
     /// `GetEnrollmentStatusesForOrganization` reports and
     /// `GetEnrollmentStatus$numberOfMemberAccountsOptedIn` counts over. See
-    /// [`OrganizationMemberStore`]: no operation of this API creates a member account.
+    /// [`OrganizationMemberStore`]: no operation of this API creates a member account, so
+    /// WHICH accounts the organization holds is read from AWS Organizations
+    /// ([`organization_membership`]) rather than held here.
     pub organization_members: OrganizationMemberStore,
     /// Every stored recommendation preference, ordered by key so a page boundary is
     /// stable across calls.
@@ -4069,8 +4092,8 @@ pub struct ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
 }
 
 impl Default for ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
-    /// The store's initial value: the account is not opted in, this emulator records no
-    /// organization so it holds no member account, nobody has written a preference, the EBS
+    /// The store's initial value: the account is not opted in, this API has written no member
+    /// account enrollment, nobody has written a preference, the EBS
     /// volume observation, the Auto Scaling group analysis, the findings catalog and the
     /// idle resource analysis this emulator analysed — which a reader only sees once the
     /// account is enrolled — and no export job (only an export call creates one).
@@ -4389,97 +4412,37 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         }
     }
 
-    /// Whether the account this service answers for MANAGES an organization — whether it is
-    /// an organization's management account or delegated administrator.
+    /// The enrollment this service holds for the member account `account_id`: the record an
+    /// `UpdateEnrollmentStatus` including the member accounts wrote for it, or — for a member
+    /// account nobody has enrolled yet — the enrollment an account starts with, exactly as the
+    /// account's own record starts ([`MemberAccountEnrollment::new`]).
     ///
-    /// AWS Organizations is what records an account's membership of an organization, and no
-    /// operation of THIS API creates a member account ([`OrganizationMemberStore`]), so the
-    /// account manages an organization exactly when this service's store holds member
-    /// accounts for it: an emulator that records none presents a standalone account. The ONE
-    /// test for the whole crate, so every operation whose surface is served only to a
-    /// management account — the reader of the organization's enrollment statuses, and every
-    /// operation taking the organization-wide `includeMemberAccounts` — judges the caller the
-    /// same way.
-    pub fn manages_an_organization(&self) -> bool {
-        !self.organization_members.is_empty()
-    }
-
-    /// Whether this service can be asked about `account_id`: the account the emulator
-    /// presents, or an account recorded as a member of the organization that account manages.
-    ///
-    /// A management account "specif[ies] the member account for which you want to return
-    /// recommendations" by naming it, so the accounts a request may name are the caller's own
-    /// and the member accounts this store records ([`OrganizationMemberStore`]) — the very
-    /// accounts `GetEnrollmentStatusesForOrganization` reports a row for, that an
-    /// `UpdateEnrollmentStatus` including member accounts writes enrollment into, and that
-    /// `GetEnrollmentStatus$numberOfMemberAccountsOptedIn` counts. An account outside that set
-    /// is one this service answers nothing about, and is refused with
-    /// [`CROSS_ACCOUNT_MESSAGE`].
-    ///
-    /// Each account's analysis is its OWN: this emulator records an analysis for the account
-    /// it presents only, so a request admitted for a member account is answered from that
-    /// account's rows — none — rather than from another account's.
-    ///
-    /// The ONE test for the whole crate, so no two surfaces that take an account id differ on
-    /// which accounts they answer for.
-    pub fn answers_for_account(&self, account_id: &str) -> bool {
-        !is_foreign_account(account_id) || self.organization_members.get(account_id).is_some()
-    }
-
-    /// Why an `includeMemberAccounts` the request carries cannot be honoured, or `None` when
-    /// it can.
-    ///
-    /// The member is the organization-wide switch every operation that takes it conditions on
-    /// the caller's role: it asks for the resources, or the enrollment, of "all member
-    /// accounts of the organization", which only a management account or delegated
-    /// administrator has. So asking for them while managing no organization
-    /// ([`manages_an_organization`](Self::manages_an_organization)) is refused with
-    /// [`INCLUDE_MEMBER_ACCOUNTS_MESSAGE`] before anything is written, rather than accepted as
-    /// a call over an organization this service does not record. Asking NOT to include them is
-    /// what a standalone account's own call carries and is always honoured.
-    pub fn include_member_accounts_rejection(
-        &self,
-        include_member_accounts: bool,
-    ) -> Option<&'static str> {
-        (include_member_accounts && !self.manages_an_organization())
-            .then_some(INCLUDE_MEMBER_ACCOUNTS_MESSAGE)
-    }
-
-    /// Why a `scope` a preference operation carries cannot be honoured, or `None` when it can.
-    ///
-    /// An organization-level scope ([`SCOPE_ORGANIZATION`]) names the preference of a whole
-    /// organization, which the model admits for one caller only wherever it is addressed —
-    /// creating it, returning it and deleting it alike: "You can create recommendation
-    /// preferences at the organization level (for management accounts of an organization only),
-    /// account level, and resource level" (`PutRecommendationPreferences$scope`), "You can
-    /// return recommendation preferences that are created at the organization level (for
-    /// management accounts of an organization only), account level, and resource level"
-    /// (`GetRecommendationPreferencesRequest$scope`), and "You can delete recommendation
-    /// preferences that are created at the organization level (for management accounts of an
-    /// organization only), account level, and resource level"
-    /// (`DeleteRecommendationPreferencesRequest$scope`). A caller that manages no organization
-    /// ([`manages_an_organization`](Self::manages_an_organization)) has no organization to set,
-    /// read or clear a preference for, so the request is refused — with the crate's one wording
-    /// for the condition ([`INCLUDE_MEMBER_ACCOUNTS_MESSAGE`]) — rather than stored as a record
-    /// every resource of the account would then inherit ([`account_scope_precedence`]),
-    /// answered as a page of an organization's preferences, or answered as a deletion at a level
-    /// the caller cannot operate at. The ONE test for every preference surface that takes a
-    /// `scope`, so no two of them judge one and the same `Scope` object differently. Every other
-    /// scope level names the caller's own account or one of its resources and is always
-    /// honoured.
-    pub fn organization_scope_rejection(&self, scope: Option<&Scope>) -> Option<&'static str> {
-        let names_the_organization =
-            scope.and_then(|scope| scope.name.as_deref()) == Some(SCOPE_ORGANIZATION);
-        (names_the_organization && !self.manages_an_organization())
-            .then_some(INCLUDE_MEMBER_ACCOUNTS_MESSAGE)
+    /// WHICH accounts the organization holds is AWS Organizations' record
+    /// ([`organization_membership`]), so a member account this API has written nothing for is
+    /// still a member account and still reports a row; what it reports is that starting
+    /// enrollment rather than nothing.
+    pub fn member_enrollment(&self, account_id: &str) -> MemberAccountEnrollment {
+        self.organization_members
+            .get(account_id)
+            .cloned()
+            .unwrap_or_else(|| MemberAccountEnrollment::new(account_id))
     }
 
     /// Every member account of the organization as `GetEnrollmentStatusesForOrganization`
     /// reports it at `now`, in account-id order.
-    pub fn organization_enrollment_statuses(&self, now: f64) -> Vec<AccountEnrollmentStatus> {
-        self.organization_members
-            .iter_in_order()
-            .map(|member| member.to_status(now))
+    ///
+    /// One row per account the organization HOLDS (`membership`, AWS Organizations' own
+    /// record), each carrying the enrollment THIS API has written for it
+    /// ([`Self::member_enrollment`]).
+    pub fn organization_enrollment_statuses(
+        &self,
+        membership: &OrganizationMembership,
+        now: f64,
+    ) -> Vec<AccountEnrollmentStatus> {
+        membership
+            .member_account_ids()
+            .iter()
+            .map(|account_id| self.member_enrollment(account_id).to_status(now))
             .collect()
     }
 
@@ -4492,27 +4455,33 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// request asked for: true exactly when the organization holds a member account enrolled in
     /// the service, including one whose enrollment is still reaching it
     /// ([`MEMBER_ENROLLMENT_DELAY`]). An account that manages no organization holds no member
-    /// account and so confirms none ([`Self::manages_an_organization`]).
+    /// account and so confirms none
+    /// ([`OrganizationMembership::manages_an_organization`]).
     ///
     /// Derived from the SAME records as the opted-in count
     /// ([`Self::member_accounts_opted_in`]) and the rows
     /// `GetEnrollmentStatusesForOrganization` reports, so no two of the three can disagree:
     /// nothing confirms that no member account is enrolled while counting some of them as
     /// opted in.
-    pub fn member_accounts_enrolled(&self) -> bool {
-        self.organization_members
-            .iter_in_order()
-            .any(|member| member.is_enrolled())
+    pub fn member_accounts_enrolled(&self, membership: &OrganizationMembership) -> bool {
+        membership
+            .member_account_ids()
+            .iter()
+            .any(|account_id| self.member_enrollment(account_id).is_enrolled())
     }
 
     /// How many organization member accounts are opted in at `now` — the count
     /// `GetEnrollmentStatus` reports. DERIVED from the member accounts themselves, so the
     /// count and the rows `GetEnrollmentStatusesForOrganization` reports cannot disagree.
-    pub fn member_accounts_opted_in(&self, now: f64) -> i32 {
-        let opted_in = self
-            .organization_members
-            .iter_in_order()
-            .filter(|member| member.is_opted_in_at(now))
+    pub fn member_accounts_opted_in(
+        &self,
+        membership: &OrganizationMembership,
+        now: f64,
+    ) -> i32 {
+        let opted_in = membership
+            .member_account_ids()
+            .iter()
+            .filter(|account_id| self.member_enrollment(account_id).is_opted_in_at(now))
             .count();
         i32::try_from(opted_in).unwrap_or(i32::MAX)
     }

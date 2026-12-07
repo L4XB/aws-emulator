@@ -204,7 +204,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // InvalidParameterValueException takes precedence over the opt-in gate below, as it
         // does in this service's other readers; so is every request that asks about an
         // account this service cannot answer for (see [`foreign_account`]).
-        let account_id = requested_account_id(&state, input.account_ids.as_deref())?;
+        let account_id = requested_account_id(
+            &crate::state::organization_membership(&*self.engine),
+            input.account_ids.as_deref(),
+        )?;
         let requested_functions =
             requested_functions(input.function_arns.as_deref(), &account_id, &region)?;
         let filters = input.filters.clone().unwrap_or_default();
@@ -414,10 +417,10 @@ fn foreign_account() -> GetLambdaFunctionRecommendationsError {
 /// (`::engine::emulator_account_id`) and the member accounts of the organization it records.
 /// This wrapper only lifts the reason into this operation's error channel.
 fn requested_account_id(
-    state: &crate::state::ServiceStore,
+    membership: &crate::state::OrganizationMembership,
     account_ids: Option<&[String]>,
 ) -> Result<String, GetLambdaFunctionRecommendationsError> {
-    crate::state::requested_account_id(state, account_ids).map_err(invalid_parameter)
+    crate::state::requested_account_id(membership, account_ids).map_err(invalid_parameter)
 }
 
 /// The function VERSIONS this request asks about, as the SET of ARN resource parts it names,

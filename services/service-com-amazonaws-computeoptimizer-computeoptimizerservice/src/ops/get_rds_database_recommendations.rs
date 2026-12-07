@@ -213,7 +213,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // InvalidParameterValueException takes precedence over the opt-in gate below, as it
         // does in this service's other readers; so is a request that asks about an account
         // this service cannot answer for (see [`requested_account_id`]).
-        let account_id = requested_account_id(&state, input.account_ids.as_deref())?;
+        let account_id = requested_account_id(
+            &crate::state::organization_membership(&*self.engine),
+            input.account_ids.as_deref(),
+        )?;
 
         // `resourceArns`: "The ARN that identifies the Amazon Aurora or RDS database" — so
         // each value is an ARN, and one whose ACCOUNT field names an account other than the
@@ -460,10 +463,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// catalog with.
 /// This wrapper only lifts the reason into this operation's error channel.
 fn requested_account_id(
-    state: &crate::state::ServiceStore,
+    membership: &crate::state::OrganizationMembership,
     account_ids: Option<&[String]>,
 ) -> Result<String, GetRDSDatabaseRecommendationsError> {
-    crate::state::requested_account_id(state, account_ids).map_err(invalid_parameter)
+    crate::state::requested_account_id(membership, account_ids).map_err(invalid_parameter)
 }
 
 /// What this reader answers a request that asks about an account it cannot answer for —

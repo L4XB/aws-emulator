@@ -51,6 +51,10 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # type — which are also the rightsizing-recommendation candidates an `effectiveIncludeList` is
 # expanded over.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# The AWS Organizations record of WHICH accounts the organization holds: whether the account
+# this emulator presents manages an organization, and the member accounts of it whose Compute
+# Optimizer enrollment this service reports, enrolls and counts.
+service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = true }
 # The comma-separated-values codec the export file is written with.
 csv = "1.3"
 

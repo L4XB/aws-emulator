@@ -27,14 +27,12 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
-    service_state, MemberAccountEnrollment, DEFAULT_LOOK_BACK_PERIOD,
-};
+use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::DEFAULT_LOOK_BACK_PERIOD;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     call, emulator_with_analysed_services, emulator_with_analysed_services_and_engine, error_code,
-    make_analysis_due, opt_in, ACCOUNT, REGION,
+    make_analysis_due, opt_in, record_organization_accounts, ACCOUNT, REGION,
 };
 
 /// The refusal a request about another account is answered with: the constant this
@@ -553,13 +551,10 @@ const ACCOUNT_SCOPED_ARN_MEMBERS: [ArnMember; 9] = [
 ];
 
 /// Record a member account for the organization, the way AWS Organizations would: no
-/// operation of THIS API creates one.
+/// operation of THIS API creates one, so it goes into the AWS Organizations store that records
+/// which accounts an organization holds ([`record_organization_accounts`]).
 fn record_member(engine: &Arc<engine::InMemoryEngine>, account_id: &str) {
-    let state = service_state(&**engine).expect("the engine bears this service's state");
-    state
-        .lock()
-        .organization_members
-        .insert(MemberAccountEnrollment::new(account_id));
+    record_organization_accounts(engine, &[account_id.to_string()]);
 }
 
 /// The account field of an ARN is judged against the account the REQUEST is about: naming a

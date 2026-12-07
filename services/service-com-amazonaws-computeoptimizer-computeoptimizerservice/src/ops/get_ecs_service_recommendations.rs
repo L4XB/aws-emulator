@@ -259,7 +259,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // filter key ([`crate::state::requested_account_id`], shared by every reader of this
         // service).
         let accounts = input.account_ids.clone().unwrap_or_default();
-        let account_id = match crate::state::requested_account_id(&state, Some(&accounts)) {
+        let account_id = match crate::state::requested_account_id(
+            &crate::state::organization_membership(&*self.engine),
+            Some(&accounts),
+        ) {
             Ok(account_id) => account_id,
             Err(reason) => return Err(invalid(reason)),
         };

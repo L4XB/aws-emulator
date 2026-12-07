@@ -208,19 +208,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // Whether the caller manages an organization is AWS Organizations' own record, read
+        // before this service's store is locked (`crate::state::organization_membership`).
+        let membership = crate::state::organization_membership(&*self.engine);
         let mut guard = state.lock();
         // `scope`: "You can delete recommendation preferences that are created at the
         // organization level (for management accounts of an organization only), account
         // level, and resource level." The organization level is the organization's own
         // preference, so this writer judges the caller's role exactly as the sibling writer
         // does, with the crate's one role test and wording
-        // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::organization_scope_rejection`]):
+        // ([`crate::state::OrganizationMembership::organization_scope_rejection`]):
         // a caller that manages no organization manages no organization-level preference and
         // is refused rather than answered 200 for a deletion at a level the model says it
         // cannot operate at. Judged after the request's own well-formedness rules above — a
         // malformed request is malformed whoever sends it — and before the enrollment gate,
         // as the sibling writer orders the same two refusals.
-        if let Some(message) = guard.organization_scope_rejection(input.scope.as_ref()) {
+        if let Some(message) = membership.organization_scope_rejection(input.scope.as_ref()) {
             return Err(
                 DeleteRecommendationPreferencesErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {

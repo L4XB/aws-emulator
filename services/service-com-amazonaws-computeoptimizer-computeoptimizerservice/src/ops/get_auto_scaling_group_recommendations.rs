@@ -217,8 +217,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names, or the caller's own account where it names none
         // ([`crate::state::requested_account_id`], which every reader of this service
         // resolves `accountIds` through).
-        let account_id = crate::state::requested_account_id(&state, input.account_ids.as_deref())
-            .map_err(invalid_parameter)?;
+        let account_id = crate::state::requested_account_id(
+            &crate::state::organization_membership(&*self.engine),
+            input.account_ids.as_deref(),
+        )
+        .map_err(invalid_parameter)?;
 
         // Every `autoScalingGroupArns` entry must be the ARN of an Auto Scaling group;
         // an ARN that names something else cannot identify a group to report on. The

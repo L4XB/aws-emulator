@@ -208,6 +208,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // WHICH accounts the organization holds, and whether this account manages one, is AWS
+        // Organizations' own record — read before this service's store is locked, so no two
+        // stores are held at once (`crate::state::organization_membership`).
+        let membership = crate::state::organization_membership(&*self.engine);
         let mut guard = state.lock();
 
         // `includeMemberAccounts` "Indicates whether to enroll member accounts of the
@@ -216,7 +220,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a caller that manages none is refused rather than answered as though an
         // organization-wide enrollment had happened. Refused before anything is written, so
         // the caller's own enrollment is left exactly as it was.
-        if let Some(message) = guard.include_member_accounts_rejection(input.include_member_accounts)
+        if let Some(message) =
+            membership.include_member_accounts_rejection(input.include_member_accounts)
         {
             return Err(
                 UpdateEnrollmentStatusErrorModeled::InvalidParameterValueException(
@@ -246,7 +251,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and a later call that does not include the member accounts can neither un-enroll
         // them nor report them as not enrolled while they are.
         if input.include_member_accounts {
-            guard.organization_members.enroll_all(&status, now);
+            guard
+                .organization_members
+                .enroll_all(membership.member_account_ids(), &status, now);
         }
 
         Ok(UpdateEnrollmentStatusOutput {

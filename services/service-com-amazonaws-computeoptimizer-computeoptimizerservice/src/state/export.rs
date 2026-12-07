@@ -368,14 +368,14 @@ pub struct ExportRequest<'a, F: ExportFilter> {
     /// — "The parameters are mutually exclusive." They select WHOSE recommendations go into
     /// the file, not where it is written, so an id naming an account this service cannot
     /// answer about
-    /// ([`super::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::answers_for_account`])
+    /// ([`super::OrganizationMembership::answers_for_account`])
     /// is refused rather than exported under, and the file holds the rows of the accounts the
     /// request named and of no others.
     pub account_ids: Option<Vec<String>>,
     /// See [`ExportRequest::account_ids`]. Asking for the member accounts is asking for the
     /// resources of "all member accounts of the organization", which only a management account
     /// or delegated administrator has, so a caller that manages none is refused
-    /// ([`super::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::include_member_accounts_rejection`]).
+    /// ([`super::OrganizationMembership::include_member_accounts_rejection`]).
     pub include_member_accounts: bool,
     /// The request's filters, in this surface's own filter shape: "an array of objects to
     /// specify a filter that exports a more specific set of ... recommendations".
@@ -508,20 +508,18 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
     }
     // `accountIds` is the MANAGEMENT-account mechanism for naming a member account of the
     // organization the caller manages, so the accounts an export may name are the caller's own
-    // and the member accounts this service records
-    // ([`super::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::answers_for_account`],
+    // and the member accounts AWS Organizations records for it
+    // ([`super::OrganizationMembership::answers_for_account`],
     // the one set every surface of this service answers for). An id naming any account outside
     // it asks for an export of an account whose analysis this service does not hold, and is
     // refused with the refusal the whole crate shares ([`super::CROSS_ACCOUNT_MESSAGE`]) — the
     // same answer a `Get*Recommendations` reader gives the same id. A named account's rows are
     // its OWN ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::export_rows`]), so
     // no file ever holds THIS account's rows under metadata naming another account.
-    let names_an_unanswerable_account = {
-        let guard = state.lock();
-        account_ids
-            .iter()
-            .any(|value| !guard.answers_for_account(value))
-    };
+    let membership = super::organization_membership(&**engine);
+    let names_an_unanswerable_account = account_ids
+        .iter()
+        .any(|value| !membership.answers_for_account(value));
     if names_an_unanswerable_account {
         return Err(ExportRefusal::InvalidParameter(
             super::CROSS_ACCOUNT_MESSAGE.to_string(),
@@ -566,10 +564,12 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
     // of the organization", which only an organization's management account or delegated
     // administrator has, so a caller that manages none is refused rather than handed a job
     // claiming to cover an organization this service records nothing about
-    // ([`super::include_member_accounts_rejection`]). Refused BEFORE the enrollment gate: it
+    // ([`super::OrganizationMembership::include_member_accounts_rejection`]). Refused BEFORE
+    // the enrollment gate: it
     // is about what the request asks for, not about what the store holds for the caller, as
     // every other invalid parameter of this rule is.
-    if let Some(message) = guard.include_member_accounts_rejection(request.include_member_accounts)
+    if let Some(message) =
+        membership.include_member_accounts_rejection(request.include_member_accounts)
     {
         return Err(ExportRefusal::InvalidParameter(message.to_string()));
     }

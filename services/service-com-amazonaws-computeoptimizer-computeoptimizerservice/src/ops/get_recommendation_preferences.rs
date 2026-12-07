@@ -242,20 +242,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let only_scope =
             scope.map(|scope| crate::state::PreferenceKey::new(&input.resource_type, Some(scope)));
 
+        // Whether the caller manages an organization is AWS Organizations' own record, read
+        // before this service's store is locked (`crate::state::organization_membership`).
+        let membership = crate::state::organization_membership(&*self.engine);
         let guard = state.lock();
         // `scope`: "You can return recommendation preferences that are created at the
         // organization level (for management accounts of an organization only), account level,
         // and resource level." The organization level is the organization's own preference, so
         // the caller a request addressing it is admitted from is judged by the crate's one role
         // test and answered with its one wording
-        // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::organization_scope_rejection`]),
+        // ([`crate::state::OrganizationMembership::organization_scope_rejection`]),
         // exactly as the two preference writers judge the same scope object: a caller that
         // manages no organization addresses an organization level it has none of, and is refused
         // rather than answered an empty page a caller would read as "the organization holds no
         // preference of this resource type". Judged after the request's own well-formedness
         // rules above — a malformed request is malformed whoever sends it — and before the
         // enrollment gate, as the two writers order the same two refusals.
-        if let Some(message) = guard.organization_scope_rejection(input.scope.as_ref()) {
+        if let Some(message) = membership.organization_scope_rejection(input.scope.as_ref()) {
             return Err(
                 GetRecommendationPreferencesErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {

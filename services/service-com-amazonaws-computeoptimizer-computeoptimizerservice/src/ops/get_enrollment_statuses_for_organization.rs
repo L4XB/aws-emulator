@@ -2,10 +2,11 @@
 
 //! @op GetEnrollmentStatusesForOrganization
 //!
-//! IMPLEMENTED: reports one row per member account of the organization this service's store
-//! holds — the account id, the `Status` its enrollment has reached, why, and when it was
-//! written — selected by the `Status` filter and paged at `maxResults`. A pure report: the
-//! member accounts move only when a client calls `UpdateEnrollmentStatus` including them.
+//! IMPLEMENTED: reports one row per member account of the organization AWS Organizations
+//! records for this account — the account id, the `Status` its enrollment has reached, why,
+//! and when it was written — selected by the `Status` filter and paged at `maxResults`. A pure
+//! report: the member accounts move only when a client calls `UpdateEnrollmentStatus`
+//! including them.
 //!
 //! Served to an organization's MANAGEMENT account only: "returns the Compute Optimizer
 //! enrollment (opt-in) status of organization member accounts, if your account is an
@@ -223,32 +224,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::ENROLLMENT_STATUSES_MAX_PAGE_SIZE,
         );
 
-        // The member accounts the request selects, in the store's own account-id order, each
-        // reporting the status its enrollment has reached at this instant, under ONE guard
-        // with the management-account check below — so the organization this call is answered
-        // for is the organization it was admitted for. Nothing is written: the `Pending` a
-        // just-enrolled member account reports is DERIVED from when its enrollment was
-        // written.
+        // The member accounts the request selects, in the organization's own account-id order,
+        // each reporting the status its enrollment has reached at this instant. The
+        // organization is read first, under its own store's lock, and this service's store is
+        // then locked alone — so the organization this call is answered for is the organization
+        // it was admitted for, and no two stores are held at once. Nothing is written: the
+        // `Pending` a just-enrolled member account reports is DERIVED from when its enrollment
+        // was written.
         let now = crate::state::now_secs();
-        let guard = state.lock();
+        let membership = crate::state::organization_membership(&*self.engine);
         // "Returns the Compute Optimizer enrollment (opt-in) status of organization member
         // accounts, if your account is an organization management account": the rows this
         // operation reports exist only for a caller that manages an organization, so a caller
         // that does not is refused rather than answered with an empty list — "to get the
         // enrollment status of standalone accounts, use the GetEnrollmentStatus action".
         //
-        // An account MANAGES an organization exactly when this service's store holds member
-        // accounts for it: AWS Organizations is what records an account's membership (see
-        // [`crate::state::OrganizationMemberStore`]), so an emulator that records no
-        // organization presents a standalone account. That role is the crate's one test
-        // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::manages_an_organization`]),
-        // shared with every operation that takes the organization-wide
-        // `includeMemberAccounts`, so no two of them judge the caller differently.
-        if !guard.manages_an_organization() {
+        // AWS Organizations is what records an account's membership of an organization, so
+        // whether the caller manages one is read from THAT service's record
+        // ([`crate::state::organization_membership`]): an emulator whose Organizations store
+        // holds no organization for this account presents a standalone account. That role is
+        // the crate's one test
+        // ([`crate::state::OrganizationMembership::manages_an_organization`]), shared with
+        // every operation that takes the organization-wide `includeMemberAccounts`, so no two
+        // of them judge the caller differently.
+        if !membership.manages_an_organization() {
             return Err(not_a_management_account());
         }
+        let guard = state.lock();
         let selected: Vec<AccountEnrollmentStatus> = guard
-            .organization_enrollment_statuses(now)
+            .organization_enrollment_statuses(&membership, now)
             .into_iter()
             .filter(|row| crate::state::account_enrollment_matches_filters(row, &filters))
             .collect();

@@ -7,10 +7,12 @@
 //! not computed from persisted state fails here.
 //!
 //! WHICH accounts an organization holds is recorded by AWS Organizations, and no operation
-//! of THIS API creates one, so the fixtures below record member accounts into the store the
-//! way that service would and then read them back only over the wire. What is asserted is
+//! of THIS API creates one, so the fixtures below record the organization and its member
+//! accounts into the AWS Organizations store the way that service would, record what THIS API
+//! writes about them — their enrollment — into its own store, and then read them back only
+//! over the wire. What is asserted is
 //! the RULE the read follows — it is served to an organization's MANAGEMENT account only, and
-//! reports one row per member account the store holds, each carrying the `Status` its
+//! reports one row per member account the organization holds, each carrying the `Status` its
 //! enrollment has reached, selected by the `Status` filter and paged at `maxResults` — over a
 //! table of inputs, never one recorded call. The one thing this API does write for a member
 //! account is its ENROLLMENT, through an `UpdateEnrollmentStatus` call that includes member
@@ -27,9 +29,13 @@ use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
     ENROLLMENT_STATUSES_MAX_PAGE_SIZE, MAX_PAGE_SIZE, MEMBER_ENROLLMENT_DELAY,
     MEMBER_ENROLLMENT_PENDING_REASON,
 };
+use service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, emulator, emulator_with_engine, error_code};
+use crate::harness::{
+    call, call_organizations, emulator, emulator_with_engine, emulator_with_organizations,
+    error_code, record_organization, record_organization_accounts, ACCOUNT,
+};
 
 /// The `lastUpdatedTimestamp` the recorded member accounts carry, in epoch seconds — the
 /// form awsJson1_0 renders a timestamp in.
@@ -60,13 +66,11 @@ fn corpus() -> Vec<MemberAccountEnrollment> {
     ]
 }
 
-/// Record `members` as accounts of the organization, the way AWS Organizations would.
+/// Record `members` as accounts of the organization, the way AWS Organizations would — the
+/// membership into that service's store, the enrollment this API has written for each into
+/// this service's ([`record_organization`]).
 fn record(engine: &Arc<engine::InMemoryEngine>, members: &[MemberAccountEnrollment]) {
-    let state = service_state(&**engine).expect("the engine bears this service's state");
-    let mut guard = state.lock();
-    for member in members {
-        guard.organization_members.insert(member.clone());
-    }
+    record_organization(engine, members);
 }
 
 /// Everything the store holds about the enrollment of the account and of its organization,
@@ -950,4 +954,284 @@ async fn what_is_confirmed_holds_while_the_enrollment_is_still_reaching_the_memb
             "case {case:?}: expected {opted_in} opted-in member accounts, got {after}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// WHICH organization the read is answered against
+//
+// AWS Organizations is the service that records an account's membership of an organization, so
+// the caller manages one exactly when THAT service holds an organization this account created,
+// and the member accounts this reader reports are that organization's roster minus its
+// management account, read when the request asks for it. The rows below span what that rule
+// generalises over — the standings that are not a management account, and the organizations a
+// management account can hold — and the organization itself is created the way a client creates
+// one: `CreateOrganization` over AWS Organizations' own wire.
+// ---------------------------------------------------------------------------
+
+/// Where the account this emulator presents stands in AWS Organizations' record, for one row of
+/// the table below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// AWS Organizations records no organization for this account at all.
+    NoOrganization,
+    /// It records an organization this account only BELONGS to — one another account manages.
+    MemberOfAnother,
+    /// It records the organization this account created and manages.
+    Manages,
+}
+
+/// One organization a read can be answered against: how the account stands in AWS
+/// Organizations' record, and the accounts the organization holds besides its own management
+/// account.
+struct Recorded {
+    /// What this row is called in an assertion message.
+    case: &'static str,
+    /// See [`Standing`].
+    standing: Standing,
+    /// The member accounts recorded, in the order they are recorded — which is not necessarily
+    /// the order the reader reports them in.
+    members: &'static [&'static str],
+}
+
+/// The organizations the rule generalises over: the two standings that are not a management
+/// account, and the organizations a management account can hold — differing in SIZE (none
+/// besides itself, one, several) and in the ORDER the roster was written in.
+fn standings() -> Vec<Recorded> {
+    vec![
+        Recorded {
+            case: "no organization at all",
+            standing: Standing::NoOrganization,
+            members: &[],
+        },
+        Recorded {
+            case: "an organization another account manages",
+            standing: Standing::MemberOfAnother,
+            members: &[],
+        },
+        Recorded {
+            case: "an organization holding its management account only",
+            standing: Standing::Manages,
+            members: &[],
+        },
+        Recorded {
+            case: "an organization holding one member account",
+            standing: Standing::Manages,
+            members: &["200000000001"],
+        },
+        Recorded {
+            case: "an organization holding three member accounts",
+            standing: Standing::Manages,
+            members: &["200000000001", "200000000002", "200000000003"],
+        },
+        Recorded {
+            case: "an organization whose roster was written out of order",
+            standing: Standing::Manages,
+            members: &["999999999999", "200000000007", "500000000000"],
+        },
+    ]
+}
+
+impl Recorded {
+    /// The member accounts this row's organization holds, in the order the reader reports them:
+    /// account-id order, whatever order they were recorded in.
+    fn reported_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.members.iter().map(|id| (*id).to_string()).collect();
+        ids.sort();
+        ids
+    }
+}
+
+/// An emulator standing as `row` describes, built on Compute Optimizer and AWS Organizations
+/// over one engine.
+async fn emulator_standing_as(row: &Recorded) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let (router, engine) = emulator_with_organizations();
+    match row.standing {
+        Standing::NoOrganization => {}
+        Standing::MemberOfAnother => join_an_organization(&engine),
+        Standing::Manages => {
+            create_organization(&router).await;
+            let members: Vec<String> = row.members.iter().map(|id| (*id).to_string()).collect();
+            record_organization_accounts(&engine, &members);
+        }
+    }
+    (router, engine)
+}
+
+/// Create the organization the way a client does: `CreateOrganization` over AWS Organizations'
+/// own wire, which makes the account this emulator presents that organization's management
+/// account.
+async fn create_organization(router: &MultiServiceRouter) {
+    let (status, body) = call_organizations(router, "CreateOrganization", json!({})).await;
+    assert_eq!(
+        status, 200,
+        "creating the organization: expected 200, got {status}: {body}"
+    );
+    assert_eq!(
+        body["Organization"]["MasterAccountId"], ACCOUNT,
+        "the account this emulator presents is the organization's management account, got {body}"
+    );
+}
+
+/// Record that this account BELONGS to an organization another account manages. No request of
+/// the one account this emulator presents can establish that — only the other organization's
+/// management account could invite it — so it is written into the AWS Organizations store the
+/// way that service's own suites write it.
+fn join_an_organization(engine: &Arc<engine::InMemoryEngine>) {
+    let state = organizations::service_state(&**engine)
+        .expect("the engine bears the AWS Organizations store");
+    state
+        .lock()
+        .join_member_organization(organizations::DEFAULT_FEATURE_SET);
+}
+
+/// The account ids AWS Organizations holds for this organization, in id order — the record this
+/// service reads and never writes.
+fn roster(engine: &Arc<engine::InMemoryEngine>) -> Vec<String> {
+    let state = organizations::service_state(&**engine)
+        .expect("the engine bears the AWS Organizations store");
+    let held: Vec<String> = state.lock().accounts.keys().cloned().collect();
+    held
+}
+
+/// Take `account_id` out of the organization, the way AWS Organizations'
+/// `RemoveAccountFromOrganization` does.
+fn remove_member_account(engine: &Arc<engine::InMemoryEngine>, account_id: &str) {
+    let state = organizations::service_state(&**engine)
+        .expect("the engine bears the AWS Organizations store");
+    assert!(
+        state.lock().remove_member_account(account_id),
+        "the organization holds {account_id}"
+    );
+}
+
+/// The read reports one row per member account of the organization AWS Organizations records
+/// for the caller — and is refused when that service records no organization this account
+/// manages, whatever else it records for it.
+#[tokio::test]
+async fn the_reported_rows_are_the_organization_aws_organizations_records() {
+    for row in standings() {
+        let case = row.case;
+        let (router, _engine) = emulator_standing_as(&row).await;
+        if row.standing != Standing::Manages {
+            let (status, body) =
+                call(&router, "GetEnrollmentStatusesForOrganization", json!({})).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: a caller that manages no organization is refused, got {status}: \
+                 {body}"
+            );
+            assert_eq!(
+                body["message"].as_str().unwrap_or_default(),
+                NOT_A_MANAGEMENT_ACCOUNT_MESSAGE,
+                "case {case:?}: expected the not-a-management-account refusal, got {body}"
+            );
+            continue;
+        }
+        let body = get_org(&router, case, json!({})).await;
+        assert_eq!(
+            reported_ids(&body),
+            row.reported_ids(),
+            "case {case:?}: expected one row per member account the organization holds, in \
+             account-id order, got {body}"
+        );
+    }
+}
+
+/// The organization is read WHEN the request asks for it: an account that joins it after a read
+/// is reported by the next one, one that leaves it is reported by no read after that — and no
+/// read writes to the roster it reads.
+#[tokio::test]
+async fn the_reported_roster_is_the_one_held_at_the_instant_of_the_read() {
+    let (router, engine) = emulator_with_organizations();
+    create_organization(&router).await;
+    record_organization_accounts(&engine, &["200000000001".to_string()]);
+
+    let body = get_org(&router, "one member account", json!({})).await;
+    assert_eq!(
+        reported_ids(&body),
+        vec!["200000000001".to_string()],
+        "expected the one recorded member account, got {body}"
+    );
+
+    record_organization_accounts(&engine, &["200000000002".to_string()]);
+    let body = get_org(&router, "a member account joined", json!({})).await;
+    assert_eq!(
+        reported_ids(&body),
+        vec!["200000000001".to_string(), "200000000002".to_string()],
+        "expected the account that joined to be reported too, got {body}"
+    );
+
+    let held = roster(&engine);
+    let _ = get_org(&router, "a read writes nothing", json!({})).await;
+    assert_eq!(
+        roster(&engine),
+        held,
+        "a read of the enrollment statuses must leave the AWS Organizations roster exactly as \
+         it was"
+    );
+
+    remove_member_account(&engine, "200000000001");
+    let body = get_org(&router, "a member account left", json!({})).await;
+    assert_eq!(
+        reported_ids(&body),
+        vec!["200000000002".to_string()],
+        "expected the account that left to be reported by nothing, got {body}"
+    );
+}
+
+/// Enrolling the organization writes the enrollment of exactly the accounts it held at that
+/// instant: each reports the status the call asked for once it has reached them, and an account
+/// that joins afterwards reports the enrollment an account starts with rather than a status no
+/// call wrote for it.
+#[tokio::test]
+async fn including_member_accounts_enrolls_the_accounts_the_organization_holds() {
+    let (router, engine) = emulator_with_organizations();
+    create_organization(&router).await;
+    record_organization_accounts(
+        &engine,
+        &["200000000001".to_string(), "200000000002".to_string()],
+    );
+
+    update_enrollment(&router, "Active", true).await;
+    settle(&engine).await;
+
+    let body = get_org(&router, "the organization's members are enrolled", json!({})).await;
+    assert_eq!(
+        reported_statuses(&body),
+        vec!["Active".to_string(), "Active".to_string()],
+        "expected every member account the organization held to report the status asked for, \
+         got {body}"
+    );
+    let enrollment = get_enrollment(&router).await;
+    assert_eq!(
+        enrollment["memberAccountsEnrolled"],
+        json!(true),
+        "expected the enrolled member accounts to be confirmed, got {enrollment}"
+    );
+    assert_eq!(
+        enrollment["numberOfMemberAccountsOptedIn"],
+        json!(2),
+        "expected both member accounts counted as opted in, got {enrollment}"
+    );
+
+    // An account that joins afterwards is a member account — reported — carrying the enrollment
+    // an account starts with, because nothing has written one for it.
+    record_organization_accounts(&engine, &["200000000003".to_string()]);
+    let body = get_org(&router, "an account joined after the enrollment", json!({})).await;
+    assert_eq!(
+        reported_statuses(&body),
+        vec![
+            "Active".to_string(),
+            "Active".to_string(),
+            "Inactive".to_string()
+        ],
+        "expected the account that joined after the enrollment to report the enrollment an \
+         account starts with, got {body}"
+    );
+    let enrollment = get_enrollment(&router).await;
+    assert_eq!(
+        enrollment["numberOfMemberAccountsOptedIn"],
+        json!(2),
+        "expected the account that joined not to be counted as opted in, got {enrollment}"
+    );
 }

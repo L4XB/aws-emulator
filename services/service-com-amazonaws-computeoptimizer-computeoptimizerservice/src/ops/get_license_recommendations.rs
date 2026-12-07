@@ -199,7 +199,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // InvalidParameterValueException takes precedence over the opt-in gate below, as it
         // does in this service's other readers; so is every request that asks about an
         // account this service cannot answer for (see [`foreign_account`]).
-        let account_id = requested_account_id(&state, input.account_ids.as_deref())?;
+        let account_id = requested_account_id(
+            &crate::state::organization_membership(&*self.engine),
+            input.account_ids.as_deref(),
+        )?;
 
         // `resourceArns`: "The ARN that identifies the Amazon EC2 instance" — so each value
         // is an ARN, and one that names another account's instance asks about an account this
@@ -409,8 +412,8 @@ fn foreign_account() -> GetLicenseRecommendationsError {
 /// rather than used as a filter key.
 /// This wrapper only lifts the reason into this operation's error channel.
 fn requested_account_id(
-    state: &crate::state::ServiceStore,
+    membership: &crate::state::OrganizationMembership,
     account_ids: Option<&[String]>,
 ) -> Result<String, GetLicenseRecommendationsError> {
-    crate::state::requested_account_id(state, account_ids).map_err(invalid_parameter)
+    crate::state::requested_account_id(membership, account_ids).map_err(invalid_parameter)
 }

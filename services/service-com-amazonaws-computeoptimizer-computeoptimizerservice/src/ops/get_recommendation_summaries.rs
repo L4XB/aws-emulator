@@ -230,8 +230,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service records — or the caller's own when it names none, and an id outside that set
         // is refused rather than summarised as nothing
         // ([`crate::state::requested_account_id`], shared by every reader of this service).
-        let account_id = crate::state::requested_account_id(&state, input.account_ids.as_deref())
-            .map_err(invalid_parameter)?;
+        let account_id = crate::state::requested_account_id(
+            &crate::state::organization_membership(&*self.engine),
+            input.account_ids.as_deref(),
+        )
+        .map_err(invalid_parameter)?;
 
         // ONE ACCOUNT'S ROLL-UP IS ANSWERED WHOLE, so this operation hands out no `nextToken`
         // at all — "this value is null when there are no more pages of recommendation

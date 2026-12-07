@@ -242,6 +242,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // Whether the caller manages an organization is AWS Organizations' own record, read
+        // before this service's store is locked (`crate::state::organization_membership`).
+        let membership = crate::state::organization_membership(&*self.engine);
         let mut guard = state.lock();
         // `scope`: "You can create recommendation preferences at the organization level (for
         // management accounts of an organization only), account level, and resource level." An
@@ -249,13 +252,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::account_scope_precedence`), so a caller that manages no organization
         // is refused rather than handed a preference the service says it cannot create. The
         // role test and the wording are the crate's shared ones
-        // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::organization_scope_rejection`]),
+        // ([`crate::state::OrganizationMembership::organization_scope_rejection`]),
         // so this writer judges the caller exactly as every other organization-wide surface
         // does. Judged after the request's own rules above — a request that breaks one of those
         // is malformed whoever sends it — and before the enrollment gate, as the shared export
         // admission judges the same role: no enrollment status makes an organization the caller
         // does not manage.
-        if let Some(message) = guard.organization_scope_rejection(input.scope.as_ref()) {
+        if let Some(message) = membership.organization_scope_rejection(input.scope.as_ref()) {
             return Err(
                 PutRecommendationPreferencesErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {

@@ -254,7 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let snapshot_id = state::new_resource_id();
         let snapshot_arn = state::ResourceKind::ClusterSnapshot.arn(&region, &snapshot_id);
-        let record = state::SnapshotRecord {
+        let mut record = state::SnapshotRecord {
             snapshot_name: input.target_snapshot_name,
             snapshot_arn: snapshot_arn.clone(),
             // The copy records the cluster the SOURCE snapshot was taken from: the copy
@@ -264,7 +264,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // snapshot's, because it describes that cluster and not this copy.
             snapshot_creation_time: state::now_utc(),
             cluster_creation_time,
-            status: state::STATUS_COPYING.to_string(),
+            // `begin_mint_transition` below sets the status and how long the transition
+            // it starts stays in flight.
+            status: String::new(),
+            change_in_flight_until: None,
             // A snapshot the caller asked for is MANUAL, whatever the type of the one it
             // was copied from: AWS reserves AUTOMATED for the ones it takes itself.
             snapshot_type: state::SNAPSHOT_TYPE_MANUAL.to_string(),
@@ -274,10 +277,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             vpc_security_group_ids,
             tags,
             source_config,
-            // Reported COPYING by this response, with ACTIVE owed from the moment it
-            // answers: the next caller to look sees the copy settled.
-            change_in_flight_until: Some(state::mint_in_flight_until()),
         };
+        // Reported COPYING by this response, with ACTIVE owed from the moment it
+        // answers: the next caller to look sees the copy settled.
+        record.begin_mint_transition(state::STATUS_COPYING);
 
         let snapshot = record.as_snapshot();
         guard.claim_snapshot_name(&record.snapshot_name, &snapshot_arn);

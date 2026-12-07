@@ -478,6 +478,35 @@ impl ClusterRecord {
 }
 
 impl SnapshotRecord {
+    /// Start the transition a MINT owes the snapshot it has just built: the transient
+    /// `status` for this call's own response (`CREATING` for a snapshot taken of a
+    /// cluster, `COPYING` for one copied from another snapshot), and nothing serialised
+    /// against it ([`mint_in_flight_until`]) — a minted snapshot carries no change
+    /// against a previous state — so the next caller to look, reader or writer, is
+    /// answered the settled snapshot.
+    pub fn begin_mint_transition(&mut self, status: &str) {
+        self.write_transition(status, Some(mint_in_flight_until()));
+    }
+
+    /// Start the transition of a snapshot that is GOING AWAY: the transient `status`
+    /// ([`STATUS_DELETING`]) for the delete's own response, with nothing owed after it,
+    /// because the record is gone and so no later call reports it at all.
+    pub fn begin_terminal_transition(&mut self, status: &str) {
+        self.write_transition(status, None);
+    }
+
+    /// The one writer of a snapshot's status: both ends of a transition go through here
+    /// — the transient status a minting or deleting call reports
+    /// ([`begin_mint_transition`](Self::begin_mint_transition),
+    /// [`begin_terminal_transition`](Self::begin_terminal_transition)) and the settled one
+    /// ([`apply_settled`](Self::apply_settled)) — so the status and how long the change it
+    /// starts stays in flight are written together and no site can set one and forget the
+    /// other.
+    fn write_transition(&mut self, status: &str, in_flight_until: Option<Instant>) {
+        self.status = status.to_string();
+        self.change_in_flight_until = in_flight_until;
+    }
+
     /// Materialise the transition for a call that ACTS on this snapshot, once the change
     /// it carries is no longer in flight; see
     /// [`ClusterRecord::settle_unless_in_flight`].
@@ -502,8 +531,7 @@ impl SnapshotRecord {
 
     /// Complete the transition: the settled status, and no change left in flight.
     fn apply_settled(&mut self) {
-        self.change_in_flight_until = None;
-        self.status = STATUS_ACTIVE.to_string();
+        self.write_transition(STATUS_ACTIVE, None);
     }
 
     /// The modelled `ClusterSnapshot` for this record.

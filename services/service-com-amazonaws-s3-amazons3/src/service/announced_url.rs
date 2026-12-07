@@ -87,18 +87,20 @@ pub fn announced_bucket_url(ctx: &OperationContext<'_>, bucket: &str, key_path: 
 }
 
 /// The URI this emulator announces for the object at `key` in `bucket`: the whole object key
-/// as ONE percent-encoded path segment, under the bucket addressed the way the endpoint
+/// as ONE form-encoded component, under the bucket addressed the way the endpoint
 /// serving the request can be addressed — as the leading LABEL of its host, the VIRTUAL-HOSTED
 /// form `CompleteMultipartUploadOutput$Location` publishes, or as the first PATH segment
 /// beneath an authority no label can be prefixed to.
 ///
 /// "The URI that identifies the newly created object" is published in that form — Amazon S3's
 /// own value for an assembled object names the bucket as a host-name label
-/// (`http://<bucket>.s3.<region>.amazonaws.com/<key>`) and percent-encodes the key per UTF-8
-/// code value, so a `/` inside a key prefix appears as `%2F` rather than as a path separator.
+/// (`http://<bucket>.s3.<region>.amazonaws.com/<key>`) and encodes the key as one component
+/// ([`crate::state::location_encoded_key`]), so a `/` inside a key prefix appears as `%2F`
+/// rather than as a path separator and a space as `+`.
 /// The two together are what makes the value safe to hand straight to an HTTP fetch: a key
 /// carrying a separator or any other reserved character addresses the same object it was
-/// stored at rather than a different one.
+/// stored at rather than a different one, and the plus-aware unquoting a client recovers a key
+/// name with recovers the key it was stored under.
 ///
 /// Only the HOST is this emulator's rather than AWS's ([`announced_base`]), for the reason the
 /// module header gives — a URL under `amazonaws.com` resolves away from this process — and the
@@ -112,7 +114,7 @@ pub fn announced_bucket_url(ctx: &OperationContext<'_>, bucket: &str, key_path: 
 /// same object, "both the virtual-hosted-style requests and the path-style requests are
 /// supported" (`GetObject`'s own documentation) and this member publishes the URI the object is
 /// identified by, which above all has to be one a client can fetch it at. Only the ADDRESSING
-/// STYLE differs: the key is the same one percent-encoded path segment either way, so the value
+/// STYLE differs: the key is the same one form-encoded component either way, so the value
 /// still addresses the object it was stored at whatever the key carries.
 pub fn announced_object_uri(ctx: &OperationContext<'_>, bucket: &str, key: &str) -> String {
     let base = announced_base(ctx);
@@ -124,7 +126,7 @@ pub fn announced_object_uri(ctx: &OperationContext<'_>, bucket: &str, key: &str)
         // scheme, which no client could fetch.
         None => (DEFAULT_SCHEME, base.as_str()),
     };
-    let path = crate::state::url_encoded_key(key);
+    let path = crate::state::location_encoded_key(key);
     match authority_names_a_host(authority) {
         true => format!("{scheme}//{bucket}.{authority}/{path}"),
         false => format!("{scheme}//{authority}/{bucket}/{path}"),

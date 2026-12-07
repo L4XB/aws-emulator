@@ -618,6 +618,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The `If-Range` validator decides whether the request's `Range` is read at all,
         // exactly as it decides `GetObject`'s ([`crate::state::range_applies`]), so a HEAD and
         // a GET of one version cannot disagree about whether that range applies to it.
+        //
+        // A `PartNumber` names the object's own POSITION, the way `GetObject` reads one
+        // ([`crate::state::Object::part_span_at`]): the numbers a part-scoped read addresses
+        // run from 1 to the count of parts the object has.
         let total = object.body.len();
         let applied_range = input.range.as_deref().filter(|_| {
             crate::state::range_applies(
@@ -627,7 +631,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         });
         let span = match (input.part_number, applied_range) {
-            (Some(part_number), _) => match object.part_span(part_number) {
+            (Some(part_number), _) => match object.part_span_at(part_number) {
                 Some(span) => Some(span),
                 None => {
                     return Err(crate::scaffolded::Scaffolded::invalid_part_number(

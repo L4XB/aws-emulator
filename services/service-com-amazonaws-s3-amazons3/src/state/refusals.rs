@@ -1004,6 +1004,9 @@ pub const IF_MODIFIED_SINCE_CONDITION: &str = "If-Modified-Since";
 pub const IF_MATCH_LAST_MODIFIED_TIME_CONDITION: &str = "x-amz-if-match-last-modified-time";
 /// See [`IF_MATCH_CONDITION`].
 pub const IF_MATCH_SIZE_CONDITION: &str = "x-amz-if-match-size";
+/// See [`IF_MATCH_CONDITION`] — the header an abort binds its own conditional member from
+/// (`AbortMultipartUploadRequest$IfMatchInitiatedTime`).
+pub const IF_MATCH_INITIATED_TIME_CONDITION: &str = "x-amz-if-match-initiated-time";
 /// See [`IF_MATCH_CONDITION`].
 pub const COPY_SOURCE_IF_MATCH_CONDITION: &str = "x-amz-copy-source-If-Match";
 /// See [`IF_MATCH_CONDITION`].
@@ -1997,6 +2000,18 @@ pub const USER_KEY_MUST_BE_SPECIFIED_CODE: &str = "UserKeyMustBeSpecified";
 /// See [`USER_KEY_MUST_BE_SPECIFIED_CODE`] — FIXED text naming the field that states nothing,
 /// with no entry, position or value of the request in it.
 pub const USER_KEY_MUST_BE_SPECIFIED_MESSAGE: &str = "User key must be specified.";
+
+/// The `<Message>` S3 refuses a call on an OBJECT that states no key at all with, under
+/// [`INVALID_REQUEST_CODE`] and HTTP 400 ([`INVALID_REQUEST_STATUS`]).
+///
+/// Every route that addresses an object binds its key from the `{Key+}` label with
+/// `length {min 1}` on it (`smithy_query(query="operation",operation="AbortMultipartUpload")`
+/// reports `Key: {httpLabel: true, required: true, length: {min 1}}`, and so does every other
+/// object-addressed operation), so a request whose key states nothing addresses no object —
+/// which S3 reports as a request it cannot carry out as given rather than against any resource
+/// that might be there. FIXED text, interpolating nothing from the request: what the caller has
+/// to do is name a key.
+pub const KEY_MUST_BE_SPECIFIED_MESSAGE: &str = "A key must be specified";
 
 /// The `<Message>` S3 sends with [`INVALID_TAG_CODE`] for a tag predicate of an ANALYTICS
 /// configuration whose key is outside the published bounds on a tag key.

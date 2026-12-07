@@ -342,7 +342,7 @@ async fn a_completed_upload_locates_its_object_in_virtual_hosted_form() {
             "a key carrying characters a path cannot hold verbatim",
             "quarterly%20report%20(final).csv",
             "quarterly report (final).csv",
-            "quarterly%20report%20%28final%29.csv",
+            "quarterly+report+%28final%29.csv",
         ),
         (
             "a key that is not ASCII",

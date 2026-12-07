@@ -9,7 +9,9 @@
 //! address and no longer has in progress — a completion or an earlier abort took it away — is
 //! a NO-OP answered with the same 204, because the state it asks for already holds; an id this
 //! bucket never had an upload in progress under is refused `NoSuchUpload`, and a bucket this
-//! emulator does not hold `NoSuchBucket`.
+//! emulator does not hold `NoSuchBucket`. An abort naming `x-amz-if-match-initiated-time`
+//! discards the upload only if it was initiated at that instant, and is refused 412
+//! `PreconditionFailed` otherwise.
 //!
 //! ## Shape of an operation
 //!
@@ -289,22 +291,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // upload it discards is named by the bucket, the key and the upload id alone.
         let _ = ctx;
 
-        // What this emulator cannot carry out faithfully, refused rather than answered
-        // with a 204 that would claim it: `IfMatchInitiatedTime` is a conditional whose own
-        // documentation says it "is only supported for directory buckets" — this store
-        // holds general purpose buckets only, so honouring it is not possible and
-        // ignoring it would abort an upload the condition meant to protect.
+        // `RequestPayer` asks for no behaviour of its own: it "confirms that the requester
+        // knows that they will be charged for the request" and "bucket owners need not specify
+        // this parameter in their requests" (`AbortMultipartUploadRequest$RequestPayer`), so
+        // the abort it acknowledges the charge for is the abort this handler performs either
+        // way.
         //
-        // `RequestPayer` is NOT in that list: it "confirms that the requester knows that they
-        // will be charged for the request" and "bucket owners need not specify this parameter
-        // in their requests" (`AbortMultipartUploadRequest$RequestPayer`), so it asks for no
-        // behaviour of its own — the abort it acknowledges the charge for is the abort this
-        // handler performs either way, and refusing it would leak the upload and its parts.
-        if let Some(unserved) = unserved_feature(&input) {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                "AbortMultipartUpload with {unserved}"
-            )));
-        }
+        // `IfMatchInitiatedTime` is served below, where the upload it is judged against is
+        // read: "if present, this header aborts an in progress multipart upload only if it was
+        // initiated on the provided timestamp".
 
         // "If the account ID that you provide does not match the actual owner of the
         // bucket, the request fails with the HTTP status code 403 Forbidden (access
@@ -365,11 +360,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // idempotent second abort finds.
         let (aborted, reserved_version) = {
             let mut store = state.lock();
-            let reserved_version = store
+            let addressed = store
                 .bucket(&input.bucket)
                 .and_then(|bucket| bucket.multipart_upload(&input.upload_id))
                 .filter(|upload| upload.key == input.key)
-                .and_then(|upload| upload.version_id.clone());
+                .map(|upload| (upload.version_id.clone(), upload.initiated_at));
+            // The CONDITION the request states about the upload it addresses, judged under
+            // this same lock and BEFORE the abort: "if present, this header aborts an in
+            // progress multipart upload only if it was initiated on the provided timestamp. If
+            // the initiated timestamp of the multipart upload does not match the provided
+            // value, the operation returns a 412 Precondition Failed error"
+            // (`AbortMultipartUploadRequest$IfMatchInitiatedTime`). So a value that is not the
+            // instant the initiation recorded leaves the upload in progress with every part it
+            // holds, and what the caller is told is the refusal every unmet precondition of
+            // this service answers — 412 with the sentence that code publishes, naming the
+            // header that did not hold ([`crate::scaffolded::Scaffolded::precondition_failed`]).
+            //
+            // The instants are compared at the one-second resolution an HTTP date carries,
+            // which is the format the member is bound in
+            // ([`crate::state::condition_states_instant`], the one comparison every
+            // conditional instant of this service is made by). A value that states no instant
+            // this store can compare at all states none the upload was initiated on, so it
+            // does not hold either.
+            if let Some((_, initiated_at)) = addressed.as_ref() {
+                let unmet = input.if_match_initiated_time.is_some_and(|stated| {
+                    !::std::time::SystemTime::try_from(stated).is_ok_and(|stated| {
+                        crate::state::condition_states_instant(stated, *initiated_at)
+                    })
+                });
+                if unmet {
+                    return Err(crate::scaffolded::Scaffolded::precondition_failed(
+                        crate::state::IF_MATCH_INITIATED_TIME_CONDITION,
+                    ));
+                }
+            }
+            let reserved_version = addressed.and_then(|(version, _)| version);
             (
                 store.abort_multipart_upload(&input.bucket, &input.upload_id, &input.key),
                 reserved_version,
@@ -382,7 +407,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::UploadAbort::Discarded
             | crate::state::UploadAbort::AlreadyDiscarded => {}
             crate::state::UploadAbort::NoSuchUpload => {
-                return Err(AbortMultipartUploadErrorModeled::NoSuchUpload(NoSuchUpload {}).into());
+                // Except for the abort that states the CONDITION above: "if the initiated
+                // timestamp matches or if the multipart upload doesn't exist, the operation
+                // returns a 204 Success (No Content) response"
+                // (`AbortMultipartUploadRequest$IfMatchInitiatedTime`) — a conditional abort
+                // asks for a state, and an address holding no upload at all is already in it.
+                if input.if_match_initiated_time.is_none() {
+                    return Err(
+                        AbortMultipartUploadErrorModeled::NoSuchUpload(NoSuchUpload {}).into(),
+                    );
+                }
             }
         }
 
@@ -394,15 +428,4 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             version_id: reserved_version,
         })
     }
-}
-
-/// The feature `input` asks for that this emulator does not serve, if any — named for the
-/// 501 that refuses it, the way `ListParts` and `UploadPart` name their own.
-fn unserved_feature(input: &AbortMultipartUploadInput) -> Option<&'static str> {
-    [(
-        input.if_match_initiated_time.is_some(),
-        "IfMatchInitiatedTime",
-    )]
-    .into_iter()
-    .find_map(|(asked, name)| asked.then_some(name))
 }

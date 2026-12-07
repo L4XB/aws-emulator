@@ -19,7 +19,7 @@
 //!    completion of it, are both 404 `NoSuchUpload`.
 //! 4. A completion this emulator cannot carry out as asked is refused rather than written,
 //!    and leaves the upload in progress with every part it held: a body naming no part with
-//!    400 `MalformedXML`, a parts list that does not ascend with 400 `InvalidPartOrder`, a
+//!    400 `InvalidRequest`, a parts list that does not ascend with 400 `InvalidPartOrder`, a
 //!    part number or entity tag that names no part of the upload with 400 `InvalidPart`, a
 //!    part other than the last one below the published minimum part size with 400
 //!    `EntityTooSmall`, an `x-amz-mp-object-size` that is not the size of the assembled
@@ -573,9 +573,8 @@ fn refusal_cases() -> Vec<RefusalCase> {
             payload: |_, _| String::from("<CompleteMultipartUpload></CompleteMultipartUpload>"),
             headers: &[],
             status: 400,
-            code: "MalformedXML",
-            message: "The XML you provided was not well-formed or did not validate against \
-                      our published schema",
+            code: "InvalidRequest",
+            message: "You must specify at least one part",
         },
         RefusalCase {
             case: "the parts named in descending order",
@@ -653,7 +652,10 @@ fn refusal_cases() -> Vec<RefusalCase> {
             headers: &[("x-amz-mp-object-size", "999999")],
             status: 400,
             code: "InvalidRequest",
-            message: "",
+            // The part this row completes with carries "the second ten", 14 bytes, so the
+            // sentence states the size the header declared beside the one the parts came to.
+            message: "The provided 'x-amz-mp-object-size' header value 999999 does not match \
+                      what was computed: 14",
         },
         RefusalCase {
             case: "an upload id the store never minted",

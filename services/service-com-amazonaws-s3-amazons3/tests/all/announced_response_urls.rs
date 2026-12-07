@@ -296,9 +296,10 @@ async fn every_announced_url_names_the_endpoint_serving_the_request() {
     ];
 
     // (the key the object is written at, the path a request addresses it by, the path the
-    // completion's own `Location` must carry it as — the WHOLE key as one percent-encoded
-    // segment, `/` separators included — and the path the form upload's `Location` must carry
-    // it as, which is percent-encoded per segment beneath the path-style bucket).
+    // completion's own `Location` must carry it as — the WHOLE key as ONE form-encoded
+    // component, `/` separators encoded and a space written `+` — and the path the form
+    // upload's `Location` must carry it as, which is percent-encoded per segment beneath the
+    // path-style bucket).
     let keys: [(&str, &str, &str, &str); 3] = [
         (
             "assembled.txt",
@@ -315,7 +316,7 @@ async fn every_announced_url_names_the_endpoint_serving_the_request() {
         (
             "quarterly report (final).csv",
             "quarterly%20report%20(final).csv",
-            "quarterly%20report%20%28final%29.csv",
+            "quarterly+report+%28final%29.csv",
             "quarterly%20report%20%28final%29.csv",
         ),
     ];

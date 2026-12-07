@@ -603,11 +603,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::service::wire`). A read naming neither is of the whole object and reports no
         // range at all.
         //
-        // `partNumber` is judged first: a number the object has no part for is
+        // `partNumber` is judged first: a number the object has no part AT is
         // `InvalidPartNumber` (416), naming the number and the count it was judged against,
         // and a `Range` asking for bytes outside the object is `InvalidRange` (416) — the two
         // refusals HTTP has for a span that cannot be served. A request naming BOTH named no
         // one span and was refused above, before any of this.
+        //
+        // WHICH part a number names is the object's own POSITION
+        // ([`crate::state::Object::part_span_at`]): "part number of the object being read"
+        // (`GetObjectRequest$PartNumber`) of an object that has "the count of parts this object
+        // has" parts (`GetObjectOutput$PartsCount`), so the numbers this read addresses run
+        // from 1 to that count whatever numbers the parts were uploaded under.
         //
         // A `Range` is read at all only while the `If-Range` validator this read presented
         // MATCHES the version it resolved ([`crate::state::range_applies`] carries that rule):
@@ -631,7 +637,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         });
         let span = match (input.part_number, applied_range) {
-            (Some(part_number), _) => match object.part_span(part_number) {
+            (Some(part_number), _) => match object.part_span_at(part_number) {
                 Some(span) => Some(span),
                 None => {
                     return Err(crate::scaffolded::Scaffolded::invalid_part_number(

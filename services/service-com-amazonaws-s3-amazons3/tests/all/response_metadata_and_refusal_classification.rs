@@ -176,7 +176,9 @@ fn authority_and_path(url: &str) -> (String, String) {
 type EndpointRow<'a> = (&'a str, Option<&'a str>, &'a str);
 
 /// RULE: the `Location` a completion publishes is an address of the assembled object that a
-/// client can resolve and fetch on the endpoint that served the request.
+/// client can resolve and fetch on the endpoint that served the request — the key recovered
+/// from it by the plus-aware unquoting every SDK reads a key name with, since the member
+/// states the key in the FORM encoding S3 publishes it in (a space travels as `+`).
 ///
 /// The rows differ along what the rule generalises over: the shape of the endpoint's authority
 /// (a name with no port, an IPv4 address with a port, a bracketed IPv6 address with a port, a
@@ -240,8 +242,11 @@ async fn a_completed_upload_publishes_a_location_a_client_can_fetch() {
             );
 
             // The whole of what the member is for: the value, dialled as a client dials it,
-            // answers the object that was assembled.
-            let fetched = send_bytes_to_host(&router, "GET", &authority, &path, &[], b"").await;
+            // answers the object that was assembled. A space travels in this member as the
+            // `+` its form encoding states it with, and a URI PATH states one as `%20`, so
+            // what is dialled is the key the value names rather than the text of it.
+            let dialled = path.replace('+', "%20");
+            let fetched = send_bytes_to_host(&router, "GET", &authority, &dialled, &[], b"").await;
             assert_eq!(
                 fetched.status, 200,
                 "case {case:?}: fetching the published {location:?} must answer HTTP 200, got {} \

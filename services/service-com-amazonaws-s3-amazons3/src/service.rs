@@ -115,6 +115,10 @@ pub mod path_above_root;
 // Whether every identity a bucket policy grants to is one this account's IAM can resolve —
 // see `service/policy_principals.rs`.
 pub mod policy_principals;
+// The refusal a call on one MULTIPART UPLOAD earns for stating no object key at all, which
+// the model's routing table would otherwise resolve to the bucket-level operation bound to
+// the same method and bare path — see `service/upload_without_a_key.rs`.
+pub mod upload_without_a_key;
 // What the BROWSER-FORM upload of an object is — the `POST` of a `multipart/form-data`
 // document to a bucket, which no modelled operation is bound to — see
 // `service/post_object.rs`.
@@ -2051,6 +2055,14 @@ fn front_door<Eng: Send + Sync + 'static>(
         invalid_bucket_name::REFUSE_INVALID_BUCKET_NAME,
         Box::new(invalid_bucket_name::RefuseInvalidBucketName::new()),
     );
+    // And the refusal a call on one MULTIPART UPLOAD earns for stating no object key at all,
+    // held here for the same reason and under a key of the same kind
+    // ([`upload_without_a_key`]): it stands in front of every operation of the multipart
+    // loop, which no routing key can name.
+    table.add_operation(
+        upload_without_a_key::REFUSE_UPLOAD_WITHOUT_A_KEY,
+        Box::new(upload_without_a_key::RefuseUploadWithoutAKey::new()),
+    );
     // And the refusal a write earns for the FRAMING of its body: a body sent in the
     // `aws-chunked` transfer encoding that states no payload length says nothing about how
     // long the object it carries is ([`chunked_upload`]). Held here for the same reason and
@@ -2665,6 +2677,30 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         self.door
             .get(operation)
             .or_else(|| self.entry.routing_table().get(operation))
+    }
+
+    /// Whether `req` addresses one MULTIPART UPLOAD and states no object KEY.
+    ///
+    /// Two things make it that request: the `uploadId` query parameter, which every operation
+    /// of the multipart loop addresses its upload by and no bucket-level operation of this
+    /// model binds at all ([`upload_without_a_key::UPLOAD_ID_PARAMETER`]), and an address
+    /// naming a BUCKET rather than an object — read in the PATH-STYLE form every route of this
+    /// service is bound in ([`Self::path_style_path`]), so the two address forms are judged
+    /// alike. A request whose key states nothing addresses no object, and therefore no upload
+    /// of one; see [`upload_without_a_key`] for the refusal and the route it stands in front
+    /// of.
+    ///
+    /// Nothing is read out of the store here, so this costs one query-string scan for every
+    /// request that carries no `uploadId`.
+    fn addresses_an_upload_without_a_key(&self, req: &RtRequest) -> bool {
+        if !query_carries(
+            wire::request_query(req.uri()),
+            upload_without_a_key::UPLOAD_ID_PARAMETER,
+        ) {
+            return false;
+        }
+        let path = self.path_style_path(req);
+        first_path_segment(&path).is_some() && !addresses_object(&path)
     }
 
     /// How this service answers the AUTHENTICATION refusal of the request it is serving,
@@ -3305,6 +3341,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the request does not carry.
         if let Some(operation) = self.configuration_subresource_operation(req) {
             return Some(operation);
+        }
+        // A call on one MULTIPART UPLOAD — a request carrying the `uploadId` every operation
+        // of that loop addresses its upload by — that states no object KEY addresses no
+        // object, and so no upload of one: it is refused for the key, never served as the
+        // bucket-level operation bound to the same method and the bare path (a `DELETE`
+        // there is `DeleteBucket`). See [`upload_without_a_key`], and
+        // [`Self::addresses_an_upload_without_a_key`] for what makes a request that one.
+        if self.addresses_an_upload_without_a_key(req) {
+            if let Some(refusal) = self
+                .door
+                .get(upload_without_a_key::REFUSE_UPLOAD_WITHOUT_A_KEY)
+            {
+                return Some(refusal);
+            }
         }
         // A read of an object's ATTRIBUTES that states no `x-amz-object-attributes` is that
         // read with the header missing, never the `GetObject` bound to the same method and

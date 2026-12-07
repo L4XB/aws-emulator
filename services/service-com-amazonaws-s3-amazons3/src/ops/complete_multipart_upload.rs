@@ -425,14 +425,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // ensure that the parts list is complete" (this operation's own documentation), and
         // "if you do not supply a valid Part with your request, the service sends back an
         // HTTP 400 response" (`CompletedMultipartUpload$Parts`). A body carrying no part at
-        // all does not validate against the schema the API publishes for it, which is
-        // `MalformedXML` (400).
+        // all — an empty document, or no body whatsoever — asks for an object assembled from
+        // nothing, which is a request S3 cannot carry out as given: `InvalidRequest` (400)
+        // with the sentence that refusal publishes
+        // ([`crate::state::NO_PARTS_NAMED_MESSAGE`]), not a statement about the document's
+        // schema, since a document naming no part is a document the schema ADMITS.
         let named_parts = input
             .multipart_upload
             .as_ref()
             .and_then(|upload| upload.parts.as_deref())
             .unwrap_or_default();
         if named_parts.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                crate::state::NO_PARTS_NAMED_MESSAGE,
+            ));
+        }
+
+        // And what each `Part` of that list has to SPELL, judged before any of it is read
+        // against the upload: "for each part in the list, you must provide the PartNumber
+        // value and the ETag value that are returned after that part was uploaded" (this
+        // operation's own documentation), so an entry that leaves either element out is a
+        // document that does not validate against the schema S3 publishes for this payload —
+        // whichever element is missing and whatever the part was written by, an upload or a
+        // server-side copy. That is `MalformedXML` (400) with the fixed sentence that code
+        // publishes, and it comes BEFORE the upload is addressed: the request is malformed
+        // whatever the upload holds, and a lookup failure would send the caller looking for a
+        // part rather than for the element it did not send.
+        if named_parts
+            .iter()
+            .any(|named| named.part_number.is_none() || named.e_tag.is_none())
+        {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_XML_CODE,
                 MALFORMED_XML_STATUS,
@@ -772,6 +796,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             (body, etag, checksum, parts)
         });
         let reported = crate::state::reported_checksums(checksum.as_ref());
+        // WHICH KIND of checksum this request declared, judged against the kind the object
+        // carries before any digest is compared: a completion's `Checksum*` member states the
+        // value "of the object" under the algorithm whose member carries it
+        // (`CompleteMultipartUploadRequest$ChecksumSHA512` and its siblings), and the algorithm
+        // an object assembled from this upload is protected under was settled by the
+        // INITIATION — "when you perform a CreateMultipartUpload request, you specify the
+        // checksum algorithm". So a member under ANOTHER algorithm names a digest of a kind
+        // this object has none of, whatever its value: S3 refuses that as a request it cannot
+        // carry out (`InvalidRequest`, 400) naming both kinds — the one the upload was created
+        // with, `null` for an upload created with none, and the one the completion named
+        // ([`crate::state::mismatched_checksum_algorithm_message`]) — where the digest check
+        // below would blame the VALUE and send the caller back with the same wrong member.
+        // Judged BEFORE the write, so such a completion stores no object and leaves the upload
+        // in progress with every part it held. A request declaring SEVERAL members is refused
+        // for that below instead ([`crate::state::verify_declared_object_checksum`]): one
+        // object carries one checksum, whichever kinds the members named.
+        let declared = declared_checksums(&input);
+        if let Some((named, _)) = declared
+            .named_algorithm()
+            .filter(|_| declared.declared_count() == 1)
+            .zip(checksum.as_ref())
+            .filter(|(named, computed)| *named != computed.algorithm)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                crate::state::mismatched_checksum_algorithm_message(
+                    upload.checksum_algorithm.as_deref(),
+                    named,
+                ),
+            ));
+        }
         // The `Checksum*` members THIS request declared, judged against that computed
         // checksum: a completion's checksum member "can be used as a data integrity check
         // to verify that the data received is the same data that was originally sent"
@@ -795,13 +851,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // value, it results in an HTTP 400 InvalidRequest error"
         // (`CompleteMultipartUploadRequest$MpuObjectSize`) — judged against the size the
         // assembled parts really come to, so nothing is written when the caller expected
-        // another object.
+        // another object. The refusal carries the two byte counts the caller reconciles, the
+        // one the header declared and the one the parts came to, in the sentence S3 states
+        // them in ([`crate::state::mpu_object_size_mismatch_message`]).
         let assembled_size = i64::try_from(body.len()).unwrap_or(i64::MAX);
-        if input
+        if let Some(declared) = input
             .mpu_object_size
-            .is_some_and(|declared| declared != assembled_size)
+            .filter(|declared| *declared != assembled_size)
         {
-            return Err(CompleteMultipartUploadErrorModeled::InvalidRequest(InvalidRequest {}).into());
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                crate::state::mpu_object_size_mismatch_message(declared, assembled_size),
+            ));
         }
 
         // The conditional members, judged against what the key holds NOW — the write is what
@@ -1186,11 +1248,12 @@ fn refused_write(
 ///
 /// "The URI that identifies the newly created object"
 /// (`CompleteMultipartUploadOutput$Location`) — published in the VIRTUAL-HOSTED form, the
-/// bucket as a label of the host and the whole key as one percent-encoded path segment, so a
-/// key carrying a `/` or any other reserved character addresses the object it was stored at
-/// when the value is handed straight to an HTTP fetch
+/// bucket as a label of the host and the whole key as ONE form-encoded component, so a key
+/// carrying a `/`, a space or any other reserved character addresses the object it was stored
+/// at when the value is handed straight to an HTTP fetch
 /// ([`crate::service::announced_url::announced_object_uri`], which also says why the host is
-/// this emulator's rather than one of AWS's own).
+/// this emulator's rather than one of AWS's own, and
+/// [`crate::state::location_encoded_key`] for the encoding S3 publishes this member in).
 fn location_of(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     bucket: &str,

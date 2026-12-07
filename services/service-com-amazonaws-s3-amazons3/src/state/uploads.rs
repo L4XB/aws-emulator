@@ -647,9 +647,7 @@ pub fn unmet_delete_precondition(
         }
     }
     let time_fails = if_match_last_modified_time.is_some_and(|expected| {
-        held.is_some_and(|object| {
-            whole_seconds(object.last_modified) != whole_seconds(expected)
-        })
+        held.is_some_and(|object| !condition_states_instant(expected, object.last_modified))
     });
     if time_fails {
         return Some(UnmetWriteCondition::Condition(
@@ -752,6 +750,20 @@ pub(super) fn whole_seconds(instant: SystemTime) -> Option<u64> {
         .duration_since(::std::time::UNIX_EPOCH)
         .ok()
         .map(|since| since.as_secs())
+}
+
+/// Whether the conditional instant `stated` names the instant `recorded`, compared at the
+/// one-second resolution an HTTP date carries (RFC 9110 §5.6.7) — the format every instant a
+/// condition of this service states is bound in.
+///
+/// ONE comparison for every member that matches an instant the store recorded against one the
+/// request states ("the object is deleted only if its modification times matches the provided
+/// `Timestamp`", `DeleteObjectRequest$IfMatchLastModifiedTime`; "this header aborts an in
+/// progress multipart upload only if it was initiated on the provided timestamp",
+/// `AbortMultipartUploadRequest$IfMatchInitiatedTime`), so two conditions cannot read one
+/// instant to different resolutions.
+pub fn condition_states_instant(stated: SystemTime, recorded: SystemTime) -> bool {
+    whole_seconds(stated) == whole_seconds(recorded)
 }
 
 /// The source one `x-amz-copy-source` value names: the bucket, the key and the stored
@@ -1186,6 +1198,67 @@ pub fn mismatched_checksum_mode_message(upload_mode: &str) -> String {
          must use the same checksum mode."
     )
 }
+
+/// The message S3 refuses a completion whose object-level checksum names an ALGORITHM the
+/// upload was not created with.
+///
+/// "When you perform a `CreateMultipartUpload` request, you specify the checksum algorithm"
+/// and a completion's `Checksum*` member is the value "of the object"
+/// (`CompleteMultipartUploadRequest$ChecksumSHA256` and its siblings), so a member under
+/// another algorithm names a digest of a kind this upload composes no object checksum of —
+/// which S3 reports against the KIND asked for rather than against the digest's value.
+///
+/// The fixed text is "Checksum Type mismatch occurred, expected checksum Type: " and ",
+/// actual checksum Type: "; the two variable parts are the algorithm the upload was created
+/// with — `null` for an upload created without one — and the algorithm the completion named,
+/// each rendered LOWER case, the spelling the `x-amz-checksum-*` member names carry it in
+/// (the spelling [`incompatible_checksum_pair_message`] renders the same value in).
+pub fn mismatched_checksum_algorithm_message(created_with: Option<&str>, named: &str) -> String {
+    format!(
+        "Checksum Type mismatch occurred, expected checksum Type: {}, actual checksum Type: {}",
+        created_with
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_else(|| UNDECLARED_CHECKSUM_ALGORITHM.to_string()),
+        named.to_ascii_lowercase()
+    )
+}
+
+/// How [`mismatched_checksum_algorithm_message`] names the algorithm of an upload created
+/// WITHOUT one: the absent value, spelled the way that refusal spells it.
+const UNDECLARED_CHECKSUM_ALGORITHM: &str = "null";
+
+/// The message S3 refuses a completion that names no part to assemble with.
+///
+/// "In the CompleteMultipartUpload request, you must provide the parts list and ensure that
+/// the parts list is complete" (`CompleteMultipartUpload`'s own documentation), and "if you do
+/// not supply a valid `Part` with your request, the service sends back an HTTP 400 response"
+/// (`CompletedMultipartUpload$Parts`) — a completion whose body carries no `Part` asks for an
+/// object assembled from nothing, which is a request S3 cannot carry out as given
+/// ([`INVALID_REQUEST_CODE`]) rather than a document that fails its schema. FIXED text,
+/// interpolating nothing from the request.
+pub const NO_PARTS_NAMED_MESSAGE: &str = "You must specify at least one part";
+
+/// The message S3 refuses a completion whose `x-amz-mp-object-size` is not the size the parts
+/// it names come to.
+///
+/// "The expected total object size of the multipart upload request. If there's a mismatch
+/// between the specified object size value and the actual object size value, it results in an
+/// HTTP 400 InvalidRequest error" (`CompleteMultipartUploadRequest$MpuObjectSize`) — the
+/// sentence names the header the value arrived on ([`MP_OBJECT_SIZE_HEADER`]) and carries both
+/// byte counts, the one the request declared and the one the parts really come to, which are
+/// the two numbers a caller reconciles.
+pub fn mpu_object_size_mismatch_message(declared: i64, computed: i64) -> String {
+    format!(
+        "The provided '{MP_OBJECT_SIZE_HEADER}' header value {declared} does not match what \
+         was computed: {computed}"
+    )
+}
+
+/// The header a completion declares the assembled object's size on
+/// (`smithy_query(query="operation",operation="CompleteMultipartUpload")` reports
+/// `MpuObjectSize: {httpHeader: "x-amz-mp-object-size"}`), which is how the refusal above
+/// names the value a caller has to change.
+pub const MP_OBJECT_SIZE_HEADER: &str = "x-amz-mp-object-size";
 
 /// The `ChecksumType` the multipart upload a completion addresses was created with: the one
 /// the initiation settled.
@@ -2078,12 +2151,28 @@ pub(super) const LISTING_KEY_LITERAL: &::percent_encoding::AsciiSet = &::percent
 /// `value` as a URI PATH carries it: percent-encoded per UTF-8 code value, leaving RFC
 /// 3986's unreserved set alone.
 ///
-/// What a URI reads a key out of — the path of the `Location` a completed multipart upload
-/// reports, and the `rule-id` of an `x-amz-expiration` header ("the value of the rule-id is
-/// URL-encoded", `GetObjectOutput$Expiration`). A LISTING writes its key-name elements in the
-/// other form S3 uses ([`listing_encoded_key`]), which is not this one.
+/// What a URI reads a key out of — the `rule-id` of an `x-amz-expiration` header ("the value
+/// of the rule-id is URL-encoded", `GetObjectOutput$Expiration`). The `Location` of a
+/// completed multipart upload and a LISTING's key-name elements are written in the FORM
+/// encodings S3 publishes those in ([`location_encoded_key`], [`listing_encoded_key`]), which
+/// are not this one.
 pub fn url_encoded_key(value: &str) -> String {
     ::percent_encoding::utf8_percent_encode(value, KEY_UNRESERVED).to_string()
+}
+
+/// `value` as the `Location` of a completed multipart upload carries it: the whole key as ONE
+/// component, percent-encoded per UTF-8 code value with a SPACE written `+`.
+///
+/// "The URI that identifies the newly created object"
+/// (`CompleteMultipartUploadOutput$Location`) names the key in the FORM encoding S3 publishes
+/// that member in rather than in the path one ([`url_encoded_key`]): every character outside
+/// RFC 3986's unreserved set becomes `%XX` — the `/` of a key prefix included, so the whole
+/// key is one component of the URI — and a space becomes `+`, which is what the
+/// plus-aware unquoting a client recovers the key with expects (the same two exceptions a
+/// LISTING writes its key-name elements under, [`listing_encoded_key`], which leaves the `/`
+/// literal because a prefix there reads as the prefix it is).
+pub fn location_encoded_key(value: &str) -> String {
+    form_encoded(value, KEY_UNRESERVED)
 }
 
 /// `value` as a listing reports it when the request asked for `encoding-type=url`.
@@ -2103,11 +2192,20 @@ pub fn url_encoded_key(value: &str) -> String {
 /// `decode_list_object_v2` passes each key-name element through `unquote_plus`), and they
 /// are what a recorded listing of keys carrying a space and a `/` shows.
 pub fn listing_encoded_key(value: &str) -> String {
+    form_encoded(value, LISTING_KEY_LITERAL)
+}
+
+/// `value` in the FORM encoding S3 writes a key name in, leaving `literal` alone: every other
+/// character `%XX` per UTF-8 code value, and a SPACE written `+`.
+///
+/// ONE place for that shape, so the two members written in it —
+/// [`location_encoded_key`] and [`listing_encoded_key`] — cannot drift in how they treat a
+/// space; what differs between them is the SET each leaves literal, which is why that is the
+/// parameter.
+fn form_encoded(value: &str, literal: &'static ::percent_encoding::AsciiSet) -> String {
     value
         .split(' ')
-        .map(|run| {
-            ::percent_encoding::utf8_percent_encode(run, LISTING_KEY_LITERAL).to_string()
-        })
+        .map(|run| ::percent_encoding::utf8_percent_encode(run, literal).to_string())
         .collect::<Vec<String>>()
         .join("+")
 }

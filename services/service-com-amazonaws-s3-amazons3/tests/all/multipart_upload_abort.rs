@@ -33,8 +33,9 @@
 //!    is 404 `NoSuchBucket`. The `NoSuchUpload` message is the FIXED sentence S3 sends for
 //!    that error class, with no value from the request (the key, the id) spliced into it.
 //! 6. A request this emulator cannot carry out as asked is refused rather than answered
-//!    with a 204 that would claim the upload was discarded: the directory-bucket-only
-//!    `x-amz-if-match-initiated-time` conditional with 501, and
+//!    with a 204 that would claim the upload was discarded: an
+//!    `x-amz-if-match-initiated-time` that is not the instant the upload was initiated on
+//!    with 412 `PreconditionFailed`, and
 //!    `x-amz-expected-bucket-owner` naming another account with 403 — and the upload
 //!    each of those named is still in progress afterwards.
 //!
@@ -718,16 +719,17 @@ async fn an_address_or_a_feature_this_emulator_cannot_serve_is_refused() {
             code: "NoSuchBucket",
         },
         RefusalCase {
-            case: "the directory-bucket-only initiated-time conditional",
+            case: "an initiated-time conditional naming another instant",
             bucket: name.to_string(),
             key: key.to_string(),
             upload_id: live.clone(),
-            // The instant is spelled the way the framework's timestamp binding accepts a
-            // header value; what the row is about is that the CONDITIONAL is refused, not
-            // how the instant is spelled.
+            // "If the initiated timestamp of the multipart upload does not match the provided
+            // value, the operation returns a `412 Precondition Failed` error"
+            // (`AbortMultipartUploadRequest$IfMatchInitiatedTime`) — the instant below is not
+            // the one the initiation in this test recorded, whichever instant that was.
             headers: vec![("x-amz-if-match-initiated-time", "2026-10-21T07:28:00Z")],
-            status: 501,
-            code: "NotImplemented",
+            status: 412,
+            code: "PreconditionFailed",
         },
         RefusalCase {
             case: "x-amz-expected-bucket-owner naming another account",

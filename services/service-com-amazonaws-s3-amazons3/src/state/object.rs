@@ -1725,6 +1725,44 @@ impl Object {
         None
     }
 
+    /// The span of this object's bytes the `position`th of its parts occupies, 1-based, or
+    /// `None` when the object has no part at that position.
+    ///
+    /// What a part-scoped READ of the object addresses: "part number of the object being read.
+    /// This is a positive integer between 1 and 10,000. Effectively performs a 'ranged' GET
+    /// request for the part specified" (`GetObjectRequest$PartNumber`), of an object that has
+    /// "the count of parts this object has" parts (`GetObjectOutput$PartsCount`) — so the
+    /// numbers such a read addresses run from 1 up to that count, in the order the parts were
+    /// concatenated, whatever numbers the parts were UPLOADED under. An upload completed with
+    /// a sparsely numbered list (parts 1 and 4) assembles an object of two parts, and its
+    /// second part is the one a read of part 2 carries.
+    ///
+    /// That is not [`Self::part_span`], which addresses a part by the number the completion
+    /// recorded it under — the number `GetObjectAttributes` reports for it and `GetPart`
+    /// retrieves it by, both of which name the parts of the UPLOAD rather than the positions
+    /// of the object's.
+    ///
+    /// An object stored by ONE write has a single part — the whole object — exactly as for
+    /// [`Self::part_span`], and a part holding no bytes names no span because `Content-Range`
+    /// cannot state one.
+    pub fn part_span_at(&self, position: i32) -> Option<ByteSpan> {
+        if self.parts.is_empty() {
+            return (position == MIN_PART_NUMBER)
+                .then(|| ByteSpan::new(0, self.body.len().checked_sub(1)?))
+                .flatten();
+        }
+        let index = usize::try_from(position.checked_sub(1)?).ok()?;
+        let mut first = 0usize;
+        for (at, part) in self.parts.iter().enumerate() {
+            let size = usize::try_from(part.size).unwrap_or(0);
+            if at == index {
+                return ByteSpan::new(first, first + size.checked_sub(1)?);
+            }
+            first += size;
+        }
+        None
+    }
+
     /// The checksum a response carrying `span` of this object reports — `None` for a span
     /// no checksum of this store's describes, and for an object written under no checksum
     /// algorithm at all.
@@ -1736,11 +1774,19 @@ impl Object {
     ///
     /// * a read of the whole object (`span` of `None`, or a span covering every byte)
     ///   reports the checksum the write recorded;
-    /// * a read narrowed to exactly one part of the object reports THAT part's own digest,
-    ///   which the completion recorded beside it ([`ObjectPartRecord::checksum`]), under the
-    ///   object's algorithm;
+    /// * a read narrowed to exactly one part of an object whose checksum is COMPOSED of its
+    ///   parts' checksums reports THAT part's own digest, which the completion recorded beside
+    ///   it ([`ObjectPartRecord::checksum`]), under the object's algorithm;
     /// * any other narrowed read reports no checksum, because this store holds no digest of
     ///   those bytes and the object's own would describe a body the response does not carry.
+    ///
+    /// The second rule is the COMPOSITION's: a checksum type "determines how part-level
+    /// checksums are combined to create an object-level checksum for multipart objects"
+    /// (`GetObjectOutput$ChecksumType`), so an object whose checksum is a composition
+    /// ([`CHECKSUM_TYPE_COMPOSITE`]) has a digest of each part under its own algorithm, while
+    /// an object carrying a FULL_OBJECT checksum has one digest — of the whole object — and
+    /// none of any part of it. A read narrowed to one part of such an object therefore reports
+    /// no checksum at all, the same answer any other narrowed read of it gets.
     ///
     /// ONE place for the rule, so a GET and a HEAD of the same span cannot advertise
     /// different checksums.
@@ -1751,6 +1797,9 @@ impl Object {
         };
         if span.first() == 0 && span.len() >= self.body.len() {
             return Some(stored.clone());
+        }
+        if stored.checksum_type != CHECKSUM_TYPE_COMPOSITE {
+            return None;
         }
         let part = self
             .parts

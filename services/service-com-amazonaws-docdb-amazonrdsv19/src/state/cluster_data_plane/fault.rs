@@ -175,3 +175,118 @@ pub fn timed_out(milliseconds: u128) -> WireFault {
         message: format!("operation exceeded time limit of {milliseconds} ms"),
     }
 }
+
+/// An expression operator this endpoint does not serve (`InvalidPipelineOperator`). Named, so a
+/// client can tell an expression this emulator does not compute from one it computed
+/// differently.
+#[must_use]
+pub fn unrecognized_expression(operator: &str) -> WireFault {
+    WireFault {
+        code: 168,
+        code_name: "InvalidPipelineOperator",
+        message: format!("Unrecognized expression '{operator}'"),
+    }
+}
+
+/// A command carrying members that cannot be served together (`InvalidOptions`).
+#[must_use]
+pub fn invalid_options(message: impl Into<String>) -> WireFault {
+    WireFault {
+        code: 72,
+        code_name: "InvalidOptions",
+        message: message.into(),
+    }
+}
+
+/// A command naming a transaction that is not in progress (`NoSuchTransaction`) — `active`
+/// being the transaction the session is running, where it is running one.
+#[must_use]
+pub fn no_such_transaction(number: i64, active: Option<i64>) -> WireFault {
+    let message = match active {
+        Some(active) => format!(
+            "Given transaction number {number} does not match any in-progress transactions. The \
+             active transaction number is {active}"
+        ),
+        None => format!(
+            "Given transaction number {number} does not match any in-progress transactions"
+        ),
+    };
+    WireFault {
+        code: 251,
+        code_name: "NoSuchTransaction",
+        message,
+    }
+}
+
+/// A command sent inside a transaction the session has already ABORTED
+/// (`NoSuchTransaction`), which is the state that transaction's number stays in.
+#[must_use]
+pub fn transaction_aborted(number: i64) -> WireFault {
+    WireFault {
+        code: 251,
+        code_name: "NoSuchTransaction",
+        message: format!("Transaction {number} has been aborted."),
+    }
+}
+
+/// A command sent inside a transaction the session has already COMMITTED
+/// (`NoSuchTransaction`).
+#[must_use]
+pub fn transaction_committed(number: i64) -> WireFault {
+    WireFault {
+        code: 251,
+        code_name: "NoSuchTransaction",
+        message: format!("Transaction {number} has already been committed."),
+    }
+}
+
+/// A transaction started with a number the session has already moved past
+/// (`TransactionTooOld`).
+#[must_use]
+pub fn transaction_too_old(number: i64, active: i64) -> WireFault {
+    WireFault {
+        code: 225,
+        code_name: "TransactionTooOld",
+        message: format!(
+            "Cannot start transaction {number} on session because a newer transaction {active} \
+             has already started."
+        ),
+    }
+}
+
+/// A `startTransaction` naming the transaction the session is already running
+/// (`ConflictingOperationInProgress`).
+#[must_use]
+pub fn transaction_already_started(number: i64) -> WireFault {
+    WireFault {
+        code: 117,
+        code_name: "ConflictingOperationInProgress",
+        message: format!("Transaction with {{ txnNumber: {number} }} has already started."),
+    }
+}
+
+/// A command the engine does not run inside a multi-document transaction
+/// (`OperationNotSupportedInTransaction`).
+#[must_use]
+pub fn not_supported_in_transaction(command: &str) -> WireFault {
+    WireFault {
+        code: 263,
+        code_name: "OperationNotSupportedInTransaction",
+        message: format!("Cannot run '{command}' in a multi-document transaction."),
+    }
+}
+
+/// A change stream positioned before the oldest change the cluster still holds
+/// (`ChangeStreamHistoryLost`): the changes between are gone, so the stream cannot carry on
+/// from there.
+#[must_use]
+pub fn change_stream_history_lost(position: u64) -> WireFault {
+    WireFault {
+        code: 286,
+        code_name: "ChangeStreamHistoryLost",
+        message: format!(
+            "Resume of change stream was not possible, as the resume point may no longer be in \
+             the oplog. Resume point was {position}"
+        ),
+    }
+}

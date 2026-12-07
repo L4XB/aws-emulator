@@ -45,6 +45,9 @@
 //! * [`commands`] — the commands a session may send and what each is answered with;
 //! * [`auth`] — the SASL exchange that authenticates a session as the cluster's master user;
 //! * [`documents`] — the databases, collections, indexes and documents one cluster holds;
+//! * [`change_streams`] — the changes those documents have undergone, which a change stream
+//!   delivers in the order they were committed, and which namespaces publish them;
+//! * [`transactions`] — the writes one session takes together, invisible until it commits;
 //! * [`query`] — how a filter selects documents, how a sort orders them and what an update
 //!   changes;
 //! * [`fault`] — how a command is refused, in the form the engine's clients read.
@@ -56,10 +59,12 @@
 //! volume, and the volume goes when the cluster does.
 
 pub mod auth;
+pub mod change_streams;
 pub mod commands;
 pub mod documents;
 pub mod fault;
 pub mod query;
+pub mod transactions;
 pub mod volumes;
 pub mod wire;
 

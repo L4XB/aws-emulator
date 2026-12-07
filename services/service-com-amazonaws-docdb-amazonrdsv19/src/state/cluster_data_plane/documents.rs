@@ -16,13 +16,18 @@
 //! # Bounds
 //!
 //! Every bound below is THIS emulator's, not the engine's, and is chosen so one client
-//! cannot size this process's memory. A command refused by one of them says which bound it
+//! cannot size this process's memory. The bounds are of two kinds, because one does not reach
+//! the other: how MANY databases, collections and documents a volume holds, and how many
+//! BYTES those documents are ([`MAX_VOLUME_BYTES`], which also bounds everything derived from
+//! a volume — a read's result, the documents a pipeline reads, the view a transaction holds).
+//! A command refused by one of them says which bound it
 //! was ([`super::fault::over_capacity`]), so a client can tell it from a defect.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ::bson::{Bson, Document};
 
+use super::change_streams::{self, ChangeStreamLog, Operation, RecordedChange};
 use super::fault::{self, WireFault};
 use super::query;
 
@@ -38,6 +43,16 @@ pub const MAX_COLLECTIONS_PER_DATABASE: usize = 64;
 
 /// How many documents one collection may hold. CHOSEN as a process bound.
 pub const MAX_DOCUMENTS_PER_COLLECTION: usize = 20_000;
+
+/// How many BYTES of documents one cluster's volume may hold.
+///
+/// CHOSEN as a process bound, and the one the COUNTS here do not reach: a collection holding
+/// [`MAX_DOCUMENTS_PER_COLLECTION`] documents of [`MAX_BSON_OBJECT_SIZE`] each is inside every
+/// count above and far past what this process can hold. Sized at four times the engine's own
+/// document ceiling, so one volume, the view a transaction holds of it and the copy its commit
+/// lands on fit beside each other — and so everything derived from a volume (a read's result,
+/// the documents a pipeline reads) is bounded by this one number.
+pub const MAX_VOLUME_BYTES: usize = 4 * MAX_BSON_OBJECT_SIZE as usize;
 
 /// How many indexes one collection may carry, beside the `_id` index every collection has.
 /// CHOSEN as a process bound, matching the engine's own ceiling of 64 indexes per collection.
@@ -164,9 +179,169 @@ pub struct UpdateOutcome {
 #[derive(Debug, Default)]
 pub struct Volume {
     databases: BTreeMap<String, Database>,
+    /// How many BYTES the documents it holds are, kept up to date as they are written so the
+    /// bound costs no walk ([`MAX_VOLUME_BYTES`]).
+    bytes: usize,
+    /// The CHANGES its documents have undergone, in the order they were committed: what a
+    /// change stream over this cluster delivers, and — for the volume a transaction writes into
+    /// — the journal its commit is replayed from ([`super::change_streams`]).
+    changes: ChangeStreamLog,
 }
 
 impl Volume {
+    /// The changes its documents have undergone.
+    #[must_use]
+    pub fn changes(&self) -> &ChangeStreamLog {
+        &self.changes
+    }
+
+    /// Which namespaces publish their changes, to turn one on or off
+    /// ([`ChangeStreamLog::enable`]).
+    pub fn changes_mut(&mut self) -> &mut ChangeStreamLog {
+        &mut self.changes
+    }
+
+    /// How many BYTES of documents it holds, which is what [`MAX_VOLUME_BYTES`] bounds and what
+    /// every value derived from this volume — a read's result, a pipeline's input, the view a
+    /// transaction holds — is therefore bounded by.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Whether this volume has room for `adding` more bytes of documents.
+    ///
+    /// Asked BEFORE the write that would add them: the counting bounds above do not reach this
+    /// one, because a collection of [`MAX_DOCUMENTS_PER_COLLECTION`] documents of
+    /// [`MAX_BSON_OBJECT_SIZE`] each is within every count and far past what this process can
+    /// hold.
+    fn admits_bytes(&self, adding: usize) -> Result<(), WireFault> {
+        let total = self.bytes.saturating_add(adding);
+        if total > MAX_VOLUME_BYTES {
+            return Err(fault::over_capacity(format!(
+                "this emulator holds at most {MAX_VOLUME_BYTES} bytes of documents per cluster, \
+                 and this write would hold {total}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// This volume's documents as they are NOW, as a volume of their own that records every
+    /// write into a journal: what one transaction reads and writes
+    /// ([`super::transactions`]).
+    #[must_use]
+    pub fn snapshot(&self) -> Self {
+        Self {
+            databases: self.databases.clone(),
+            bytes: self.bytes,
+            changes: self.changes.journal_like(),
+        }
+    }
+
+    /// Land the writes a transaction took — the journal its own volume recorded — on this one,
+    /// in the order it took them, and publish them to the streams over this volume at the
+    /// positions after everything already committed.
+    ///
+    /// Each write is landed by the KEY it was written under, so a document another session
+    /// committed meanwhile is left where it is unless this transaction wrote that same
+    /// document, in which case the committing transaction's version is the one that stands.
+    ///
+    /// Landed on a COPY of this volume's documents first, so a commit this volume has no room
+    /// for lands NOTHING: a transaction is a set of writes that take effect together, and half
+    /// of one is a state neither the client nor this volume could account for. The copy is one
+    /// more view of a volume that is itself bounded ([`MAX_VOLUME_BYTES`]).
+    pub fn commit_journal(&mut self, workspace: &Self) -> Result<(), WireFault> {
+        let journal: Vec<RecordedChange> = workspace.changes.recorded().iter().cloned().collect();
+        let mut landed = Self {
+            databases: self.databases.clone(),
+            bytes: self.bytes,
+            changes: ChangeStreamLog::default(),
+        };
+        for change in &journal {
+            landed.land(change)?;
+        }
+        self.databases = landed.databases;
+        self.bytes = landed.bytes;
+        self.changes.append_committed(journal);
+        Ok(())
+    }
+
+    /// Land one recorded write on this volume.
+    fn land(&mut self, change: &RecordedChange) -> Result<(), WireFault> {
+        let (database, collection) = (change.database.as_str(), change.collection.as_str());
+        match &change.operation {
+            Operation::Insert { document } => self.put(database, collection, document),
+            Operation::Update { after, .. } => self.put(database, collection, after),
+            Operation::Delete { key } => {
+                self.take_out(database, collection, key.get("_id"));
+                Ok(())
+            }
+            Operation::Drop => {
+                self.drop_collection(database, collection);
+                Ok(())
+            }
+            Operation::DropDatabase => {
+                self.databases.remove(database);
+                Ok(())
+            }
+        }
+    }
+
+    /// Put `document` where the collection holds its `_id`, adding it where it holds none.
+    fn put(
+        &mut self,
+        database: &str,
+        collection: &str,
+        document: &Document,
+    ) -> Result<(), WireFault> {
+        let id = document.get("_id").cloned().unwrap_or(Bson::Null);
+        let size = encoded_len(document);
+        // What this REPLACES is room this write does not need, so the room it asks for is the
+        // difference.
+        let replacing = self
+            .collection(database, collection)
+            .and_then(|held| {
+                held.documents
+                    .iter()
+                    .find(|stored| stored.get("_id") == Some(&id))
+            })
+            .map_or(0, encoded_len);
+        self.admits_bytes(size.saturating_sub(replacing))?;
+        let held = self.collection_mut(database, collection)?;
+        match held
+            .documents
+            .iter_mut()
+            .find(|stored| stored.get("_id") == Some(&id))
+        {
+            Some(stored) => *stored = document.clone(),
+            None => held.documents.push(document.clone()),
+        }
+        self.bytes = self.bytes.saturating_sub(replacing).saturating_add(size);
+        Ok(())
+    }
+
+    /// Remove the document whose `_id` is `id`, where the collection holds one.
+    fn take_out(&mut self, database: &str, collection: &str, id: Option<&Bson>) {
+        let Some(id) = id else {
+            return;
+        };
+        let Some(held) = self
+            .databases
+            .get_mut(database)
+            .and_then(|held| held.collections.get_mut(collection))
+        else {
+            return;
+        };
+        let mut freed = 0_usize;
+        held.documents.retain(|stored| {
+            let keep = stored.get("_id") != Some(id);
+            if !keep {
+                freed += encoded_len(stored);
+            }
+            keep
+        });
+        self.bytes = self.bytes.saturating_sub(freed);
+    }
     /// The names of the databases it holds, in order.
     #[must_use]
     pub fn database_names(&self) -> Vec<String> {
@@ -220,18 +395,48 @@ impl Volume {
         let Some(held) = self.databases.get_mut(database) else {
             return false;
         };
-        let dropped = held.collections.remove(collection).is_some();
+        let dropped = held.collections.remove(collection);
+        // The bytes it held are room this volume has again.
+        self.bytes = self
+            .bytes
+            .saturating_sub(dropped.as_ref().map_or(0, collection_bytes));
+        let dropped = dropped.is_some();
+        let Some(held) = self.databases.get_mut(database) else {
+            return dropped;
+        };
         // A database with no collections left does not exist, which is what makes
         // `listDatabases` stop reporting it.
         if held.collections.is_empty() {
             self.databases.remove(database);
+        }
+        if dropped {
+            // A drop is not one of the commands the engine runs inside a transaction
+            // ([`super::transactions::serves_in_transaction`]), so there is no journal for this
+            // record to be lost from: a log that cannot hold it is a rolling one, which makes
+            // room by dropping its oldest record.
+            let _ = self.changes.record(database, collection, Operation::Drop);
         }
         dropped
     }
 
     /// Drop a whole database, reporting whether it was there.
     pub fn drop_database(&mut self, database: &str) -> bool {
-        self.databases.remove(database).is_some()
+        let Some(held) = self.databases.remove(database) else {
+            return false;
+        };
+        // The bytes its collections held are room this volume has again.
+        self.bytes = self
+            .bytes
+            .saturating_sub(held.collections.values().map(collection_bytes).sum());
+        // Every collection of it goes with it, which is what a change stream over any of them
+        // is told before the database's own drop.
+        for collection in held.collections.keys() {
+            let _ = self.changes.record(database, collection, Operation::Drop);
+        }
+        let _ = self
+            .changes
+            .record(database, "", Operation::DropDatabase);
+        true
     }
 
     /// Insert documents, creating the collection where it does not exist yet — which is what
@@ -267,10 +472,18 @@ impl Volume {
                 }
                 document = with_id;
             }
+            let size = encoded_len(&document);
             let refusal = self
                 .check_document_size(&namespace, &document)
                 .err()
                 .or_else(|| self.check_room(database, collection).err())
+                // And whether the volume has ROOM for its bytes, which the counting bounds do
+                // not reach ([`Self::admits_bytes`]).
+                .or_else(|| self.admits_bytes(size).err())
+                // Whether this write can be RECORDED is asked before it lands, because the
+                // record is what a transaction's commit replays: a write that went in without
+                // one would be a write the commit lost.
+                .or_else(|| self.changes.admits(size).err())
                 .or_else(|| taken.conflict(&namespace, &document, None).err());
             if let Some(refusal) = refusal {
                 outcome.errors.push((index, refusal));
@@ -283,6 +496,14 @@ impl Volume {
             let position = held.documents.len();
             held.documents.push(document.clone());
             taken.hold(&document, position);
+            self.bytes = self.bytes.saturating_add(size);
+            self.changes.record(
+                database,
+                collection,
+                Operation::Insert {
+                    document: document.clone(),
+                },
+            )?;
             outcome.inserted += 1;
         }
         Ok(outcome)
@@ -409,12 +630,34 @@ impl Volume {
                 continue;
             }
             self.check_document_size(&namespace, &candidate)?;
+            // The ROOM this change asks for is the difference between the document as it will be
+            // and as it is, since what it replaces is room the volume has again.
+            let (before, after) = (encoded_len(&current), encoded_len(&candidate));
+            self.admits_bytes(after.saturating_sub(before))?;
+            // As in [`Self::insert`]: whether the change can be RECORDED is asked before it
+            // lands, because the record is what a transaction's commit replays.
+            self.changes.admits(after)?;
             taken.conflict(&namespace, &candidate, Some(position))?;
             if let Some(held) = self.collection_mut(database, collection)?.documents.get_mut(position)
             {
                 *held = candidate.clone();
-                taken.release(position);
+                taken.release(&current, position);
                 taken.hold(&candidate, position);
+                self.bytes = self.bytes.saturating_sub(before).saturating_add(after);
+                // WHICH fields the change set and unset, read off the document as it was and as
+                // it is: that is what a change stream reports of an update, and what a filter
+                // over `updateDescription` is applied to.
+                let (updated, removed) = change_streams::fields_changed(&current, &candidate);
+                self.changes.record(
+                    database,
+                    collection,
+                    Operation::Update {
+                        key: change_streams::document_key(&candidate),
+                        after: candidate.clone(),
+                        updated,
+                        removed,
+                    },
+                )?;
                 outcome.modified += 1;
             }
         }
@@ -448,6 +691,24 @@ impl Volume {
         if positions.is_empty() {
             return Ok(0);
         }
+        // The KEYS of the documents this removes, read before they go: a change stream reports
+        // a delete by the key of the document that is no longer there, and a transaction's
+        // commit replays it by that key.
+        let keys: Vec<Document> = match self.collection(database, collection) {
+            None => Vec::new(),
+            Some(held) => positions
+                .iter()
+                .filter_map(|position| held.documents.get(*position))
+                .map(change_streams::document_key)
+                .collect(),
+        };
+        // Whether every one of them can be RECORDED is asked before any is removed, for the
+        // reason [`Self::insert`] asks it: a write that went in without a record is a write a
+        // transaction's commit would lose.
+        self.changes.admits_many(
+            keys.len(),
+            keys.iter().map(encoded_len).sum::<usize>(),
+        )?;
         let Some(held) = self.databases.get_mut(database) else {
             return Ok(0);
         };
@@ -455,8 +716,17 @@ impl Volume {
             return Ok(0);
         };
         // Removed from the back, so an earlier position is not shifted by a later removal.
+        let mut freed = 0_usize;
         for position in positions.iter().rev() {
-            held.documents.remove(*position);
+            if *position < held.documents.len() {
+                freed += encoded_len(&held.documents.remove(*position));
+            }
+        }
+        // The bytes they held are room this volume has again.
+        self.bytes = self.bytes.saturating_sub(freed);
+        for key in keys {
+            self.changes
+                .record(database, collection, Operation::Delete { key })?;
         }
         Ok(positions.len())
     }
@@ -477,15 +747,22 @@ impl Volume {
         }
         // A unique index can only be built where the documents already in the collection do
         // not share a key, which is the engine's own precondition for one.
+        //
+        // WHETHER a key is already held is asked of an ordered set of ENCODED keys, exactly as
+        // the write paths ask it ([`UniqueKeys`]): each document then costs a logarithmic
+        // number of comparisons rather than one per document already seen, so building an index
+        // over a collection costs the collection rather than its SQUARE.
         if spec.unique {
             if let Some(held) = self.collection(database, collection) {
-                let mut seen: Vec<Document> = Vec::new();
+                let mut seen: BTreeSet<Vec<u8>> = BTreeSet::new();
                 for document in &held.documents {
-                    let key = query::index_key(document, &spec.key);
-                    if seen.contains(&key) {
-                        return Err(fault::duplicate_key(&namespace, &spec.name, &key));
+                    if !seen.insert(encoded_key(document, &spec.key)) {
+                        return Err(fault::duplicate_key(
+                            &namespace,
+                            &spec.name,
+                            &query::index_key(document, &spec.key),
+                        ));
                     }
-                    seen.push(key);
                 }
             }
         }
@@ -674,10 +951,19 @@ impl UniqueKeys {
         }
     }
 
-    /// Forget whatever keys `position` held, which a change to that document replaces.
-    fn release(&mut self, position: usize) {
-        for (_, _, held) in &mut self.indexes {
-            held.retain(|_, holder| *holder != position);
+    /// Forget the keys `document` held at `position`, which a change to that document replaces.
+    ///
+    /// The keys are COMPUTED from the document being replaced rather than found by walking what
+    /// the index holds, so releasing one document costs one lookup per unique index instead of a
+    /// pass over every key held — which is what keeps a `multi` update's work growing with the
+    /// documents it changes rather than with their product with the documents the collection
+    /// holds, the same reading this type exists for.
+    fn release(&mut self, document: &Document, position: usize) {
+        for (_, fields, held) in &mut self.indexes {
+            let key = encoded_key(document, fields);
+            if held.get(&key) == Some(&position) {
+                held.remove(&key);
+            }
         }
     }
 }
@@ -691,6 +977,12 @@ fn encoded_key(document: &Document, fields: &Document) -> Vec<u8> {
     // then stands for it, which only ever compares it with another such key.
     let _ = key.to_writer(&mut bytes);
     bytes
+}
+
+/// How many BYTES of documents one collection holds, which is what a drop of it gives back to
+/// the volume's own byte bound ([`MAX_VOLUME_BYTES`]).
+fn collection_bytes(collection: &Collection) -> usize {
+    collection.documents.iter().map(encoded_len).sum()
 }
 
 /// How many bytes a document is on the wire, which is what the engine's document ceiling is

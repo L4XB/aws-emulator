@@ -155,7 +155,14 @@ fn served_at(docdb: &Docdb, host: &str, port: &str) -> Option<String> {
 
 /// The endpoints the cluster `identifier` publishes, read through `DescribeDBClusters` exactly
 /// as a client reads them: `(writer, reader, port)`.
-async fn published(docdb: &Docdb, case: &str, identifier: &str) -> (String, String, String) {
+///
+/// `pub(crate)` for the same reason [`session_on`] is: a suite that drives the data plane reads
+/// the pair it dials out of the control plane rather than building one.
+pub(crate) async fn published(
+    docdb: &Docdb,
+    case: &str,
+    identifier: &str,
+) -> (String, String, String) {
     let described = docdb
         .ok(
             case,
@@ -173,7 +180,10 @@ async fn published(docdb: &Docdb, case: &str, identifier: &str) -> (String, Stri
 /// Open a session on the address the control plane published, the way a client inside the
 /// cluster's virtual private cloud does: through the register of the planes this emulator
 /// serves in process, at exactly the `host:port` it was handed.
-async fn session_on(docdb: &Docdb, case: &str, host: &str, port: &str) -> Session {
+///
+/// `pub(crate)` so the sibling suites that drive a cluster's data plane — its aggregation
+/// pipelines, its change streams, its transactions — reach it the same single way.
+pub(crate) async fn session_on(docdb: &Docdb, case: &str, host: &str, port: &str) -> Session {
     let port: u16 = port
         .parse()
         .unwrap_or_else(|_| panic!("case {case:?}: the published port must be a port, got {port:?}"));

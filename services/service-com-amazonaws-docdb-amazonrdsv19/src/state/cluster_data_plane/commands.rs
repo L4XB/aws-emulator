@@ -8,7 +8,17 @@
 //! them). This module is the server half of that conversation — it decides what a session may
 //! do and answers out of the cluster's own documents ([`super::documents`]) — and the
 //! [`Session`] here is what one connection holds while it is open: who it has authenticated
-//! as, the SASL exchange it is in the middle of, and the cursors it has open.
+//! as, the SASL exchange it is in the middle of, the cursors it has open and the
+//! multi-document transaction it is running.
+//!
+//! The documents a command reads and writes are the CLUSTER's, except inside a transaction,
+//! which holds the cluster's documents as of the instant it started and lands its writes when
+//! it commits ([`super::transactions`]). What this module adds to each is the dispatch: which
+//! documents a command runs over, and what it is answered with.
+//!
+//! The parts of one command's answer that are their own concern live beside this module:
+//! [`expressions`], the values a pipeline stage computes; [`streams`], the commands that open
+//! and read a change stream over the cluster's changes ([`super::change_streams`] holds them).
 //!
 //! Every fact a command is judged by is read from the control-plane STORE on each command
 //! rather than captured when the connection was accepted ([`Session::facts`]), so a change
@@ -28,13 +38,30 @@ use std::collections::BTreeMap;
 use ::bson::{Bson, Document};
 
 use super::auth::{self, CredentialFingerprint, ScramCredentials, ScramExchange};
+use super::change_streams::{self, FullDocument, Scope, StreamCursor};
 use super::documents::{self, IndexSpec};
 use super::fault::{self, WireFault};
 use super::query;
+use super::transactions;
+
+mod expressions;
+mod streams;
+use expressions::*;
+use streams::*;
 
 /// How many documents a batch carries when the client named no `batchSize`, which is the
 /// engine's own default first batch.
 const DEFAULT_BATCH_SIZE: usize = 101;
+
+/// How many documents one pipeline STAGE may produce.
+///
+/// CHOSEN as a process bound on the one factor the pipeline's other bounds do not reach: they
+/// are read from the documents a pipeline READS ([`within_pipeline_work`]), and a stage can
+/// produce more documents than it read — one document carrying an array becomes one document
+/// per element of it. Sized at one collection's own ceiling
+/// ([`documents::MAX_DOCUMENTS_PER_COLLECTION`]), so a stage may produce at most as many
+/// documents as a collection may hold.
+const MAX_STAGE_DOCUMENTS: usize = documents::MAX_DOCUMENTS_PER_COLLECTION;
 
 /// How many cursors one connection may hold open. CHOSEN as a process bound: each one holds
 /// the documents it has not yet handed over.
@@ -148,11 +175,16 @@ impl EndpointFacts {
     }
 }
 
-/// One cursor a session holds open: the documents of one read it has not yet handed over.
+/// One cursor a session holds open: the documents of one read it has not yet handed over, or
+/// the change stream it is reading.
 #[derive(Debug)]
 struct Cursor {
     namespace: String,
     remaining: std::collections::VecDeque<Document>,
+    /// The change stream this cursor reads, for one opened over a cluster's changes rather
+    /// than over the documents it holds: such a cursor is never exhausted, because a stream
+    /// stays open over a collection that is not changing.
+    stream: Option<StreamCursor>,
 }
 
 /// What ONE connection on a cluster endpoint holds while it is open.
@@ -176,6 +208,9 @@ pub struct Session {
     skip_empty_exchange: bool,
     /// Whether the client said it understands the `hello` form of the handshake.
     hello_ok: bool,
+    /// The multi-document transaction this session is running, if any: the documents it reads
+    /// and writes until it commits or aborts ([`transactions`]).
+    transaction: Option<transactions::Transaction>,
 }
 
 impl std::fmt::Debug for Session {
@@ -186,6 +221,7 @@ impl std::fmt::Debug for Session {
             .field("connection_id", &self.connection_id)
             .field("authenticated", &self.authenticated)
             .field("open_cursors", &self.cursors.len())
+            .field("in_transaction", &self.transaction.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -203,6 +239,7 @@ impl Session {
             next_cursor_id: 1,
             skip_empty_exchange: false,
             hello_ok: false,
+            transaction: None,
         }
     }
 
@@ -238,6 +275,10 @@ impl Session {
         self.authenticated = None;
         self.admitted_by = None;
         self.exchange = None;
+        // A transaction belongs to the session that opened it, so its writes — which were never
+        // committed — go with the session rather than waiting for a client that is no longer
+        // whoever started them.
+        self.transaction = None;
     }
 }
 
@@ -291,6 +332,10 @@ fn writes(name: &str) -> bool {
             | "dropDatabase"
             | "createIndexes"
             | "dropIndexes"
+            // A commit LANDS the writes its transaction took, and turning a change stream on
+            // writes what the cluster publishes, so each is served where a write is.
+            | "commitTransaction"
+            | "modifyChangeStreams"
     )
 }
 
@@ -338,16 +383,60 @@ fn run(
     if writes(name) && !facts.is_writer {
         return Err(fault::not_writable_primary());
     }
-    // A command inside a multi-document transaction is refused honestly: this endpoint runs
-    // no transactions, so a client must not be told its writes were staged.
-    if command
-        .get("startTransaction")
-        .is_some_and(query::truthy)
-    {
-        return Err(fault::illegal_operation(
-            "this endpoint does not support multi-document transactions",
-        ));
+    // WHICH transaction this command belongs to, if any: a command inside a multi-document
+    // transaction carries the logical session and the transaction number it belongs to, and
+    // says so with `autocommit: false`.
+    let intent = transactions::intent(command)?;
+    match name {
+        "commitTransaction" => {
+            return transactions::commit(&mut session.transaction, volume, &intent)
+        }
+        "abortTransaction" => return transactions::abort(&mut session.transaction, &intent),
+        _ => {}
     }
+    if !intent.in_transaction() {
+        return dispatch(session, facts, volume, database, name, argument, command);
+    }
+    // A change stream is a cursor over what has already been COMMITTED, so it is not one of
+    // the commands a transaction runs: it would either read outside the transaction's
+    // isolation or deliver writes nothing has committed.
+    if opens_change_stream(name, command) {
+        return Err(fault::not_supported_in_transaction(name));
+    }
+    transactions::begin_or_continue(&mut session.transaction, volume, &intent, name)?;
+    // The transaction's own documents are taken out of the session while the command runs over
+    // them, so the command still holds the session itself — its cursors, who it is — and puts
+    // the transaction back whatever the command answered.
+    let mut running = session.transaction.take();
+    let answer = match running
+        .as_mut()
+        .and_then(transactions::Transaction::workspace)
+    {
+        Some(workspace) => {
+            dispatch(session, facts, workspace, database, name, argument, command)
+        }
+        // Unreachable: the transaction was just begun or carried on, which leaves it open.
+        None => Err(fault::no_such_transaction(
+            intent.number.unwrap_or_default(),
+            None,
+        )),
+    };
+    session.transaction = running;
+    answer
+}
+
+/// Answer one command out of the documents it runs over: the cluster's own, or the ones the
+/// transaction it belongs to holds.
+#[allow(clippy::too_many_arguments)]
+fn dispatch(
+    session: &mut Session,
+    facts: &EndpointFacts,
+    volume: &mut documents::Volume,
+    database: &str,
+    name: &str,
+    argument: &Bson,
+    command: &Document,
+) -> Result<Document, WireFault> {
     match name {
         "hello" | "ismaster" | "isMaster" => Ok(hello(session, facts, command)),
         "ping" => Ok(Document::new()),
@@ -364,13 +453,14 @@ fn run(
         "endSessions" | "killSessions" | "killAllSessions" => Ok(Document::new()),
         "insert" => insert(volume, database, argument, command),
         "find" => find(session, volume, database, argument, command),
-        "getMore" => get_more(session, argument, command),
+        "getMore" => get_more(session, volume, argument, command),
         "killCursors" => kill_cursors(session, argument, command),
         "update" => update(volume, database, argument, command),
         "delete" => delete(volume, database, argument, command),
         "count" => count(volume, database, argument, command),
         "distinct" => distinct(volume, database, argument, command),
         "aggregate" => aggregate(session, volume, database, argument, command),
+        "modifyChangeStreams" => modify_change_streams(volume, command),
         "create" => create_collection(volume, database, argument),
         "drop" => drop_collection(volume, database, argument),
         "dropDatabase" => {
@@ -680,6 +770,7 @@ fn cursor_reply(
                 Cursor {
                     namespace: namespace.to_string(),
                     remaining: selected.into_iter().collect(),
+                    stream: None,
                 },
             );
             id
@@ -738,6 +829,7 @@ fn find(
 /// `getMore`: the next batch of a cursor this connection holds.
 fn get_more(
     session: &mut Session,
+    volume: &documents::Volume,
     argument: &Bson,
     command: &Document,
 ) -> Result<Document, WireFault> {
@@ -748,6 +840,15 @@ fn get_more(
     };
     let collection = command.get_str("collection").unwrap_or_default().to_string();
     let batch_size = count_member(command, "batchSize")?.unwrap_or(DEFAULT_BATCH_SIZE);
+    let Some(cursor) = session.cursors.get(&cursor_id) else {
+        return Err(fault::cursor_not_found(cursor_id, &collection));
+    };
+    let namespace = cursor.namespace.clone();
+    // A change stream is read from the cluster's own CHANGES rather than from documents the
+    // cursor is holding, so it carries on from where the stream had got to.
+    if let Some(stream) = cursor.stream.clone() {
+        return change_stream_batch(session, volume, cursor_id, stream, &namespace, batch_size, false);
+    }
     let Some(cursor) = session.cursors.get_mut(&cursor_id) else {
         return Err(fault::cursor_not_found(cursor_id, &collection));
     };
@@ -756,7 +857,6 @@ fn get_more(
         .drain(..cursor.remaining.len().min(batch_size))
         .map(Bson::Document)
         .collect();
-    let namespace = cursor.namespace.clone();
     let exhausted = cursor.remaining.is_empty();
     if exhausted {
         session.cursors.remove(&cursor_id);
@@ -1163,10 +1263,13 @@ fn documents_bytes(collection: &super::documents::Collection) -> i64 {
         .sum()
 }
 
-/// `aggregate`: run the pipeline over the collection's documents.
+/// `aggregate`: run the pipeline over the documents it reads.
 ///
-/// The stages this endpoint serves are the ones below; any other is refused by name, so a
-/// client is never handed a result computed by a pipeline that was only partly run.
+/// WHAT a pipeline reads is its first stage's: the named collection's documents, or — for the
+/// two stages that read something else — the cluster's own CHANGES ([`change_streams`]) or the
+/// namespaces that publish them. The stages this endpoint serves are the ones below; any other
+/// is refused by name, so a client is never handed a result computed by a pipeline that was
+/// only partly run.
 fn aggregate(
     session: &mut Session,
     volume: &documents::Volume,
@@ -1174,16 +1277,6 @@ fn aggregate(
     argument: &Bson,
     command: &Document,
 ) -> Result<Document, WireFault> {
-    let collection = match argument {
-        Bson::String(name) => name.clone(),
-        // `aggregate: 1` runs a pipeline over no collection at all, which only a stage that
-        // reads none can do — and this endpoint serves no such stage.
-        _ => {
-            return Err(fault::illegal_operation(
-                "this endpoint runs a pipeline over a collection",
-            ))
-        }
-    };
     let Some(Bson::Array(stages)) = command.get("pipeline") else {
         return Err(fault::failed_to_parse("aggregate needs a pipeline array"));
     };
@@ -1193,7 +1286,24 @@ fn aggregate(
             stages.len()
         )));
     }
-    let mut documents =
+    // The two pipelines that read something other than a collection's documents.
+    if let Some(spec) = first_stage(stages, "$changeStream")? {
+        return open_change_stream(session, volume, database, argument, command, &spec, stages);
+    }
+    if first_stage(stages, "$listChangeStreams")?.is_some() {
+        return list_change_streams(session, volume, stages, command);
+    }
+    let collection = match argument {
+        Bson::String(name) => name.clone(),
+        // `aggregate: 1` runs a pipeline over no collection at all, which only a stage that
+        // reads none can do — and those are the two above.
+        _ => {
+            return Err(fault::illegal_operation(
+                "this endpoint runs a pipeline over a collection",
+            ))
+        }
+    };
+    let documents =
         volume.select(database, &collection, &Document::new(), None, 0, None, None)?;
     // What the stages ASK FOR is read before any of them runs: a `$group` evaluates each of
     // its accumulators once per document of every group, so the accumulators one stage carries
@@ -1212,19 +1322,11 @@ fn aggregate(
         accumulators,
         widest_expression_bytes(stages),
     )?;
-    for stage in stages {
-        let Bson::Document(stage) = stage else {
-            return Err(fault::failed_to_parse("every pipeline stage must be an object"));
-        };
-        let Some((name, argument)) = stage.iter().next() else {
-            return Err(fault::failed_to_parse("a pipeline stage names no stage"));
-        };
-        documents = run_stage(name, argument, documents)?;
-        // And the SIZE of what the stage produced, which the bounds above do not reach: they
-        // count documents, and a stage can emit a document larger than the ones it read
-        // ([`within_document_sizes`]).
-        within_document_sizes(name, &documents)?;
-    }
+    // The BYTES this command materialises, carried across every stage: what the stages BUILD
+    // is bounded by it, and what they READ by the volume's own byte ceiling
+    // ([`documents::MAX_VOLUME_BYTES`]).
+    let mut materialised = 0_usize;
+    let documents = run_stages(stages, documents, &mut materialised)?;
     let batch_size = command
         .get_document("cursor")
         .ok()
@@ -1234,11 +1336,86 @@ fn aggregate(
     cursor_reply(session, &namespace, documents, batch_size, false, true)
 }
 
+/// Every stage of a pipeline, each over the documents the one before it produced.
+///
+/// `materialised` is the BYTES this command has built so far, carried across every stage: each
+/// document a stage produces is charged against it as it is produced
+/// ([`charge_document`]), so a pipeline is refused while it grows rather than once it has
+/// materialised more than this process can hold. The documents it READ are bounded by the
+/// volume's own byte ceiling ([`documents::MAX_VOLUME_BYTES`]); what the stages BUILD is
+/// bounded here.
+fn run_stages(
+    stages: &[Bson],
+    documents: Vec<Document>,
+    materialised: &mut usize,
+) -> Result<Vec<Document>, WireFault> {
+    let mut documents = documents;
+    for stage in stages {
+        let Bson::Document(stage) = stage else {
+            return Err(fault::failed_to_parse("every pipeline stage must be an object"));
+        };
+        let Some((name, argument)) = stage.iter().next() else {
+            return Err(fault::failed_to_parse("a pipeline stage names no stage"));
+        };
+        documents = run_stage(name, argument, documents, materialised)?;
+        // And the SIZE of what the stage produced, which the bounds above do not reach: they
+        // count documents, and a stage can emit a document larger than the ones it read
+        // ([`within_document_sizes`]) or MORE documents than it read
+        // ([`within_stage_output`]).
+        within_document_sizes(name, &documents)?;
+        within_stage_output(name, &documents)?;
+    }
+    Ok(documents)
+}
+
+/// Charge one document a stage has just produced against what this command has MATERIALISED,
+/// refusing it past [`MAX_PIPELINE_MATERIALISED_BYTES`] — the running budget `materialised`
+/// holds, which is monotonic over the whole command for the reason [`charged`] gives.
+fn charge_document(
+    materialised: &mut usize,
+    stage: &str,
+    document: &Document,
+) -> Result<(), WireFault> {
+    *materialised = charged(*materialised, documents::encoded_len(document), stage)?;
+    Ok(())
+}
+
+/// The argument of a pipeline's FIRST stage, where that stage is `named` — which is how the two
+/// stages that read something other than a collection's documents are recognised.
+fn first_stage(stages: &[Bson], named: &str) -> Result<Option<Document>, WireFault> {
+    let Some(Bson::Document(first)) = stages.first() else {
+        return Ok(None);
+    };
+    let Some((name, argument)) = first.iter().next() else {
+        return Ok(None);
+    };
+    if name != named {
+        return Ok(None);
+    }
+    match argument {
+        Bson::Document(spec) => Ok(Some(spec.clone())),
+        _ => Err(fault::failed_to_parse(format!("{named} needs an object"))),
+    }
+}
+
+/// Whether this command OPENS a change stream, which is what makes it a command a transaction
+/// does not run.
+fn opens_change_stream(name: &str, command: &Document) -> bool {
+    name == "aggregate"
+        && matches!(command.get("pipeline"), Some(Bson::Array(stages))
+            if first_stage(stages, "$changeStream").is_ok_and(|stage| stage.is_some()))
+}
+
 /// One pipeline stage, over the documents the stages before it produced.
+///
+/// A stage that PRODUCES documents charges each against `materialised` as it is built; the
+/// stages that only select or reorder the documents they were given build nothing and charge
+/// nothing.
 fn run_stage(
     name: &str,
     argument: &Bson,
     documents: Vec<Document>,
+    materialised: &mut usize,
 ) -> Result<Vec<Document>, WireFault> {
     match name {
         "$match" => {
@@ -1269,15 +1446,92 @@ fn run_stage(
             let to = number_argument("$limit", argument)?;
             Ok(documents.into_iter().take(to).collect())
         }
+        // A projection's fields are EXPRESSIONS: a number or a boolean keeps or drops what the
+        // document holds, and anything else is the value the field takes
+        // ([`expressions::project_stage`]).
         "$project" => {
             let Bson::Document(projection) = argument else {
                 return Err(fault::failed_to_parse("$project needs an object"));
             };
-            documents
-                .iter()
-                .map(|document| query::project(document, projection))
-                .collect()
+            let mut projected: Vec<Document> = Vec::with_capacity(documents.len());
+            for document in &documents {
+                let one = expressions::project_stage(document, projection)?;
+                charge_document(materialised, name, &one)?;
+                projected.push(one);
+            }
+            Ok(projected)
         }
+        "$addFields" | "$set" => {
+            let Bson::Document(spec) = argument else {
+                return Err(fault::failed_to_parse(format!("{name} needs an object")));
+            };
+            let mut added: Vec<Document> = Vec::with_capacity(documents.len());
+            for document in &documents {
+                let one = expressions::added_fields(document, spec)?;
+                charge_document(materialised, name, &one)?;
+                added.push(one);
+            }
+            Ok(added)
+        }
+        "$unset" => {
+            let fields: Vec<String> = match argument {
+                Bson::String(field) => vec![field.clone()],
+                Bson::Array(fields) => fields
+                    .iter()
+                    .map(|field| match field {
+                        Bson::String(field) => Ok(field.clone()),
+                        _ => Err(fault::failed_to_parse("$unset names fields as strings")),
+                    })
+                    .collect::<Result<Vec<String>, WireFault>>()?,
+                _ => {
+                    return Err(fault::failed_to_parse(
+                        "$unset needs a field name or an array of them",
+                    ))
+                }
+            };
+            let mut kept: Vec<Document> = Vec::with_capacity(documents.len());
+            for document in documents {
+                let mut without = document;
+                for field in &fields {
+                    query::unset_path(&mut without, field)?;
+                }
+                charge_document(materialised, name, &without)?;
+                kept.push(without);
+            }
+            Ok(kept)
+        }
+        // The document a stage PROMOTES takes the place of the one it was read from, which is
+        // the same stage written two ways.
+        "$replaceRoot" | "$replaceWith" => {
+            let expression = match (name, argument) {
+                ("$replaceRoot", Bson::Document(spec)) => spec
+                    .get("newRoot")
+                    .cloned()
+                    .ok_or_else(|| fault::failed_to_parse("$replaceRoot needs a newRoot"))?,
+                ("$replaceRoot", _) => {
+                    return Err(fault::failed_to_parse("$replaceRoot needs an object"))
+                }
+                (_, expression) => expression.clone(),
+            };
+            let mut promoted: Vec<Document> = Vec::with_capacity(documents.len());
+            for document in &documents {
+                match expressions::evaluate(&expression, document)? {
+                    Bson::Document(replacement) => {
+                        charge_document(materialised, name, &replacement)?;
+                        promoted.push(replacement);
+                    }
+                    other => {
+                        return Err(fault::bad_value(format!(
+                            "'newRoot' expression must evaluate to an object, but resulting \
+                             value was: {}",
+                            query::render_value(&other)
+                        )))
+                    }
+                }
+            }
+            Ok(promoted)
+        }
+        "$unwind" => unwind(argument, documents, materialised),
         "$count" => {
             let Bson::String(field) = argument else {
                 return Err(fault::failed_to_parse("$count needs a field name"));
@@ -1287,20 +1541,99 @@ fn run_stage(
                 field.clone(),
                 Bson::Int32(i32::try_from(documents.len()).unwrap_or(i32::MAX)),
             );
+            charge_document(materialised, name, &counted)?;
             Ok(vec![counted])
         }
         "$group" => {
             let Bson::Document(spec) = argument else {
                 return Err(fault::failed_to_parse("$group needs an object"));
             };
-            group(spec, documents)
+            group(spec, documents, materialised)
         }
+        // The two stages that read something other than the documents a stage before them
+        // produced, which is why they are only ever the FIRST stage of a pipeline.
+        "$changeStream" | "$listChangeStreams" => Err(WireFault {
+            code: 40602,
+            code_name: "Location40602",
+            message: format!("{name} is only valid as the first stage in a pipeline"),
+        }),
         other => Err(WireFault {
             code: 40324,
             code_name: "Location40324",
             message: format!("Unrecognized pipeline stage name: '{other}'"),
         }),
     }
+}
+
+/// `$unwind`: one document per element of the array at a path, carrying that element in its
+/// place.
+///
+/// A path holding no array is carried through as it is, and one holding an empty array or
+/// nothing is dropped — unless the stage asked for it to be kept
+/// (`preserveNullAndEmptyArrays`), which keeps the document with that field missing.
+fn unwind(
+    argument: &Bson,
+    documents: Vec<Document>,
+    materialised: &mut usize,
+) -> Result<Vec<Document>, WireFault> {
+    let (path, preserve, index_field) = match argument {
+        Bson::String(path) => (path.clone(), false, None),
+        Bson::Document(spec) => (
+            spec.get_str("path")
+                .map_err(|_| fault::failed_to_parse("$unwind needs a path"))?
+                .to_string(),
+            spec.get("preserveNullAndEmptyArrays")
+                .is_some_and(query::truthy),
+            spec.get_str("includeArrayIndex")
+                .ok()
+                .map(str::to_string),
+        ),
+        _ => {
+            return Err(fault::failed_to_parse(
+                "$unwind needs a path or an object naming one",
+            ))
+        }
+    };
+    let Some(path) = path.strip_prefix('$') else {
+        return Err(fault::bad_value(
+            "path option to $unwind stage should be prefixed with a '$'",
+        ));
+    };
+    let mut out: Vec<Document> = Vec::new();
+    for document in documents {
+        match query::value_at(&document, path).cloned() {
+            Some(Bson::Array(elements)) if !elements.is_empty() => {
+                for (at, element) in elements.into_iter().enumerate() {
+                    let mut one = document.clone();
+                    query::set_path(&mut one, path, element)?;
+                    if let Some(field) = &index_field {
+                        query::set_path(&mut one, field, Bson::Int64(at as i64))?;
+                    }
+                    // Charged as it is built: this is the stage that produces MORE documents
+                    // than it read, so its output is bounded by the bytes as well as by the
+                    // count ([`charge_document`], [`within_stage_output`]).
+                    charge_document(materialised, "$unwind", &one)?;
+                    out.push(one);
+                }
+            }
+            // An empty array, a null or a path the document does not hold: nothing to unwind.
+            Some(Bson::Array(_)) | Some(Bson::Null) | None => {
+                if preserve {
+                    let mut one = document;
+                    query::unset_path(&mut one, path)?;
+                    if let Some(field) = &index_field {
+                        query::set_path(&mut one, field, Bson::Null)?;
+                    }
+                    charge_document(materialised, "$unwind", &one)?;
+                    out.push(one);
+                }
+            }
+            // A value that is not an array unwinds to itself, which is what the engine does.
+            Some(_) => out.push(document),
+        }
+        within_stage_output("$unwind", &out)?;
+    }
+    Ok(out)
 }
 
 /// The number a `$skip` or `$limit` stage carries.
@@ -1455,6 +1788,23 @@ fn within_document_sizes(stage: &str, produced: &[Document]) -> Result<(), WireF
     Ok(())
 }
 
+/// Whether a pipeline stage produced no more documents than one may ([`MAX_STAGE_DOCUMENTS`]).
+///
+/// The pipeline's other counting bounds are read from the documents it READS
+/// ([`within_pipeline_work`]), which a stage that produces more documents than it read escapes:
+/// one document carrying an array becomes one document per element of it, and the array is the
+/// client's. So what one stage hands the next is bounded here, as it is built.
+fn within_stage_output(stage: &str, produced: &[Document]) -> Result<(), WireFault> {
+    if produced.len() > MAX_STAGE_DOCUMENTS {
+        return Err(fault::over_capacity(format!(
+            "this emulator produces at most {MAX_STAGE_DOCUMENTS} documents in one pipeline \
+             stage, and {stage} produced {}",
+            produced.len()
+        )));
+    }
+    Ok(())
+}
+
 /// One value a dedupe is keyed by — the `_id` of a `$group`, a value of an `$addToSet` or of a
 /// `distinct` — ORDERED by the engine's own comparison of two values ([`query::compare`]).
 ///
@@ -1494,7 +1844,19 @@ impl PartialOrd for ComparedValue {
 
 /// `$group`: one document per distinct `_id` expression, carrying the accumulators the stage
 /// names.
-fn group(spec: &Document, documents: Vec<Document>) -> Result<Vec<Document>, WireFault> {
+///
+/// `materialised` is the running byte budget of the whole command ([`run_stages`]), carried
+/// through every group and every accumulator of this stage: what is bounded is everything the
+/// command builds and not each group's own share of it ([`charged`]). It is charged for every
+/// value the stage resolves — a group key, an accumulator's value over a member, the
+/// accumulated result — because each is a value this process holds and none of their sizes is
+/// bounded by the expression that produced it: a field path of a few bytes resolves to whatever
+/// the stored field holds.
+fn group(
+    spec: &Document,
+    documents: Vec<Document>,
+    materialised: &mut usize,
+) -> Result<Vec<Document>, WireFault> {
     let key_expression = spec
         .get("_id")
         .cloned()
@@ -1516,17 +1878,9 @@ fn group(spec: &Document, documents: Vec<Document>) -> Result<Vec<Document>, Wir
     let mut positions: BTreeMap<ComparedValue, usize> = BTreeMap::new();
     let mut keys: Vec<Bson> = Vec::new();
     let mut grouped: Vec<Vec<Document>> = Vec::new();
-    // The bytes THIS STAGE has materialised, carried across every group and every accumulator
-    // of it: one budget for the whole stage, so what is bounded is everything the stage builds
-    // and not each group's own share of it ([`charged`]). It is charged for every value the
-    // stage resolves — a group key, an accumulator's value over a member, the accumulated
-    // result — because each is a value this process holds and none of their sizes is bounded by
-    // the expression that produced it: a field path of a few bytes resolves to whatever the
-    // stored field holds.
-    let mut materialised = 0_usize;
     for document in documents {
         let key = evaluate(&key_expression, &document)?;
-        materialised = charged(materialised, value_bytes(&key), "the $group key")?;
+        *materialised = charged(*materialised, value_bytes(&key), "the $group key")?;
         match positions.get(&ComparedValue(key.clone())) {
             Some(position) => grouped[*position].push(document),
             None => {
@@ -1563,13 +1917,13 @@ fn group(spec: &Document, documents: Vec<Document>) -> Result<Vec<Document>, Wir
             for document in &members {
                 within_accumulated_values(operator, values.len() + 1)?;
                 let value = evaluate(argument, document)?;
-                materialised = charged(materialised, value_bytes(&value), operator)?;
+                *materialised = charged(*materialised, value_bytes(&value), operator)?;
                 values.push(value);
             }
             let value = accumulate(operator, &values)?;
             // And the accumulated result, which is what the stage HOLDS once the values it was
             // accumulated from are dropped.
-            materialised = charged(materialised, value_bytes(&value), operator)?;
+            *materialised = charged(*materialised, value_bytes(&value), operator)?;
             result.insert(field.clone(), value);
         }
         // The document this group produced, held to the engine's own document ceiling as it is
@@ -1582,12 +1936,12 @@ fn group(spec: &Document, documents: Vec<Document>) -> Result<Vec<Document>, Wir
 }
 
 /// Charge `bytes` against what this command has MATERIALISED so far, refusing it past
-/// [`MAX_PIPELINE_MATERIALISED_BYTES`] — `what` names the expression or accumulator that asked
-/// for them, so a refusal says which part of the pipeline reached the ceiling.
+/// [`MAX_PIPELINE_MATERIALISED_BYTES`] — `what` names the expression, accumulator or stage that
+/// asked for them, so a refusal says which part of the pipeline reached the ceiling.
 ///
-/// Monotonic over one stage: a budget that only ever grows refuses a command by what it has
+/// Monotonic over one command: a budget that only ever grows refuses a command by what it has
 /// built in total, which is the one reading that cannot be escaped by building the same bytes
-/// again under another group or another accumulator.
+/// again under another group, another accumulator or another stage.
 fn charged(materialised: usize, bytes: usize, what: &str) -> Result<usize, WireFault> {
     let total = materialised.saturating_add(bytes);
     if total > MAX_PIPELINE_MATERIALISED_BYTES {
@@ -1673,50 +2027,4 @@ fn within_accumulated_values(operator: &str, values: usize) -> Result<(), WireFa
         )));
     }
     Ok(())
-}
-
-/// A whole number as an integer and anything else as a double, which is how the engine types
-/// the result of a sum over integers.
-fn whole_or_double(total: f64) -> Bson {
-    match total.fract() == 0.0 && total.abs() <= f64::from(i32::MAX) {
-        true => Bson::Int32(total as i32),
-        false => Bson::Double(total),
-    }
-}
-
-/// One aggregation expression over a document: a `$`-prefixed string is a FIELD PATH, and
-/// anything else is the literal it is.
-///
-/// An expression nested deeper than the plane's own ceiling
-/// ([`query::MAX_NESTING_DEPTH`]) is REFUSED by name: the nesting is the client's, so what
-/// bounds the walk is that ceiling rather than this process's stack.
-fn evaluate(expression: &Bson, document: &Document) -> Result<Bson, WireFault> {
-    evaluate_at(expression, document, 0)
-}
-
-fn evaluate_at(
-    expression: &Bson,
-    document: &Document,
-    depth: usize,
-) -> Result<Bson, WireFault> {
-    if depth > query::MAX_NESTING_DEPTH {
-        return Err(fault::failed_to_parse(format!(
-            "the expression exceeds the maximum nesting depth of {}",
-            query::MAX_NESTING_DEPTH
-        )));
-    }
-    match expression {
-        Bson::String(text) => Ok(match text.strip_prefix('$') {
-            Some(path) => query::value_at(document, path).cloned().unwrap_or(Bson::Null),
-            None => Bson::String(text.clone()),
-        }),
-        Bson::Document(fields) => {
-            let mut resolved = Document::new();
-            for (field, value) in fields {
-                resolved.insert(field.clone(), evaluate_at(value, document, depth + 1)?);
-            }
-            Ok(Bson::Document(resolved))
-        }
-        other => Ok(other.clone()),
-    }
 }

@@ -520,8 +520,10 @@ pub fn truthy(value: &Bson) -> bool {
     }
 }
 
-/// The engine's name for a value's BSON type, which `$type` compares against.
-fn type_name(value: &Bson) -> &'static str {
+/// The engine's name for a value's BSON type, which `$type` compares against — in a filter,
+/// and as the expression operator of the same name.
+#[must_use]
+pub fn type_name(value: &Bson) -> &'static str {
     match value {
         Bson::Double(_) => "double",
         Bson::String(_) => "string",
@@ -891,8 +893,10 @@ pub fn render_key(key: &Document) -> String {
     format!("{{ {} }}", fields.join(", "))
 }
 
-/// One value, rendered as the engine prints it inside a key.
-fn render_value(value: &Bson) -> String {
+/// One value, rendered as the engine prints it inside a key, which is also how a refusal names
+/// the value an operator would not take.
+#[must_use]
+pub fn render_value(value: &Bson) -> String {
     match value {
         Bson::String(text) => format!("\"{text}\""),
         Bson::ObjectId(id) => format!("ObjectId('{id}')"),

@@ -159,23 +159,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // invalid", HTTP 400. That covers an absent, empty or blank name and one carrying
         // a character the member's shape does not admit
         // (`types::member_form::is_word_characters_with_delimiters`, the form of this
-        // member's shape wherever it is bound) — one sentence for one class of failure.
+        // member's shape wherever it is bound) — one class of failure, recorded as a
+        // finding like every other handler's, so WHICH sentence it earns is
+        // `refusal_wording`'s one decision to make rather than this call site's.
         // Validation is answered BEFORE the authorization decision below, so a
         // caller can tell "fix the name" (400) from "you may not create one" (403).
         //
         // An admitted name is stored EXACTLY as sent, because every other operation
         // resolves the set by the raw `{ConfigurationSetName}` path label, so a stored key
         // that differed from what the caller sent would not resolve there.
-        let name = input
+        let name = match input
             .configuration_set_name
             .filter(|name| super::types::member_form::is_word_characters_with_delimiters(name))
-            .ok_or_else(|| {
-                CreateConfigurationSetErrorModeled::BadRequestException(BadRequestException {
-                    message: Some(super::types::refusal_wording::invalid_parameters(&[
-                        "ConfigurationSetName",
-                    ])),
-                })
-            })?;
+        {
+            Some(name) => name,
+            // The one parameter this handler's own validation reads is unusable, so this
+            // request earns ONE refusal: the finding is handed to the shared decision,
+            // which words the layer that refused it.
+            None => {
+                let message = super::types::refusal_wording::unusable_parameters(&[(
+                    "ConfigurationSetName",
+                    super::types::refusal_wording::Unusable::Unreadable,
+                )])
+                .and_then(|refusal| refusal.message);
+                return Err(CreateConfigurationSetErrorModeled::BadRequestException(
+                    BadRequestException { message },
+                )
+                .into());
+            }
+        };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateConfigurationSetErrorModeled::InternalServiceErrorException(

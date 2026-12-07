@@ -11,11 +11,14 @@
 //! the permissions in force on that role AND by the policy the destination resource itself
 //! carries, an allow from either granting it and a deny from either refusing it. A configuration
 //! nothing allows that write to could never deliver the test message: it is refused HTTP 400
-//! `InvalidParameterException` whose message states the delivery this service could not make and
-//! then the AUTHORIZATION ANSWER the write was refused with — the session the write is made as,
-//! the action the destination's service authorizes it under, the destination resource and the rule
-//! that withheld it — and NO filter is stored. A configuration the write is allowed for is stored
-//! and reported back.
+//! `InvalidParameterException` and NO filter is stored. What that refusal SAYS is the delivery this
+//! service could not make, followed by the AUTHORIZATION ANSWER the write was refused with where
+//! there is one — the session the write is made as, the action the destination's service authorizes
+//! it under, the destination resource and the rule that withheld it — which is the case a document
+//! in force on the role DECIDED the write; a role carrying no permissions document at all is
+//! refused with the service's own stream-state sentence instead, nothing having judged the write
+//! (`logs_subscription_probe_refusal_wording.rs` is that half of the rule's own suite). A
+//! configuration the write is allowed for is stored and reported back.
 //!
 //! The rows differ along what the rule generalises over: the VENDOR that owns the destination
 //! (which decides both the write action the role needs and the kind the refusal names), WHICH
@@ -47,7 +50,7 @@ use super::query_wire::form_encode;
 const REGION: &str = "us-west-2";
 
 /// The class a put refuses a configuration it could not deliver the test message under with.
-const INVALID_PARAMETER: &str = "InvalidParameterException";
+pub(crate) const INVALID_PARAMETER: &str = "InvalidParameterException";
 
 /// The name of the session a write to a subscription destination is made as: a role is acted as
 /// through a session, which is the identity an authorization refusal of the write is about.
@@ -67,7 +70,13 @@ fn session_arn(role: &str) -> String {
 /// authorization answer of the service that owns the destination — the session the write was to be
 /// made as, the action that service authorizes it under, the destination resource, and `reason`,
 /// the rule that withheld it. Stated here independently of the crate under test.
-fn undeliverable(label: &str, role: &str, action: &str, resource: &str, reason: &str) -> String {
+pub(crate) fn undeliverable(
+    label: &str,
+    role: &str,
+    action: &str,
+    resource: &str,
+    reason: &str,
+) -> String {
     format!(
         "Could not deliver test message to specified {label} stream. User: {} is not authorized \
          to perform: {action} on resource: {resource} {reason}",
@@ -77,21 +86,22 @@ fn undeliverable(label: &str, role: &str, action: &str, resource: &str, reason: 
 
 /// The reason clause of a write no readable document of the role grants and no policy of the
 /// destination grants either: IAM's default deny, which names the action nothing granted.
-fn no_identity_policy_allows(action: &str) -> String {
+pub(crate) fn no_identity_policy_allows(action: &str) -> String {
     format!("because no identity-based policy allows the {action} action")
 }
 
 /// The reason clause of a write an explicit `Deny` in one of the role's own documents refuses: a
 /// fact about that document, so the sentence names it rather than the action.
-const IDENTITY_POLICY_EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
+pub(crate) const IDENTITY_POLICY_EXPLICIT_DENY: &str =
+    "with an explicit deny in an identity-based policy";
 
 /// The action the destination's own service authorizes one delivered record under, per vendor, and
 /// the Kinesis sibling that does not cover it: `PutRecord` writes one record, `PutRecords` is the
 /// batch operation. Source: `PutDestination$roleArn` — "grants CloudWatch Logs permissions to call
 /// the Amazon Kinesis PutRecord operation on the destination stream" — and its Firehose sibling.
-const PUT_RECORD: &str = "kinesis:PutRecord";
+pub(crate) const PUT_RECORD: &str = "kinesis:PutRecord";
 const PUT_RECORDS: &str = "kinesis:PutRecords";
-const FIREHOSE_PUT_RECORD: &str = "firehose:PutRecord";
+pub(crate) const FIREHOSE_PUT_RECORD: &str = "firehose:PutRecord";
 
 /// The filter every row configures, and the pattern it carries.
 const FILTER: &str = "to-stream";
@@ -112,12 +122,12 @@ const LOOK_AGAIN: Duration = Duration::from_millis(20);
 /// This emulator: the services the rule spans, on ONE shared engine, with request authentication
 /// off — each call carries a credential scope (which is what names the Region) without a computed
 /// signature.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -193,12 +203,12 @@ impl Emulator {
     }
 
     /// One CloudWatch Logs operation.
-    async fn logs(&self, operation: &str, body: &Value) -> (u16, Value) {
+    pub(crate) async fn logs(&self, operation: &str, body: &Value) -> (u16, Value) {
         self.json("logs", "Logs_20140328", operation, body).await
     }
 
     /// One CloudWatch Logs operation that must succeed.
-    async fn logs_ok(&self, case: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn logs_ok(&self, case: &str, operation: &str, body: &Value) -> Value {
         let (status, parsed) = self.logs(operation, body).await;
         assert_eq!(
             status, 200,
@@ -208,7 +218,7 @@ impl Emulator {
     }
 
     /// One Kinesis operation that must succeed.
-    async fn kinesis_ok(&self, case: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn kinesis_ok(&self, case: &str, operation: &str, body: &Value) -> Value {
         let (status, parsed) = self
             .json("kinesis", "Kinesis_20131202", operation, body)
             .await;
@@ -221,7 +231,7 @@ impl Emulator {
 
     /// One `awsQuery` IAM action that must succeed, its parameters percent-encoded so a policy
     /// document's braces and quotes survive the form body.
-    async fn iam_ok(&self, case: &str, action: &str, parameters: &[(&str, String)]) {
+    pub(crate) async fn iam_ok(&self, case: &str, action: &str, parameters: &[(&str, String)]) {
         let mut body = format!("Action={action}&Version=2010-05-08");
         for (name, value) in parameters {
             body.push('&');
@@ -240,13 +250,24 @@ impl Emulator {
 
     /// Create the Kinesis data stream `name` and wait for it to report `ACTIVE`, answering the
     /// `StreamARN` Kinesis itself reports for it.
-    async fn active_stream(&self, case: &str, name: &str) -> String {
+    pub(crate) async fn active_stream(&self, case: &str, name: &str) -> String {
         self.kinesis_ok(
             case,
             "CreateStream",
             &json!({"StreamName": name, "ShardCount": 1}),
         )
         .await;
+        self.await_active_stream(case, name).await
+    }
+
+    /// Wait until the Kinesis data stream `name` reports `ACTIVE` — the status it can take a
+    /// record in — answering the `StreamARN` Kinesis itself reports for it.
+    ///
+    /// The CONDITION is what is waited for rather than a span of the clock: a create arms a
+    /// transition the emulator's clock owes, and this looks again until the stream reports it has
+    /// been made or [`SETTLE_DEADLINE`] has passed. A caller that created SEVERAL streams waits
+    /// for them through this, so one span covers every create it made.
+    pub(crate) async fn await_active_stream(&self, case: &str, name: &str) -> String {
         let deadline = Instant::now() + SETTLE_DEADLINE;
         loop {
             let summary = self
@@ -271,7 +292,7 @@ impl Emulator {
     }
 
     /// The subscription filters the log group `group` holds.
-    async fn held_filters(&self, case: &str, group: &str) -> Vec<Value> {
+    pub(crate) async fn held_filters(&self, case: &str, group: &str) -> Vec<Value> {
         self.logs_ok(
             case,
             "DescribeSubscriptionFilters",
@@ -285,14 +306,14 @@ impl Emulator {
 }
 
 /// The wire error code of an `awsJson` error body (`__type`, which may carry a namespace).
-fn error_code(body: &Value) -> String {
+pub(crate) fn error_code(body: &Value) -> String {
     let raw = body["__type"].as_str().unwrap_or_default();
     raw.rsplit(['#', '/']).next().unwrap_or(raw).to_string()
 }
 
 /// The trust document every role here carries: CloudWatch Logs may assume it. Being assumable is
 /// not what this suite grades — what the write made under it is allowed to do is.
-fn trust() -> String {
+pub(crate) fn trust() -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -306,7 +327,7 @@ fn trust() -> String {
 
 /// One identity-based policy document over the statements it is given, each an effect, an action
 /// and a resource.
-fn identity_policy(statements: &[(&str, &str, String)]) -> String {
+pub(crate) fn identity_policy(statements: &[(&str, &str, String)]) -> String {
     let written: Vec<Value> = statements
         .iter()
         .map(|(effect, action, resource)| {
@@ -333,7 +354,7 @@ fn stream_policy(stream_arn: &str, role_arn: &str) -> String {
 }
 
 /// The ARN of the Kinesis data stream `name`, in the Region every call here is signed for.
-fn stream_arn(name: &str) -> String {
+pub(crate) fn stream_arn(name: &str) -> String {
     format!(
         "arn:aws:kinesis:{REGION}:{}:stream/{name}",
         engine::emulator_account_id()
@@ -341,7 +362,7 @@ fn stream_arn(name: &str) -> String {
 }
 
 /// The ARN of the Firehose delivery stream `name`, likewise.
-fn delivery_stream_arn(name: &str) -> String {
+pub(crate) fn delivery_stream_arn(name: &str) -> String {
     format!(
         "arn:aws:firehose:{REGION}:{}:deliverystream/{name}",
         engine::emulator_account_id()
@@ -349,13 +370,13 @@ fn delivery_stream_arn(name: &str) -> String {
 }
 
 /// The IAM role ARN of this account that `name` names. An IAM ARN carries no Region.
-fn role_arn(name: &str) -> String {
+pub(crate) fn role_arn(name: &str) -> String {
     format!("arn:aws:iam::{}:role/{name}", engine::emulator_account_id())
 }
 
 /// The ARN of the customer-managed policy `name`, the form `AttachRolePolicy$PolicyArn` names one
 /// of this account by.
-fn policy_arn(name: &str) -> String {
+pub(crate) fn policy_arn(name: &str) -> String {
     format!("arn:aws:iam::{}:policy/{name}", engine::emulator_account_id())
 }
 
@@ -657,21 +678,46 @@ fn resolved(
     identity_policy(&written)
 }
 
-/// Which rule withheld a refused row's test delivery: a row whose role carries an explicit `Deny`
-/// is refused BY that deny, whatever else any document states, and every other refused row by
-/// IAM's default deny — nothing readable grants the write.
-fn reason(row: &Row) -> String {
-    let denied = row
+/// The whole sentence a refused row must answer: the authorization answer of the service that owns
+/// the destination where a document in force on the role DECIDED the write — a row whose role
+/// carries an explicit `Deny` is refused BY that deny, whatever else any document states, and a row
+/// whose documents merely grant it nothing by IAM's default deny — and the service's own
+/// stream-state sentence for a row whose role carries NO permissions document at all, where no
+/// document was in force for either side to decide the write and so no service answered anything
+/// about it ([`crate::logs_subscription_probe_refusal_wording`] is that half of the rule's own
+/// suite).
+fn refusal_message(row: &Row, target: &str) -> String {
+    let documents: Vec<&(&str, &str, Resource)> = row
         .inline
         .iter()
         .flatten()
         .chain(row.attached.iter().flatten())
-        .any(|(effect, _, _)| *effect == "Deny");
-    if denied {
+        .collect();
+    if documents.is_empty() {
+        return not_deliverable_stream_state(row.vendor.kind());
+    }
+    let reason = if documents.iter().any(|(effect, _, _)| *effect == "Deny") {
         IDENTITY_POLICY_EXPLICIT_DENY.to_string()
     } else {
         no_identity_policy_allows(row.vendor.write_action())
-    }
+    };
+    undeliverable(
+        row.vendor.kind(),
+        row.name,
+        row.vendor.write_action(),
+        target,
+        &reason,
+    )
+}
+
+/// The sentence a refusal states where nothing answered anything about the write: the delivery that
+/// did not go through, closed by the state of the named kind of stream to check — all of it fixed
+/// text for the class. Stated here independently of the crate under test.
+pub(crate) fn not_deliverable_stream_state(label: &str) -> String {
+    format!(
+        "Could not deliver test message to specified {label} stream. Check if the given {label} \
+         stream is in ACTIVE state."
+    )
 }
 
 /// RULE: a put configures a filter against a stream destination only where the test delivery it
@@ -845,13 +891,7 @@ async fn a_subscription_filter_is_configured_only_where_its_test_delivery_is_aut
             continue;
         }
 
-        let expected = undeliverable(
-            row.vendor.kind(),
-            row.name,
-            row.vendor.write_action(),
-            &target,
-            &reason(&row),
-        );
+        let expected = refusal_message(&row, &target);
         assert_eq!(
             status, 400,
             "case {case:?}: expected the put to be refused, got {status} {body}"
@@ -902,15 +942,10 @@ async fn a_refused_configuration_is_served_once_the_role_is_granted_the_write() 
         "roleArn": role_arn(role),
     });
 
-    // Nothing allows the write yet: the put is refused — naming the session, the write and the
-    // stream — and the group holds no filter.
-    let expected = undeliverable(
-        Vendor::Kinesis.kind(),
-        role,
-        PUT_RECORD,
-        &arn,
-        &no_identity_policy_allows(PUT_RECORD),
-    );
+    // Nothing is in force to allow the write and nothing is in force to refuse it either: the put
+    // is refused with the sentence for a test delivery no service answered about, and the group
+    // holds no filter.
+    let expected = not_deliverable_stream_state(Vendor::Kinesis.kind());
     let (status, body) = aws.logs("PutSubscriptionFilter", &put).await;
     assert_eq!(
         (status, error_code(&body).as_str(), body["message"].as_str()),

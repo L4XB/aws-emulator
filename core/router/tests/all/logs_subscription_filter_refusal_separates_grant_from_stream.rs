@@ -12,22 +12,22 @@
 //! so `arn:aws:sts::<account>:assumed-role/<role name>/<session>` of the configuration's own
 //! role), the action that service authorizes the write under, the destination resource the request
 //! named, and which document withheld it. The stream-state wording — the answer a RETRY resolves —
-//! is reserved for a configuration whose write nothing judged, a role this service cannot assume
-//! at all leaving the destination's service with nothing to answer. Either refusal stores no
+//! is reserved for a configuration whose write nothing judged: a role this service cannot assume at
+//! all, and a role carrying no permissions document for either side to decide the write with, both
+//! leaving the destination's service with nothing to answer. Either refusal stores no
 //! filter and writes no record. A configuration the write IS allowed for is stored, reported back,
 //! and the record reaches the stream.
 //!
-//! So a client reading one refusal can tell a destination still coming up (retry it) from a grant
-//! the delivery role is missing (the policy has to change), and the two never share one sentence.
+//! So a client reading one refusal can tell a delivery nothing answered about — which a grant or a
+//! destination coming up resolves, so it is retried — from a grant a document in force demonstrably
+//! withholds (the policy has to change), and the two never share one sentence.
 //!
 //! The rows differ along what the rule generalises over: what the role's own permissions state
 //! about the write (nothing at all, the write on ANOTHER row's equally usable stream, the batch
 //! sibling of the write, the write itself, every action of that service on every resource) and
-//! whether the role is one this service may assume for the log group at all — the one dimension
-//! that moves the refusal from the authorization answer to the stream-state sentence while
-//! everything about stream and grant stays in place. Every row's stream is created and waited for
-//! BEFORE any put, so no row's answer can be explained by the state of a stream, and the rows that
-//! are served deliver through theirs.
+//! whether the role is one this service may assume for the log group at all. Every row's stream is
+//! created and waited for BEFORE any put, so no row's answer can be explained by the state of a
+//! stream, and the rows that are served deliver through theirs.
 //!
 //! This suite needs CloudWatch Logs, IAM and Kinesis on one engine — CloudWatch Logs reaches IAM
 //! and the destination through the in-process callback, so a single-service router has neither to
@@ -404,8 +404,8 @@ enum Outcome {
     /// A document in force judged the write and withheld it, so the refusal carries that
     /// authorization answer.
     WithheldWrite,
-    /// Nothing judged the write — the role is not one this service may assume — so the refusal is
-    /// the stream-state sentence.
+    /// Nothing judged the write — no document was in force to decide it, or the role is not one
+    /// this service may assume — so the refusal is the stream-state sentence.
     Unjudged,
     /// The write is allowed: the filter is stored and the record reaches the stream.
     Served,
@@ -428,13 +428,14 @@ fn rows() -> Vec<Row> {
     let own = |name: &str| stream_arn(&stream_of(name));
     vec![
         // The recorded case: a role created moments earlier, trusted by this service, holding no
-        // permissions document at all, against a stream that is demonstrably usable.
+        // permissions document at all, against a stream that is demonstrably usable. No document
+        // was in force for either side to decide the write, so nothing answered anything about it.
         Row {
             case: "a delivery role carrying no permissions document at all",
             name: "granted-nothing",
             trusted: LOGS_PRINCIPAL,
             inline: None,
-            outcome: Outcome::WithheldWrite,
+            outcome: Outcome::Unjudged,
         },
         // The grant is in force and names ANOTHER row's equally usable stream, so what the refusal
         // names has to be the destination THIS request carried.
@@ -454,9 +455,8 @@ fn rows() -> Vec<Row> {
             inline: Some(identity_policy("Allow", PUT_RECORDS, &own("batch-only"))),
             outcome: Outcome::WithheldWrite,
         },
-        // Everything about stream and grant is in place and only the ASSUME is not, so no service
-        // answered anything about the write: this is the one row answered with the stream-state
-        // sentence.
+        // Everything about stream and grant is in place and only the ASSUME is not, so again no
+        // service answered anything about the write.
         Row {
             case: "a delivery role allowed the write but assumable by another service only",
             name: "unassumable",

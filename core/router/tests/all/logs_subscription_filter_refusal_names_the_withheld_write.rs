@@ -12,12 +12,16 @@
 //! Firehose sibling for a delivery stream — `PutDestination$roleArn`, "grants CloudWatch Logs
 //! permissions to call the Amazon Kinesis PutRecord operation on the destination stream"), the
 //! destination resource the record was to be put on, and which of the documents in force withheld
-//! it. The stream-state wording — the answer a RETRY resolves — is reserved for a stream that is
-//! not usable, so a client reading the refusal can tell a destination still coming up from a role
-//! that is missing the write. Either way the refused put stores nothing.
+//! it. The stream-state wording — the answer a RETRY resolves — is reserved for a write NOTHING
+//! judged: a stream that is not usable, and a role carrying no permissions document at all, neither
+//! of which leaves any authorization answer to state
+//! (`logs_subscription_probe_refusal_wording.rs`). So a client reading the refusal can tell a
+//! delivery nothing answered about from a role a document in force demonstrably withholds the write
+//! from. Either way the refused put stores nothing.
 //!
-//! The rows differ along what the rule generalises over: WHICH document withheld the write (no
-//! readable grant anywhere, an explicit deny in the role's own document, an explicit deny in the
+//! The rows differ along what the rule generalises over: WHICH document withheld the write (one in
+//! force that grants another action of the destination's service, one that grants the write
+//! somewhere else, an explicit deny in the role's own document, an explicit deny in the
 //! destination's own resource policy), the FORM of the role the session is named from (a role at
 //! the account root, one held under a path), and the VENDOR that owns the destination, which
 //! decides both the action the refusal names and the resource it names.
@@ -51,6 +55,13 @@ const DELIVERY_SESSION: &str = "CloudWatchLogsSubscriptionDelivery";
 /// PutRecord operation on the destination stream" — and its Firehose sibling.
 const PUT_RECORD: &str = "kinesis:PutRecord";
 const FIREHOSE_PUT_RECORD: &str = "firehose:PutRecord";
+
+/// Actions of those services OTHER than that write, which a role may be allowed while being
+/// allowed nothing of the write itself — a document in force that decides this call by granting it
+/// nothing. Source: the Kinesis and Firehose models' own operation names, published under those
+/// services' IAM namespaces.
+const KINESIS_DESCRIBE: &str = "kinesis:DescribeStream";
+const FIREHOSE_DESCRIBE: &str = "firehose:DescribeDeliveryStream";
 
 /// The filter every row configures, and the pattern it carries.
 const FILTER: &str = "reports";
@@ -354,7 +365,7 @@ impl Vendor {
 /// Which of the documents in force withheld the write, and the clause the answer closes with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Withheld {
-    /// Nothing readable grants it: IAM's default deny, which names the action nothing granted.
+    /// Nothing in force grants it: IAM's default deny, which names the action nothing granted.
     Default,
     /// An explicit `Deny` in one of the role's own documents.
     RoleDeny,
@@ -393,14 +404,15 @@ struct Row {
 
 fn rows() -> Vec<Row> {
     vec![
-        // The recorded case: the role is assumable and granted nothing, the stream carries no
-        // policy of its own, and the client is told which action to grant.
+        // The recorded case: the role carries a document that grants it something other than the
+        // write, the stream carries no policy of its own, and the client is told which action to
+        // grant.
         Row {
-            case: "a role granted nothing, on a stream carrying no policy",
+            case: "a role allowed another action of that service, on a stream carrying no policy",
             name: "granted-nothing",
             vendor: Vendor::Kinesis,
             path: "/",
-            inline: None,
+            inline: Some(("Allow", KINESIS_DESCRIBE)),
             destination_denies: false,
             withheld: Withheld::Default,
         },
@@ -434,22 +446,22 @@ fn rows() -> Vec<Row> {
         // The session the refusal names carries the role's NAME, never the path IAM holds it
         // under.
         Row {
-            case: "a role granted nothing, held under a path",
+            case: "a role allowed another action of that service, held under a path",
             name: "under-a-path",
             vendor: Vendor::Kinesis,
             path: "/service-role/",
-            inline: None,
+            inline: Some(("Allow", KINESIS_DESCRIBE)),
             destination_denies: false,
             withheld: Withheld::Default,
         },
         // The OTHER streaming vendor: its own write action is what the refusal names, and its own
         // kind is the kind of stream it names.
         Row {
-            case: "a Firehose destination whose role is granted nothing",
+            case: "a Firehose destination whose role is allowed another action of that service",
             name: "firehose-granted-nothing",
             vendor: Vendor::Firehose,
             path: "/",
-            inline: None,
+            inline: Some(("Allow", FIREHOSE_DESCRIBE)),
             destination_denies: false,
             withheld: Withheld::Default,
         },
@@ -491,10 +503,11 @@ async fn a_withheld_test_delivery_is_refused_with_the_authorization_answer() {
         )
         .await;
         if let Some((effect, action)) = row.inline {
-            // A statement that names ANOTHER resource is what leaves this write ungranted, so the
-            // allow rows name a stream this filter does not deliver to; a deny row names the one
-            // it does.
-            let resource = if effect == "Allow" {
+            // A statement is what puts a document IN FORCE on the role; what leaves this very
+            // write ungranted is that it covers another resource or another action. An allow of
+            // the write itself therefore names a stream this filter does not deliver to, while an
+            // allow of another action of the same service, and a deny, name the one it does.
+            let resource = if effect == "Allow" && action == row.vendor.write_action() {
                 row.vendor.destination("elsewhere")
             } else {
                 destination.clone()

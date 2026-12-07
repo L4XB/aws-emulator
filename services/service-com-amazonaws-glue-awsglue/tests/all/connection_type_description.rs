@@ -39,10 +39,15 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, emulator, error_code, error_message, ok};
 
-/// The wording a name the service holds no connection type under is refused with: ONE
-/// sentence for the one condition, naming nothing of the request, so every such name is
-/// refused with the same words whichever namespace it is in.
-const EXPECTED_REFUSAL: &str = "The connection type does not exist.";
+/// The wording a name in the CUSTOM namespace (one carrying the `REST-` prefix a registration
+/// must name its type with) that this account holds no registration under is refused with: the
+/// namespace is the account's own registry, so what it holds no record under does not exist.
+const DOES_NOT_EXIST: &str = "The connection type does not exist.";
+
+/// The wording a name outside that namespace, which the connectors the service SHIPS have no
+/// entry for, is refused with: no connection type is published under it, whatever the account
+/// registered. Neither sentence names any part of the request.
+const NOT_AVAILABLE: &str = "The connection type is not available.";
 
 /// The keys of a response's map member, or an empty set when the member is absent — an
 /// awsJson map with nothing in it and an absent map say the same thing.
@@ -549,9 +554,9 @@ async fn each_connection_type_is_described_with_the_way_it_reaches_its_source() 
 }
 
 /// A name that is no connection type the service serves is refused with 400
-/// `InvalidInputException` and the one sentence the service states that absence with, however
-/// it is spelled and whichever namespace it is in — and the refusal is NOT answered for a
-/// name the service does serve.
+/// `InvalidInputException` and the sentence the namespace that name belongs to states an
+/// absence with, however it is spelled — and the refusal is NOT answered for a name the
+/// service does serve.
 ///
 /// The rows differ along the axis the refusal generalises over: an unknown name of the
 /// fixture's own shape, the lowercase and mixed-case spellings of types the service serves
@@ -568,25 +573,25 @@ async fn a_name_that_is_no_connection_type_is_refused() {
         (
             "unknown name".to_string(),
             "NOT_A_CONNECTION_TYPE".to_string(),
-            EXPECTED_REFUSAL,
+            NOT_AVAILABLE,
         ),
-        ("lowercase spelling".to_string(), "mysql".to_string(), EXPECTED_REFUSAL),
+        ("lowercase spelling".to_string(), "mysql".to_string(), NOT_AVAILABLE),
         (
             "mixed case spelling".to_string(),
             "Salesforce".to_string(),
-            EXPECTED_REFUSAL,
+            NOT_AVAILABLE,
         ),
-        ("trailing space".to_string(), "JDBC ".to_string(), EXPECTED_REFUSAL),
+        ("trailing space".to_string(), "JDBC ".to_string(), NOT_AVAILABLE),
         (
             "unregistered custom REST type".to_string(),
             "REST-custom-source".to_string(),
-            EXPECTED_REFUSAL,
+            DOES_NOT_EXIST,
         ),
         // A name of one character can occur inside any ordinary English sentence, so the row
         // at the member's length floor is spelled with a character the service's own wording
         // does not use — what the row is about is the length, not the character.
-        ("single character".to_string(), "Z".to_string(), EXPECTED_REFUSAL),
-        ("at the 255 ceiling".to_string(), "T".repeat(255), EXPECTED_REFUSAL),
+        ("single character".to_string(), "Z".to_string(), NOT_AVAILABLE),
+        ("at the 255 ceiling".to_string(), "T".repeat(255), NOT_AVAILABLE),
     ];
 
     for (case, name, expected) in &names {

@@ -21,15 +21,17 @@
 //! and response configuration ... for REST based data source", which a type has only when it
 //! was REGISTERED with one.
 //!
-//! A name that is neither is refused with the modelled `InvalidInputException` and ONE
-//! sentence for the one condition ([`crate::state::messages::CONNECTION_TYPE_DOES_NOT_EXIST`]):
-//! the connection type asked about is not there. Which namespace the name is in — the CUSTOM
-//! one, carrying the prefix a registration must name its type with, or the shipped
-//! catalogue's — decides only WHERE the name is resolved, so a name nothing registered, a
-//! name a `DeleteConnectionType` removed and a name the shipped catalogue has no entry for
-//! are all refused in the same words, which name nothing of the request. Whichever kind
-//! answers, this read reports what was registered or what the service ships and writes
-//! nothing.
+//! A name that is neither is refused with the modelled `InvalidInputException`, worded for
+//! the namespace the name was resolved in: a name in the CUSTOM namespace — one carrying the
+//! prefix a registration must name its type with — addresses this ACCOUNT's own registry, so
+//! a name it holds no record under (nothing ever registered it, or a `DeleteConnectionType`
+//! removed it) is refused as a type that does not exist
+//! ([`crate::state::messages::CONNECTION_TYPE_DOES_NOT_EXIST`]), while any other name is
+//! resolved against the connectors the SERVICE publishes and, when none is published under
+//! it, refused as a type that is not available
+//! ([`crate::state::messages::CONNECTION_TYPE_NOT_AVAILABLE`]). Neither sentence names any
+//! part of the request. Whichever kind answers, this read reports what was registered or
+//! what the service ships and writes nothing.
 //!
 //! Members this handler reports nothing for: the three per-compute-environment property maps
 //! (`AthenaConnectionProperties`, `PythonConnectionProperties`, `SparkConnectionProperties`)
@@ -219,9 +221,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A name carrying the prefix a registration must name its type with
         // ([`crate::state::CUSTOM_CONNECTION_TYPE_PREFIX`]) is in the CUSTOM namespace: it
         // names a record of this account's own registry and never a connector the service
-        // ships, none of whose names carries that prefix. Which namespace the name is in
-        // decides WHERE it is resolved and nothing else: a name neither namespace holds is
-        // refused in the one wording of the one condition, whichever namespace it is in.
+        // ships, none of whose names carries that prefix. The namespace decides WHERE the
+        // name is resolved, and so also which absence the refusal states: a record of this
+        // account that is not there, or no connector published under that name.
         let custom = input
             .connection_type
             .starts_with(crate::state::CUSTOM_CONNECTION_TYPE_PREFIX);
@@ -234,11 +236,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::describe_connection_type(&input.connection_type)
         };
         let Some(details) = details else {
+            let message = if custom {
+                crate::state::messages::CONNECTION_TYPE_DOES_NOT_EXIST
+            } else {
+                crate::state::messages::CONNECTION_TYPE_NOT_AVAILABLE
+            };
             return Err(DescribeConnectionTypeErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(
-                        crate::state::messages::CONNECTION_TYPE_DOES_NOT_EXIST.to_string(),
-                    ),
+                    message: Some(message.to_string()),
                     from_federation_source: None,
                 },
             )

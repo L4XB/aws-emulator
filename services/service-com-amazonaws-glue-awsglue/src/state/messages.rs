@@ -1813,19 +1813,31 @@ pub const CATALOG_ENTITY_NOT_FOUND: &str =
 pub const CATALOG_ENTITY_DATA_NOT_READ: &str =
     "Unable to read the data behind the table the entityName names.";
 
-/// A read of the options of a connection TYPE (`DescribeConnectionType`) for a name the
-/// service holds no connection type under — whichever namespace that name is in: a name in
-/// the CUSTOM namespace (one carrying the prefix a registration must name its type with,
-/// [`crate::state::CUSTOM_CONNECTION_TYPE_PREFIX`]) that this account holds no registration
-/// under, one nothing ever registered and one a `DeleteConnectionType` removed included, and
-/// any other name the shipped catalogue has no entry for
-/// ([`crate::state::connection_type_family`]).
+/// A read of the options of a connection TYPE (`DescribeConnectionType`) for a name in the
+/// CUSTOM namespace — one carrying the prefix a registration must name its type with
+/// ([`crate::state::CUSTOM_CONNECTION_TYPE_PREFIX`]) — that this account holds no
+/// registration under: one nothing ever registered and one a `DeleteConnectionType` removed
+/// alike.
 ///
-/// Recorded CONSTANT: ONE sentence for the one condition — the connection type asked about is
-/// not there — stated as the type NOT EXISTING and naming NOTHING of the request, so a client
-/// sees the same wording whichever name it asked for and however that name is spelled. Which
-/// namespace a name is in decides only WHERE it is resolved; it is not a second wording.
+/// Recorded CONSTANT: the custom namespace is the ACCOUNT's own registry, and a name it holds
+/// no record under names a type that is NOT THERE, so the refusal states non-existence. It
+/// names NOTHING of the request, so every such name is refused in the same words however it
+/// is spelled. A name OUTSIDE that namespace is resolved against the connectors the service
+/// ships and refused in that resolution's own recorded wording
+/// ([`CONNECTION_TYPE_NOT_AVAILABLE`]).
 pub const CONNECTION_TYPE_DOES_NOT_EXIST: &str = "The connection type does not exist.";
+
+/// The same read for a name OUTSIDE the custom namespace that the connectors the service
+/// ships have no entry for ([`crate::state::connection_type_family`]): a token no connector is
+/// published under, and any spelling — a lowercase one included — that is not the name a
+/// shipped connector is published under.
+///
+/// Recorded CONSTANT: outside the account's own registry a name is resolved against the
+/// connectors the SERVICE publishes, which this account neither registered nor can register,
+/// so the refusal states that no connection type is AVAILABLE under that name rather than
+/// that a record of the account is missing. It names nothing of the request either, so the
+/// two namespaces differ in the sentence they word an absence in and in nothing else.
+pub const CONNECTION_TYPE_NOT_AVAILABLE: &str = "The connection type is not available.";
 
 /// `RegisterConnectionType` whose `ConnectionType` is a name it will not register a custom
 /// connection type under — one that does not carry the prefix the member itself requires

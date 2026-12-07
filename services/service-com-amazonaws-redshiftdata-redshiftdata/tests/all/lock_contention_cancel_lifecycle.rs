@@ -289,9 +289,9 @@ async fn a_statement_blocked_by_another_connections_lock_is_cancellable_and_then
         let mut contending = connection(row);
         contending["Sql"] = json!(row.contending);
         let submitted = emulator.data_ok("ExecuteStatement", &contending).await;
-        assert_eq!(
-            submitted["Status"], "SUBMITTED",
-            "case {:?}: a submission nobody waited for is answered as accepted, got {submitted}",
+        assert!(
+            submitted["Status"].is_null(),
+            "case {:?}: a submission nobody waited for reports no status at all, got {submitted}",
             row.case
         );
         let blocked_id = id_of(&submitted);

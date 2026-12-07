@@ -20,8 +20,8 @@
 use serde_json::{json, Value};
 
 use super::emulator::{
-    error_code, id_of, wait_for_terminal, wait_until_started, Emulator, RUNNING_STATUSES,
-    UNBOUNDED_SQL, WAIT_SECONDS,
+    error_code, id_of, wait_for_terminal, wait_until_started, Emulator, UNBOUNDED_SQL,
+    WAIT_SECONDS,
 };
 
 /// How long the session suite keeps its session alive: longer than the
@@ -43,10 +43,10 @@ async fn submit(emulator: &Emulator, database: &str, sql: &str) -> String {
             }),
         )
         .await;
-    let answered = response["Status"].as_str().unwrap_or_default().to_string();
     assert!(
-        RUNNING_STATUSES.contains(&answered.as_str()) || answered == "FINISHED",
-        "a submit answers with the state the statement has reached, got {response}"
+        response["Status"].is_null(),
+        "a submit that asks for no wait answers with the submission alone, reporting no state, \
+         got {response}"
     );
     id_of(&response)
 }

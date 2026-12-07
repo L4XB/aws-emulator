@@ -113,8 +113,8 @@ pub struct PatienceRow {
     /// names no wait at all.
     pub wait: Option<i32>,
     /// The statuses the submit's own response may report. A submit that names NO
-    /// wait does not wait for the execution at all, so it reports the submission
-    /// as accepted — `SUBMITTED`, and nothing else; a wait SHORTER than the
+    /// wait waited for no execution, so it reports NO status at all and this is
+    /// empty for such a row; a wait SHORTER than the
     /// service's whole execution bound reports whatever the submission has
     /// reached by the time that wait expires; only a wait that covers the
     /// service's execution bound is sure to carry the verdict.
@@ -348,15 +348,40 @@ impl Emulator {
             request["WaitTimeSeconds"] = json!(wait);
         }
         let response = self.ok(operation, &request).await;
-        let answered = response["Status"].as_str().unwrap_or_default().to_string();
-        assert!(
-            row.answered.contains(&answered.as_str()),
-            "case {}: a submit asking to wait {:?} must be answered with one of {:?}, got \
-             {response}",
-            row.label,
-            row.wait,
-            row.answered
-        );
+        match row.wait {
+            // A submit that asked to wait is answered with the state the
+            // submission has reached by the time that wait is up.
+            Some(wait) => {
+                let answered = response["Status"].as_str().unwrap_or_default().to_string();
+                assert!(
+                    row.answered.contains(&answered.as_str()),
+                    "case {}: a submit asking to wait {:?} must be answered with one of {:?}, got \
+                     {response}",
+                    row.label,
+                    wait,
+                    row.answered
+                );
+            }
+            // A submit that asked for no wait observed no execution, so it
+            // reports neither the state the submission reached nor whether it
+            // has a result set: the caller reads both from `DescribeStatement`.
+            None => {
+                assert!(
+                    row.answered.is_empty(),
+                    "case {}: a row that names no wait admits no reported status, got {:?}",
+                    row.label,
+                    row.answered
+                );
+                for member in ["Status", "HasResultSet"] {
+                    assert!(
+                        response[member].is_null(),
+                        "case {}: a submit that asks for no wait must report no {member}, got \
+                         {response}",
+                        row.label
+                    );
+                }
+            }
+        }
         id_of(&response)
     }
 }

@@ -7,10 +7,13 @@
 //! emulator's in-process SQL engine (see [`crate::state`]), under the `ExecutionMode`
 //! the request asked for: `TRANSACTION` (the default) commits them together and rolls
 //! every one of them back as soon as one fails, `AUTO_COMMIT` commits each on its own.
-//! The Data API's own lifecycle is asynchronous, so the response reports `SUBMITTED`
-//! and the batch reaches its terminal status when its transaction has run, whatever
-//! the caller does with this response; a caller that supplies `WaitTimeSeconds` waits
-//! for that transaction here, up to the wait it asked for. Batches against one
+//! The Data API's own lifecycle is asynchronous, so the batch reaches its terminal
+//! status when its transaction has run, whatever the caller does with this response; a
+//! caller that supplies `WaitTimeSeconds` waits for that transaction here, up to the
+//! wait it asked for, and is answered with the state the batch has reached by then,
+//! while a caller that supplies none waited for nothing and is answered with the
+//! submission alone — no `Status` and no `HasResultSet` — reading the state it wants
+//! from `DescribeStatement`. Batches against one
 //! database run one at a time and in submission order, so two that contend for the
 //! same row serialize instead of interleaving.
 //!
@@ -400,6 +403,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let client_token = non_empty(input.client_token.as_ref());
 
+        // Whether this submission is answered with the execution state it has
+        // reached at all ([`output_for`]).
+        let reports_state = input.wait_time_seconds.is_some();
+
         // An idempotent replay answers with the batch the first call submitted,
         // read back out of state — it never submits a second one. A token that
         // names a statement submitted by `ExecuteStatement` is not a replay of
@@ -415,7 +422,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter(|id| store.statement(id).is_some_and(|statement| statement.is_batch));
             if let Some(id) = replayed {
                 store.rewrite_submitted_sql(&id, &input.sqls, &parameters);
-                if let Some(output) = store.statement(&id).map(output_for) {
+                if let Some(output) = store
+                    .statement(&id)
+                    .map(|statement| output_for(statement, reports_state))
+                {
                     return Ok(output);
                 }
             }
@@ -589,13 +599,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             // The answer to THIS request, read out of the record this request
             // just wrote and while the lock that wrote it is still held: the
-            // submission as it was accepted, which is SUBMITTED — "the query was
-            // submitted, but not yet processed". A request that asked to wait
-            // reads the record again once its wait is up; one that asked for no
-            // wait is answered with this, so what it reports can never depend on
-            // how far the transaction handed over below happened to get while
-            // the response was being written.
-            let accepted = store.statement(&id).map(output_for);
+            // submission as it was accepted. A request that asked to wait reads
+            // the record again once its wait is up; one that asked for no wait
+            // is answered with this, so what it reports can never depend on how
+            // far the transaction handed over below happened to get while the
+            // response was being written.
+            let accepted = store
+                .statement(&id)
+                .map(|statement| output_for(statement, reports_state));
             // The CONNECTION this batch's statements run on — the session they
             // reuse, or one of their own — and the temporary relations it holds.
             let scope = store.connection_scope(&id);
@@ -777,12 +788,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(statement) = store.statement(&id) else {
             return Err(unavailable());
         };
-        Ok(output_for(statement))
+        Ok(output_for(statement, reports_state))
     }
 }
 
 /// The response, assembled from the stored batch — never from the request.
-fn output_for(statement: &Statement) -> BatchExecuteStatementOutput {
+///
+/// `reports_state` is whether the submission asked to WAIT for its transaction.
+/// The state a batch has reached is what that wait observes ("the number of
+/// seconds to wait for the SQL statement to complete execution before returning
+/// the response. If the SQL statement does not complete within the specified
+/// time, the response returns the current status"), so `Status` and
+/// `HasResultSet` — both optional members — are reported only to a caller that
+/// asked for one. A submission that waited for nothing observed no execution: it
+/// is answered with the submission's identity and the connection it was accepted
+/// on, and the caller learns the batch's state from `DescribeStatement`.
+fn output_for(statement: &Statement, reports_state: bool) -> BatchExecuteStatementOutput {
     BatchExecuteStatementOutput {
         id: Some(statement.id.clone()),
         created_at: Some(to_timestamp(statement.created_at)),
@@ -796,10 +817,10 @@ fn output_for(statement: &Statement) -> BatchExecuteStatementOutput {
         secret_arn: statement.secret_arn.clone(),
         workgroup_name: statement.target.workgroup_name(),
         session_id: statement.session_id.clone(),
-        status: Some(statement.status.as_str().to_string()),
+        status: reports_state.then(|| statement.status.as_str().to_string()),
         redshift_pid: Some(statement.redshift_pid),
         // "The value is true if any substatement returns a result set."
-        has_result_set: statement.has_result_set(),
+        has_result_set: reports_state.then(|| statement.has_result_set()).flatten(),
     }
 }
 

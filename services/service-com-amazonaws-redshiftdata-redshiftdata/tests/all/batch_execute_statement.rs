@@ -640,9 +640,8 @@ async fn an_unwaited_batch_is_submitted_while_its_transaction_runs() {
         .await;
     let id = id_of(&submitted);
     assert!(
-        ["SUBMITTED", "PICKED", "STARTED"].contains(&submitted["Status"].as_str().unwrap_or("")),
-        "a batch nobody waited for is answered with the state it has reached, which is not a \
-         terminal one: {submitted}"
+        submitted["Status"].is_null(),
+        "a batch nobody waited for is answered with no state at all: {submitted}"
     );
 
     let pending = wait_until_started(&emulator, "a batch whose transaction takes real time", &id)

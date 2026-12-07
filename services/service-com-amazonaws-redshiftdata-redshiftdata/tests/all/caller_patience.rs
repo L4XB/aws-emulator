@@ -44,10 +44,9 @@ async fn a_callers_wait_bounds_its_own_response_and_not_the_execution() {
             label: "no wait at all, for a statement the engine's bound stops",
             sqls: &[UNBOUNDED_SQL],
             wait: None,
-            // Nothing waited for this execution, so the response reports the
-            // submission as this request accepted it: the query was submitted,
-            // but not yet processed.
-            answered: &["SUBMITTED"],
+            // Nothing waited for this execution, so the response reports no
+            // state for it at all: the caller learns it from a read.
+            answered: &[],
             verdict: Verdict::Interrupted,
         },
         PatienceRow {
@@ -67,9 +66,9 @@ async fn a_callers_wait_bounds_its_own_response_and_not_the_execution() {
             label: "no wait at all, for a statement that finishes at once",
             sqls: &[QUICK_SQL],
             wait: None,
-            // Nobody waited, so this answers with the submission as accepted
-            // however quickly its execution reports.
-            answered: &["SUBMITTED"],
+            // Nobody waited, so this reports no state however quickly its
+            // execution reports.
+            answered: &[],
             verdict: Verdict::Finished,
         },
         PatienceRow {

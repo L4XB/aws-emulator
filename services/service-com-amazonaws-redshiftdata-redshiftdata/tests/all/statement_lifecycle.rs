@@ -547,7 +547,7 @@ async fn an_inferred_integer_column_widens_to_hold_every_value_it_carries() {
 // ---------------------------------------------------------------------------
 
 /// A submitted statement walks the lifecycle its execution really walks —
-/// `SUBMITTED` when it is answered, `STARTED` while the engine runs it — and
+/// `SUBMITTED` once it is accepted, `STARTED` while the engine runs it — and
 /// reports its terminal status once that execution has finished; nothing about
 /// the result is reported before then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -570,10 +570,9 @@ async fn a_submitted_statement_reaches_its_terminal_status_when_its_execution_do
         .await;
     let quick_id = id_of(&quick);
     assert!(
-        ["SUBMITTED", "PICKED", "STARTED", "FINISHED"]
-            .contains(&quick["Status"].as_str().unwrap_or("")),
-        "a statement nobody waited for is answered with the state its execution has reached, \
-         which is one of the states of a statement that was really submitted: {quick}"
+        quick["Status"].is_null(),
+        "a statement nobody waited for is answered with the submission alone, with no state the \
+         caller did not wait for: {quick}"
     );
     assert!(
         quick["CreatedAt"].is_number(),
@@ -644,9 +643,8 @@ async fn a_submitted_statement_reaches_its_terminal_status_when_its_execution_do
         .await;
     let id = id_of(&submitted);
     assert!(
-        ["SUBMITTED", "PICKED", "STARTED"].contains(&submitted["Status"].as_str().unwrap_or("")),
-        "a statement nobody waited for is answered with the state it has reached, which is not \
-         a terminal one: {submitted}"
+        submitted["Status"].is_null(),
+        "a statement nobody waited for is answered with no state at all: {submitted}"
     );
 
     let pending = wait_until_started(&emulator, "a statement that takes real time", &id).await;

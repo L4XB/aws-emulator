@@ -212,10 +212,10 @@ async fn submit(emulator: &Emulator, reader: &Reader) -> String {
         request["ResultFormat"] = json!(format);
     }
     let submitted = emulator.ok("ExecuteStatement", &request).await;
-    assert_eq!(
-        submitted["Status"], "SUBMITTED",
-        "case {}: a submit that asks for no wait answers with the submission as accepted, got \
-         {submitted}",
+    assert!(
+        submitted["Status"].is_null(),
+        "case {}: a submit that asks for no wait answers with the submission alone and reports no \
+         status, got {submitted}",
         reader.operation
     );
     id_of(&submitted)

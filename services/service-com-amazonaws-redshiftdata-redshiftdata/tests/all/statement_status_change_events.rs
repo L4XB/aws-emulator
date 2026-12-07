@@ -613,10 +613,13 @@ async fn cancelling_a_with_event_statement_announces_that_it_was_aborted() {
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: no Id in {answered}"))
         .to_string();
+    let described = emulator
+        .data_ok("DescribeStatement", &json!({"Id": &id}))
+        .await;
     assert_eq!(
-        answered["Status"],
+        described["Status"],
         json!("SUBMITTED"),
-        "case {case:?}: a statement waiting for its turn is SUBMITTED: {answered}"
+        "case {case:?}: a statement waiting for its turn is SUBMITTED: {described}"
     );
 
     let cancelled = emulator

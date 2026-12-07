@@ -216,8 +216,8 @@ async fn a_session_that_cannot_take_a_statement_is_refused() {
             &json!({"SessionId": &busy, "Sql": "CREATE TABLE holds_the_session (id INTEGER)"}),
         )
         .await;
-    assert_eq!(
-        queued["Status"], "SUBMITTED",
+    assert!(
+        queued["Id"].is_string(),
         "the statement that makes the session busy must be accepted, got {queued}"
     );
     let queued_id = id_of(&queued);

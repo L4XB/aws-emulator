@@ -3,12 +3,14 @@
 //! @op ExecuteStatement
 //! Submits one SQL statement to the database the request names and answers with the
 //! statement's `Id`. The statement runs on this emulator's in-process SQL engine (see
-//! [`crate::state`]); the Data API's own lifecycle is asynchronous, so the response
-//! reports the state the statement has reached — `SUBMITTED` when nothing waited for
-//! it — and the statement then walks `PICKED` and `STARTED` to its terminal status as
-//! its execution really does, whatever the caller does with this response. A caller
-//! that supplies `WaitTimeSeconds` waits for that execution here, up to the wait it
-//! asked for. A `Database` the warehouse holds none of is NOT a synchronous refusal:
+//! [`crate::state`]); the Data API's own lifecycle is asynchronous, so the statement
+//! walks `SUBMITTED`, `PICKED` and `STARTED` to its terminal status as its execution
+//! really does, whatever the caller does with this response. A caller that supplies
+//! `WaitTimeSeconds` waits for that execution here, up to the wait it asked for, and
+//! is answered with the state the statement has reached by then; a caller that
+//! supplies none waited for nothing and is answered with the submission alone, with no
+//! `Status` and no `HasResultSet` at all, reading the state it wants from
+//! `DescribeStatement`. A `Database` the warehouse holds none of is NOT a synchronous refusal:
 //! the submission is accepted and the statement then fails with the backend's own
 //! fatal line, because the connection it needs cannot be made.
 //!
@@ -374,6 +376,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let client_token = non_empty(input.client_token.as_ref());
 
+        // Whether this submission is answered with the execution state it has
+        // reached at all ([`output_for`]).
+        let reports_state = input.wait_time_seconds.is_some();
+
         // An idempotent replay answers with the statement the first call
         // submitted, read back out of state — it never submits a second one. A
         // token that names a BATCH submission is not a replay of one statement,
@@ -393,7 +399,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
             if let Some(id) = replayed {
                 store.rewrite_submitted_sql(&id, std::slice::from_ref(&input.sql), &parameters);
-                if let Some(output) = store.statement(&id).map(output_for) {
+                if let Some(output) = store
+                    .statement(&id)
+                    .map(|statement| output_for(statement, reports_state))
+                {
                     return Ok(output);
                 }
             }
@@ -558,13 +567,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             // The answer to THIS request, read out of the record this request
             // just wrote and while the lock that wrote it is still held: the
-            // submission as it was accepted, which is SUBMITTED — "the query was
-            // submitted, but not yet processed". A request that asked to wait
-            // reads the record again once its wait is up; one that asked for no
-            // wait is answered with this, so what it reports can never depend on
-            // how far the execution handed over below happened to get while the
+            // submission as it was accepted. A request that asked to wait reads
+            // the record again once its wait is up; one that asked for no wait
+            // is answered with this, so what it reports can never depend on how
+            // far the execution handed over below happened to get while the
             // response was being written.
-            let accepted = store.statement(&id).map(output_for);
+            let accepted = store
+                .statement(&id)
+                .map(|statement| output_for(statement, reports_state));
             // The CONNECTION this submission's statements run on: the session
             // they reuse, or one of their own. It carries the temporary
             // relations that connection holds, so a statement of a session
@@ -744,12 +754,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(statement) = store.statement(&id) else {
             return Err(unavailable());
         };
-        Ok(output_for(statement))
+        Ok(output_for(statement, reports_state))
     }
 }
 
 /// The response, assembled from the stored statement — never from the request.
-fn output_for(statement: &Statement) -> ExecuteStatementOutput {
+///
+/// `reports_state` is whether the submission asked to WAIT for its execution.
+/// The state a statement has reached is what that wait observes ("the number of
+/// seconds to wait for the SQL statement to complete execution before returning
+/// the response. If the SQL statement does not complete within the specified
+/// time, the response returns the current status"), so `Status` and
+/// `HasResultSet` — both optional members — are reported only to a caller that
+/// asked for one. A submission that waited for nothing observed no execution:
+/// it is answered with the submission's identity and the connection it was
+/// accepted on, and the caller learns the statement's state from
+/// `DescribeStatement`.
+fn output_for(statement: &Statement, reports_state: bool) -> ExecuteStatementOutput {
     ExecuteStatementOutput {
         id: Some(statement.id.clone()),
         created_at: Some(to_timestamp(statement.created_at)),
@@ -763,9 +784,9 @@ fn output_for(statement: &Statement) -> ExecuteStatementOutput {
         secret_arn: statement.secret_arn.clone(),
         workgroup_name: statement.target.workgroup_name(),
         session_id: statement.session_id.clone(),
-        status: Some(statement.status.as_str().to_string()),
+        status: reports_state.then(|| statement.status.as_str().to_string()),
         redshift_pid: Some(statement.redshift_pid),
-        has_result_set: statement.has_result_set(),
+        has_result_set: reports_state.then(|| statement.has_result_set()).flatten(),
     }
 }
 

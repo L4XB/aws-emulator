@@ -287,11 +287,17 @@ async fn the_submissions_in_flight_are_bounded_and_a_refusal_takes_no_turn() {
         let mut request = connection();
         request["Sql"] = json!(QUICK_SQL);
         let response = emulator.ok("ExecuteStatement", &request).await;
+        let id = id_of(&response);
+        // Nothing waited for this submission, so its own answer reports no
+        // state: that it is in flight is read from the record.
+        let described = emulator
+            .ok("DescribeStatement", &json!({"Id": id.clone()}))
+            .await;
         assert_eq!(
-            response["Status"], "SUBMITTED",
-            "submission {index} must be in flight, got {response}"
+            described["Status"], "SUBMITTED",
+            "submission {index} must be in flight, got {described}"
         );
-        queued.push(id_of(&response));
+        queued.push(id);
     }
 
     // One past the bound is refused with the modelled capacity error.

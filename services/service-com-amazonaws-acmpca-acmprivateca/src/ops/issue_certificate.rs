@@ -401,12 +401,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> IssueCertificate<
         // ACTIVATES it, which is what its issuance series accounts for.
         let serves_as_an_issuer = record.status == crate::state::STATUS_ACTIVE;
         let completing_ca = serves_as_an_issuer.then(|| ca_arn.clone());
-        if !serves_as_an_issuer
-            && !record.signs_its_own_root_certificate(input.template_arn.as_deref(), &input.csr)
-        {
+        // The one certificate a CA signs for ITSELF rather than issuing to a subject: the
+        // self-signed root certificate its own activation imports.
+        let signs_its_own_certificate =
+            record.signs_its_own_root_certificate(input.template_arn.as_deref(), &input.csr);
+        if !serves_as_an_issuer && !signs_its_own_certificate {
             return Err(IssueCertificateErrorModeled::InvalidStateException(
                 InvalidStateException {
                     message: Some(crate::state::ISSUANCE_INVALID_STATE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // "Only the Amazon Web Services service that the CA is affiliated with can issue
+        // certificates from it, on behalf of its resources."
+        // (`CertificateAuthorityUsageMode$SERVICE_AFFILIATED`.) So the certificates a CA of
+        // that usage mode issues are the ones its affiliated service asks it for, through
+        // that service's own operations on the resources associated with the CA — and an
+        // issuance asked for through THIS API is one such a CA does not serve, whatever the
+        // request carries. The certificate the CA signs for ITSELF is not one of them: it is
+        // the CA's own certificate, which the documented root-CA activation imports and which
+        // the affiliated service then issues under, so that one issuance is answered as it is
+        // for a CA of any other mode. Judged with the CA's state, before the body of the
+        // request is read apart from what decides that exception.
+        if record.is_service_affiliated() && !signs_its_own_certificate {
+            return Err(IssueCertificateErrorModeled::InvalidStateException(
+                InvalidStateException {
+                    message: Some(
+                        crate::state::SERVICE_AFFILIATED_ISSUANCE_MESSAGE.to_string(),
+                    ),
                 },
             )
             .into());

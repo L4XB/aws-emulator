@@ -136,6 +136,18 @@ pub const NOT_SERVICE_AFFILIATED_MESSAGE: &str =
     "The certificate authority is not service-affiliated, so no Amazon Web Services resource \
      can be associated with it.";
 
+/// What Amazon Web Services Private CA answers a caller of this API that asks a
+/// service-affiliated CA to issue a certificate: "only the Amazon Web Services service that
+/// the CA is affiliated with can issue certificates from it, on behalf of its resources"
+/// (`CertificateAuthorityUsageMode$SERVICE_AFFILIATED`), so the certificates such a CA issues
+/// are the ones its affiliated service asks it for and no caller of this API can ask for one.
+///
+/// One sentence about the CA, in the form every state refusal of this service takes, carrying
+/// no ARN, affiliation code or other value out of the request or the store.
+pub const SERVICE_AFFILIATED_ISSUANCE_MESSAGE: &str =
+    "The certificate authority is service-affiliated, so only the Amazon Web Services service \
+     it is affiliated with can issue certificates from it.";
+
 /// What Amazon Web Services Private CA answers when the resource a request names is already
 /// associated with ANOTHER private CA: a resource's certificates are issued by the one CA its
 /// affiliated service uses for it, so associating it with a second CA conflicts with the

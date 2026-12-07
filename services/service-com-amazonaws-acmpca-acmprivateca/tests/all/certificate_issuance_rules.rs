@@ -23,6 +23,11 @@
 //!   names the identifier of the key that signed it;
 //! * a validity period starts one hour BEFORE the instant the certificate was issued, unless
 //!   the request names a customized start;
+//! * a CA created in the `SERVICE_AFFILIATED` usage mode issues nothing to a caller of this
+//!   API — "only the Amazon Web Services service that the CA is affiliated with can issue
+//!   certificates from it, on behalf of its resources"
+//!   (`CertificateAuthorityUsageMode$SERVICE_AFFILIATED`) — apart from the self-signed
+//!   certificate that gives the CA its OWN certificate, which is what activates it;
 //! * the refusals of this path carry Amazon Web Services Private CA's own fixed sentences,
 //!   with no ARN or status name interpolated into them.
 //!
@@ -1399,5 +1404,365 @@ async fn the_answer_carries_the_certificate_only_when_the_request_asks_for_it() 
             reported,
             "case {case:?}: a repeat carries that certificate's own body, got {repeated:?}"
         );
+    }
+}
+
+// --- the issuances a service-affiliated CA reserves to its affiliated service -------------
+
+/// The `CertificateAuthorityUsageMode` of a CA only one Amazon Web Services service issues
+/// from (`CertificateAuthorityUsageMode$SERVICE_AFFILIATED`).
+const SERVICE_AFFILIATED: &str = "SERVICE_AFFILIATED";
+
+/// What Amazon Web Services Private CA answers a caller of this API that asks a
+/// service-affiliated CA for a certificate: spelled out here rather than read off the
+/// service's own constant, so a re-authored sentence fails this suite. Fixed text in full —
+/// it names neither the CA nor the service it is affiliated with.
+const SERVICE_AFFILIATED_ISSUANCE_SENTENCE: &str =
+    "The certificate authority is service-affiliated, so only the Amazon Web Services service \
+     it is affiliated with can issue certificates from it.";
+
+/// A `CreateCertificateAuthority` body for a ROOT CA of `usage_mode`, carrying the service
+/// affiliation that mode takes and nothing else of either.
+fn ca_request(common_name: &str, usage_mode: Option<&str>, affiliation_code: Option<&str>) -> Value {
+    let mut body = root_ca_request(common_name);
+    if let Some(usage_mode) = usage_mode {
+        body["UsageMode"] = json!(usage_mode);
+    }
+    if let Some(code) = affiliation_code {
+        body["ServiceAffiliation"] = json!({"ServiceAffiliationCode": code});
+    }
+    body
+}
+
+/// A ROOT CA created by `create` and activated with a certificate of its OWN making, valid
+/// for `validity`.
+///
+/// The documented root-CA procedure, as [`root_ca_valid_for`] drives it for a CA of the
+/// default usage mode — create the CA, read its certification request, sign that request
+/// under the root CA certificate template, import what comes back — with the create request
+/// the caller's to choose, because a CA's usage mode and its service affiliation are set by
+/// that one call and never change afterwards.
+///
+/// Returns the CA's ARN together with the certification request it published, which is the
+/// one certification request that CA signs for itself.
+async fn activated_root_ca(
+    emulator: &Emulator,
+    case: &str,
+    create: &Value,
+    validity: Value,
+) -> (String, String) {
+    let created = emulator
+        .ok(case, "CreateCertificateAuthority", create)
+        .await;
+    let arn = string(&created, "CertificateAuthorityArn", case);
+    // Creation settles on the clock, so each step below looks again until the condition it
+    // waits for holds rather than waiting a span of its own.
+    poll_until(
+        emulator,
+        case,
+        "DescribeCertificateAuthority",
+        &json!({"CertificateAuthorityArn": arn}),
+        |status, body| {
+            status == 200
+                && body["CertificateAuthority"]["Status"] == json!("PENDING_CERTIFICATE")
+        },
+    )
+    .await;
+    let csr = string(
+        &emulator
+            .ok(
+                case,
+                "GetCertificateAuthorityCsr",
+                &json!({"CertificateAuthorityArn": arn}),
+            )
+            .await,
+        "Csr",
+        case,
+    );
+    let mut body = issuance(&arn, &csr, validity);
+    body["TemplateArn"] = json!(ROOT_CA_TEMPLATE);
+    let issued = emulator.ok(case, "IssueCertificate", &body).await;
+    let certificate_arn = string(&issued, "CertificateArn", case);
+    let served = poll_until(
+        emulator,
+        case,
+        "GetCertificate",
+        &json!({"CertificateAuthorityArn": arn, "CertificateArn": certificate_arn}),
+        |status, _| status == 200,
+    )
+    .await;
+    let certificate = string(&served, "Certificate", case);
+    emulator
+        .ok(
+            case,
+            "ImportCertificateAuthorityCertificate",
+            &json!({"CertificateAuthorityArn": arn, "Certificate": blob(&certificate)}),
+        )
+        .await;
+    poll_until(
+        emulator,
+        case,
+        "DescribeCertificateAuthority",
+        &json!({"CertificateAuthorityArn": arn}),
+        |status, body| status == 200 && body["CertificateAuthority"]["Status"] == json!("ACTIVE"),
+    )
+    .await;
+    (arn, csr)
+}
+
+/// A service-affiliated CA signs the certificate that activates IT, and issues nothing to a
+/// caller of this API afterwards — whatever that caller asks for.
+///
+/// The rows differ along what the refused request carries: the template kind it names (every
+/// kind of the catalog `IssueCertificateRequest$TemplateArn` publishes, with and without its
+/// passthrough variants, and none at all), whose certification request it presents, the
+/// `ValidityPeriodType` it states its window in, whether it carries an idempotency token or
+/// asks for the certificate body, and whether the rest of the request is one the CA would
+/// otherwise refuse for a reason of its own.
+#[tokio::test]
+async fn a_service_affiliated_ca_issues_only_the_certificate_that_activates_it() {
+    let emulator = Emulator::new();
+    let case = "an affiliated root CA";
+    // Ten years, so no row below is refused for the limit the CA's own certificate sets
+    // instead (`IssueCertificateRequest$Validity`) — except the one row that asks for a
+    // window past it on purpose.
+    let (arn, own_csr) = activated_root_ca(
+        &emulator,
+        case,
+        &ca_request("affiliated-issuer", Some(SERVICE_AFFILIATED), Some("ACM")),
+        json!({"Value": 10, "Type": "YEARS"}),
+    )
+    .await;
+
+    // The activation went through, which is what the exemption is for: the CA holds the
+    // certificate it signed for itself and reports the affiliation it was created with.
+    let authority = described(&emulator, case, &arn).await;
+    assert_eq!(
+        string(&authority, "Status", case),
+        "ACTIVE",
+        "case {case:?}: expected the self-signed certificate to activate the CA, \
+         got {authority:?}"
+    );
+    assert_eq!(
+        string(&authority, "UsageMode", case),
+        SERVICE_AFFILIATED,
+        "case {case:?}: expected the CA to keep its usage mode, got {authority:?}"
+    );
+    assert_eq!(
+        authority
+            .get("ServiceAffiliation")
+            .map(|affiliation| string(affiliation, "ServiceAffiliationCode", case)),
+        Some("ACM".to_string()),
+        "case {case:?}: expected the affiliation it was created with, got {authority:?}"
+    );
+    let held = emulator
+        .ok(
+            case,
+            "GetCertificateAuthorityCertificate",
+            &json!({"CertificateAuthorityArn": arn}),
+        )
+        .await;
+    assert_eq!(
+        subject_common_name(&certificate_of(&string(&held, "Certificate", case), case)
+            .tbs_certificate
+            .subject),
+        "affiliated-issuer",
+        "case {case:?}: expected the CA's own certificate, got {held:?}"
+    );
+
+    let leaf = csr_pem("a-subject-of-an-affiliated-ca");
+    // (case, the template named, the certification request presented, the validity asked
+    // for, the members added on top)
+    let rows: Vec<(&str, Option<&str>, &str, Value, Value)> = vec![
+        (
+            "no template at all",
+            None,
+            leaf.as_str(),
+            json!({"Value": 30, "Type": "DAYS"}),
+            json!({}),
+        ),
+        (
+            "the end-entity template",
+            Some("arn:aws:acm-pca:::template/EndEntityCertificate/V1"),
+            leaf.as_str(),
+            json!({"Value": 1, "Type": "MONTHS"}),
+            json!({}),
+        ),
+        (
+            "a client-authentication certificate",
+            Some("arn:aws:acm-pca:::template/EndEntityClientAuthCertificate/V1"),
+            leaf.as_str(),
+            json!({"Value": 1, "Type": "YEARS"}),
+            json!({}),
+        ),
+        (
+            "a server-authentication certificate passing the API through",
+            Some("arn:aws:acm-pca:::template/EndEntityServerAuthCertificate_APIPassthrough/V1"),
+            leaf.as_str(),
+            json!({"Value": 7, "Type": "DAYS"}),
+            json!({"ApiPassthrough": {"Subject": {"CommonName": "passed-through"}}}),
+        ),
+        (
+            "a code-signing certificate",
+            Some("arn:aws:acm-pca:::template/CodeSigningCertificate/V1"),
+            leaf.as_str(),
+            json!({"Value": 90, "Type": "DAYS"}),
+            json!({}),
+        ),
+        (
+            "an OCSP-signing certificate",
+            Some("arn:aws:acm-pca:::template/OCSPSigningCertificate/V1"),
+            leaf.as_str(),
+            json!({"Value": 2, "Type": "YEARS"}),
+            json!({}),
+        ),
+        (
+            "a subordinate CA certificate for another authority",
+            Some("arn:aws:acm-pca:::template/SubordinateCACertificate_PathLen0/V1"),
+            leaf.as_str(),
+            json!({"Value": 5, "Type": "YEARS"}),
+            json!({}),
+        ),
+        (
+            "a root CA certificate for another subject",
+            Some(ROOT_CA_TEMPLATE),
+            leaf.as_str(),
+            json!({"Value": 5, "Type": "YEARS"}),
+            json!({}),
+        ),
+        (
+            "a second root CA certificate over the CA's own certification request",
+            Some(ROOT_CA_TEMPLATE),
+            own_csr.as_str(),
+            json!({"Value": 10, "Type": "YEARS"}),
+            json!({}),
+        ),
+        (
+            "a request carrying an idempotency token",
+            Some("arn:aws:acm-pca:::template/EndEntityCertificate/V1"),
+            leaf.as_str(),
+            json!({"Value": 30, "Type": "DAYS"}),
+            json!({"IdempotencyToken": "affiliated-token"}),
+        ),
+        (
+            "a request asking for the certificate itself",
+            Some("arn:aws:acm-pca:::template/EndEntityCertificate/V1"),
+            leaf.as_str(),
+            json!({"Value": 30, "Type": "DAYS"}),
+            json!({"ReturnValues": "CERTIFICATE"}),
+        ),
+        // Two rows the CA would refuse for a reason of its own: the usage mode is a fact
+        // about the CA, so it is what the refusal is about either way.
+        (
+            "a window running past the CA's own certificate",
+            Some("arn:aws:acm-pca:::template/EndEntityCertificate/V1"),
+            leaf.as_str(),
+            json!({"Value": 30, "Type": "YEARS"}),
+            json!({}),
+        ),
+        (
+            "a certification request the service cannot read",
+            Some("arn:aws:acm-pca:::template/EndEntityCertificate/V1"),
+            "not a certification request",
+            json!({"Value": 30, "Type": "DAYS"}),
+            json!({}),
+        ),
+    ];
+
+    for (case, template, csr, validity, extra) in &rows {
+        let mut body = issuance(&arn, csr, validity.clone());
+        if let Some(template) = template {
+            body["TemplateArn"] = json!(template);
+        }
+        for (member, value) in extra.as_object().expect("the extra members are an object") {
+            body[member] = value.clone();
+        }
+        let refused = emulator
+            .refused(case, "IssueCertificate", &body, "InvalidStateException")
+            .await;
+        let message = error_message(&refused, case);
+        assert_eq!(
+            message, SERVICE_AFFILIATED_ISSUANCE_SENTENCE,
+            "case {case:?}: expected the service-affiliation sentence, got {message:?}"
+        );
+    }
+
+    // And not one of them minted anything: the CA still holds the single certificate it
+    // signed for itself.
+    assert_eq!(
+        held_certificates(&emulator, &arn, "the whole table"),
+        1,
+        "case \"the whole table\": expected a refused issuance to mint nothing, so the CA \
+         holds only the certificate that activated it"
+    );
+}
+
+/// The usage mode is what reserves the issuance: a CA of any other mode answers the very
+/// request a service-affiliated CA refuses, and a service-affiliated CA refuses it whichever
+/// service it is affiliated with.
+#[tokio::test]
+async fn only_the_service_affiliated_usage_mode_reserves_what_a_ca_issues() {
+    let emulator = Emulator::new();
+
+    // (case, the usage mode named, the affiliation code named, whether the CA answers an
+    // end-entity request from this caller). The modes are the whole
+    // `CertificateAuthorityUsageMode` enum, plus a request naming none — which takes the
+    // default, GENERAL_PURPOSE — and the affiliated mode under two different service codes,
+    // so the rule is not read off one code.
+    let rows: [(&str, Option<&str>, Option<&str>, bool); 5] = [
+        ("no usage mode at all", None, None, true),
+        ("the general-purpose mode", Some("GENERAL_PURPOSE"), None, true),
+        (
+            "the short-lived mode",
+            Some("SHORT_LIVED_CERTIFICATE"),
+            None,
+            true,
+        ),
+        (
+            "the affiliated mode under one service code",
+            Some(SERVICE_AFFILIATED),
+            Some("ACM"),
+            false,
+        ),
+        (
+            "the affiliated mode under another service code",
+            Some(SERVICE_AFFILIATED),
+            Some("ELASTIC_LOAD_BALANCING"),
+            false,
+        ),
+    ];
+
+    for (case, usage_mode, code, answers) in rows {
+        let (arn, _) = activated_root_ca(
+            &emulator,
+            case,
+            &ca_request(case, usage_mode, code),
+            json!({"Value": 10, "Type": "YEARS"}),
+        )
+        .await;
+        // One request for every row, and a window of seven days so the short-lived mode's own
+        // limit does not decide any of them.
+        let body = issuance(
+            &arn,
+            &csr_pem(&format!("a-subject-of-{case}")),
+            json!({"Value": 7, "Type": "DAYS"}),
+        );
+        if answers {
+            let issued = emulator.ok(case, "IssueCertificate", &body).await;
+            let certificate_arn = string(&issued, "CertificateArn", case);
+            assert!(
+                certificate_arn.starts_with(&format!("{arn}/certificate/")),
+                "case {case:?}: expected a certificate ARN of {arn:?}, got {certificate_arn:?}"
+            );
+        } else {
+            let refused = emulator
+                .refused(case, "IssueCertificate", &body, "InvalidStateException")
+                .await;
+            let message = error_message(&refused, case);
+            assert_eq!(
+                message, SERVICE_AFFILIATED_ISSUANCE_SENTENCE,
+                "case {case:?}: expected the service-affiliation sentence, got {message:?}"
+            );
+        }
     }
 }

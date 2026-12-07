@@ -27,6 +27,11 @@
 //! is identical — it is minted by the one [`CertificateAuthorityRecord::sign_issued_certificate`]
 //! both paths go through.
 //!
+//! Neither does the refusal the handler answers a caller of the API that asks a
+//! service-affiliated CA for a certificate ([`SERVICE_AFFILIATED_ISSUANCE_MESSAGE`]) apply
+//! here: that usage mode reserves such a CA's issuance to the Amazon Web Services service it
+//! is affiliated with, and THIS is the path by which a service asks.
+//!
 //! LOCK ORDER: the asking service holds its OWN store and takes this one under it, the
 //! order every cross-service read in this emulator uses.
 

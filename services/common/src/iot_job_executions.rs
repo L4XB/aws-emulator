@@ -629,10 +629,11 @@ pub struct JobExecutionRecord {
     /// `JobExecution$retryAttempt`: "the number that indicates how many retry attempts
     /// have been completed for this job on this device".
     ///
-    /// 0 for an execution nothing has requeued, and incremented by each requeue a job's
-    /// `jobExecutionsRetryConfig` makes due
-    /// ([`crate::iot_job_rollout::settle_failed_execution`]), which is what bounds the
-    /// retries one execution takes against the `numberOfRetries` its criterion allows.
+    /// 0 for the FIRST attempt of a job on a device, and one more on each further attempt
+    /// a job's `jobExecutionsRetryConfig` makes due
+    /// ([`crate::iot_job_rollout::settle_failed_execution`], which inserts that attempt as
+    /// a record of its own — [`Self::next_attempt`]), which is what bounds the retries one
+    /// execution takes against the `numberOfRetries` its criterion allows.
     pub retry_attempt: i64,
 }
 
@@ -672,30 +673,50 @@ impl JobExecutionRecord {
         }
     }
 
-    /// Requeue the execution for ANOTHER attempt by its device, counting the retry:
-    /// the status returns to [`STATUS_QUEUED`], the execution is queued again at `now`,
-    /// the start and the timers the previous attempt armed are cleared, and `retryAttempt`
-    /// advances.
+    /// A FURTHER ATTEMPT of this execution's work by the same device: a NEW record for the
+    /// same (thing, job) pair, `QUEUED` at `now` under `execution_number`, counting one
+    /// more retry than the attempt it is built from.
     ///
     /// It is what a job's `jobExecutionsRetryConfig` makes due when the device reports a
     /// failure the configuration covers ([`crate::iot_job_rollout`]): the device is handed
-    /// the work again, so the execution is pending once more and the next start stamps its
-    /// own `startedAt` and arms the job's in-progress timer afresh. `queuedAt` is "the time
-    /// … when the job execution was queued" (`JobExecutionSummary$queuedAt`), and this
-    /// requeue is when it was queued, so it moves with the attempt — which also puts the
-    /// retried execution behind the work the device was already waiting on.
-    /// `versionNumber` advances with every other write of the record, so a client holding
-    /// the version it read before the requeue is told its copy is stale.
-    pub fn requeue_for_retry(&mut self, now: i64) {
-        self.status = STATUS_QUEUED.to_string();
-        self.queued_at = now;
-        self.started_at = None;
-        self.step_timeout_expires_at = None;
-        self.execution_timeout_expires_at = None;
-        self.force_canceled = None;
-        self.retry_attempt = self.retry_attempt.saturating_add(1);
-        self.last_updated_at = now;
-        self.version_number = self.version_number.saturating_add(1);
+    /// the work AGAIN, as an attempt of its own. The attempt that failed is left exactly as
+    /// the device reported it — it is terminal, and `JobExecutionSummary$retryAttempt` is
+    /// "the number that indicates how many retry attempts have been completed for this job
+    /// on this device", which is a count of attempts and not a rewrite of one — so a reader
+    /// of the device's attempts for that job reports the finished one beside the pending
+    /// retry.
+    ///
+    /// The new attempt carries what the JOB gave the execution (its document and its
+    /// in-progress timeout) and nothing the previous attempt accumulated: nothing has been
+    /// reported on an attempt that has not run, so its `statusDetails` are empty, no timer
+    /// is armed, `startedAt` is unset until the device starts it, and `versionNumber` is
+    /// [`FIRST_VERSION_NUMBER`] — it is a record no device has updated yet. `queuedAt` is
+    /// "the time … when the job execution was queued" (`JobExecutionSummary$queuedAt`), and
+    /// this attempt was queued at `now`.
+    pub fn next_attempt(&self, execution_number: i64, now: i64) -> Self {
+        Self {
+            job_id: self.job_id.clone(),
+            thing_name: self.thing_name.clone(),
+            status: STATUS_QUEUED.to_string(),
+            status_details: BTreeMap::new(),
+            queued_at: now,
+            started_at: None,
+            last_updated_at: now,
+            version_number: FIRST_VERSION_NUMBER,
+            execution_number,
+            step_timeout_expires_at: None,
+            execution_timeout_expires_at: None,
+            in_progress_timeout_minutes: self.in_progress_timeout_minutes,
+            job_document: self.job_document.clone(),
+            command_arn: self.command_arn.clone(),
+            command_execution_timeout_seconds: self.command_execution_timeout_seconds,
+            command_status_reason: None,
+            command_result: BTreeMap::new(),
+            force_canceled: None,
+            // Stamped by the store when it accepts the record; see the field.
+            enqueue_sequence: 0,
+            retry_attempt: self.retry_attempt.saturating_add(1),
+        }
     }
 
     /// True when this execution runs a COMMAND, i.e. it was created by a command

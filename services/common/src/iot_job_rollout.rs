@@ -9,8 +9,9 @@
 //!
 //! * `jobExecutionsRetryConfig` is a list of `RetryCriteria`, each a `failureType` and a
 //!   `numberOfRetries` — "the number of retries allowed for a failure type for the job".
-//!   An execution that reaches a failure the configuration covers is REQUEUED for another
-//!   attempt by its device, until that criterion's retries are spent;
+//!   An execution that reaches a failure the configuration covers is handed to its device
+//!   AGAIN as a FURTHER ATTEMPT — a new execution record of its own, leaving the attempt
+//!   that failed terminal and readable — until that criterion's retries are spent;
 //! * `abortConfig` is a list of `AbortCriteria`, each a `failureType`, an `action`, a
 //!   `thresholdPercentage` — "the minimum percentage of job execution failures that must
 //!   occur to initiate the job abort" — and a `minNumberOfExecutedThings`, "the minimum
@@ -21,9 +22,9 @@
 //!   device is handed the work.
 //!
 //! The two are evaluated in that order on one event — an execution of the job reaching a
-//! terminal FAILURE — because an execution that is requeued has NOT failed for the
-//! rollout: it is pending again, and only a failure the retries no longer cover counts
-//! towards an abort.
+//! terminal FAILURE — because a device whose work the retries handed back has NOT failed
+//! for the rollout: it has an attempt pending again, and only a failure the retries no
+//! longer cover counts towards an abort.
 //!
 //! [`settle_failed_execution`] is the ONE place both rules live, so every caller that moves
 //! an execution to a terminal failure settles the rollout the same way. It is reached from
@@ -43,9 +44,11 @@
 //! ([`settle_failed_execution_of`] does exactly that for a caller holding the engine).
 
 use crate::iot_job_executions::{
-    JobExecutionStore, STATUS_FAILED, STATUS_QUEUED, STATUS_REJECTED, STATUS_TIMED_OUT,
+    JobExecutionRecord, JobExecutionStore, STATUS_FAILED, STATUS_QUEUED, STATUS_REJECTED,
+    STATUS_TIMED_OUT,
 };
 use crate::iot_jobs::IotJobStore;
+use std::collections::BTreeMap;
 
 /// `failureType` for an execution the device reported FAILED — a `JobExecutionFailureType`
 /// and a `RetryableFailureType` value (`smithy_query(query="shape",
@@ -183,9 +186,31 @@ struct FailureTally {
 
 impl FailureTally {
     /// The one pass over the executions of `job_id`.
+    ///
+    /// Both bounds a criterion carries are about THINGS —
+    /// "the minimum number of things which must receive job execution notifications" and
+    /// the share of them that failed — so a device that holds SEVERAL attempts of this job
+    /// (every further attempt its retries made due is a record of its own,
+    /// [`crate::iot_job_executions::JobExecutionRecord::next_attempt`]) counts ONCE, as its
+    /// LATEST attempt: that attempt is what became of the work on that device, so a thing
+    /// whose failure was retried counts as failed only once an attempt of it finished in a
+    /// failure that was not retried.
     fn of(executions: &JobExecutionStore, job_id: &str) -> Self {
-        let mut tally = Self::default();
+        let mut latest: BTreeMap<&str, &JobExecutionRecord> = BTreeMap::new();
         for record in executions.executions_of_job(job_id) {
+            latest
+                .entry(record.thing_name.as_str())
+                .and_modify(|held| {
+                    if (record.execution_number, record.enqueue_sequence)
+                        > (held.execution_number, held.enqueue_sequence)
+                    {
+                        *held = record;
+                    }
+                })
+                .or_insert(record);
+        }
+        let mut tally = Self::default();
+        for record in latest.into_values() {
             let notified = record.status != STATUS_QUEUED
                 || record.started_at.is_some()
                 || record.retry_attempt > 0;
@@ -253,11 +278,11 @@ impl FailureTally {
 /// after every device update: a success, a cancel and a job that is already terminal each
 /// settle nothing.
 ///
-/// The order is retry then abort, for the reason the [module docs](self) state: an
-/// execution the job's `jobExecutionsRetryConfig` requeues is pending again and its failure
-/// counts towards no abort criterion until its retries are spent — though the thing stays
-/// counted among the job's EXECUTED things, because it did receive its notification
-/// ([`tallied`]).
+/// The order is retry then abort, for the reason the [module docs](self) state: a device
+/// the job's `jobExecutionsRetryConfig` hands the work back to has a further attempt
+/// pending, so its failure counts towards no abort criterion until its retries are spent —
+/// though the thing stays counted among the job's EXECUTED things, because it did receive
+/// its notification ([`FailureTally::of`]).
 ///
 /// `execution_number` names WHICH execution of the job on that device finished — the
 /// ordinal the caller just updated — so a device that has run the same job before settles
@@ -310,10 +335,29 @@ pub fn settle_failed_execution(
         });
     if let Some(criterion) = covering.filter(|criterion| criterion.covers(&status)) {
         if attempts_taken < criterion.number_of_retries {
-            if let Some(record) = executions.record_mut(thing_name, index) {
-                record.requeue_for_retry(now);
-                settled.requeued = true;
-                return settled;
+            // The retry is a FURTHER ATTEMPT, so it is a record of its own: the attempt
+            // that failed stays terminal and readable, and the new one is queued under the
+            // next `executionNumber` the device holds for this job, counting one more
+            // retry ([`JobExecutionRecord::next_attempt`]).
+            let attempt = record.next_attempt(
+                executions.next_execution_number(thing_name, job_id),
+                now,
+            );
+            match executions.try_insert_execution(attempt) {
+                Ok(()) => {
+                    settled.requeued = true;
+                    return settled;
+                }
+                Err(reason) => {
+                    // The store would not hold another attempt. The failure stays
+                    // terminal, which is what the criteria are then weighed over below.
+                    ::tracing::debug!(
+                        job_id,
+                        thing_name,
+                        reason,
+                        "an iot job's retry criteria could not enqueue a further attempt"
+                    );
+                }
             }
         }
     }
@@ -789,6 +833,73 @@ mod tests {
             settled,
             Settlement::default(),
             "a device holding no execution of the job settles nothing, got {settled:?}"
+        );
+    }
+
+    /// RULE: each retry is a FURTHER ATTEMPT record of the (thing, job) pair — the attempt
+    /// that failed keeps its terminal status, its own `executionNumber` and its retry count
+    /// — and the thing counts ONCE towards the abort criteria, as its LATEST attempt.
+    #[test]
+    fn each_retry_adds_an_attempt_and_the_thing_counts_as_its_latest_one() {
+        // Two retries allowed, so the device takes three attempts in all; the abort
+        // criterion would fire on the FIRST failure if a thing's finished attempt and its
+        // pending retry were both counted, which is what pins the per-thing rule.
+        let (mut jobs, mut executions) = rolling_out(
+            "attempts",
+            &[("device", STATUS_FAILED)],
+            vec![criterion(FAILURE_TYPE_FAILED, 50.0, 1)],
+            vec![RetryCriterion {
+                failure_type: FAILURE_TYPE_ALL.to_string(),
+                number_of_retries: 2,
+            }],
+        );
+        for round in 0..3 {
+            let settled = settle_failed_execution(
+                &mut jobs,
+                &mut executions,
+                "attempts",
+                "device",
+                None,
+                100 + round,
+            );
+            let last = round == 2;
+            assert_eq!(
+                (settled.requeued, settled.aborted),
+                (!last, last),
+                "round {round}: expected the retries to hand the work back until they are \
+                 spent and the failure that spends them to abort, got {settled:?}"
+            );
+            // The device drives the attempt it was just handed to the same failure.
+            if !last {
+                let index = executions
+                    .execution_index("device", "attempts", None)
+                    .expect("the retry attempt is stored");
+                let attempt = executions
+                    .record_mut("device", index)
+                    .expect("the index came from this store");
+                attempt.status = STATUS_FAILED.to_string();
+            }
+        }
+        let held: Vec<(String, i64, i64)> = executions
+            .executions_for("device")
+            .iter()
+            .map(|record| {
+                (
+                    record.status.clone(),
+                    record.execution_number,
+                    record.retry_attempt,
+                )
+            })
+            .collect();
+        assert_eq!(
+            held,
+            vec![
+                (STATUS_FAILED.to_string(), 1, 0),
+                (STATUS_FAILED.to_string(), 2, 1),
+                (STATUS_FAILED.to_string(), 3, 2),
+            ],
+            "expected every attempt kept, each under its own executionNumber and retry \
+             count, got {held:?}"
         );
     }
 }

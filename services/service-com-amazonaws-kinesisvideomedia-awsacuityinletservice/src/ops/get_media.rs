@@ -927,6 +927,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // believe.
         let name = input.stream_name.as_deref();
         let arn = input.stream_arn.as_deref();
+        // The region the call is scoped to, which is the region its stream is resolved
+        // in: the control plane holds a stream as a per-account, per-region record.
+        let region = crate::state::request_region(ctx.parts());
         crate::service::addressing::exactly_one_stream_identifier(
             name,
             arn,
@@ -949,6 +952,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before this handler does.
         let resource = crate::service::authorization::AddressedStream::of(
             &*self.engine,
+            &region,
             name,
             arn,
         );
@@ -1034,7 +1038,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // is resolved in that registry in the shared engine; this store holds only
             // the media produced to it, which is empty for a stream just created.
             let stream = store
-                .resolve_stream(&*self.engine, name, arn)
+                .resolve_stream(&*self.engine, &region, name, arn)
                 .ok_or_else(|| {
                     // The one sentence this family states for a stream that is not there
                     // to serve, held by the archive read plane and stated by the control

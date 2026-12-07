@@ -845,13 +845,12 @@ fn link_media_storage(emulator: &Emulator, channel_arn: &str) {
         .engine
         .state::<kvs::state::ComAmazonawsKinesisvideoKinesisvideo20170930State>();
     let mut store = state.lock();
-    store
-        .channel_arn_index
-        .insert(channel_arn.to_string(), parts.name.to_string());
     let version = store.mint_version();
-    store.signaling_channels.insert(
-        parts.name.to_string(),
-        kvs::state::SignalingChannel {
+    // The record goes in the region its own ARN names, which is where the control plane
+    // holds a channel — the rows of this suite address several Regions.
+    store
+        .region_mut(parts.region)
+        .insert_channel(kvs::state::SignalingChannel {
             channel_name: parts.name.to_string(),
             channel_arn: channel_arn.to_string(),
             channel_type: kvs::state::CHANNEL_TYPE_SINGLE_MASTER.to_string(),
@@ -865,8 +864,7 @@ fn link_media_storage(emulator: &Emulator, channel_arn: &str) {
             activates_at: None,
             // Nothing has deleted this channel, so the clock owes it no removal.
             deletes_at: None,
-        },
-    );
+        });
 }
 
 /// The port of the channels' announced WebSocket endpoint, having checked its host is

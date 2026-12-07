@@ -150,6 +150,7 @@ impl Harness {
                 store
                     .put_fragment(
                         &*self.engine,
+                        REGION,
                         Some(stream_name),
                         None,
                         chunk.clone(),

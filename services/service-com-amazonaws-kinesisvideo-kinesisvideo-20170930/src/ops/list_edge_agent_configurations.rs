@@ -150,7 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 ListEdgeAgentConfigurationsErrorModeled::ClientLimitExceededException(
@@ -193,10 +193,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // device, so a stream carrying no edge configuration, and one whose
         // configuration names another device, are both outside it.
         //
-        // `streams` is sorted by name, so the token resolves against the live key set
-        // rather than against a snapshot: a configuration deleted between pages simply
-        // is not there.
+        // The streams walked are those of the region the call was scoped to, since a
+        // stream and its edge configuration are per-account, per-region records. That
+        // region's index is sorted by name, so the token resolves against the live key
+        // set rather than against a snapshot: a configuration deleted between pages
+        // simply is not there.
         let mut matching = store
+            .region(&region)
             .streams
             .values()
             .filter(|stream| {

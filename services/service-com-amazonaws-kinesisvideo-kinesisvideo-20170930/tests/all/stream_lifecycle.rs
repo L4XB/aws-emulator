@@ -1864,3 +1864,348 @@ async fn update_stream_is_served_only_while_the_record_is_active() {
         );
     }
 }
+
+/// The regions the per-region cases below drive one request script through.
+///
+/// A record of this service belongs to the account AND region the call that created it
+/// was scoped to, so the rows that span that rule differ in nothing but the region: one
+/// of AWS's own commercial regions from each of three partitions of the globe, none of
+/// them this file's default, so no row rides on the store's fallback region.
+const SCOPED_REGIONS: &[&str] = &["us-east-1", "eu-west-2", "ap-southeast-1"];
+
+/// POST one restJson1 call scoped to `region`: addressed at the host AWS publishes this
+/// service at in that region, with a SigV4 credential scope naming it — which is where
+/// the region a request is scoped to is read from.
+async fn call_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let host = format!("kinesisvideo.{region}.amazonaws.com");
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://{host}{path}"))
+        .header("host", &host)
+        .header("content-type", "application/json")
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/kinesisvideo/\
+                 aws4_request, SignedHeaders=host, Signature=0"
+            ),
+        )
+        .body(bytes::Bytes::from(
+            serde_json::to_vec(&body).expect("the request body serializes"),
+        ))
+        .expect("a well-formed request");
+
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let bytes = response.into_body();
+    let parsed = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+    };
+    (status, parsed)
+}
+
+/// The region field of an ARN: the fourth of its colon-separated fields.
+pub(crate) fn arn_region(arn: &str) -> &str {
+    arn.split(':').nth(3).unwrap_or_default()
+}
+
+/// Create `name` in `region` and answer its `StreamARN`.
+async fn create_stream_in(router: &MultiServiceRouter, region: &str, name: &str) -> String {
+    let (status, body) = call_in(
+        router,
+        region,
+        "/createStream",
+        serde_json::json!({ "StreamName": name }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {region:?}/{name:?}: CreateStream: expected HTTP 200, got {status} with {body:?}"
+    );
+    body.get("StreamARN")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| {
+            panic!("case {region:?}/{name:?}: CreateStream returned no StreamARN: {body:?}")
+        })
+        .to_string()
+}
+
+/// The `StreamName`s `ListStreams` reports in `region`, sorted.
+async fn listed_stream_names(router: &MultiServiceRouter, region: &str) -> Vec<String> {
+    let (status, body) = call_in(router, region, "/listStreams", serde_json::json!({})).await;
+    assert_eq!(
+        status, 200,
+        "case {region:?}: ListStreams: expected HTTP 200, got {status} with {body:?}"
+    );
+    let mut names: Vec<String> = body
+        .get("StreamInfoList")
+        .and_then(serde_json::Value::as_array)
+        .unwrap_or(&Vec::new())
+        .iter()
+        .filter_map(|info| info.get("StreamName").and_then(serde_json::Value::as_str))
+        .map(str::to_string)
+        .collect();
+    names.sort();
+    names
+}
+
+/// RULE: a name identifies one stream per account and region, so a create under a name
+/// another REGION already holds mints a distinct stream of the calling region, a second
+/// create under a name THAT region holds is the conflict, and every reader — by name or
+/// by ARN — resolves only among the records of the region the call is scoped to, so an
+/// identifier of another region's record names nothing (HTTP 404
+/// `ResourceNotFoundException`).
+#[tokio::test]
+async fn a_stream_name_identifies_one_record_per_region() {
+    let router = harness();
+    // Two names, so each region is read both where a name EXISTS in it and where it does
+    // not: `SHARED` is created in every region of the table, `LOCAL` in the first alone.
+    const SHARED: &str = "camera";
+    const LOCAL: &str = "lobby_cam-01.west";
+
+    let mut created: Vec<(&str, String)> = Vec::new();
+    for region in SCOPED_REGIONS {
+        let arn = create_stream_in(&router, region, SHARED).await;
+        assert_eq!(
+            arn_region(&arn),
+            *region,
+            "case {region:?}: the ARN's region field is the credential scope's, got {arn:?}"
+        );
+        created.push((region, arn));
+    }
+    let distinct: BTreeSet<&String> = created.iter().map(|(_, arn)| arn).collect();
+    assert_eq!(
+        distinct.len(),
+        SCOPED_REGIONS.len(),
+        "one name per region is one record per region, got {created:?}"
+    );
+    let local_arn = create_stream_in(&router, SCOPED_REGIONS[0], LOCAL).await;
+
+    for (region, arn) in &created {
+        // The name resolves, in this region, to the record this region holds under it.
+        let (status, body) = call_in(
+            &router,
+            region,
+            "/describeStream",
+            serde_json::json!({ "StreamName": SHARED }),
+        )
+        .await;
+        assert_eq!(
+            (
+                status,
+                body.pointer("/StreamInfo/StreamARN")
+                    .and_then(serde_json::Value::as_str)
+            ),
+            (200, Some(arn.as_str())),
+            "case {region:?}: a name must resolve to the record of its own region, got \
+             {status} with {body:?}"
+        );
+
+        // Every other region's ARN names nothing here, on every surface that takes one:
+        // a read, the tagging surface keyed on a bare `ResourceARN`, and the delete.
+        for (other, foreign) in created.iter().filter(|(other, _)| other != region) {
+            for (path, request) in [
+                (
+                    "/describeStream",
+                    serde_json::json!({ "StreamARN": foreign }),
+                ),
+                (
+                    "/ListTagsForResource",
+                    serde_json::json!({ "ResourceARN": foreign }),
+                ),
+                ("/deleteStream", serde_json::json!({ "StreamARN": foreign })),
+            ] {
+                let case = format!("{region:?} reading {other:?}'s ARN at {path}");
+                let (status, body) = call_in(&router, region, path, request).await;
+                assert_eq!(
+                    (
+                        status,
+                        error_code(&body).as_str(),
+                        error_message(&body).as_str()
+                    ),
+                    (
+                        404,
+                        "ResourceNotFoundException",
+                        kvs::state::STREAM_NOT_FOUND_MESSAGE
+                    ),
+                    "case {case}: an ARN of another region names no stream here, got \
+                     {status} with {body:?}"
+                );
+            }
+        }
+
+        // A name only the first region holds is found there and nowhere else.
+        let (status, body) = call_in(
+            &router,
+            region,
+            "/describeStream",
+            serde_json::json!({ "StreamName": LOCAL }),
+        )
+        .await;
+        if *region == SCOPED_REGIONS[0] {
+            assert_eq!(
+                (
+                    status,
+                    body.pointer("/StreamInfo/StreamARN")
+                        .and_then(serde_json::Value::as_str)
+                ),
+                (200, Some(local_arn.as_str())),
+                "case {region:?}: the region that created {LOCAL:?} holds it, got {status} \
+                 with {body:?}"
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (404, "ResourceNotFoundException"),
+                "case {region:?}: {LOCAL:?} was created in another region, got {status} with \
+                 {body:?}"
+            );
+        }
+
+        // A second create under the name THIS region holds is the conflict, and it names
+        // the stream the request asked for.
+        let (status, body) = call_in(
+            &router,
+            region,
+            "/createStream",
+            serde_json::json!({ "StreamName": SHARED }),
+        )
+        .await;
+        assert_eq!(
+            (
+                status,
+                error_code(&body).as_str(),
+                error_message(&body).as_str()
+            ),
+            (
+                400,
+                "ResourceInUseException",
+                format!("The stream {SHARED} already exists.").as_str()
+            ),
+            "case {region:?}: a name this region holds is in use, got {status} with {body:?}"
+        );
+
+        // The listing of a region is the records of that region alone.
+        let mut expected = vec![SHARED.to_string()];
+        if *region == SCOPED_REGIONS[0] {
+            expected.push(LOCAL.to_string());
+        }
+        expected.sort();
+        assert_eq!(
+            listed_stream_names(&router, region).await,
+            expected,
+            "case {region:?}: ListStreams reports this region's streams alone"
+        );
+    }
+
+    // None of the refused cross-region deletes above touched a record: each region still
+    // holds the stream it created, under the ARN it was created with.
+    for (region, arn) in &created {
+        let (status, body) = call_in(
+            &router,
+            region,
+            "/describeStream",
+            serde_json::json!({ "StreamARN": arn }),
+        )
+        .await;
+        assert_eq!(
+            (
+                status,
+                body.pointer("/StreamInfo/StreamARN")
+                    .and_then(serde_json::Value::as_str)
+            ),
+            (200, Some(arn.as_str())),
+            "case {region:?}: a refused cross-region call leaves this region's record as it \
+             was, got {status} with {body:?}"
+        );
+    }
+}
+
+/// RULE: the regions a store holds records for are bounded like every other index of it,
+/// so once it holds records in [`kvs::state::MAX_REGIONS`] regions a create scoped to a
+/// further one is refused with the limit error its own operation models (HTTP 400), while
+/// a create in a region already held is served.
+#[tokio::test]
+async fn a_create_past_the_region_ceiling_is_refused_by_both_creates() {
+    let router = harness();
+
+    // One record in each of as many regions as the store holds. The region strings differ
+    // only in their index, because the rule is about how MANY regions hold records.
+    for index in 0..kvs::state::MAX_REGIONS {
+        let region = format!("emulated-region-{index}");
+        let arn = create_stream_in(&router, &region, "camera").await;
+        assert_eq!(
+            arn_region(&arn),
+            region,
+            "case {region:?}: the ARN's region field is the credential scope's, got {arn:?}"
+        );
+    }
+
+    // A region already held still takes another record: the ceiling counts regions.
+    let (status, body) = call_in(
+        &router,
+        "emulated-region-0",
+        "/createStream",
+        serde_json::json!({ "StreamName": "second-camera" }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a region this store already holds takes another stream, got {status} with {body:?}"
+    );
+
+    // One region past the ceiling, on each create: the resource whose create was refused
+    // is the one the error names, and no record of that region is left behind.
+    let past = "emulated-region-past";
+    for (operation, path, request, code, message) in [
+        (
+            "CreateStream",
+            "/createStream",
+            serde_json::json!({ "StreamName": "camera" }),
+            "AccountStreamLimitExceededException",
+            format!(
+                "The number of streams created for the account is too high. This account \
+                 already holds streams in {} regions; delete the streams of a region before \
+                 creating one in another.",
+                kvs::state::MAX_REGIONS
+            ),
+        ),
+        (
+            "CreateSignalingChannel",
+            "/createSignalingChannel",
+            serde_json::json!({ "ChannelName": "camera" }),
+            "AccountChannelLimitExceededException",
+            format!(
+                "You have reached the maximum limit of active signaling channels for this \
+                 Amazon Web Services account. This account already holds channels in {} \
+                 regions; delete the channels of a region before creating one in another.",
+                kvs::state::MAX_REGIONS
+            ),
+        ),
+    ] {
+        let (status, body) = call_in(&router, past, path, request).await;
+        assert_eq!(
+            (
+                status,
+                error_code(&body).as_str(),
+                error_message(&body).as_str()
+            ),
+            (400, code, message.as_str()),
+            "case {operation}: a create past the region ceiling is refused, got {status} \
+             with {body:?}"
+        );
+        assert_eq!(
+            listed_stream_names(&router, past).await,
+            Vec::<String>::new(),
+            "case {operation}: a refused create leaves the region holding nothing"
+        );
+    }
+}
+

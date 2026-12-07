@@ -307,6 +307,7 @@ fn ingest(
     store
         .ingest_fragment(
             &**engine,
+            REGION,
             Some(stream),
             None,
             kv_media::state::ProducedFragment {

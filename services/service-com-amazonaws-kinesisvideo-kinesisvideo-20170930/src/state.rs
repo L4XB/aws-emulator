@@ -316,6 +316,23 @@ pub const CHANNEL_DELETION_SPAN: Duration = Duration::from_secs(3);
 /// `AccountChannelLimitExceededException` (HTTP 400).
 pub const MAX_SIGNALING_CHANNELS: usize = 2_500;
 
+/// The most REGIONS this emulator holds records for at once.
+///
+/// [`MAX_STREAMS`] and [`MAX_SIGNALING_CHANNELS`] bound what one region holds, and a
+/// request's region is read from its own SigV4 credential scope, so without this the
+/// store would grow by one index set — and another region's worth of records — for every
+/// distinct scope a caller signs with. AWS has no such limit: the regions a request can
+/// be scoped to are the ones it publishes, a fixed set a caller does not add to. So this
+/// is the EMULATOR's own bound, set above every region AWS publishes in any partition, and
+/// a create that would make this store hold a record of one more region than this is
+/// refused with the per-resource limit error its own operation models
+/// (`AccountStreamLimitExceededException`, `AccountChannelLimitExceededException`) rather
+/// than growing the store. Nothing else is bounded by it: a region whose records are all
+/// gone is dropped
+/// ([`ComAmazonawsKinesisvideoKinesisvideo20170930State::settle_clock`]), so the set this
+/// counts is the set that holds records now.
+pub const MAX_REGIONS: usize = 64;
+
 /// How this service words a `ResourceNotFoundException` for a signaling channel.
 ///
 /// Stated once so the four channel readers word one failure one way. It is the text
@@ -871,17 +888,27 @@ impl SignalingChannel {
     }
 }
 
-/// Per-service state for com-amazonaws-kinesisvideo-kinesisvideo-20170930. A handler reaches it through [`service_state`].
+/// Every record this account holds in ONE region, under the indexes a request scoped to
+/// that region is served from.
+///
+/// A name is this service's "per-account, per-region identifier" for a record, so the
+/// region a request is scoped to ([`request_region`]) is part of what identifies a
+/// record rather than only a field of the ARN the record carries: a name is free in
+/// every region that holds no record under it, and an operation resolves a name — or an
+/// ARN, whose own region field names the region it belongs to — only among the records
+/// of the region the call was scoped to. The per-region ceilings
+/// ([`MAX_STREAMS`], [`MAX_SIGNALING_CHANNELS`]) are counted over one of these for the
+/// same reason.
 #[derive(Debug, Default)]
-pub struct ComAmazonawsKinesisvideoKinesisvideo20170930State {
-    /// The primary stream index. `BTreeMap`, not `HashMap`: `ListStreams`
+pub struct RegionStore {
+    /// The primary stream index of this region. `BTreeMap`, not `HashMap`: `ListStreams`
     /// paginates over the sorted key set, and a token resolves against that set
     /// rather than against a snapshot copy.
     pub streams: BTreeMap<String, Stream>,
     /// `StreamARN` -> `StreamName`, so every operation that accepts an ARN
     /// resolves to the same record the name form does.
     pub stream_arn_index: BTreeMap<String, String>,
-    /// The primary signaling-channel index, keyed by `ChannelName` — the
+    /// The primary signaling-channel index of this region, keyed by `ChannelName` — the
     /// per-account, per-region identifier a channel is unique under.
     /// `BTreeMap`, not `HashMap`: `ListSignalingChannels` paginates over the sorted
     /// key set, and a token resolves against that set rather than against a snapshot
@@ -890,6 +917,73 @@ pub struct ComAmazonawsKinesisvideoKinesisvideo20170930State {
     /// `ChannelARN` -> `ChannelName`, so every operation that accepts a channel ARN
     /// resolves to the same record the name form does.
     pub channel_arn_index: BTreeMap<String, String>,
+}
+
+impl RegionStore {
+    /// One region's indexes, all empty — what a region nothing has been created in
+    /// holds, and what [`ComAmazonawsKinesisvideoKinesisvideo20170930State::region`]
+    /// reads for one.
+    const fn new() -> Self {
+        Self {
+            streams: BTreeMap::new(),
+            stream_arn_index: BTreeMap::new(),
+            signaling_channels: BTreeMap::new(),
+            channel_arn_index: BTreeMap::new(),
+        }
+    }
+
+    /// Hold `stream` under both of its identifiers, so the name form and the ARN form
+    /// reach the one record. The write half of [`Self::resolve`], stated once so a
+    /// create cannot leave one index behind.
+    pub fn insert_stream(&mut self, stream: Stream) {
+        self.stream_arn_index
+            .insert(stream.stream_arn.clone(), stream.stream_name.clone());
+        self.streams.insert(stream.stream_name.clone(), stream);
+    }
+
+    /// Drop the stream `stream_name` from both of its identifiers, and answer the record
+    /// that went. The inverse of [`Self::insert_stream`].
+    pub fn remove_stream(&mut self, stream_name: &str) -> Option<Stream> {
+        let stream = self.streams.remove(stream_name)?;
+        self.stream_arn_index.remove(&stream.stream_arn);
+        Some(stream)
+    }
+
+    /// [`Self::insert_stream`] for the signaling-channel pair of indexes.
+    pub fn insert_channel(&mut self, channel: SignalingChannel) {
+        self.channel_arn_index
+            .insert(channel.channel_arn.clone(), channel.channel_name.clone());
+        self.signaling_channels
+            .insert(channel.channel_name.clone(), channel);
+    }
+
+    /// [`Self::remove_stream`] for the signaling-channel pair of indexes.
+    pub fn remove_channel(&mut self, channel_name: &str) -> Option<SignalingChannel> {
+        let channel = self.signaling_channels.remove(channel_name)?;
+        self.channel_arn_index.remove(&channel.channel_arn);
+        Some(channel)
+    }
+
+    /// Whether this region holds no record at all.
+    ///
+    /// A region is not a resource a caller creates: its indexes exist only while they
+    /// hold a record, so an empty set of them is dropped
+    /// ([`ComAmazonawsKinesisvideoKinesisvideo20170930State::settle_clock`]) and created
+    /// again by the next write that needs one. Both ARN indexes are written with the
+    /// record they point at ([`Self::insert_stream`], [`Self::insert_channel`]), so the
+    /// two primary indexes decide.
+    pub fn is_empty(&self) -> bool {
+        self.streams.is_empty() && self.signaling_channels.is_empty()
+    }
+}
+
+/// Per-service state for com-amazonaws-kinesisvideo-kinesisvideo-20170930. A handler reaches it through [`service_state`].
+#[derive(Debug, Default)]
+pub struct ComAmazonawsKinesisvideoKinesisvideo20170930State {
+    /// This account's records, one [`RegionStore`] per region a record was created in.
+    /// Reached through [`Self::region`] and [`Self::region_mut`], never keyed into
+    /// directly, so every operation reads the one region it was scoped to.
+    pub regions: BTreeMap<String, RegionStore>,
     /// Bumped on every mutation, and mixed into the draw [`mint_version_token`] makes,
     /// so two mints never ask the same question of the entropy source. It is NOT part
     /// of the token it helps mint.
@@ -906,7 +1000,39 @@ pub struct ComAmazonawsKinesisvideoKinesisvideo20170930State {
 }
 
 impl ComAmazonawsKinesisvideoKinesisvideo20170930State {
-    /// Materialise every status transition, and every removal, the clock already owes.
+    /// The records of `region` — the ONE set of indexes an operation scoped to that
+    /// region reads.
+    ///
+    /// A region this store holds no record of yet reads as the empty set rather than as
+    /// another region's records, which is what makes a name free in a region nothing was
+    /// created in and a well-formed identifier of another region's record name nothing
+    /// here ([`LookupError::NotFound`]).
+    pub fn region(&self, region: &str) -> &RegionStore {
+        static EMPTY: RegionStore = RegionStore::new();
+        self.regions.get(region).unwrap_or(&EMPTY)
+    }
+
+    /// [`Self::region`] for an operation that WRITES a record of `region`, so the
+    /// mutation reaches the one set of indexes that region's reads report. The region's
+    /// indexes are created on first write, since a region is not a resource a caller
+    /// creates — and dropped again, by [`Self::settle_clock`], once they hold no record.
+    pub fn region_mut(&mut self, region: &str) -> &mut RegionStore {
+        self.regions.entry(region.to_string()).or_default()
+    }
+
+    /// Whether this store can come to hold a record of `region`: it already holds that
+    /// region's records, or it holds fewer than [`MAX_REGIONS`] regions.
+    ///
+    /// Asked by the two creates, which are what makes this store hold a region at all, so
+    /// a create past the ceiling is refused with the error its own model declares for a
+    /// limit rather than growing the store ([`MAX_REGIONS`] says why the ceiling exists).
+    pub fn has_room_for_region(&self, region: &str) -> bool {
+        self.regions.contains_key(region) || self.regions.len() < MAX_REGIONS
+    }
+
+    /// Materialise every status transition, and every removal, the clock already owes —
+    /// in every region, since the clock is the host's and owes each region's records
+    /// their moves at the instant each was set for.
     ///
     /// Called at the top of each stream and signaling-channel operation, including
     /// the reporting ones: the move out of `CREATING`, and the removal of a stream or a
@@ -915,20 +1041,87 @@ impl ComAmazonawsKinesisvideoKinesisvideo20170930State {
     /// have seen anyway.
     pub fn settle_clock(&mut self) {
         let now = Instant::now();
+        for scope in self.regions.values_mut() {
+            scope.settle_clock(now);
+        }
+        // A region's indexes are held only while they hold a record: an empty set of them
+        // is nothing any caller can read, and the next write that needs one creates it
+        // again, so dropping it here changes nothing a later caller would have seen. It is
+        // what keeps the set of regions this store holds bounded by the records in it
+        // rather than by how many distinct credential scopes have ever called it.
+        self.regions.retain(|_, scope| !scope.is_empty());
+    }
 
+    /// A fresh opaque `Version` token for ONE record: alphanumeric, 1..64 characters,
+    /// per `smithy_query(query="shape", shape="Version")`.
+    ///
+    /// The token is what a caller hands straight back as `CurrentVersion`, so the only
+    /// thing it has to support is equality with the stored one. It therefore carries
+    /// nothing a caller can read: [`mint_version_token`] draws it, and the store's
+    /// mint count only varies that draw rather than appearing in the token, so one
+    /// record's version reveals neither how many mutations the store has seen nor what
+    /// the next token will be.
+    pub fn mint_version(&mut self) -> String {
+        self.version_seq = self.version_seq.wrapping_add(1);
+        mint_version_token(self.version_seq)
+    }
+
+    /// Re-mint the `Version` of the stream `stream_name` of `region`, after a call WROTE
+    /// that record.
+    ///
+    /// [`Stream::version`] is the record's optimistic-concurrency token, re-minted on
+    /// every mutation of the record, because that is what a later `CurrentVersion` is
+    /// compared against: "When you update a stream, Kinesis Video Streams assigns a new
+    /// version number" (`CurrentVersion` on `UpdateDataRetention`). So a caller holding
+    /// the token it read BEFORE this write is told the record moved under it instead of
+    /// being served on a stale read.
+    ///
+    /// Stated once, so every writer of a stream's stored configuration re-mints the one
+    /// way. The record is reached by the region and the stream NAME, which is the primary
+    /// index: a caller holds the store across its resolution and its write, so the record
+    /// it just wrote is there, and a miss leaves the version as it was rather than
+    /// inventing a record.
+    pub fn remint_stream_version(&mut self, region: &str, stream_name: &str) {
+        let version = self.mint_version();
+        if let Some(stream) = self.region_mut(region).streams.get_mut(stream_name) {
+            stream.version = version;
+        }
+    }
+
+    /// [`Self::remint_stream_version`] for the signaling-channel index: the channel
+    /// record's `Version` carries the same rule, and is what `CurrentVersion` on the
+    /// channel mutations is compared against.
+    pub fn remint_channel_version(&mut self, region: &str, channel_name: &str) {
+        let version = self.mint_version();
+        if let Some(channel) = self
+            .region_mut(region)
+            .signaling_channels
+            .get_mut(channel_name)
+        {
+            channel.version = version;
+        }
+    }
+}
+
+impl RegionStore {
+    /// Materialise, in THIS region, every status transition and every removal the clock
+    /// owed as of `now` — the per-region half of
+    /// [`ComAmazonawsKinesisvideoKinesisvideo20170930State::settle_clock`], which passes
+    /// one instant to every region so a single call settles them all as of the same
+    /// moment.
+    fn settle_clock(&mut self, now: Instant) {
         // A stream whose deletion has fallen due is gone: the delete that marked it
         // `DELETING` fixed the instant, so removing it here is what a caller reading at
         // that instant would have seen anyway. One walk, and an empty `Vec` allocates
         // nothing, so the common path — no removal due — costs no allocation.
-        let mut due: Vec<(String, String)> = Vec::new();
+        let mut due: Vec<String> = Vec::new();
         for stream in self.streams.values() {
             if stream.deletes_at.is_some_and(|instant| now >= instant) {
-                due.push((stream.stream_name.clone(), stream.stream_arn.clone()));
+                due.push(stream.stream_name.clone());
             }
         }
-        for (stream_name, stream_arn) in due {
-            self.streams.remove(&stream_name);
-            self.stream_arn_index.remove(&stream_arn);
+        for stream_name in due {
+            self.remove_stream(&stream_name);
             // The stream's announced endpoints are NOT reclaimed with it: an address a
             // discovery call handed a client is a host that keeps answering, so a media
             // call arriving there for a stream this registry no longer holds is refused by
@@ -965,15 +1158,14 @@ impl ComAmazonawsKinesisvideoKinesisvideo20170930State {
         // removing it here is what a caller reading at that instant would have seen
         // anyway. The removal is walked before the activation below, because a record on
         // its way out of the store is not one owed a status.
-        let mut channels_due: Vec<(String, String)> = Vec::new();
+        let mut channels_due: Vec<String> = Vec::new();
         for channel in self.signaling_channels.values() {
             if channel.deletes_at.is_some_and(|instant| now >= instant) {
-                channels_due.push((channel.channel_name.clone(), channel.channel_arn.clone()));
+                channels_due.push(channel.channel_name.clone());
             }
         }
-        for (channel_name, channel_arn) in channels_due {
-            self.signaling_channels.remove(&channel_name);
-            self.channel_arn_index.remove(&channel_arn);
+        for channel_name in channels_due {
+            self.remove_channel(&channel_name);
         }
 
         for channel in self.signaling_channels.values_mut() {
@@ -1021,57 +1213,14 @@ impl ComAmazonawsKinesisvideoKinesisvideo20170930State {
         !self.mapped_resources(stream_arn).is_empty()
     }
 
-    /// A fresh opaque `Version` token for ONE record: alphanumeric, 1..64 characters,
-    /// per `smithy_query(query="shape", shape="Version")`.
-    ///
-    /// The token is what a caller hands straight back as `CurrentVersion`, so the only
-    /// thing it has to support is equality with the stored one. It therefore carries
-    /// nothing a caller can read: [`mint_version_token`] draws it, and the store's
-    /// mint count only varies that draw rather than appearing in the token, so one
-    /// record's version reveals neither how many mutations the store has seen nor what
-    /// the next token will be.
-    pub fn mint_version(&mut self) -> String {
-        self.version_seq = self.version_seq.wrapping_add(1);
-        mint_version_token(self.version_seq)
-    }
-
-    /// Re-mint the `Version` of the stored stream `stream_name`, after a call WROTE that
-    /// record.
-    ///
-    /// [`Stream::version`] is the record's optimistic-concurrency token, re-minted on
-    /// every mutation of the record, because that is what a later `CurrentVersion` is
-    /// compared against: "When you update a stream, Kinesis Video Streams assigns a new
-    /// version number" (`CurrentVersion` on `UpdateDataRetention`). So a caller holding
-    /// the token it read BEFORE this write is told the record moved under it instead of
-    /// being served on a stale read.
-    ///
-    /// Stated once, so every writer of a stream's stored configuration re-mints the one
-    /// way. The record is reached by the stream NAME, which is the primary index: a
-    /// caller holds the store across its resolution and its write, so the record it just
-    /// wrote is there, and a miss leaves the version as it was rather than inventing a
-    /// record.
-    pub fn remint_stream_version(&mut self, stream_name: &str) {
-        let version = self.mint_version();
-        if let Some(stream) = self.streams.get_mut(stream_name) {
-            stream.version = version;
-        }
-    }
-
-    /// [`Self::remint_stream_version`] for the signaling-channel index: the channel
-    /// record's `Version` carries the same rule, and is what `CurrentVersion` on the
-    /// channel mutations is compared against.
-    pub fn remint_channel_version(&mut self, channel_name: &str) {
-        let version = self.mint_version();
-        if let Some(channel) = self.signaling_channels.get_mut(channel_name) {
-            channel.version = version;
-        }
-    }
-
-    /// The stored stream a `StreamName`/`StreamARN` pair names.
+    /// The stored stream a `StreamName`/`StreamARN` pair names, among the records of
+    /// THIS region.
     ///
     /// The pair is an EXCLUSIVE choice ([`LookupError::NotExactlyOneIdentifier`]): exactly
     /// one of the two identifies the stream, and a request naming neither or both never
-    /// reaches the store at all.
+    /// reaches the store at all. An ARN minted in another region is in no index of this
+    /// one, so it names nothing here — which is what
+    /// [`LookupError::NotFound`] states.
     pub fn resolve(
         &self,
         stream_name: Option<&str>,
@@ -1193,18 +1342,41 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 /// carries no store for this service at all: in none of those cases is there a stream the
 /// channel's media is stored in.
 ///
+/// The ARN is read in the region its own region field names ([`arn_region`]), which is
+/// the region the record it identifies was created in: a channel is held among the
+/// records of ONE region ([`RegionStore`]), and an ARN carries which.
+///
 /// Read with no other store held, so two stores are never locked at once.
 pub fn media_storage_stream_of<Eng: Send + Sync + 'static>(
     engine: &Eng,
     channel_arn: &str,
 ) -> Option<String> {
+    let region = arn_region(channel_arn)?;
     let state = service_state(engine)?;
     let store = state.lock();
-    let channel = store.resolve_channel(None, Some(channel_arn)).ok()?;
+    let channel = store
+        .region(region)
+        .resolve_channel(None, Some(channel_arn))
+        .ok()?;
     if channel.media_storage_status != MEDIA_STORAGE_ENABLED {
         return None;
     }
     channel.media_storage_stream_arn.clone()
+}
+
+/// The region an ARN names: the fourth of its colon-separated fields
+/// (`arn:<partition>:<service>:<region>:<account>:<resource>`), which for a record of
+/// this service is the region the record was created in ([`stream_arn`],
+/// [`channel_arn`]).
+///
+/// This is how an identifier in ARN form names its own region, so a caller holding an
+/// ARN alone reaches the one [`RegionStore`] that record lives in. `None` for a string
+/// that carries no region field, or whose region field is empty — neither names a
+/// region, so neither names a record.
+#[must_use]
+pub fn arn_region(arn: &str) -> Option<&str> {
+    let region = arn.split(':').nth(3)?;
+    (!region.is_empty()).then_some(region)
 }
 
 /// The one shared engine behind a handler's `Eng`, which is also what vends the

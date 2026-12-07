@@ -179,7 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteStreamErrorModeled::ClientLimitExceededException(
                 ClientLimitExceededException {
@@ -196,6 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // immutable resolution and the mark is written through a re-borrow of the same
         // record, because the mapping gate below reads the channel index of the same store.
         let stream = store
+            .region(&region)
             .resolve(None, Some(input.stream_arn.as_str()))
             .map_err(|_| {
                 DeleteStreamError::from(DeleteStreamErrorModeled::ResourceNotFoundException(
@@ -242,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configuration naming a stream the store does not hold; the caller disables the
         // configuration and deletes the stream then. Placed before the version guard, as
         // the channel-side interlock is.
-        if store.is_mapped_stream(&stream_arn) {
+        if store.region(&region).is_mapped_stream(&stream_arn) {
             return Err(DeleteStreamErrorModeled::ResourceInUseException(
                 ResourceInUseException {
                     message: Some(
@@ -274,7 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // deleted rather than a re-identified one. Any activation the clock still owed
         // is dropped with the same write: `DELETING` is where this record goes next, so
         // a pending promotion to `ACTIVE` must not undo the mark.
-        let Some(stream) = store.streams.get_mut(&stream_name) else {
+        let Some(stream) = store.region_mut(&region).streams.get_mut(&stream_name) else {
             return Err(DeleteStreamErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: Some(crate::state::STREAM_NOT_FOUND_MESSAGE.to_string()),

@@ -150,7 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 DeleteEdgeConfigurationErrorModeled::ClientLimitExceededException(
@@ -172,6 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let (stream_name, started) = {
             let stream = store
+                .region_mut(&region)
                 .resolve_mut(input.stream_name.as_deref(), input.stream_arn.as_deref())
                 .map_err(lookup_error)?;
             let stream_name = stream.stream_name.clone();
@@ -221,7 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `CurrentVersion` read before this write is a stale read from here on. A repeated
         // delete wrote nothing, so it leaves the token as it was.
         if started {
-            store.remint_stream_version(&stream_name);
+            store.remint_stream_version(&region, &stream_name);
         }
 
         // `DeleteEdgeConfigurationOutput` models no members: the deletion is

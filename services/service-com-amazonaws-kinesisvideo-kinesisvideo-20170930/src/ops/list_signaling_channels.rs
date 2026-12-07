@@ -148,7 +148,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 ListSignalingChannelsErrorModeled::ClientLimitExceededException(
@@ -209,10 +209,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_clock();
 
-        // `signaling_channels` is sorted by name, so the token resolves against the live
-        // key set rather than a snapshot: a channel deleted between pages simply is not
-        // there.
+        // A listing reports the channels of the region the call was scoped to: a channel
+        // is a per-account, per-region record, so another region's channels are no part
+        // of this answer. That region's index is sorted by name, so the token resolves
+        // against the live key set rather than a snapshot: a channel deleted between
+        // pages simply is not there.
         let mut matching = store
+            .region(&region)
             .signaling_channels
             .values()
             .filter(|channel| {

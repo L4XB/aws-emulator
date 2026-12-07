@@ -34,7 +34,7 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 
-use crate::control_plane_stream_reads::{error_code, status, Harness};
+use crate::control_plane_stream_reads::{error_code, status, Harness, REGION};
 use crate::get_media::split_payload;
 use crate::put_media_ingest::{cluster, ingest_headers, Container};
 
@@ -94,6 +94,7 @@ fn produce(
     let minted = store
         .ingest_fragment(
             &*harness.engine,
+            REGION,
             Some(stream),
             None,
             media::state::ProducedFragment {

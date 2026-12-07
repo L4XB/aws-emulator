@@ -208,9 +208,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_clock();
 
         // The channel name "must be unique for each Amazon Web Services account and
-        // Amazon Web Services Region", so a create under a name already in the store is
-        // a conflict, never an update.
-        if store.signaling_channels.contains_key(&input.channel_name) {
+        // Amazon Web Services Region", so a create under a name this REGION already
+        // holds is a conflict, never an update — and the same name in another region is
+        // another record, which is why the uniqueness is read on that region's index
+        // alone.
+        if store
+            .region(&region)
+            .signaling_channels
+            .contains_key(&input.channel_name)
+        {
             return Err(CreateSignalingChannelErrorModeled::ResourceInUseException(
                 ResourceInUseException {
                     message: Some(format!("The channel {} already exists.", input.channel_name)),
@@ -221,8 +227,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The index grows by one record per create and shrinks only on an explicit
         // delete, so it carries the emulator's own ceiling and a create past it is
-        // refused with the error the model declares for exactly this case.
-        if store.signaling_channels.len() >= crate::state::MAX_SIGNALING_CHANNELS {
+        // refused with the error the model declares for exactly this case. The ceiling is
+        // per account and region, so it is counted over the records of THIS region.
+        if store.region(&region).signaling_channels.len() >= crate::state::MAX_SIGNALING_CHANNELS {
             return Err(
                 CreateSignalingChannelErrorModeled::AccountChannelLimitExceededException(
                     AccountChannelLimitExceededException {
@@ -232,6 +239,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                              and region already holds {} channels; delete a channel before \
                              creating another.",
                             crate::state::MAX_SIGNALING_CHANNELS
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A create is also what makes this store hold a REGION's records at all, and the
+        // region comes from the request's own credential scope, so the count of regions
+        // carries the emulator's own ceiling too and a create that would pass it is
+        // refused with the same modelled limit error rather than growing the store (see
+        // `crate::state::MAX_REGIONS`).
+        if !store.has_room_for_region(&region) {
+            return Err(
+                CreateSignalingChannelErrorModeled::AccountChannelLimitExceededException(
+                    AccountChannelLimitExceededException {
+                        message: Some(format!(
+                            "You have reached the maximum limit of active signaling channels \
+                             for this Amazon Web Services account. This account already holds \
+                             channels in {} regions; delete the channels of a region before \
+                             creating one in another.",
+                            crate::state::MAX_REGIONS
                         )),
                     },
                 )
@@ -277,10 +306,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             deletes_at: None,
         };
 
-        store
-            .channel_arn_index
-            .insert(channel_arn.clone(), input.channel_name.clone());
-        store.signaling_channels.insert(input.channel_name.clone(), channel);
+        store.region_mut(&region).insert_channel(channel);
         // The channel's own DATA plane is served by the signaling service's crate, which
         // keeps the registry both its routes resolve a `ChannelARN` against, so a channel
         // this call creates has to be put there too — otherwise the control plane reports
@@ -302,8 +328,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The data plane could not take the channel, so the create is UNDONE rather
             // than answered as a success the signaling routes would refuse.
             let mut store = state.lock();
-            store.channel_arn_index.remove(&channel_arn);
-            store.signaling_channels.remove(&input.channel_name);
+            store.region_mut(&region).remove_channel(&input.channel_name);
             return Err(match registered {
                 // The data plane's registry is at its ceiling: a limit on how many
                 // channels this emulator holds, which is the case the model declares

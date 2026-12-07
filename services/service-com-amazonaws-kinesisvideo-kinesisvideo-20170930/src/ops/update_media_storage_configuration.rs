@@ -155,7 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 UpdateMediaStorageConfigurationErrorModeled::ClientLimitExceededException(
@@ -174,7 +174,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_clock();
 
         // The channel is the resource this call addresses, so its absence is the 404.
+        // Both halves of the pair are resolved among the records of the region the call
+        // was scoped to, which is where this mapping lives.
         let channel = store
+            .region(&region)
             .resolve_channel(None, Some(input.channel_arn.as_str()))
             .map_err(|_| {
                 UpdateMediaStorageConfigurationError::from(
@@ -235,6 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             };
             let stream = store
+                .region(&region)
                 .resolve(None, Some(stream_arn.as_str()))
                 .map_err(|_| {
                     UpdateMediaStorageConfigurationError::from(
@@ -295,6 +299,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_deref()
                 .is_some_and(|mapped| mapped != stream_arn);
             let stream_maps_another_channel = store
+                .region(&region)
                 .mapped_resources(&stream_arn)
                 .into_iter()
                 .filter_map(|item| item.arn)
@@ -317,7 +322,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None
         };
 
-        let Some(channel) = store.signaling_channels.get_mut(&channel_name) else {
+        let Some(channel) = store
+            .region_mut(&region)
+            .signaling_channels
+            .get_mut(&channel_name)
+        else {
             return Err(
                 UpdateMediaStorageConfigurationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -332,7 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The record changed, so its optimistic-concurrency token is re-minted: a
         // `CurrentVersion` read before this write is a stale read from here on.
-        store.remint_channel_version(&channel_name);
+        store.remint_channel_version(&region, &channel_name);
 
         Ok(UpdateMediaStorageConfigurationOutput {})
     }

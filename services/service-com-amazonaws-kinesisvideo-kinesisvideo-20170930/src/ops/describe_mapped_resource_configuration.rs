@@ -152,7 +152,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 DescribeMappedResourceConfigurationErrorModeled::ClientLimitExceededException(
@@ -194,6 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_clock();
 
         let stream_arn = store
+            .region(&region)
             .resolve(input.stream_name.as_deref(), input.stream_arn.as_deref())
             .map_err(lookup_error)?
             .stream_arn
@@ -203,6 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // live set rather than a snapshot copy: a mapping dropped between pages simply
         // is not there.
         let mut matching = store
+            .region(&region)
             .mapped_resources(&stream_arn)
             .into_iter()
             .filter(|item| {

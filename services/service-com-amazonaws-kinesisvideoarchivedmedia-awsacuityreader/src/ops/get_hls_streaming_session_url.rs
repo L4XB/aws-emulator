@@ -445,6 +445,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (stream_name, fragment_numbers) = {
             let stream = match state.resolve_stream(
                 &*self.engine,
+                &crate::state::request_region(ctx),
                 crate::state::addressed_endpoint(ctx).as_deref(),
                 input.stream_name.as_deref(),
                 input.stream_arn.as_deref(),
@@ -519,6 +520,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.record_session(StreamingSession {
             token: token.clone(),
             stream_name,
+            region: crate::state::request_region(ctx),
             protocol: SessionProtocol::Hls,
             playback_mode,
             origin,

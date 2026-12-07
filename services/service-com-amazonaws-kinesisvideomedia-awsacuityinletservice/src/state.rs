@@ -660,16 +660,25 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     /// of the stream under one minted number exactly as an ingested one is. The ingest
     /// plane writes through [`ingest_fragment`](Self::ingest_fragment) instead, which
     /// records the same fragment on the archive read plane as well.
+    ///
+    /// The stream is resolved in the region the call is scoped to, since that registry
+    /// holds a stream as a per-account, per-region record, so `None` is also what an
+    /// identifier names in a region that holds no such stream.
+    // Every argument is one value of the fragment this writes or of the stream it
+    // addresses, and the two timestamps a produced fragment carries are distinct
+    // instants: there is no grouping of them that is not just this list under a name.
+    #[allow(clippy::too_many_arguments)]
     pub fn put_fragment<Eng: Send + Sync + 'static>(
         &mut self,
         engine: &Eng,
+        region: &str,
         stream_name: Option<&str>,
         stream_arn: Option<&str>,
         chunk: Vec<u8>,
         producer_timestamp: SystemTime,
         server_timestamp: SystemTime,
     ) -> Option<String> {
-        let (name, arn) = registered_stream(engine, stream_name, stream_arn)?;
+        let (name, arn) = registered_stream(engine, region, stream_name, stream_arn)?;
         Some(self.store_fragment(
             &arn,
             &name,
@@ -708,11 +717,12 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     pub fn ingest_fragment<Eng: Send + Sync + 'static>(
         &mut self,
         engine: &Eng,
+        region: &str,
         stream_name: Option<&str>,
         stream_arn: Option<&str>,
         produced: ProducedFragment,
     ) -> Option<String> {
-        let registered = registered_stream_record(engine, stream_name, stream_arn)?;
+        let registered = registered_stream_record(engine, region, stream_name, stream_arn)?;
         // The live-stream view: this store's one media-log write, which mints the number
         // both views carry.
         let fragment_number = self.store_fragment(
@@ -753,10 +763,11 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     pub fn received_fragment_number<Eng: Send + Sync + 'static>(
         &self,
         engine: &Eng,
+        region: &str,
         stream_name: Option<&str>,
         stream_arn: Option<&str>,
     ) -> Option<String> {
-        let registered = registered_stream_record(engine, stream_name, stream_arn)?;
+        let registered = registered_stream_record(engine, region, stream_name, stream_arn)?;
         Some(self.next_fragment_number(&registered.arn).to_string())
     }
 
@@ -801,10 +812,11 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     pub fn resolve_stream<Eng: Send + Sync + 'static>(
         &self,
         engine: &Eng,
+        region: &str,
         stream_name: Option<&str>,
         stream_arn: Option<&str>,
     ) -> Option<ResolvedStream<'_>> {
-        let (name, arn) = registered_stream(engine, stream_name, stream_arn)?;
+        let (name, arn) = registered_stream(engine, region, stream_name, stream_arn)?;
         let log = self.streams.get(&arn);
         Some(ResolvedStream {
             content_type: log.map_or_else(
@@ -1038,11 +1050,23 @@ impl ResolvedStream<'_> {
 /// control plane, not here.
 fn registered_stream<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     stream_name: Option<&str>,
     stream_arn: Option<&str>,
 ) -> Option<(String, String)> {
-    let stream = registered_stream_record(engine, stream_name, stream_arn)?;
+    let stream = registered_stream_record(engine, region, stream_name, stream_arn)?;
     Some((stream.name, stream.arn))
+}
+
+/// The region this request is scoped to, from its SigV4 credential scope.
+///
+/// Every resolution of a stream on this plane is read in it: the Kinesis Video Streams
+/// control plane holds a stream as a per-account, per-region record, so an identifier a
+/// media call carries names a stream of the region the call was scoped to and of no
+/// other. Read through the control plane's own reader, so the two services read one
+/// credential scope the one way.
+pub fn request_region(parts: &::http::request::Parts) -> String {
+    control_plane::request_region(parts)
 }
 
 /// The resource an IAM decision about a media call is taken on: the `StreamARN` of the
@@ -1058,10 +1082,11 @@ fn registered_stream<Eng: Send + Sync + 'static>(
 /// learns nothing about whether the stream is there.
 pub fn addressed_stream_resource<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     stream_name: Option<&str>,
     stream_arn: Option<&str>,
 ) -> String {
-    registered_stream(engine, stream_name, stream_arn)
+    registered_stream(engine, region, stream_name, stream_arn)
         .map(|(_, arn)| arn)
         .or_else(|| stream_arn.or(stream_name).map(str::to_string))
         .unwrap_or_default()
@@ -1089,13 +1114,17 @@ struct RegisteredStream {
 /// [`registered_stream`] for why the registry, and not a copy of it, decides.
 fn registered_stream_record<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     stream_name: Option<&str>,
     stream_arn: Option<&str>,
 ) -> Option<RegisteredStream> {
     let registry = control_plane::service_state(engine)?;
     let mut registry = registry.lock();
     registry.settle_clock();
-    let stream = registry.resolve(stream_name, stream_arn).ok()?;
+    let stream = registry
+        .region(region)
+        .resolve(stream_name, stream_arn)
+        .ok()?;
     Some(RegisteredStream {
         name: stream.stream_name.clone(),
         arn: stream.stream_arn.clone(),

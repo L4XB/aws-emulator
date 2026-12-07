@@ -241,9 +241,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The stream name is the per-account, per-region identifier, so a create
-        // under a name already in the store is a conflict, never an update.
-        if store.streams.contains_key(&input.stream_name) {
+        // The stream name is the per-account, per-region identifier, so a create under a
+        // name THIS REGION already holds is a conflict, never an update — while the same
+        // name in another region names another record, which is why the uniqueness is
+        // read on this region's index alone.
+        if store.region(&region).streams.contains_key(&input.stream_name) {
             return Err(CreateStreamErrorModeled::ResourceInUseException(
                 ResourceInUseException {
                     message: Some(format!("The stream {} already exists.", input.stream_name)),
@@ -254,8 +256,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The store grows by one record per create and shrinks only on an explicit
         // delete, so the index carries the emulator's own ceiling and a create past
-        // it is refused with the error the model declares for exactly this case.
-        if store.streams.len() >= crate::state::MAX_STREAMS {
+        // it is refused with the error the model declares for exactly this case. The
+        // ceiling is per account and region, so it is counted over this region's records.
+        if store.region(&region).streams.len() >= crate::state::MAX_STREAMS {
             return Err(
                 CreateStreamErrorModeled::AccountStreamLimitExceededException(
                     AccountStreamLimitExceededException {
@@ -264,6 +267,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                              This account and region already holds {} streams; \
                              delete a stream before creating another.",
                             crate::state::MAX_STREAMS
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A create is also what makes this store hold a REGION's records at all, and the
+        // region comes from the request's own credential scope, so the count of regions
+        // carries the emulator's own ceiling too and a create that would pass it is
+        // refused with the same modelled limit error rather than growing the store (see
+        // `crate::state::MAX_REGIONS`).
+        if !store.has_room_for_region(&region) {
+            return Err(
+                CreateStreamErrorModeled::AccountStreamLimitExceededException(
+                    AccountStreamLimitExceededException {
+                        message: Some(format!(
+                            "The number of streams created for the account is too high. \
+                             This account already holds streams in {} regions; \
+                             delete the streams of a region before creating one in another.",
+                            crate::state::MAX_REGIONS
                         )),
                     },
                 )
@@ -307,10 +331,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             edge: None,
         };
 
-        store
-            .stream_arn_index
-            .insert(stream_arn.clone(), input.stream_name.clone());
-        store.streams.insert(input.stream_name, stream);
+        store.region_mut(&region).insert_stream(stream);
 
         Ok(CreateStreamOutput {
             stream_arn: Some(stream_arn),

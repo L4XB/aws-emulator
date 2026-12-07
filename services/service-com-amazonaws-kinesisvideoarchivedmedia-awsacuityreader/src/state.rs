@@ -1258,6 +1258,10 @@ pub struct StreamingSession {
     pub token: String,
     /// The name of the stream the session plays.
     pub stream_name: String,
+    /// The region the session was minted in, which is the region its stream is held in:
+    /// the stream a session plays is a per-account, per-region record of the control
+    /// plane, so the name above names it only together with this.
+    pub region: String,
     /// The protocol the session serves.
     pub protocol: SessionProtocol,
     /// The session's `PlaybackMode`.
@@ -1437,6 +1441,18 @@ pub const ONE_STREAM_IDENTIFIER_MESSAGE: &str =
 /// address it hands back is that stream's.
 pub fn addressed_endpoint(ctx: &::smithy_server_runtime::OperationContext<'_>) -> Option<String> {
     ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(ctx.parts())
+}
+
+/// The region this request is scoped to, from its SigV4 credential scope.
+///
+/// This is what scopes a read to the control plane's records of ONE region: a Kinesis
+/// video stream is a per-account, per-region record there
+/// ([`control_plane::ComAmazonawsKinesisvideoKinesisvideo20170930State::region`]), so the
+/// identifier a read carries is resolved among the records of the region the call was
+/// scoped to and not among another region's. Read through the control plane's own reader,
+/// so the two services read one credential scope the one way.
+pub fn request_region(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
+    control_plane::request_region(ctx.parts())
 }
 
 /// The refusal a `NextToken` that names no page of its operation's own walk
@@ -1849,12 +1865,18 @@ impl ComAmazonawsKinesisvideoarchivedmediaAwsacuityreaderState {
     /// public AWS host a client resolved — scopes nothing, so a read there
     /// resolves on the registry alone.
     ///
+    /// `region` is the region the request is scoped to ([`request_region`]), and is what
+    /// the identifier is resolved in: the control plane holds a stream as a
+    /// per-account, per-region record, so a name is read among that region's streams and
+    /// an ARN minted in another region names no stream here.
+    ///
     /// The control-plane store is locked while this service's own store is
     /// already locked (the caller holds that guard); the control plane never
     /// reads this service's state, so there is no cycle between the two.
     pub fn resolve_stream<Eng: Send + Sync + 'static>(
         &self,
         engine: &Eng,
+        region: &str,
         addressed_endpoint: Option<&str>,
         stream_name: Option<&str>,
         stream_arn: Option<&str>,
@@ -1878,7 +1900,7 @@ impl ComAmazonawsKinesisvideoarchivedmediaAwsacuityreaderState {
         // registry does not hold names no stream at all: this store holds the
         // ARCHIVE of a stream, never a stream, so there is nothing here for a
         // read to fall back on.
-        let Some(registered) = registered_stream(engine, stream_name, stream_arn) else {
+        let Some(registered) = registered_stream(engine, region, stream_name, stream_arn) else {
             return Err(StreamLookupError::NotFound(
                 STREAM_NOT_FOUND_MESSAGE.to_string(),
             ));
@@ -2079,13 +2101,17 @@ impl RegisteredStream {
 /// while the control plane holds it `ACTIVE`.
 fn registered_stream<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     stream_name: Option<&str>,
     stream_arn: Option<&str>,
 ) -> Option<RegisteredStream> {
     let registry = control_plane::service_state(engine)?;
     let mut registry = registry.lock();
     registry.settle_clock();
-    let stream = registry.resolve(stream_name, stream_arn).ok()?;
+    let stream = registry
+        .region(region)
+        .resolve(stream_name, stream_arn)
+        .ok()?;
     Some(RegisteredStream {
         name: stream.stream_name.clone(),
         arn: stream.stream_arn.clone(),

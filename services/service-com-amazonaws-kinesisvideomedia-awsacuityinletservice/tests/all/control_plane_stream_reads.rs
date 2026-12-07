@@ -30,8 +30,10 @@ use media::{ComAmazonawsKinesisvideomediaAwsacuityinletserviceState, EmulatedSer
 
 use crate::get_media::split_payload;
 
-/// The region every request in this suite is signed for.
-const REGION: &str = "us-east-1";
+/// The region every request in this suite is signed for, and so the region the control
+/// plane holds the streams it creates in. `pub(crate)` because the suites built on this
+/// harness seed media into those same records.
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The host a `GetDataEndpoint` answer points a data-plane call at: this emulator,
 /// never a real AWS host.
@@ -190,6 +192,7 @@ impl Harness {
                 store
                     .put_fragment(
                         &*self.engine,
+                        REGION,
                         stream_name,
                         stream_arn,
                         chunk.to_vec(),
@@ -246,6 +249,7 @@ impl Harness {
             .expect("the control plane store");
         let mut store = state.lock();
         let stream = store
+            .region_mut(REGION)
             .streams
             .get_mut(name)
             .unwrap_or_else(|| panic!("case \"expire {name}\": the stream is still registered"));

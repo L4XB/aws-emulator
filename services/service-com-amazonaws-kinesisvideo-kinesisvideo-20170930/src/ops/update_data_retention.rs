@@ -185,7 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateDataRetentionErrorModeled::ClientLimitExceededException(
                 ClientLimitExceededException {
@@ -202,6 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names is remembered by its stream NAME, which is the primary index, so the
         // mutation below reaches that same record without resolving again.
         let stream = store
+            .region(&region)
             .resolve(input.stream_name.as_deref(), input.stream_arn.as_deref())
             .map_err(lookup_error)?;
         let stream_name = stream.stream_name.clone();
@@ -302,7 +303,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // miss is reported as the missing resource rather than as a success that
         // wrote nothing.
         let version = store.mint_version();
-        let Some(stream) = store.streams.get_mut(&stream_name) else {
+        let Some(stream) = store.region_mut(&region).streams.get_mut(&stream_name) else {
             return Err(lookup_error(crate::state::LookupError::NotFound));
         };
         stream.data_retention_in_hours = i32::try_from(updated).unwrap_or(i32::MAX);

@@ -218,6 +218,7 @@ impl Harness {
             .expect("the control-plane store");
         let mut registry = registry.lock();
         let stream = registry
+            .region_mut(REGION)
             .streams
             .get_mut(name)
             .unwrap_or_else(|| panic!("case hold {name:?} in {status}: no such registered stream"));
@@ -230,7 +231,7 @@ impl Harness {
     fn registry_holds(&self, name: &str) -> bool {
         let registry = control_plane::state::service_state(&*self.engine)
             .expect("the control-plane store");
-        let held = registry.lock().streams.contains_key(name);
+        let held = registry.lock().region(REGION).streams.contains_key(name);
         held
     }
 

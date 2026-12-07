@@ -173,6 +173,7 @@ async fn seeded_stream(
             store
                 .put_fragment(
                     &**engine,
+                    REGION,
                     Some(stream_name),
                     None,
                     chunk.clone(),

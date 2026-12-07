@@ -164,6 +164,7 @@ impl Harness {
         store
             .put_fragment(
                 &*self.engine,
+                REGION,
                 Some(name),
                 None,
                 FILLER_CHUNK.to_vec(),
@@ -547,7 +548,7 @@ async fn the_received_fragment_number_survives_a_dropped_log() {
         let state = media::state::service_state(&*harness.engine).expect("the media store");
         let store = state.lock();
         store
-            .received_fragment_number(&*harness.engine, Some(name), None)
+            .received_fragment_number(&*harness.engine, REGION, Some(name), None)
             .expect("a registered stream reports the number its next fragment takes")
     };
     assert_eq!(

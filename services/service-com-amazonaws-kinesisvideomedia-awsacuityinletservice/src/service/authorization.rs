@@ -114,15 +114,18 @@ impl AddressedStream {
     /// addressing headers) names.
     ///
     /// Reads the control-plane registry for the ARN, which is why it is called before this
-    /// service's own store is locked.
+    /// service's own store is locked. `region` is the region the request is scoped to, the
+    /// one the registry's records are read in.
     pub fn of<Eng: Send + Sync + 'static>(
         engine: &Eng,
+        region: &str,
         stream_name: Option<&str>,
         stream_arn: Option<&str>,
     ) -> Self {
         Self {
             policy_resource: crate::state::addressed_stream_resource(
                 engine,
+                region,
                 stream_name,
                 stream_arn,
             ),

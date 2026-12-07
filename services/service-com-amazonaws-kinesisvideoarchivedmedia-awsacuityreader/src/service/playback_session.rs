@@ -259,7 +259,13 @@ fn resolved_session<Eng: Send + Sync + 'static>(
     // session over a stream that has since been deleted serves nothing, because
     // the archive it played belongs to a stream that is no longer there.
     let stream = store
-        .resolve_stream(engine, None, Some(&session.stream_name), None)
+        .resolve_stream(
+            engine,
+            &session.region,
+            None,
+            Some(&session.stream_name),
+            None,
+        )
         .ok()?;
 
     let playlist = session.playlist(&stream, now);

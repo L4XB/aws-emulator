@@ -33,7 +33,7 @@ use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 
-use crate::control_plane_stream_reads::{error_code, status, Harness};
+use crate::control_plane_stream_reads::{error_code, status, Harness, REGION};
 use crate::get_media::{read_ebml_element, read_kvs_tags};
 use crate::refusal_message_fidelity::message;
 
@@ -94,6 +94,7 @@ fn ingest(harness: &Harness, stream_name: &str, from: usize, count: usize) -> Ve
             store
                 .ingest_fragment(
                     &*harness.engine,
+                    REGION,
                     Some(stream_name),
                     None,
                     media::state::ProducedFragment {

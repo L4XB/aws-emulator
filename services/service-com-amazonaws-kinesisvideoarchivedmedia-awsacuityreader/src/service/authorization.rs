@@ -110,7 +110,12 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     stream_arn: Option<&str>,
 ) -> Option<String> {
     let action = action_for(operation);
-    let resource = stream_resource(engine, stream_name, stream_arn);
+    let resource = stream_resource(
+        engine,
+        &control_plane::request_region(ctx.parts()),
+        stream_name,
+        stream_arn,
+    );
     let caller = caller(engine, ctx);
     // An identity-based document states no `Principal` element, so the decision rests on
     // the action and the resource the request addressed.
@@ -181,10 +186,13 @@ fn not_authorized(principal: &str, action: &str, resource: &str) -> String {
 ///
 /// The ARN is what an IAM statement names a stream by, so a request addressing its stream
 /// by name is decided against the same ARN a statement scoped to that stream states. The
+/// identifier is read among the control plane's records of `region` — the region this
+/// request is scoped to — because a stream is a per-account, per-region record there. The
 /// registry is read without this service's own store guard held and nothing here writes to
 /// it.
 fn stream_resource<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     stream_name: Option<&str>,
     stream_arn: Option<&str>,
 ) -> String {
@@ -192,6 +200,7 @@ fn stream_resource<Eng: Send + Sync + 'static>(
     let registered = control_plane::service_state(engine).and_then(|registry| {
         let registry = registry.lock();
         registry
+            .region(region)
             .resolve(stream_name, stream_arn)
             .ok()
             .map(|stream| stream.stream_arn.clone())

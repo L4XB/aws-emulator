@@ -32,7 +32,7 @@ use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 
 use media::ops::get_media::ID_TAGS;
 
-use crate::control_plane_stream_reads::{error_code, status, Harness};
+use crate::control_plane_stream_reads::{error_code, status, Harness, REGION};
 use crate::get_media::{in_fragment_number_order, read_kvs_tags, split_payload};
 
 /// The epoch instant every capture instant in this suite is laid out from.
@@ -95,6 +95,7 @@ fn produce(harness: &Harness, case: &str, stream: &str, number: usize, offset: u
     let minted = store
         .ingest_fragment(
             &*harness.engine,
+            REGION,
             Some(stream),
             None,
             media::state::ProducedFragment {

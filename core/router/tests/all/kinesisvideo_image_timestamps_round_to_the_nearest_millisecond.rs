@@ -178,6 +178,7 @@ fn given_archived_media(engine: &Arc<engine::InMemoryEngine>, stream: &str) {
         store
             .ingest_fragment(
                 &**engine,
+                REGION,
                 Some(stream),
                 None,
                 kv_media::state::ProducedFragment {

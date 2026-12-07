@@ -64,10 +64,13 @@ fn harness_with_engine() -> (Arc<engine::InMemoryEngine>, MultiServiceRouter) {
     (engine, router)
 }
 
-/// The emulator endpoint every case addresses: one of AWS's own regional hosts, which is
-/// what a client that resolves them sends — and which this process does not answer on, so
-/// it is NOT an address this service may announce back.
-const ENDPOINT_HOST: &str = "kinesisvideo.us-east-1.amazonaws.com";
+/// The region of the SigV4 credential scope a case signs with unless it names another,
+/// which is the region the records it creates belong to. The endpoint every case
+/// addresses is the host AWS publishes this service at in the region the call is scoped
+/// to ([`call_in`]) — which is what a client that resolves AWS's own regional hosts
+/// sends, and which this process does not answer on, so it is NOT an address this
+/// service may announce back.
+const CASE_REGION: &str = "us-east-1";
 
 /// The base URL this process is SERVED at: the address every endpoint this service
 /// announces for a client to dial has to name.
@@ -115,19 +118,35 @@ impl Answer {
     }
 }
 
-/// POST one restJson1 call to `path`.
+/// POST one restJson1 call to `path`, in the region every case of this suite signs for
+/// ([`CASE_REGION`]).
 async fn call(router: &MultiServiceRouter, path: &str, body: serde_json::Value) -> Answer {
+    call_in(router, CASE_REGION, path, body).await
+}
+
+/// POST one restJson1 call to `path`, scoped to `region`: addressed at the host AWS
+/// publishes this service at in that region, with a SigV4 credential scope naming it —
+/// which is where the region a request is scoped to is read from.
+async fn call_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> Answer {
+    let host = format!("kinesisvideo.{region}.amazonaws.com");
     let request = http::Request::builder()
         .method("POST")
-        .uri(format!("https://{ENDPOINT_HOST}{path}"))
-        .header("host", ENDPOINT_HOST)
+        .uri(format!("https://{host}{path}"))
+        .header("host", &host)
         .header("content-type", "application/json")
         // The SigV4 credential scope is what routes the request to this service and
         // names its region; the signature itself is not checked here.
         .header(
             "authorization",
-            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/kinesisvideo/aws4_request, \
-             SignedHeaders=host, Signature=0",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/kinesisvideo/\
+                 aws4_request, SignedHeaders=host, Signature=0"
+            ),
         )
         .body(bytes::Bytes::from(
             serde_json::to_vec(&body).expect("the request body serializes"),
@@ -2795,7 +2814,10 @@ fn set_channel_status(engine: &engine::InMemoryEngine, name: &str, status: &str)
     let state = kvs::state::service_state(engine)
         .unwrap_or_else(|| panic!("case {name:?}: the service store must be reachable"));
     let mut store = state.lock();
+    // Every case signs in one region, so the record this helper reaches is the one the
+    // create in that region's credential scope wrote.
     let channel = store
+        .region_mut(CASE_REGION)
         .signaling_channels
         .get_mut(name)
         .unwrap_or_else(|| panic!("case {name:?}: the created channel must be in the store"));
@@ -3917,6 +3939,224 @@ async fn an_accepted_channel_delete_is_owed_by_the_clock() {
             recreated.status, 200,
             "case {case:?}: the name is free once the removal falls due, got {} with {:?}",
             recreated.status, recreated.body
+        );
+    }
+}
+
+/// The regions the per-region case below drives one request script through.
+///
+/// A record of this service belongs to the account AND region the call that created it
+/// was scoped to, so the rows that span that rule differ in nothing but the region: one
+/// of AWS's own commercial regions from each of three partitions of the globe, none of
+/// them this suite's own [`CASE_REGION`], so no row rides on the store's fallback region.
+const SCOPED_REGIONS: &[&str] = &["us-west-2", "eu-central-1", "ap-northeast-1"];
+
+/// The `ChannelName`s `ListSignalingChannels` reports in `region`, sorted.
+async fn channel_names_in(router: &MultiServiceRouter, region: &str) -> Vec<String> {
+    let answer = call_in(router, region, "/listSignalingChannels", serde_json::json!({})).await;
+    assert_eq!(
+        answer.status, 200,
+        "case {region:?}: ListSignalingChannels expected HTTP 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    let mut names: Vec<String> = listed_channel_names(&answer);
+    names.sort();
+    names
+}
+
+/// RULE: a name identifies one signaling channel per account and region, so a create
+/// under a name another REGION already holds mints a distinct channel of the calling
+/// region, a second create under a name THAT region holds is the conflict, and every
+/// operation — a read, a listing, the tagging surface keyed on a bare `ResourceARN`, the
+/// endpoint discovery, the delete — resolves only among the records of the region the
+/// call is scoped to, so an identifier of another region's record names nothing (HTTP 404
+/// `ResourceNotFoundException`).
+#[tokio::test]
+async fn a_channel_name_identifies_one_record_per_region() {
+    let router = harness();
+    // Two names, so each region is read both where a name EXISTS in it and where it does
+    // not: `SHARED` is created in every region of the table, `LOCAL` in the first alone.
+    const SHARED: &str = "camera";
+    const LOCAL: &str = "lobby_cam-01.west";
+
+    let mut created: Vec<(&str, String)> = Vec::new();
+    for region in SCOPED_REGIONS {
+        let answer = call_in(
+            &router,
+            region,
+            "/createSignalingChannel",
+            serde_json::json!({ "ChannelName": SHARED }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {region:?}: a name free in this region must create, got {} with {:?}",
+            answer.status, answer.body
+        );
+        let arn = answer
+            .body
+            .get("ChannelARN")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {region:?}: the create returned no ChannelARN: {:?}",
+                    answer.body
+                )
+            })
+            .to_string();
+        assert_eq!(
+            arn.split(':').nth(3),
+            Some(*region),
+            "case {region:?}: the ARN's region field is the credential scope's, got {arn:?}"
+        );
+        created.push((region, arn));
+    }
+    let distinct: std::collections::BTreeSet<&String> =
+        created.iter().map(|(_, arn)| arn).collect();
+    assert_eq!(
+        distinct.len(),
+        SCOPED_REGIONS.len(),
+        "one name per region is one record per region, got {created:?}"
+    );
+    let local = call_in(
+        &router,
+        SCOPED_REGIONS[0],
+        "/createSignalingChannel",
+        serde_json::json!({ "ChannelName": LOCAL }),
+    )
+    .await;
+    assert_eq!(
+        local.status, 200,
+        "case {LOCAL:?}: the second name must create, got {} with {:?}",
+        local.status, local.body
+    );
+
+    for (region, arn) in &created {
+        // The name resolves, in this region, to the record this region holds under it.
+        let answer = call_in(
+            &router,
+            region,
+            "/describeSignalingChannel",
+            serde_json::json!({ "ChannelName": SHARED }),
+        )
+        .await;
+        assert_eq!(
+            (
+                answer.status,
+                answer
+                    .body
+                    .pointer("/ChannelInfo/ChannelARN")
+                    .and_then(serde_json::Value::as_str)
+            ),
+            (200, Some(arn.as_str())),
+            "case {region:?}: a name must resolve to the record of its own region, got {} \
+             with {:?}",
+            answer.status,
+            answer.body
+        );
+
+        // Every other region's ARN names nothing here, on every surface that takes one.
+        for (other, foreign) in created.iter().filter(|(other, _)| other != region) {
+            for (path, request) in [
+                (
+                    "/describeSignalingChannel",
+                    serde_json::json!({ "ChannelARN": foreign }),
+                ),
+                (
+                    "/ListTagsForResource",
+                    serde_json::json!({ "ResourceARN": foreign }),
+                ),
+                (
+                    "/getSignalingChannelEndpoint",
+                    serde_json::json!({
+                        "ChannelARN": foreign,
+                        "SingleMasterChannelEndpointConfiguration": {
+                            "Protocols": ["HTTPS"], "Role": "MASTER"
+                        }
+                    }),
+                ),
+                (
+                    "/deleteSignalingChannel",
+                    serde_json::json!({ "ChannelARN": foreign }),
+                ),
+            ] {
+                let case = format!("{region:?} reading {other:?}'s ARN at {path}");
+                let answer = call_in(&router, region, path, request).await;
+                assert_eq!(
+                    (
+                        answer.status,
+                        answer.error_code().as_str(),
+                        answer.message().as_str()
+                    ),
+                    (
+                        404,
+                        "ResourceNotFoundException",
+                        kvs::state::CHANNEL_NOT_FOUND_MESSAGE
+                    ),
+                    "case {case}: an ARN of another region names no channel here, got {} \
+                     with {:?}",
+                    answer.status,
+                    answer.body
+                );
+            }
+        }
+
+        // A name only the first region holds is found there and nowhere else.
+        let answer = call_in(
+            &router,
+            region,
+            "/describeSignalingChannel",
+            serde_json::json!({ "ChannelName": LOCAL }),
+        )
+        .await;
+        let expected = if *region == SCOPED_REGIONS[0] {
+            (200, "")
+        } else {
+            (404, "ResourceNotFoundException")
+        };
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            expected,
+            "case {region:?}: {LOCAL:?} exists only in {:?}, got {} with {:?}",
+            SCOPED_REGIONS[0],
+            answer.status,
+            answer.body
+        );
+
+        // A second create under the name THIS region holds is the conflict.
+        let answer = call_in(
+            &router,
+            region,
+            "/createSignalingChannel",
+            serde_json::json!({ "ChannelName": SHARED }),
+        )
+        .await;
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_code().as_str(),
+                answer.message()
+            ),
+            (
+                400,
+                "ResourceInUseException",
+                format!("The channel {SHARED} already exists.")
+            ),
+            "case {region:?}: a name this region holds is in use, got {} with {:?}",
+            answer.status,
+            answer.body
+        );
+
+        // The listing of a region is the records of that region alone.
+        let mut expected = vec![SHARED.to_string()];
+        if *region == SCOPED_REGIONS[0] {
+            expected.push(LOCAL.to_string());
+        }
+        expected.sort();
+        assert_eq!(
+            channel_names_in(&router, region).await,
+            expected,
+            "case {region:?}: ListSignalingChannels reports this region's channels alone"
         );
     }
 }

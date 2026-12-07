@@ -606,11 +606,7 @@ pub(crate) fn register_stream(engine: &engine::InMemoryEngine, archived: &Archiv
     let registry = control_plane::state::service_state(engine).expect("the control-plane store");
     let mut registry = registry.lock();
     let version = registry.mint_version();
-    registry
-        .stream_arn_index
-        .insert(archived.arn.clone(), archived.name.clone());
-    registry.streams.insert(
-        archived.name.clone(),
+    registry.region_mut(REGION).insert_stream(
         control_plane::state::Stream {
             stream_name: archived.name.clone(),
             stream_arn: archived.arn.clone(),
@@ -1683,6 +1679,7 @@ async fn minting_a_session_bounds_the_session_store() {
     let session_at = |token: &str, created_at: SystemTime, expires_in_secs: u32| StreamingSession {
         token: token.to_string(),
         stream_name: STREAM.to_string(),
+        region: REGION.to_string(),
         protocol: SessionProtocol::Hls,
         playback_mode: "ON_DEMAND".to_string(),
         origin: archived_media::state::TimestampOrigin::Producer,
@@ -4412,6 +4409,7 @@ async fn a_playback_address_serves_nothing_it_cannot_resolve() {
         state.record_session(StreamingSession {
             token: "expired".to_string(),
             stream_name: STREAM.to_string(),
+            region: REGION.to_string(),
             protocol: SessionProtocol::Hls,
             playback_mode: "ON_DEMAND".to_string(),
             origin: TimestampOrigin::Producer,

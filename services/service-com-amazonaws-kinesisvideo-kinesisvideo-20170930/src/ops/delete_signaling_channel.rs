@@ -156,7 +156,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 DeleteSignalingChannelErrorModeled::ClientLimitExceededException(
@@ -175,6 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_clock();
 
         let channel = store
+            .region(&region)
             .resolve_channel(None, Some(input.channel_arn.as_str()))
             .map_err(|_| {
                 DeleteSignalingChannelError::from(
@@ -255,7 +256,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than a re-identified one. Any activation the clock still owed is dropped
         // with the same write: `DELETING` is where this record goes next, so a pending
         // promotion to `ACTIVE` must not undo the mark.
-        let Some(marked) = store.signaling_channels.get_mut(&channel_name) else {
+        let Some(marked) = store
+            .region_mut(&region)
+            .signaling_channels
+            .get_mut(&channel_name)
+        else {
             return Err(
                 DeleteSignalingChannelErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

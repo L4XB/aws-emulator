@@ -145,7 +145,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListStreamsErrorModeled::ClientLimitExceededException(
                 ClientLimitExceededException {
@@ -196,9 +196,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_clock();
 
-        // `streams` is sorted by name, so the token resolves against the live key set
-        // rather than a snapshot: a stream deleted between pages simply is not there.
+        // A listing reports the streams of the region the call was scoped to: a stream
+        // is a per-account, per-region record, so another region's streams are no part
+        // of this answer. That region's index is sorted by name, so the token resolves
+        // against the live key set rather than a snapshot: a stream deleted between
+        // pages simply is not there.
         let mut matching = store
+            .region(&region)
             .streams
             .values()
             .filter(|stream| {

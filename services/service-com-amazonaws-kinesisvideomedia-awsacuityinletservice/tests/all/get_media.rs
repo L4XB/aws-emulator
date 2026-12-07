@@ -199,6 +199,7 @@ async fn seed(
         store
             .put_fragment(
                 &**engine,
+                REGION,
                 Some(stream_name),
                 None,
                 chunk.to_vec(),
@@ -690,6 +691,7 @@ async fn a_continuation_token_resumes_exactly_after_its_own_chunk() {
             .lock()
             .put_fragment(
                 &*engine,
+                REGION,
                 Some("my-stream"),
                 None,
                 fresh_chunk.to_vec(),
@@ -1069,6 +1071,7 @@ async fn media_is_only_written_to_a_stream_the_control_plane_holds() {
     for (case, stream_name, stream_arn, accepted) in rows {
         let written = state.lock().put_fragment(
             &*engine,
+            REGION,
             stream_name,
             stream_arn,
             b"chunk".to_vec(),

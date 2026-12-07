@@ -153,7 +153,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListTagsForResourceErrorModeled::ClientLimitExceededException(
                 ClientLimitExceededException {
@@ -186,8 +186,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_clock();
 
         // The ARN this operation is keyed on names the resource KIND it addresses, so
-        // the refusal for an ARN that resolves to nothing is worded for that kind.
+        // the refusal for an ARN that resolves to nothing is worded for that kind. It is
+        // read among the records of the region the call was scoped to, so an ARN minted
+        // in another region names nothing here.
         let stored = store
+            .region(&region)
             .resource_tags(input.resource_arn.as_str())
             .ok_or_else(|| {
                 ListTagsForResourceError::from(

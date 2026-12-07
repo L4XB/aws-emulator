@@ -167,6 +167,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        let region = crate::state::request_region(ctx.parts());
 
         // `APIName` is a modeled enum, so the boundary already refuses a value outside
         // its set; placing it on a data plane re-states the same rule from the one list
@@ -196,6 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut store = state.lock();
             store.settle_clock();
             store
+                .region(&region)
                 .resolve(input.stream_name.as_deref(), input.stream_arn.as_deref())
                 .map_err(lookup_error)?
                 .stream_arn

@@ -196,6 +196,7 @@ async fn write_sessions(
                     store
                         .put_fragment(
                             &*harness.engine,
+                            REGION,
                             Some(stream),
                             None,
                             chunk_of(written),

@@ -325,6 +325,9 @@ impl<Eng: Send + Sync + 'static> PutMediaIngest<Eng> {
         // every fragment it takes.
         let name = session.stream_name.as_deref();
         let arn = session.stream_arn.as_deref();
+        // The region the session is scoped to, which is the region its stream is resolved
+        // in: the control plane holds a stream as a per-account, per-region record.
+        let region = state::request_region(ctx.parts());
         let submitted_bytes = body.len();
 
         // IAM decides before any media is taken: AWS evaluates authorization at the IAM
@@ -332,7 +335,8 @@ impl<Eng: Send + Sync + 'static> PutMediaIngest<Eng> {
         // allow `kinesisvideo:PutMedia` on the stream it addresses is refused, and nothing
         // is read from the container, persisted or acknowledged. Asked while no store of
         // this service is locked.
-        let resource = crate::service::authorization::AddressedStream::of(&*self.engine, name, arn);
+        let resource =
+            crate::service::authorization::AddressedStream::of(&*self.engine, &region, name, arn);
         if let Some(refusal) = crate::service::authorization::authorization_refusal(
             &*self.engine,
             ctx,
@@ -349,7 +353,7 @@ impl<Eng: Send + Sync + 'static> PutMediaIngest<Eng> {
         // other caller of this service is held up.
         let addressed = store
             .lock()
-            .resolve_stream(&*self.engine, name, arn)
+            .resolve_stream(&*self.engine, &region, name, arn)
             .map(|stream| stream.arn);
         // Resolution is scoped to THIS address: an announced ingest endpoint belongs to
         // the one stream it was discovered for, so that stream's identifiers are the only
@@ -408,7 +412,7 @@ impl<Eng: Send + Sync + 'static> PutMediaIngest<Eng> {
             // The number this fragment was RECEIVED under, which every acknowledgement of
             // it carries — the fault acknowledgements below included, since the fault was
             // found in a fragment the service had already taken in.
-            let received_as = store.received_fragment_number(&*self.engine, name, arn);
+            let received_as = store.received_fragment_number(&*self.engine, &region, name, arn);
             // When the producer says this fragment was captured: the instant the log is
             // ordered by, and so the value a submitted Cluster is compared AT — the
             // timecode itself is read against a session's own timecode type and producer
@@ -460,6 +464,7 @@ impl<Eng: Send + Sync + 'static> PutMediaIngest<Eng> {
             }
             let Some(fragment_number) = store.ingest_fragment(
                 &*self.engine,
+                &region,
                 name,
                 arn,
                 state::ProducedFragment {

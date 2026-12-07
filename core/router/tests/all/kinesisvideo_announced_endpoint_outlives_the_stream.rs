@@ -351,9 +351,13 @@ async fn remove_stream(
     {
         let state = kvs::state::service_state(&**engine).expect("the control-plane store");
         let mut store = state.lock();
-        let record = store.streams.get_mut(stream).unwrap_or_else(|| {
-            panic!("case \"delete {stream}\": the record must still be there to fall due")
-        });
+        let record = store
+            .region_mut(REGION)
+            .streams
+            .get_mut(stream)
+            .unwrap_or_else(|| {
+                panic!("case \"delete {stream}\": the record must still be there to fall due")
+            });
         assert!(
             record.deletes_at.is_some(),
             "case \"delete {stream}\": the delete must have scheduled the removal"
@@ -396,7 +400,7 @@ fn produce(engine: &Arc<engine::InMemoryEngine>, stream: &str, chunks: &[&[u8]])
     for (index, chunk) in chunks.iter().enumerate() {
         let at = SystemTime::UNIX_EPOCH + Duration::from_millis(1_761_000_000_000 + index as u64);
         store
-            .put_fragment(&**engine, Some(stream), None, chunk.to_vec(), at, at)
+            .put_fragment(&**engine, REGION, Some(stream), None, chunk.to_vec(), at, at)
             .unwrap_or_else(|| panic!("case \"produce to {stream}\": a live stream takes media"));
     }
 }

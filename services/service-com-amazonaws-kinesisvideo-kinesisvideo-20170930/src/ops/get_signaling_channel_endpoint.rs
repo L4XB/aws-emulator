@@ -192,6 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // host AWS publishes this service at (see
         // [`crate::state::announced_channel_endpoint`]).
         let authority = crate::state::announced_channel_endpoint_authority(ctx);
+        let region = crate::state::request_region(ctx.parts());
 
         // The store is read under one guard in this block and the guard is dropped with it:
         // an address below is resolved by opening a listener, which is awaited, and a
@@ -201,6 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.settle_clock();
 
             let channel = store
+                .region(&region)
                 .resolve_channel(None, Some(input.channel_arn.as_str()))
                 .map_err(|_| {
                     GetSignalingChannelEndpointError::from(

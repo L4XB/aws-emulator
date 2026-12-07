@@ -98,16 +98,22 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "dms-replication-not-public",
-        name: "Checks whether AWS Database Migration Service replication instances are \
+        // Control Tower's own published control name and description, which is what the
+        // catalog publishes for the control it publishes under an `AWS-GR_…` designator —
+        // not the implementing AWS Config managed rule's wording: the name states the
+        // condition the control detects and the description restates it, followed by the
+        // rule's own compliance criterion, as the other detective controls Control Tower
+        // publishes are worded.
+        name: "Detect whether replication instances for AWS Database Migration Service are \
                public",
-        description: "Checks whether AWS Database Migration Service replication instances \
-                      are public. The rule is NON_COMPLIANT if PubliclyAccessible field is \
-                      set to true.",
+        description: "Detects whether replication instances for AWS Database Migration \
+                      Service are public. The rule is NON_COMPLIANT if the \
+                      PubliclyAccessible field is set to true.",
         behavior: DETECTIVE,
-        severity: HIGH,
+        severity: CRITICAL,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("DMS_REPLICATION_NOT_PUBLIC"),
-        control_tower_identifier: None,
+        control_tower_identifier: Some("AWS-GR_DMS_REPLICATION_NOT_PUBLIC"),
         designators: NO_DESIGNATORS,
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
@@ -119,15 +125,18 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "ssm-document-not-public",
-        name: "Checks if AWS Systems Manager documents owned by the account are public",
-        description: "Checks if AWS Systems Manager documents owned by the account are \
-                      public. The rule is NON_COMPLIANT if Systems Manager documents with \
-                      the owner 'Self' are public.",
+        // Control Tower's own published control name and description, as on the control
+        // over public replication instances above.
+        name: "Detect whether AWS Systems Manager documents owned by the account are \
+               public",
+        description: "Detects whether AWS Systems Manager documents owned by the account \
+                      are public. The rule is NON_COMPLIANT if Systems Manager documents \
+                      with the owner 'Self' are public.",
         behavior: DETECTIVE,
-        severity: HIGH,
+        severity: CRITICAL,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("SSM_DOCUMENT_NOT_PUBLIC"),
-        control_tower_identifier: None,
+        control_tower_identifier: Some("AWS-GR_SSM_DOCUMENT_NOT_PUBLIC"),
         designators: NO_DESIGNATORS,
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
@@ -195,11 +204,13 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
                       NON_COMPLIANT if an AWS Identity and Access Management (IAM) user, \
                       IAM role or IAM group has any inline policy.",
         behavior: DETECTIVE,
-        severity: MEDIUM,
+        severity: LOW,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("IAM_NO_INLINE_POLICY_CHECK"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the fifth of its detective controls over
+        // AWS Identity and Access Management.
+        designators: &["CONFIG.IAM.DT.5"],
         scope: GLOBAL,
         deployable_regions: NO_REGIONS,
         parameters: NO_PARAMETERS,
@@ -211,17 +222,21 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
     ControlSeed {
         slug: "iam-policy-no-statements-with-full-access",
         name: "Checks if AWS Identity and Access Management (IAM) policies that you create \
-               grant permissions to all actions on individual AWS resources",
+               have Allow statements that grant permissions to all actions on individual \
+               AWS resources",
         description: "Checks if AWS Identity and Access Management (IAM) policies that you \
-                      create grant permissions to all actions on individual AWS resources. \
-                      The rule is NON_COMPLIANT if the created customer managed IAM policy \
-                      allows full access to at least 1 AWS service.",
+                      create have Allow statements that grant permissions to all actions on \
+                      individual AWS resources. The rule is NON_COMPLIANT if the created \
+                      customer managed IAM policy allows full access to at least 1 AWS \
+                      service.",
         behavior: DETECTIVE,
-        severity: MEDIUM,
+        severity: LOW,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("IAM_POLICY_NO_STATEMENTS_WITH_FULL_ACCESS"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the tenth of its detective controls over
+        // AWS Identity and Access Management.
+        designators: &["CONFIG.IAM.DT.10"],
         scope: GLOBAL,
         deployable_regions: NO_REGIONS,
         parameters: NO_PARAMETERS,
@@ -251,6 +266,26 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CATALOG_RECORDS: &[PublishedCatalogRe
     PublishedCatalogRecord {
         slug: "vpc-sg-open-only-to-authorized-ports",
         identifier: "csnvrw7mgr6rhsxaubf2tjvor",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "dms-replication-not-public",
+        identifier: "dekrrxbiux86m6jdowdsbamze",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "ssm-document-not-public",
+        identifier: "dfanrd8y5p7oj8fjyugqnakfr",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "iam-no-inline-policy-check",
+        identifier: "bi738zni6ovf9d6dagobqtk6g",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "iam-policy-no-statements-with-full-access",
+        identifier: "1y2qzm1bd1pnickalkqh0613s",
         release_time: None,
     },
     PublishedCatalogRecord {

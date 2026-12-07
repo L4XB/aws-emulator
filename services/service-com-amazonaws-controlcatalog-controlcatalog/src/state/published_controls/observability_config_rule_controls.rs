@@ -17,9 +17,13 @@
 //! * `implementation_identifier` is the AWS Config managed rule identifier that
 //!   implements the control, which is also the value an `Implementations.Identifiers`
 //!   filter selects the control by.
-//! * `name` and `description` are the implementing managed rule's own published title and
-//!   description, reproduced and never re-worded: the first sentence is the control's
-//!   published name, followed by the rule's own compliance criterion.
+//! * `name` and `description` are the control's PUBLISHED text: the implementing managed
+//!   rule's own published title and description for a control the catalog publishes under
+//!   a `CONFIG.…` designator — the first sentence is the control's published name,
+//!   followed by the rule's own compliance criterion — and Amazon Web Services Control
+//!   Tower's own control name and description for a control Control Tower publishes (a row
+//!   carrying a `control_tower_identifier`). Either way they are reproduced and never
+//!   re-worded.
 //! * `designators` is empty on a row whose published `CONFIG.…` designator this crate
 //!   does not record, because a designator is catalog content and a lookup key a client
 //!   joins on, so one the catalog publishes but this crate does not record is left ABSENT
@@ -27,9 +31,12 @@
 //! * `parameters` is empty on every row, because the parameters of a control an AWS Config
 //!   managed rule implements are the RULE's input parameters, read through
 //!   [`super::CONFIG_RULE_PARAMETERS`].
-//! * `governed_resources` is empty where the rule evaluates an account-wide service
-//!   setting that no available resource type represents: "If GovernedResources cannot be
-//!   represented by available resource types, it's returned as an empty list."
+//! * `governed_resources` names the resource types the catalog publishes for the control,
+//!   including for a rule that evaluates an account-wide service setting the available
+//!   resource types DO represent (the Security Hub hub, the GuardDuty detector); it is
+//!   left empty only where no available resource type represents what the control governs:
+//!   "If GovernedResources cannot be represented by available resource types, it's
+//!   returned as an empty list."
 //! * `implements` names the common control in `super::super::published_ontology` the
 //!   control implements, which is the COMMON_CONTROL mapping the catalog publishes for it
 //!   and the objective whose framework cross-walk it inherits
@@ -166,17 +173,19 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
         description: "Checks if AWS Security Hub is enabled for an AWS account. The rule \
                       is NON_COMPLIANT if AWS Security Hub is not enabled.",
         behavior: DETECTIVE,
-        severity: MEDIUM,
+        severity: HIGH,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("SECURITYHUB_ENABLED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the first of its detective controls over
+        // AWS Security Hub.
+        designators: &["CONFIG.SECURITYHUB.DT.1"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
-        // Whether the account has Security Hub enabled, which no available resource type
-        // represents.
-        governed_resources: NO_GOVERNED_RESOURCES,
+        // The hub that represents the account's Security Hub enablement, which is the
+        // resource type the catalog publishes for this control.
+        governed_resources: &["AWS::SecurityHub::Hub"],
         governed_providers: AWS,
         implements: "intrusion-detection-deployment",
         frameworks: NO_FRAMEWORK_ITEMS,
@@ -189,17 +198,19 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
                       medium or high severity findings older than the specified number in \
                       the daysLowSev, daysMediumSev or daysHighSev parameter.",
         behavior: DETECTIVE,
-        severity: HIGH,
+        severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("GUARDDUTY_NON_ARCHIVED_FINDINGS"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the first of its detective controls over
+        // Amazon GuardDuty.
+        designators: &["CONFIG.GUARDDUTY.DT.1"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
-        // The account's own GuardDuty findings, which no available resource type
-        // represents.
-        governed_resources: NO_GOVERNED_RESOURCES,
+        // The detector that holds the account's findings, which is the resource type the
+        // catalog publishes for a control over Amazon GuardDuty.
+        governed_resources: &["AWS::GuardDuty::Detector"],
         governed_providers: AWS,
         implements: "intrusion-detection-deployment",
         frameworks: NO_FRAMEWORK_ITEMS,
@@ -207,15 +218,19 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
     // --- what is deployed, and how it is behaving ----------------------------
     ControlSeed {
         slug: "ec2-volume-inuse-check",
-        name: "Checks if EBS volumes are attached to EC2 instances",
-        description: "Checks if EBS volumes are attached to EC2 instances. Optionally \
-                      checks if EBS volumes are marked for deletion when an instance is \
-                      terminated.",
+        // Control Tower's own published control name and description, which is what the
+        // catalog publishes for the control it publishes under an `AWS-GR_…` designator —
+        // not the implementing AWS Config managed rule's wording: the name states the
+        // posture the control enforces and the description the outcome of enforcing it, as
+        // the other controls Control Tower publishes under a "Disallow …" name are worded.
+        name: "Disallow EBS volumes that are unattached to an EC2 instance",
+        description: "Reduce unnecessary cost by disallowing Amazon EBS volumes that are \
+                      unattached to an EC2 instance.",
         behavior: DETECTIVE,
-        severity: LOW,
+        severity: HIGH,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("EC2_VOLUME_INUSE_CHECK"),
-        control_tower_identifier: None,
+        control_tower_identifier: Some("AWS-GR_EC2_VOLUME_INUSE_CHECK"),
         designators: NO_DESIGNATORS,
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
@@ -261,6 +276,21 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
 /// not this crate holds the instant; a row this table does not name at all is served under
 /// an identifier minted from its slug.
 pub(super) const PUBLISHED_OBSERVABILITY_CATALOG_RECORDS: &[PublishedCatalogRecord] = &[
+    PublishedCatalogRecord {
+        slug: "security-hub-enabled",
+        identifier: "1klk5z4sby5l0cfx65dmq2dsk",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "guardduty-non-archived-findings",
+        identifier: "dapfipucxch2ujdmluzeiunbb",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "ec2-volume-inuse-check",
+        identifier: "8c3i4catfgmyy1e19476v06rr",
+        release_time: None,
+    },
     PublishedCatalogRecord {
         slug: "opensearch-logs-to-cloudwatch",
         identifier: "busl8v9ammpova2fu55ho38xr",

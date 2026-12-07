@@ -3310,6 +3310,11 @@ const CONFIG_RULE_PARAMETERS: &[(&str, &[(&str, &str)])] = &[
         "RDS_ENHANCED_MONITORING_ENABLED",
         &[("monitoringInterval", OPTIONAL)],
     ),
+    // Whether a permission boundary policy is excluded from the evaluation.
+    (
+        "IAM_POLICY_NO_STATEMENTS_WITH_FULL_ACCESS",
+        &[("excludePermissionBoundaryPolicy", OPTIONAL)],
+    ),
     // How long a finding of each severity may stay non-archived.
     (
         "GUARDDUTY_NON_ARCHIVED_FINDINGS",

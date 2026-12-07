@@ -1210,14 +1210,14 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
         rule: "DMS_REPLICATION_NOT_PUBLIC",
         governed_resources: &["AWS::DMS::ReplicationInstance"],
         parameter_requirement_summary: "NONE",
-        severity: "HIGH",
+        severity: "CRITICAL",
         scope: "REGIONAL",
     },
     PublishedImplementation {
         rule: "SSM_DOCUMENT_NOT_PUBLIC",
         governed_resources: &["AWS::SSM::Document"],
         parameter_requirement_summary: "NONE",
-        severity: "HIGH",
+        severity: "CRITICAL",
         scope: "REGIONAL",
     },
     PublishedImplementation {
@@ -1240,14 +1240,16 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
         rule: "IAM_NO_INLINE_POLICY_CHECK",
         governed_resources: &["AWS::IAM::User", "AWS::IAM::Role", "AWS::IAM::Group"],
         parameter_requirement_summary: "NONE",
-        severity: "MEDIUM",
+        severity: "LOW",
         scope: "GLOBAL",
     },
     PublishedImplementation {
         rule: "IAM_POLICY_NO_STATEMENTS_WITH_FULL_ACCESS",
         governed_resources: &["AWS::IAM::Policy"],
-        parameter_requirement_summary: "NONE",
-        severity: "MEDIUM",
+        // The rule takes whether a permission boundary policy is excluded from the
+        // evaluation as its input parameter.
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "LOW",
         scope: "GLOBAL",
     },
     // Observability: what a service delivers for review, what reads it, and what is
@@ -1288,28 +1290,24 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
         scope: "REGIONAL",
     },
     PublishedImplementation {
-        // Whether the account has Security Hub enabled, which no available resource type
-        // represents.
         rule: "SECURITYHUB_ENABLED",
-        governed_resources: &[],
+        governed_resources: &["AWS::SecurityHub::Hub"],
         parameter_requirement_summary: "NONE",
-        severity: "MEDIUM",
+        severity: "HIGH",
         scope: "REGIONAL",
     },
     PublishedImplementation {
-        // The account's own GuardDuty findings, which no available resource type
-        // represents.
         rule: "GUARDDUTY_NON_ARCHIVED_FINDINGS",
-        governed_resources: &[],
+        governed_resources: &["AWS::GuardDuty::Detector"],
         parameter_requirement_summary: "OPTIONAL",
-        severity: "HIGH",
+        severity: "MEDIUM",
         scope: "REGIONAL",
     },
     PublishedImplementation {
         rule: "EC2_VOLUME_INUSE_CHECK",
         governed_resources: &["AWS::EC2::Volume"],
         parameter_requirement_summary: "OPTIONAL",
-        severity: "LOW",
+        severity: "HIGH",
         scope: "REGIONAL",
     },
     PublishedImplementation {

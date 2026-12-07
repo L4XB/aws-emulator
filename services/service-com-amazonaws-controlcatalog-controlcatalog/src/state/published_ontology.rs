@@ -25,14 +25,16 @@
 //! (asset management, business continuity and recovery, data protection, identity and
 //! access management, incident management, legal, log monitoring and accountability,
 //! network security, physical security, risk management and security assessments, secure
-//! development lifecycle and change management, and security strategy, governance and
-//! compliance), the control objectives inside each domain, and the common controls each
-//! objective is met by. A domain's published paragraph is what fixes its scope, so an
-//! objective sits under the domain whose paragraph names the subject it is about —
-//! configuration management under the secure development lifecycle domain, vulnerability
-//! management and security assessments under the risk management domain, security
-//! governance policies and awareness training under the security strategy domain, the
-//! obligations the law imposes under the legal domain.
+//! development lifecycle and change management, security strategy, governance and
+//! compliance, and vendor and supply chain management), the control objectives inside
+//! each domain, and the common controls each objective is met by. A domain's published
+//! paragraph is what fixes its scope, so an objective sits under the domain whose
+//! paragraph names the subject it is about — configuration management under the secure
+//! development lifecycle domain, vulnerability management and security assessments under
+//! the risk management domain, the suppliers an organization depends on under the vendor
+//! and supply chain management domain, security governance policies and awareness
+//! training under the security strategy domain, the obligations the law imposes under the
+//! legal domain.
 //!
 //! The DOMAINS are exactly the ones above: a recorded `ListDomains` page is the whole
 //! published domain set (it carries no `NextToken`), so a domain the library does not
@@ -426,83 +428,92 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
         // own wording is appended to it.
         "This control domain focuses on data protection measures and practices used to safeguard information, including confidentiality, integrity, and availability, while ensuring compliance with applicable laws and regulations governing data handling, cryptography, and encryption key management. This supports an organization's ability to safeguard important information from corruption, compromise, or loss.",
         &[
-            // The library publishes encryption of data in transit and at rest as ONE
-            // objective of this domain, under the identifier recorded in
-            // PUBLISHED_CATALOG_IDENTIFIERS below: a recorded `ListObjectives` page carries
-            // that one entry, so the key material, the stored data it protects and the
-            // connections that carry it are the common controls of a single objective
-            // rather than of two this project split it into. The paragraph is this table's
-            // own voice.
+            // The library publishes the use of encryption to protect data in transit and at
+            // rest as ONE objective of this domain, under the identifier recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below and with the name and the paragraph below
+            // in full: a recorded `ListObjectives` page quotes both. The slug stays as it
+            // is — it never appears on the wire, and it is what several published controls
+            // name the common control they implement by.
             (
                 "encryption-of-data-in-transit-and-at-rest",
-                "Encryption of data in transit and at rest",
-                "Encrypt data where it is stored and while it moves, and manage the keys that protect it.",
+                "Data encryption",
+                "This control objective focuses on the use of encryption to protect data both in transit and at rest minimize the risk of data loss, corruption, or compromise. This includes using encryption for email, file transfer, and storage encryption.",
+                // The three common controls the library publishes under this objective,
+                // each under the identifier it names that record by (recorded in
+                // PUBLISHED_CATALOG_IDENTIFIERS below) and under the library's own name for
+                // THAT identifier: the encryption of stored data, the encryption of data on
+                // the wire, and the protocols either of them is carried out with. Their
+                // paragraphs are this table's own voice, which is all an entry whose
+                // published paragraph this crate does not have can be served with. The key
+                // material that protects the data is a published objective of its own (the
+                // next entry), not a common control of this one.
                 &[
                     (
                         "encrypt-data-at-rest-in-storage-services",
-                        "Encrypt data at rest in storage services",
+                        "Encrypt data at rest",
                         "Require server-side encryption for data held by storage services.",
                     ),
                     (
-                        "rotate-encryption-keys",
-                        "Rotate encryption keys",
-                        "Replace encryption key material on a defined schedule.",
-                    ),
-                    (
-                        "restrict-encryption-key-access",
-                        "Restrict encryption key access",
-                        "Restrict who may use or administer a key to the identities that need it.",
-                    ),
-                    (
-                        "customer-managed-key-use",
-                        "Customer managed key use",
-                        "Encrypt sensitive data with a key the organization manages rather than a default key.",
-                    ),
-                    (
                         "enforce-encryption-in-transit",
-                        "Enforce encryption in transit",
+                        "Encrypt data in transit",
                         "Require TLS for connections that carry data between endpoints.",
                     ),
+                    (
+                        "weak-protocol-deprecation",
+                        "Secure encryption protocols",
+                        "Require current protocol versions and cipher suites, and refuse the ones that are no longer considered safe.",
+                    ),
+                ],
+            ),
+            // The library publishes the management of the key material that protects data
+            // as an objective of this domain in its own right — the domain's own published
+            // paragraph names "encryption key management" beside cryptography — under the
+            // identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS below and under the name
+            // the library publishes for THAT identifier; the paragraph is this table's own
+            // voice.
+            //
+            // Its published common-control set is not recorded in this project, so the one
+            // entry below is the record that published controls of this catalog name as the
+            // common control they implement, written in this table's voice and served under
+            // an identifier minted from its slug; no further record is authored here for an
+            // identifier the library assigns and this crate does not hold.
+            (
+                "cryptographic-key-management",
+                "Cryptographic key management",
+                "This control objective focuses on managing cryptographic key material over its life: generating it, restricting who may use and administer it, replacing it on a schedule, and issuing and revoking the certificates that carry public keys.",
+                &[
                     (
                         "certificate-lifecycle-management",
                         "Certificate lifecycle management",
                         "Issue, renew and revoke the certificates that endpoints present.",
-                    ),
-                    (
-                        "weak-protocol-deprecation",
-                        "Weak protocol deprecation",
-                        "Refuse protocol versions and cipher suites that are no longer considered safe.",
                     ),
                 ],
             ),
             // The library publishes backing data up and restoring it as an objective of
             // the data protection domain, under the identifier recorded in
             // PUBLISHED_CATALOG_IDENTIFIERS below, with the name and the paragraph below in
-            // full: a recorded `ListObjectives` page quotes all three. Its published
-            // common-control set is not recorded in this project, so the common controls
-            // below are the three subjects that paragraph itself names — regular backups,
-            // offsite storage, and testing of the recovery procedure — written in this
-            // table's voice and served under identifiers minted from their slugs, as every
-            // entry whose published identifier this crate does not hold is.
+            // full: a recorded `ListObjectives` page quotes all three.
+            //
+            // The two common controls below are the two the library publishes under this
+            // objective — the procedures for backing data up, and the procedures for
+            // restoring it from those copies — each under the identifier it names that
+            // record by (recorded in PUBLISHED_CATALOG_IDENTIFIERS below) and with the
+            // library's own name and paragraph, which a recorded `ListCommonControls` page
+            // quotes in full.
             (
                 "data-backup-and-recovery",
                 "Data backup and recovery",
                 "This control objective focuses on the implementation of backup and recovery procedures to ensure that data can be restored in the event of a data loss incident. This includes regular backups, offsite storage, and testing of backup and recovery procedures.",
                 &[
                     (
-                        "data-backup-scheduling",
-                        "Data backup scheduling",
-                        "Back up each class of data on the schedule its policy sets.",
+                        "data-backup-procedures",
+                        "Data backup procedures",
+                        "Define, document, and implement processes for data backup, including determining what type of data to back up and how often. Test as part of organization backup and recovery plans.",
                     ),
                     (
-                        "offsite-backup-storage",
-                        "Offsite backup storage",
-                        "Hold a copy of each backup away from the environment that produced it.",
-                    ),
-                    (
-                        "backup-restoration-testing",
-                        "Backup restoration testing",
-                        "Restore from a backup on a defined schedule, and record whether the restore succeeded.",
+                        "data-recovery-procedures",
+                        "Data recovery procedures",
+                        "Define, document, and implement a process for restoring data from backup, and test as part of organization backup and recovery plans.",
                     ),
                 ],
             ),
@@ -1197,11 +1208,12 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
     // risks, vulnerability management, and security testing programs" and "conducting
     // different types of security assessments and monitoring of the organization's
     // infrastructure and software", so finding and removing the vulnerabilities a system
-    // carries, and assessing and then monitoring the suppliers the organization depends
-    // on, are objectives of THIS domain rather than of a configuration-management or a
-    // third-party-management domain of this project's own, neither of which the library
-    // publishes. The policies that treat a risk belong to the security strategy,
-    // governance and compliance domain below, whose paragraph names them.
+    // carries is an objective of THIS domain rather than of a configuration-management
+    // domain of this project's own, which the library does not publish. The suppliers the
+    // organization depends on are the subject of the vendor and supply chain management
+    // domain below, whose published paragraph names them. The policies that treat a risk
+    // belong to the security strategy, governance and compliance domain below, whose
+    // paragraph names them.
     (
         "risk-management-and-security-assessments",
         "Risk management and security assessments",
@@ -1256,6 +1268,22 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                 ],
             ),
+        ],
+    ),
+    // The library's own paragraph for this domain, as a recorded response of `ListDomains`
+    // quotes it in full. The paragraph fixes the domain's scope: it names "processes for
+    // identifying, assessing, and managing risks associated with third-party entities,
+    // including vendors, suppliers, and service providers", and then "criteria for vendor
+    // selection, monitoring vendor performance, and mitigating potential vendor-associated
+    // risks", so assessing a supplier before it is engaged and monitoring it for as long as
+    // the engagement lasts are the objectives published under THIS domain rather than under
+    // the risk management and security assessments domain above, whose paragraph is about
+    // the risks, vulnerabilities and assessments of the organization's own systems.
+    (
+        "vendor-and-supply-chain-management",
+        "Vendor and supply chain management",
+        "This control domain focuses on processes for identifying, assessing, and managing risks associated with third-party entities, including vendors, suppliers, and service providers, that provide goods or services to an organization. It involves establishing criteria for vendor selection, monitoring vendor performance, and mitigating potential vendor-associated risks.",
+        &[
             (
                 "supplier-risk-assessment",
                 "Supplier risk assessment",
@@ -1517,6 +1545,11 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     (DOMAIN, "data-protection", "884eyhr622uy73h6i1mjb9lfb"),
     (
         DOMAIN,
+        "vendor-and-supply-chain-management",
+        "22ctir35fm1yojdh1sr4iucq7",
+    ),
+    (
+        DOMAIN,
         "identity-and-access-management",
         "avh1ncrx6oyndrbsv0rfywvat",
     ),
@@ -1580,6 +1613,11 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         OBJECTIVE,
         "encryption-of-data-in-transit-and-at-rest",
         "6zexoeom75aipfqx1qfamrld7",
+    ),
+    (
+        OBJECTIVE,
+        "cryptographic-key-management",
+        "bfdbiwlvw3h0qvaeom9s1hrha",
     ),
     (
         OBJECTIVE,
@@ -1744,6 +1782,38 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         COMMON_CONTROL,
         "data-integrity-and-non-repudiation",
         "dvee4q3r972gq3dj8tt4r4c42",
+    ),
+    // The three common controls the library publishes under the
+    // `encryption-of-data-in-transit-and-at-rest` objective, which it publishes as "Data
+    // encryption": a recorded `ListCommonControls` page filtered to that objective carries
+    // these three identifiers and the names they are published under.
+    (
+        COMMON_CONTROL,
+        "encrypt-data-at-rest-in-storage-services",
+        "8h6ihjjoy6hwwk7sba1ex4yr4",
+    ),
+    (
+        COMMON_CONTROL,
+        "enforce-encryption-in-transit",
+        "9z28p820q5jdcbs4l6u0jrbjs",
+    ),
+    (
+        COMMON_CONTROL,
+        "weak-protocol-deprecation",
+        "6mn0c6gjithof5ehkf20ot45",
+    ),
+    // The two common controls the library publishes under the `data-backup-and-recovery`
+    // objective: a recorded `ListCommonControls` page filtered to that objective carries
+    // these two identifiers, and quotes the name and the paragraph of each in full.
+    (
+        COMMON_CONTROL,
+        "data-backup-procedures",
+        "69j1wukdrzz7wubby8863bwed",
+    ),
+    (
+        COMMON_CONTROL,
+        "data-recovery-procedures",
+        "jqoy5yap29a2hykfswp7t5ka",
     ),
     // The two common controls the library publishes under the `data-lifecycle-management`
     // objective, which it publishes as "Data retention and disposal".

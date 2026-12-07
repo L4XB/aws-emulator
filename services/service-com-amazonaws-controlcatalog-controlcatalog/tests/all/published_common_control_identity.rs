@@ -20,7 +20,7 @@
 //! objectives whose published sets the catalog records, and differ in the SIZE of that
 //! set (two, three, four, five and seven common controls) and in the domain that owns it
 //! (asset management, business continuity and recovery, secure development lifecycle and
-//! change management, data protection — three of whose objectives' sets are recorded);
+//! change management, data protection — five of whose objectives' sets are recorded);
 //! the per-entry rows additionally cover an entry published under an objective whose whole
 //! set is not recorded, and every page size the set is walked with.
 
@@ -250,6 +250,33 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
                 "Data retention and records management policies",
             ),
             ("2x8lnap9dmj8q5mw1d7eig0d1", "Secure disposal of data"),
+        ],
+    },
+    // The two objectives the catalog publishes under the data protection domain for
+    // encryption and for backup and recovery, with the common controls published under
+    // each, every one of them under the identifier and the name the catalog publishes for
+    // it: three for the encryption objective (stored data, data on the wire, and the
+    // protocols either is carried out with) and two for the backup objective (backing data
+    // up, and restoring it).
+    PublishedObjective {
+        identifier: "6zexoeom75aipfqx1qfamrld7",
+        name: "Data encryption",
+        domain_identifier: DATA_PROTECTION_ID,
+        domain_name: DATA_PROTECTION,
+        common_controls: &[
+            ("8h6ihjjoy6hwwk7sba1ex4yr4", "Encrypt data at rest"),
+            ("9z28p820q5jdcbs4l6u0jrbjs", "Encrypt data in transit"),
+            ("6mn0c6gjithof5ehkf20ot45", "Secure encryption protocols"),
+        ],
+    },
+    PublishedObjective {
+        identifier: "520c82jer41cccy0v1yk0y2b4",
+        name: "Data backup and recovery",
+        domain_identifier: DATA_PROTECTION_ID,
+        domain_name: DATA_PROTECTION,
+        common_controls: &[
+            ("69j1wukdrzz7wubby8863bwed", "Data backup procedures"),
+            ("jqoy5yap29a2hykfswp7t5ka", "Data recovery procedures"),
         ],
     },
     // The three objectives the catalog publishes under the business continuity and
@@ -664,6 +691,98 @@ async fn the_whole_library_holds_exactly_the_published_set_of_a_recorded_objecti
                 "case {case} {identifier}: expected the published name {name:?}, got {:?}",
                 entry["Name"]
             );
+        }
+    }
+}
+
+/// Published common-control identifiers the catalog's own published controls are mapped
+/// against: a control published over a surface that encrypts stored data, or data on the
+/// wire, implements the library's record for that subject.
+///
+/// Source: the Control Catalog's own published ontology — the identifiers it names the
+/// common controls of its data-encryption objective by, as
+/// `src/state/published_ontology.rs` records them (that module's header carries their
+/// provenance).
+const MAPPED_PUBLISHED_COMMON_CONTROLS: &[&str] =
+    &["8h6ihjjoy6hwwk7sba1ex4yr4", "9z28p820q5jdcbs4l6u0jrbjs"];
+
+/// A `COMMON_CONTROL` mapping names the library's PUBLISHED ARN for the common control a
+/// control implements, so the ARN a client harvests from `ListCommonControls` is the ARN it
+/// can look the implementing controls up by.
+///
+/// The sibling mapping suites compare the mapping listing against the catalog's own state,
+/// which agrees with itself whatever identifier the record carries; what is asserted here
+/// is the identifier itself — every mapped common control is one the library serves, and
+/// the rows above are served under the identifier the library publishes rather than one
+/// derived in this project, which would make the join a client builds from a harvested ARN
+/// resolve to nothing. Walked at the listing's own page size and two rows per page, so a
+/// resumed filtered walk reports the same ARNs.
+#[tokio::test]
+async fn a_common_control_mapping_names_the_librarys_published_arn() {
+    let emulator = Emulator::new();
+    let library = drain(&emulator, "/common-controls", "CommonControls", None, "{}").await;
+    let served: BTreeSet<&str> = arns(&library);
+    assert!(
+        !served.is_empty(),
+        "case library: the catalog must publish its common controls"
+    );
+
+    let mappings = drain(
+        &emulator,
+        crate::control_mappings::MAPPINGS_PATH,
+        crate::control_mappings::MAPPINGS_KEY,
+        None,
+        r#"{"Filter":{"MappingTypes":["COMMON_CONTROL"]}}"#,
+    )
+    .await;
+    assert!(
+        !mappings.is_empty(),
+        "case mappings: the catalog must map its controls to the common controls they \
+         implement"
+    );
+
+    let mapped: BTreeSet<&str> = mappings
+        .iter()
+        .filter_map(|row| at_path(row, &["Mapping", "CommonControl", "CommonControlArn"]))
+        .collect();
+    for arn in &mapped {
+        assert!(
+            served.contains(arn),
+            "case mapping to {arn}: a mapped common control must be one the library serves, \
+             got {served:?}"
+        );
+    }
+
+    for identifier in MAPPED_PUBLISHED_COMMON_CONTROLS {
+        let arn = catalog_kind_arn(COMMON_CONTROL, identifier);
+        assert!(
+            mapped.contains(arn.as_str()),
+            "case {identifier}: the controls that implement this published common control \
+             must map to {arn}, got {mapped:?}"
+        );
+        for page_size in [None, Some(2u32)] {
+            let case = format!("{identifier} maxResults={page_size:?}");
+            let body = format!(r#"{{"Filter":{{"CommonControlArns":["{arn}"]}}}}"#);
+            let narrowed = drain(
+                &emulator,
+                crate::control_mappings::MAPPINGS_PATH,
+                crate::control_mappings::MAPPINGS_KEY,
+                page_size,
+                &body,
+            )
+            .await;
+            assert!(
+                !narrowed.is_empty(),
+                "case {case}: the published ARN must narrow the mapping listing to the \
+                 controls published against it"
+            );
+            for row in &narrowed {
+                assert_eq!(
+                    at_path(row, &["Mapping", "CommonControl", "CommonControlArn"]),
+                    Some(arn.as_str()),
+                    "case {case}: expected the common control filtered on, got {row:?}"
+                );
+            }
         }
     }
 }

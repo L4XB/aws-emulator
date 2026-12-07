@@ -128,6 +128,20 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
     },
     PublishedEntry {
         kind: DOMAIN,
+        identifier: "22ctir35fm1yojdh1sr4iucq7",
+        name: "Vendor and supply chain management",
+        domain: None,
+        description: Some(
+            "This control domain focuses on processes for identifying, assessing, and \
+             managing risks associated with third-party entities, including vendors, \
+             suppliers, and service providers, that provide goods or services to an \
+             organization. It involves establishing criteria for vendor selection, \
+             monitoring vendor performance, and mitigating potential vendor-associated \
+             risks.",
+        ),
+    },
+    PublishedEntry {
+        kind: DOMAIN,
         identifier: "33mjpzadrlwo1by3c1012ai5i",
         name: BUSINESS_CONTINUITY_AND_RECOVERY,
         domain: None,
@@ -384,9 +398,9 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         ),
     },
     // Two more objectives of the data protection domain a recorded `ListObjectives`
-    // response identifies: the backup objective, whose name and paragraph it quotes in
-    // full, and the one objective it publishes for encryption of data in transit AND at
-    // rest, whose paragraph it does not quote.
+    // response identifies: the backup objective and the encryption objective, each with the
+    // name and the paragraph it quotes in full, plus the objective it publishes for the key
+    // material that encryption uses, whose paragraph it does not quote.
     PublishedEntry {
         kind: OBJECTIVE,
         identifier: "520c82jer41cccy0v1yk0y2b4",
@@ -402,9 +416,67 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
     PublishedEntry {
         kind: OBJECTIVE,
         identifier: "6zexoeom75aipfqx1qfamrld7",
-        name: "Encryption of data in transit and at rest",
+        name: "Data encryption",
+        domain: Some(DATA_PROTECTION),
+        description: Some(
+            "This control objective focuses on the use of encryption to protect data both \
+             in transit and at rest minimize the risk of data loss, corruption, or \
+             compromise. This includes using encryption for email, file transfer, and \
+             storage encryption.",
+        ),
+    },
+    PublishedEntry {
+        kind: OBJECTIVE,
+        identifier: "bfdbiwlvw3h0qvaeom9s1hrha",
+        name: "Cryptographic key management",
         domain: Some(DATA_PROTECTION),
         description: None,
+    },
+    // The common controls the catalog publishes under those two objectives: the three of
+    // the encryption objective, which a recorded `ListCommonControls` page names without
+    // quoting their paragraphs, and the two of the backup objective, whose paragraphs the
+    // same page quotes in full.
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "8h6ihjjoy6hwwk7sba1ex4yr4",
+        name: "Encrypt data at rest",
+        domain: Some(DATA_PROTECTION),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "9z28p820q5jdcbs4l6u0jrbjs",
+        name: "Encrypt data in transit",
+        domain: Some(DATA_PROTECTION),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "6mn0c6gjithof5ehkf20ot45",
+        name: "Secure encryption protocols",
+        domain: Some(DATA_PROTECTION),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "69j1wukdrzz7wubby8863bwed",
+        name: "Data backup procedures",
+        domain: Some(DATA_PROTECTION),
+        description: Some(
+            "Define, document, and implement processes for data backup, including \
+             determining what type of data to back up and how often. Test as part of \
+             organization backup and recovery plans.",
+        ),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "jqoy5yap29a2hykfswp7t5ka",
+        name: "Data recovery procedures",
+        domain: Some(DATA_PROTECTION),
+        description: Some(
+            "Define, document, and implement a process for restoring data from backup, and \
+             test as part of organization backup and recovery plans.",
+        ),
     },
     // The objectives the catalog publishes under the business continuity and recovery
     // domain: three whose published paragraph a recorded `ListObjectives` response quotes
@@ -1365,6 +1437,21 @@ const PUBLISHED_DESCRIPTIONS: &[PublishedDescription] = &[
                       needed. Securely erase or destroy any sensitive data before asset \
                       disposal.",
     },
+    // The two common controls the catalog publishes under its backup and recovery
+    // objective, each with the paragraph a recorded `ListCommonControls` page quotes for it.
+    PublishedDescription {
+        kind: COMMON_CONTROL,
+        identifier: "69j1wukdrzz7wubby8863bwed",
+        description: "Define, document, and implement processes for data backup, including \
+                      determining what type of data to back up and how often. Test as part \
+                      of organization backup and recovery plans.",
+    },
+    PublishedDescription {
+        kind: COMMON_CONTROL,
+        identifier: "jqoy5yap29a2hykfswp7t5ka",
+        description: "Define, document, and implement a process for restoring data from \
+                      backup, and test as part of organization backup and recovery plans.",
+    },
     PublishedDescription {
         kind: COMMON_CONTROL,
         identifier: "1nxqoydhsjdyboc4frsrrmev",
@@ -1784,17 +1871,27 @@ const PUBLISHED_PARENTAGE: &[PublishedParentage] = &[
         objective: "dn3wq6cvz5qfa1wjmjmtq6daq",
         common_controls: &[],
     },
-    // The objective the catalog publishes for encryption of data in transit and at rest,
-    // and the one it publishes for backup and recovery: both of the data protection
-    // domain, neither with a recorded common-control set.
+    // The objective the catalog publishes for the encryption of data, with the three common
+    // controls published under it; the one it publishes for backup and recovery, with its
+    // two; and the one it publishes for key management, whose set this project does not
+    // record.
     PublishedParentage {
         domain: "884eyhr622uy73h6i1mjb9lfb",
         objective: "6zexoeom75aipfqx1qfamrld7",
-        common_controls: &[],
+        common_controls: &[
+            "6mn0c6gjithof5ehkf20ot45",
+            "8h6ihjjoy6hwwk7sba1ex4yr4",
+            "9z28p820q5jdcbs4l6u0jrbjs",
+        ],
     },
     PublishedParentage {
         domain: "884eyhr622uy73h6i1mjb9lfb",
         objective: "520c82jer41cccy0v1yk0y2b4",
+        common_controls: &["69j1wukdrzz7wubby8863bwed", "jqoy5yap29a2hykfswp7t5ka"],
+    },
+    PublishedParentage {
+        domain: "884eyhr622uy73h6i1mjb9lfb",
+        objective: "bfdbiwlvw3h0qvaeom9s1hrha",
         common_controls: &[],
     },
 ];

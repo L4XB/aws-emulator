@@ -175,3 +175,55 @@ Model citations (smithy_query against services/service-com-amazonaws-controlcata
 4. Cause 3: fixture `controlcatalog-catalog-list-domains`, step `task#1`. POST /domains with no filter. Search the returned `$.Domains` for `arn:aws:controlcatalog:::domain/22ctir35fm1yojdh1sr4iucq7` -- it is not there.
 5. Cause 4: fixture `controlcatalog-catalog-list-objectives`, step `task#1`. POST /objectives. Find the element whose `Arn` is `.../objective/6zexoeom75aipfqx1qfamrld7` and compare `Name`/`Description` to the recorded values; then diff the full set of returned `Arn` values against the recorded set to see the missing published ARNs and the extra 25-character hex ARNs.
 6. Every step returns HTTP 200 with a schema-valid response, so the divergence is only visible by diffing list membership keyed on `Arn` and by comparing the `Name`/`Description` of the records that are present.
+
+## Resolution
+
+The rule applied: the common-control library is an AWS-published, account- and
+Region-independent read-only publication, so each of its listings enumerates the records the
+publication defines — every record under the opaque identifier AWS assigns it, with AWS's own
+`Name` and `Description` — and the emulator publishes a record only where it holds that
+identity, never one minted from an entry of its own.
+
+Applied in `src/state/published_ontology.rs`, the one table the three listings are seeded
+from:
+
+- Cause 3 FIXED. `domain/22ctir35fm1yojdh1sr4iucq7` ("Vendor and supply chain management") is
+  published, with the paragraph this report quotes in full. Its published paragraph is what
+  fixes its scope, so the two supplier objectives — assessing a supplier before it is engaged
+  and monitoring it for as long as the engagement lasts — now hang under it instead of under
+  the risk management and security assessments domain, whose own paragraph is about the risks
+  and vulnerabilities of the organization's own systems. `ListDomains` replays clean.
+- Cause 1 FIXED. The backup objective `objective/520c82jer41cccy0v1yk0y2b4` publishes exactly
+  the two common controls the recording carries —
+  `common-control/69j1wukdrzz7wubby8863bwed` ("Data backup procedures") and
+  `.../jqoy5yap29a2hykfswp7t5ka` ("Data recovery procedures") — each with the published
+  paragraph this report quotes in full; the three records this project had authored for that
+  objective are gone. Step `task#11` is no longer among the fixture's divergences.
+- Cause 2 PARTLY FIXED. The encryption objective publishes exactly the three records the
+  recording names — `.../6mn0c6gjithof5ehkf20ot45` ("Secure encryption protocols"),
+  `.../8h6ihjjoy6hwwk7sba1ex4yr4` ("Encrypt data at rest") and
+  `.../9z28p820q5jdcbs4l6u0jrbjs` ("Encrypt data in transit") — under their published ARNs and
+  names. Their published PARAGRAPHS are not quoted here, so each carries its subject in this
+  table's voice, as the module header allows for a record whose published wording this crate
+  does not have. Four of the seven authored rows are gone; the certificate record remains,
+  under the published key-management objective below, because published controls of this
+  catalog name it as the common control they implement.
+- Cause 4 PARTLY FIXED. `objective/6zexoeom75aipfqx1qfamrld7` is published as "Data
+  encryption" with the paragraph this report quotes in full, and
+  `objective/bfdbiwlvw3h0qvaeom9s1hrha` ("Cryptographic key management") is published under
+  the name this report quotes. The roughly forty further published objective ARNs the
+  divergence key lists, and the paragraphs of `objective/14qj3s9axkdma059lhktc14dx` and
+  `.../bfdbiwlvw3h0qvaeom9s1hrha`, are NOT fixed.
+
+NOT fixed, because it is AWS-published content that neither this report nor any file in this
+checkout quotes, and that cannot be written without inventing it: the name and paragraph
+behind the roughly forty published objective ARNs the Cause 4 key list carries without a
+quote (`3azzgv15si1e2ccfnil9nev0p` and `bfdbiwlvw3h0qvaeom9s1hrha`'s paragraph included), the
+published paragraphs of the three encryption common controls, and the published
+common-control sets of the objectives this project still serves records of its own under.
+`Name` and `Description` are both required on `ObjectiveSummary`, so an objective known by
+ARN alone has nothing to be served with, and each entry still served under a derived
+identifier holds common controls that published controls map to, so it cannot be dropped
+either. That remainder is filed as
+`20261207T090000Z-controlcatalog-listobjectives-residual-published-objectives-whose-name-and-paragraph-no-source-quotes.md`.
+

@@ -40,8 +40,9 @@ use crate::published_catalog_identity::{PublishedEntry, DOMAIN, PUBLISHED_ENTRIE
 /// `src/state/published_ontology.rs` (that module records the provenance of the table
 /// and of the ARN identifiers). The rows deliberately reach into the corners of the
 /// ontology rather than its first entries: the legal domain's privacy obligations, the
-/// supplier objectives of the risk-management domain and the training objective of the
-/// security-strategy domain are exactly the slices a sampled catalog leaves empty.
+/// supplier objectives of the vendor and supply chain management domain and the training
+/// objective of the security-strategy domain are exactly the slices a sampled catalog
+/// leaves empty.
 ///
 /// `(domain name, objective name, common control name)`.
 const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
@@ -63,7 +64,7 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
     (
         "Data protection",
         "Data backup and recovery",
-        "Offsite backup storage",
+        "Data recovery procedures",
     ),
     (
         "Identity and access management",
@@ -101,7 +102,7 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
         "Breach notification",
     ),
     (
-        "Risk management and security assessments",
+        "Vendor and supply chain management",
         "Supplier monitoring",
         "Supplier access termination",
     ),
@@ -498,13 +499,13 @@ async fn listdomains_serves_exactly_the_published_domain_set() {
 ///
 /// Source: the paragraph each domain is published with, as the published-identity table
 /// records it — configuration management and the systems it is applied to under the secure
-/// development lifecycle domain, vulnerability management and the assessments and
-/// monitoring that find it (including of a supplier) under the risk-management domain,
-/// security governance policies and the people screened for and trained on them under the
-/// security-strategy domain, the obligations the law imposes under the legal domain, and
-/// the data a backup holds or encryption protects under the data protection domain. The
-/// rows span five published domains and both the objectives whose published identifier is
-/// recorded and those served under a minted one.
+/// development lifecycle domain, vulnerability management and the assessments that find it
+/// under the risk-management domain, the suppliers an organization depends on under the
+/// vendor and supply chain management domain, security governance policies and the people
+/// screened for and trained on them under the security-strategy domain, the obligations the
+/// law imposes under the legal domain, and the data a backup holds or encryption protects
+/// under the data protection domain. The rows span six published domains and both the
+/// objectives whose published identifier is recorded and those served under a minted one.
 const DOMAIN_SCOPE_ROWS: &[(&str, &str)] = &[
     ("Configuration baselines", "eyrstdrz8kmo28x5j8vgal6au"),
     ("Endpoint protection", "eyrstdrz8kmo28x5j8vgal6au"),
@@ -513,8 +514,8 @@ const DOMAIN_SCOPE_ROWS: &[(&str, &str)] = &[
         "Patch and vulnerability management",
         "70qzkmyi2s3oxheokg6jqqiy7",
     ),
-    ("Supplier risk assessment", "70qzkmyi2s3oxheokg6jqqiy7"),
-    ("Supplier monitoring", "70qzkmyi2s3oxheokg6jqqiy7"),
+    ("Supplier risk assessment", "22ctir35fm1yojdh1sr4iucq7"),
+    ("Supplier monitoring", "22ctir35fm1yojdh1sr4iucq7"),
     ("Policy management", "bqimrxnye01kph8z4lvy0ndp8"),
     ("Personnel security", "bqimrxnye01kph8z4lvy0ndp8"),
     (
@@ -525,8 +526,9 @@ const DOMAIN_SCOPE_ROWS: &[(&str, &str)] = &[
     ("Data subject rights", "1yz9ep0ymkt1vufn0y3kyyhzv"),
     ("Compliance management", "1yz9ep0ymkt1vufn0y3kyyhzv"),
     ("Data backup and recovery", "884eyhr622uy73h6i1mjb9lfb"),
+    ("Data encryption", "884eyhr622uy73h6i1mjb9lfb"),
     (
-        "Encryption of data in transit and at rest",
+        "Cryptographic key management",
         "884eyhr622uy73h6i1mjb9lfb",
     ),
 ];

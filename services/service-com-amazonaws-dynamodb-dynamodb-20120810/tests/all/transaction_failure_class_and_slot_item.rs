@@ -19,14 +19,11 @@
 //!
 //! RULE 2 — the `Item` member of the `ItemResponse` a transactional read reports per slot is
 //! the MAP that slot's read projected to, and WHEN it is there is each reader's own rule. On
-//! `TransactGetItems` the member is there only where the get came to at least one PAIR: "If a
-//! requested item could not be retrieved, the corresponding ItemResponse object is Null, or if
-//! the requested item has no projected attributes, the corresponding ItemResponse object is an
-//! empty Map" (`TransactGetItems$Responses`) names the `ItemResponse` OBJECT in both halves, so a
-//! key that held no item and a found item whose projection named nothing of it are alike the slot
-//! with nothing in it. The PartiQL read transaction instead carries the member wherever its
-//! statement MATCHED a row — the map with nothing in it included — and omits it only where it
-//! matched none.
+//! `TransactGetItems` the member is on EVERY slot, holding the map with nothing in it wherever the
+//! get came to no pair, so a key that held no item and a found item whose projection named nothing
+//! of it alike report that empty map. The PartiQL read transaction instead carries the member only
+//! wherever its statement MATCHED a row — the map with nothing in it included — and omits it where
+//! it matched none.
 //! The rows span the slot outcome, the form of a projection that comes to nothing, the
 //! position of such a slot, and both readers that answer in that envelope
 //! (`TransactGetItems` and the PartiQL read transaction), each read beside the single-item
@@ -260,12 +257,11 @@ impl Slot {
         self.reported.clone()
     }
 
-    /// The same member as `TransactGetItems` reports it, under that reader's own rule: there only
-    /// where the get came to at least one PAIR, so a found item whose projection named nothing of
-    /// it is the slot with nothing in it, exactly as a key that held no item is.
+    /// The same member as `TransactGetItems` reports it, under that reader's own rule: on every
+    /// slot, holding the map with nothing in it wherever the get came to no pair — a found item
+    /// whose projection named nothing of it and a key that held no item alike.
     fn in_get_envelope(&self) -> Option<Value> {
-        self.in_envelope()
-            .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
+        Some(self.in_envelope().unwrap_or_else(|| json!({})))
     }
 }
 

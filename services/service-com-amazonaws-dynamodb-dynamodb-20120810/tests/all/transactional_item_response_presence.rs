@@ -3,22 +3,19 @@
 //! What ONE element of a transactional read reports, driven end to end.
 //!
 //! RULE under test: an `ItemResponse` carries the PROJECTED ATTRIBUTES of the item its `Get`
-//! FOUND in the one optional `Item` member it has, and carries that member only where the get
-//! came to at least one PAIR: "If a requested item could not be retrieved, the corresponding
-//! ItemResponse object is Null, or if the requested item has no projected attributes, the
-//! corresponding ItemResponse object is an empty Map" (`TransactGetItems$Responses`) names the
-//! `ItemResponse` OBJECT in both halves, and that object holds nothing but the one member. So a
-//! get that came to pairs reports those pairs, while a get whose projection named no location of
-//! the item it FOUND and a get whose key held no item alike report the structure with nothing in
-//! it. The PartiQL read transaction answers the same envelope under its own slot rule, which
-//! `item_response_projected_pairs` pins; this suite is the `TransactGetItems` half.
+//! FOUND in the one optional `Item` member it has, and `TransactGetItems` carries that member on
+//! EVERY slot: a get that came to pairs reports those pairs, while a get whose projection named no
+//! location of the item it FOUND and a get whose key held no item alike report the member holding
+//! the map with nothing in it. The PartiQL read transaction answers the same envelope under its own
+//! slot rule, which `item_response_projected_pairs` pins; this suite is the `TransactGetItems`
+//! half.
 //!
 //! The rows differ along what the rule generalises over:
 //!
 //! * WHY the get came to no pair: an attribute the item does not hold, that attribute
 //!   behind an alias, a path into a map that holds nothing there, a path past the end of a
 //!   stored list, a path through a scalar, several such paths at once, and a key holding no item
-//!   at all — every one of them the structure with nothing in it;
+//!   at all — every one of them the member with nothing in it;
 //! * WHAT the item holds, so a projection can miss inside each container shape;
 //! * the POSITION of such a get in the transaction — alone, before a get that does project
 //!   something, and after one — because each `ItemResponse` "corresponds to the
@@ -84,14 +81,13 @@ fn get(partition: &str, expression: &str, names: Value) -> Value {
     json!({"Get": element})
 }
 
-/// One row: the case, the element, and the `Item` the element must report — the map it
-/// projected to wherever that map holds at least one pair, and `None` wherever the get came to
-/// none, whether because the projection named no location of the item it found or because the
-/// key held no item at all.
+/// One row: the case, the element, and the `Item` map the element must report — the map it
+/// projected to, which holds nothing wherever the get came to no pair, whether because the
+/// projection named no location of the item it found or because the key held no item at all.
 struct Row {
     case: &'static str,
     element: Value,
-    reported: Option<Value>,
+    reported: Value,
 }
 
 /// The rows, over the projections that come to no pair and the ones that do.
@@ -100,62 +96,62 @@ fn rows() -> Vec<Row> {
         Row {
             case: "an attribute the item does not hold",
             element: get("seed", "absent", Value::Null),
-            reported: None,
+            reported: json!({}),
         },
         Row {
             case: "that attribute behind an alias",
             element: get("seed", "#a", json!({"#a": "absent"})),
-            reported: None,
+            reported: json!({}),
         },
         Row {
             case: "a path into a map that holds nothing there",
             element: get("seed", "doc.gap", Value::Null),
-            reported: None,
+            reported: json!({}),
         },
         Row {
             case: "a path past the end of a stored list",
             element: get("seed", "parts[9]", Value::Null),
-            reported: None,
+            reported: json!({}),
         },
         Row {
             case: "a path through a scalar, which holds no member",
             element: get("seed", "note.gap", Value::Null),
-            reported: None,
+            reported: json!({}),
         },
         Row {
             case: "several paths that all name nothing",
             element: get("seed", "absent, doc.gap, parts[9]", Value::Null),
-            reported: None,
+            reported: json!({}),
         },
         Row {
             case: "a key that holds no item",
             element: get("absent", "note", Value::Null),
-            reported: None,
+            reported: json!({}),
         },
         Row {
             case: "a key that holds no item, read with a projection naming nothing",
             element: get("absent", "absent", Value::Null),
-            reported: None,
+            reported: json!({}),
         },
         Row {
             case: "an attribute the item does hold",
             element: get("seed", "note", Value::Null),
-            reported: Some(json!({"note": {"S": "hello"}})),
+            reported: json!({"note": {"S": "hello"}}),
         },
         Row {
             case: "one path that matches beside two that do not",
             element: get("seed", "absent, tally, parts[9]", Value::Null),
-            reported: Some(json!({"tally": {"N": "3"}})),
+            reported: json!({"tally": {"N": "3"}}),
         },
         Row {
             case: "a path into a map that does match",
             element: get("seed", "doc.leaf", Value::Null),
-            reported: Some(json!({"doc": {"M": {"leaf": {"S": "deep"}}}})),
+            reported: json!({"doc": {"M": {"leaf": {"S": "deep"}}}}),
         },
         Row {
             case: "a path at an index the stored list does hold",
             element: get("seed", "parts[1]", Value::Null),
-            reported: Some(json!({"parts": {"L": [{"S": "one"}]}})),
+            reported: json!({"parts": {"L": [{"S": "one"}]}}),
         },
     ]
 }
@@ -185,19 +181,18 @@ async fn an_item_response_carries_the_map_every_get_projected_to() {
         let response = response_at(&answered, 0);
         assert_eq!(
             response.get("Item"),
-            row.reported.as_ref(),
-            "case {:?}: expected Item {:?}, got {answered}",
+            Some(&row.reported),
+            "case {:?}: expected Item {}, got {answered}",
             row.case,
             row.reported
         );
-        // The `ItemResponse` carries that one member and nothing else, and carries it only
-        // where the get came to a pair to put in it.
+        // The `ItemResponse` carries that one member and nothing else, on every slot: a get that
+        // came to no pair reports it holding nothing rather than leaving it out.
         assert_eq!(
             response.as_object().map(serde_json::Map::len),
-            Some(usize::from(row.reported.is_some())),
-            "case {:?}: expected the ItemResponse to carry {} member(s), got {answered}",
-            row.case,
-            usize::from(row.reported.is_some())
+            Some(1),
+            "case {:?}: expected the ItemResponse to carry 1 member, got {answered}",
+            row.case
         );
     }
 }
@@ -238,8 +233,8 @@ async fn each_position_of_a_transaction_is_answered_on_its_own() {
             );
             assert_eq!(
                 response_at(&answered, at).get("Item"),
-                row.reported.as_ref(),
-                "case {case:?}: expected Item {:?} at {at}, got {answered}",
+                Some(&row.reported),
+                "case {case:?}: expected Item {} at {at}, got {answered}",
                 row.reported
             );
             assert_eq!(

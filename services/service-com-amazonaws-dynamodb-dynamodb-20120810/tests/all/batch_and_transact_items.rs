@@ -87,10 +87,9 @@ async fn stored_everywhere(
         json!({"TransactItems": [{"Get": {"TableName": table, "Key": key}}]}),
     )
     .await;
-    // A transactional read reports no `Item` member at all for a key that holds no item ("If a
-    // requested item could not be retrieved, the corresponding ItemResponse object is Null",
-    // `TransactGetItems$Responses`), which is the absence this helper reports as `Null` beside
-    // the other two readers.
+    // A transactional read reports its `Item` member on every slot and holds the map with nothing
+    // in it for a key that retrieved no pair, which is the absence this helper reports as `Null`
+    // beside the other two readers.
     let from_transaction = transactional["Responses"][0]
         .get("Item")
         .filter(|item| item.as_object().is_some_and(|pairs| !pairs.is_empty()))

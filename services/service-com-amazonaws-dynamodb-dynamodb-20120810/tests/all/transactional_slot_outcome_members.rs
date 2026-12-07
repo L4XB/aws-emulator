@@ -5,15 +5,12 @@
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
 //! read projected to, and which reads leave it out is each reader's own rule. `TransactGetItems`
-//! carries it exactly where the get came to at least one PAIR — "If a requested item could not be
-//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
-//! projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) names the `ItemResponse` OBJECT in both halves, and
-//! `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing else —
-//! so a sparse hit and an absent key are the same empty slot there. The PartiQL read transaction
-//! carries it wherever its statement MATCHED a row, so the sparse hit keeps the member holding
-//! the map with nothing in it. In both the MAP is what the single-item reader projected for the
-//! same key — `GetItem` is the reference for the pairs and for the absence alike.
+//! carries it on EVERY slot, holding the map with nothing in it wherever the get retrieved no
+//! pair — so a sparse hit and an absent key are the same empty MAP there, and a client indexing
+//! `Responses` meets the member on every slot. The PartiQL read transaction instead carries it
+//! only where its statement MATCHED a row, so there a key that held no item is the slot with no
+//! member at all. In both the MAP is what the single-item reader projected for the same key —
+//! `GetItem` is the reference for the pairs and for the absence alike.
 //!
 //! What is pinned here is the INVARIANT per slot, over rows that span EVERY composition of
 //! the three outcomes across three slots (27 of them) — so no position, neighbour or count
@@ -149,16 +146,12 @@ async fn selected(router: &MultiServiceRouter, keys: &[String]) -> Value {
 }
 
 /// What each slot of a `TransactGetItems` answer must carry, over the members the single-item
-/// reader reported: the same map wherever it holds at least one pair, and no member at all
-/// wherever the read came to none — a sparse hit and a key that held nothing alike.
+/// reader reported: that same map on every slot, and the map with nothing in it wherever that
+/// reader reported no member at all — a sparse hit and a key that held nothing alike.
 fn in_get_envelope(reported: &[Option<Value>]) -> Vec<Option<Value>> {
     reported
         .iter()
-        .map(|member| {
-            member
-                .clone()
-                .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
-        })
+        .map(|member| Some(member.clone().unwrap_or_else(|| json!({}))))
         .collect()
 }
 

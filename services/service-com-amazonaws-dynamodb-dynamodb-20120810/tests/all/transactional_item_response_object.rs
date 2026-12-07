@@ -4,16 +4,14 @@
 //! they state, driven end to end over the wire.
 //!
 //! RULE under test: `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item`
-//! member and nothing else, so the object with nothing in it is the object whose member is
-//! absent — and which reads answer with it is each reader's own rule. `TransactGetItems` answers
-//! the empty object wherever its get came to no PAIR: "If a requested item could not be
-//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
-//! projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) names that object in both halves, so a key that held no item
-//! and an item whose projection named no location of it are the same answer. `ExecuteTransaction`
-//! instead carries the member wherever its `SELECT` MATCHED a row, holding the map with nothing
-//! in it where it selected none. So the two readers agree on the pairs and on the key that holds
-//! nothing, and answer the found-but-unprojected read differently, by rule.
+//! member and nothing else, and which reads answer with that member is each reader's own rule.
+//! `TransactGetItems` answers with it on EVERY slot, holding the map with nothing in it wherever
+//! its get came to no PAIR, so a key that held no item and an item whose projection named no
+//! location of it are the same empty map. `ExecuteTransaction` instead carries the member only
+//! wherever its `SELECT` MATCHED a row, holding the map with nothing in it where it selected none,
+//! so a key that holds nothing is the object with no member there. The two readers therefore agree
+//! on the pairs and on the found-but-unprojected read, and answer the key that holds nothing
+//! differently, by rule.
 //!
 //! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
 //! pair and the position of such a get among its neighbours by
@@ -63,7 +61,7 @@ async fn seeded() -> MultiServiceRouter {
 
 /// One row: the case, the attributes both readers are asked for, the partition they address,
 /// and the whole `ItemResponse` object each must report — one per reader, because the two slot
-/// rules part company on an item that was found and projected to no pair.
+/// rules part company on a key that holds no item at all.
 struct Row {
     case: &'static str,
     attributes: &'static str,
@@ -79,21 +77,21 @@ fn rows() -> Vec<Row> {
             case: "none of the named attributes",
             attributes: "absent",
             partition: "seed",
-            in_get: json!({}),
+            in_get: json!({"Item": {}}),
             in_statement: json!({"Item": {}}),
         },
         Row {
             case: "none of two named attributes",
             attributes: "absent, vanished",
             partition: "seed",
-            in_get: json!({}),
+            in_get: json!({"Item": {}}),
             in_statement: json!({"Item": {}}),
         },
         Row {
             case: "an attribute of a key that holds no item",
             attributes: "note",
             partition: "nothing",
-            in_get: json!({}),
+            in_get: json!({"Item": {}}),
             in_statement: json!({}),
         },
         Row {

@@ -3,17 +3,13 @@
 //! The BODY `TransactGetItems` answers for a get that produced no attribute, driven end to end
 //! over the wire.
 //!
-//! RULE under test: a `TransactGetItems` slot carries its one optional `Item` member only where
-//! that get produced at least one name-value pair; wherever it produced none the slot is the
-//! `ItemResponse` object with nothing in it. "If a requested item could not be retrieved, the
-//! corresponding ItemResponse object is Null, or if the requested item has no projected
-//! attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) names the `ItemResponse` OBJECT in both halves, and
-//! `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` member and nothing
-//! else — so the object with nothing in it is the object whose member is absent, and a key that
-//! held no item and an item whose projection named no location of it are the SAME answer. The
-//! member's PRESENCE is therefore this reader's whole report that the get was productive, which
-//! is what a client reading the slots positionally tests.
+//! RULE under test: a `TransactGetItems` slot carries its one optional `Item` member on EVERY
+//! read, holding the name-value pairs that get came to and the map with nothing in it wherever it
+//! came to none — so emptiness, never the member's absence, is how this reader reports a get that
+//! retrieved nothing, and a key that held no item and an item whose projection named no location
+//! of it are the same answer. A client reading the slots positionally can therefore index
+//! `Responses` and size `Item` on every slot without a null guard, which is what the tests below
+//! drive.
 //!
 //! The rows span what the rule generalises over: WHY the get produced nothing (a key that holds
 //! no item, a top-level attribute the item does not hold, that attribute behind an alias, a
@@ -25,8 +21,8 @@
 //! each `ItemResponse` "corresponds to the TransactGetItem object in the same position".
 //!
 //! The PartiQL read transaction answers the same envelope under its own, different slot rule —
-//! there a statement that MATCHED a row keeps the member holding the map with nothing in it — so
-//! the last test below is the guard that this reader's rule was not applied to that one.
+//! there a statement that matched NO row is the slot with no member at all — so the last test
+//! below is the guard that this reader's rule was not applied to that one.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -194,8 +190,8 @@ async fn a_get_that_produced_nothing_is_the_slot_with_nothing_in_it() {
         let responses = transacted(&router, &[read]).await;
         assert_eq!(
             responses,
-            json!([{}]),
-            "case {case:?}: expected the body [{{}}], got {responses}"
+            json!([{"Item": {}}]),
+            "case {case:?}: expected the body [{{\"Item\": {{}}}}], got {responses}"
         );
     }
 }
@@ -219,14 +215,14 @@ async fn two_unproductive_gets_in_one_transaction_are_both_empty() {
     let router = seeded().await;
 
     // The rule is per ENTRY, not per call: a second unproductive get in the same transaction is
-    // its own empty slot. Each addresses its own key, so the pair is a legal transaction.
+    // its own empty map. Each addresses its own key, so the pair is a legal transaction.
     for (case, read) in unproductive() {
         let beside = Read::of("other", "vanished");
         let responses = transacted(&router, &[read, beside]).await;
         assert_eq!(
             responses,
-            json!([{}, {}]),
-            "case {case:?}: expected both slots empty, got {responses}"
+            json!([{"Item": {}}, {"Item": {}}]),
+            "case {case:?}: expected both slots to carry the empty Item map, got {responses}"
         );
     }
 }
@@ -236,23 +232,23 @@ async fn a_mixed_transaction_keeps_every_slot_in_request_order() {
     let router = seeded().await;
 
     // An `ItemResponse` "corresponds to the TransactGetItem object in the same position", so a
-    // productive get keeps its pairs beside an empty slot, in either order.
+    // productive get keeps its pairs beside an empty one, in either order.
     for (case, read) in unproductive() {
         for (productive_case, produced, expected) in productive() {
             let case = format!("{case} beside {productive_case}");
             let first = transacted(&router, &[read.clone(), produced.clone()]).await;
             assert_eq!(
                 first,
-                json!([{}, {"Item": expected.clone()}]),
-                "case {case:?} (empty first): expected the empty slot then Item {expected}, got \
-                 {first}"
+                json!([{"Item": {}}, {"Item": expected.clone()}]),
+                "case {case:?} (empty first): expected the empty Item map then Item {expected}, \
+                 got {first}"
             );
             let last = transacted(&router, &[produced, read.clone()]).await;
             assert_eq!(
                 last,
-                json!([{"Item": expected.clone()}, {}]),
-                "case {case:?} (empty last): expected Item {expected} then the empty slot, got \
-                 {last}"
+                json!([{"Item": expected.clone()}, {"Item": {}}]),
+                "case {case:?} (empty last): expected Item {expected} then the empty Item map, \
+                 got {last}"
             );
         }
     }

@@ -5,14 +5,11 @@
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
 //! read projected to, and each reader of that envelope states for itself when there is no member
-//! at all. `TransactGetItems` carries it only where its get came to at least one PAIR — "If a
-//! requested item could not be retrieved, the corresponding ItemResponse object is Null, or if
-//! the requested item has no projected attributes, the corresponding ItemResponse object is an
-//! empty Map" (`TransactGetItems$Responses`) names the `ItemResponse` OBJECT in both halves — so
-//! a slot whose key held no item and a slot whose projection named no location of the item it
-//! FOUND are alike the object with nothing in it. The PartiQL read transaction instead carries
-//! the member wherever its statement MATCHED a row, so one transaction answers both slot shapes
-//! at once and each reader is read on its own rule.
+//! at all. `TransactGetItems` carries it on EVERY slot, so a slot whose key held no item and a
+//! slot whose projection named no location of the item it FOUND alike carry the member holding the
+//! map with nothing in it. The PartiQL read transaction instead carries the member only where its
+//! statement MATCHED a row, so a key that holds nothing is the object with no member there, and
+//! one transaction answers both slot shapes at once with each reader read on its own rule.
 //!
 //! The suites beside this one pin each shape per reader
 //! (`transactional_item_response_presence`, `item_response_projected_pairs`,
@@ -90,11 +87,11 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
     let router = seeded().await;
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
-    // The slot each reader reports for an item that was FOUND and projected to no pair: nothing
-    // at all in the `TransactGetItems` object, and the member holding the map with nothing in it
-    // in the PartiQL read transaction's.
-    let unproductive = json!({});
+    // The slot each reader reports for an item that was FOUND and projected to no pair, and for a
+    // key that holds no item: `TransactGetItems` carries the member holding the map with nothing
+    // in it for both, while the PartiQL read transaction carries it only for the row it matched.
     let empty_map = json!({"Item": {}});
+    let no_member = json!({});
     // Each row: the reads, the whole body `TransactGetItems` must answer with, and the whole body
     // the PartiQL read transaction must answer with — one rule per reader, read over one set of
     // reads.
@@ -106,8 +103,8 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "gone", projection: "note" },
             ],
-            json!([pairs.clone(), unproductive.clone(), {}]),
-            json!([pairs.clone(), empty_map.clone(), {}]),
+            json!([pairs.clone(), empty_map.clone(), empty_map.clone()]),
+            json!([pairs.clone(), empty_map.clone(), no_member.clone()]),
         ),
         (
             "a key that holds nothing, an empty projection and pairs",
@@ -116,8 +113,8 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "other", projection: "note" },
             ],
-            json!([{}, unproductive.clone(), pairs.clone()]),
-            json!([{}, empty_map.clone(), pairs.clone()]),
+            json!([empty_map.clone(), empty_map.clone(), pairs.clone()]),
+            json!([no_member.clone(), empty_map.clone(), pairs.clone()]),
         ),
         (
             "an empty projection between two keys that hold nothing",
@@ -126,8 +123,8 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "missing", projection: "absent" },
             ],
-            json!([{}, unproductive, {}]),
-            json!([{}, empty_map, {}]),
+            json!([empty_map.clone(), empty_map.clone(), empty_map.clone()]),
+            json!([no_member.clone(), empty_map, no_member]),
         ),
         (
             "one read alone, which came to its pair",

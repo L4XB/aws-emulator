@@ -6,15 +6,11 @@
 //! RULE under test: the `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape", shape="ItemResponse")` — one optional `Item` targeting
 //! `AttributeMap` and nothing else) holds what that read projected, and a `TransactGetItems`
-//! slot carries it only where the get came to at least one PAIR: "If a requested item could not
-//! be retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
-//! projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) names the `ItemResponse` OBJECT in both halves, and that object
-//! holds nothing but the one member — so a get that came to pairs reports exactly those pairs,
-//! while a get whose projection named no location of the item it FOUND and a get whose key held
-//! no item at all are the SAME empty object. The PartiQL read transaction answers the same
-//! envelope under its own slot rule, where a statement that MATCHED a row and selected nothing
-//! still carries the member holding the map with nothing in it.
+//! slot carries it on EVERY read — so a get that came to pairs reports exactly those pairs, while
+//! a get whose projection named no location of the item it FOUND and a get whose key held no item
+//! at all alike report the member holding the map with nothing in it. The PartiQL read transaction
+//! answers the same envelope under its own slot rule, where a statement that matched NO row is the
+//! slot with no member at all.
 //!
 //! What is pinned here is the INVARIANT, over rows that differ along what the rule
 //! generalises over: why the read came to no pair (an attribute the item does not hold, a
@@ -91,11 +87,12 @@ fn item_at(responses: &Value, at: usize) -> Option<Value> {
 enum Slot {
     /// The pairs the read projected to.
     Pairs,
-    /// The member, holding the map with nothing in it — what the PartiQL read transaction reports
-    /// for a statement that matched a row and selected nothing of it.
+    /// The member, holding the map with nothing in it — what `TransactGetItems` reports wherever a
+    /// get came to no pair, and the PartiQL read transaction for a statement that matched a row
+    /// and selected nothing of it.
     EmptyMap,
-    /// No member at all: the `ItemResponse` object with nothing in it, which is what
-    /// `TransactGetItems` reports wherever a get came to no pair.
+    /// No member at all: the `ItemResponse` object with nothing in it, which is what the PartiQL
+    /// read transaction reports for a statement that matched no row.
     NoMember,
 }
 
@@ -136,7 +133,7 @@ async fn a_get_that_projected_no_pair_reports_the_empty_item_response() {
     let router = seeded().await;
 
     // Why the get's projection came to nothing OF THE ITEM IT FOUND, each form on its own: the
-    // get came to no pair, so its slot is the `ItemResponse` object with nothing in it.
+    // get came to no pair, so its slot carries the member holding the map with nothing in it.
     for (case, element) in [
         ("an attribute the item does not hold", get("seed", "absent")),
         (
@@ -159,19 +156,19 @@ async fn a_get_that_projected_no_pair_reports_the_empty_item_response() {
         let responses = transacted(&router, vec![element]).await;
         assert_eq!(
             responses,
-            json!([{}]),
-            "case {case:?}: expected one ItemResponse with nothing in it, got {responses}"
+            json!([{"Item": {}}]),
+            "case {case:?}: expected one ItemResponse holding the empty Item map, got {responses}"
         );
-        assert_pair_backed(case, &responses, &[Slot::NoMember]);
+        assert_pair_backed(case, &responses, &[Slot::EmptyMap]);
     }
 }
 
 #[tokio::test]
-async fn a_get_whose_key_held_no_item_reports_no_item_member() {
+async fn a_get_whose_key_held_no_item_reports_the_empty_item_map() {
     let router = seeded().await;
 
-    // Nothing was retrieved, so the slot carries no member at all — whatever the get asked
-    // for of the item that was not there.
+    // Nothing was retrieved, so the member holds the map with nothing in it — whatever the get
+    // asked for of the item that was not there.
     for (case, element) in [
         ("a key that holds no item", get("absent", "note")),
         (
@@ -182,10 +179,10 @@ async fn a_get_whose_key_held_no_item_reports_no_item_member() {
         let responses = transacted(&router, vec![element]).await;
         assert_eq!(
             responses,
-            json!([{}]),
-            "case {case:?}: expected one ItemResponse carrying no Item, got {responses}"
+            json!([{"Item": {}}]),
+            "case {case:?}: expected one ItemResponse holding the empty Item map, got {responses}"
         );
-        assert_pair_backed(case, &responses, &[Slot::NoMember]);
+        assert_pair_backed(case, &responses, &[Slot::EmptyMap]);
     }
 }
 
@@ -237,20 +234,20 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
         (
             "two gets that both projected no pair",
             vec![get("seed", "absent"), get("other", "vanished")],
-            json!([{}, {}]),
-            &[Slot::NoMember, Slot::NoMember][..],
+            json!([{"Item": {}}, {"Item": {}}]),
+            &[Slot::EmptyMap, Slot::EmptyMap][..],
         ),
         (
             "a get without pairs before one with them",
             vec![get("seed", "absent"), get("other", "note")],
-            json!([{}, {"Item": matching.clone()}]),
-            &[Slot::NoMember, Slot::Pairs][..],
+            json!([{"Item": {}}, {"Item": matching.clone()}]),
+            &[Slot::EmptyMap, Slot::Pairs][..],
         ),
         (
             "a get without pairs after one with them",
             vec![get("other", "note"), get("seed", "parts[9]")],
-            json!([{"Item": matching.clone()}, {}]),
-            &[Slot::Pairs, Slot::NoMember][..],
+            json!([{"Item": matching.clone()}, {"Item": {}}]),
+            &[Slot::Pairs, Slot::EmptyMap][..],
         ),
         (
             "a missing key, a missed projection and a get with pairs",
@@ -259,8 +256,8 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
                 get("seed", "doc.gap"),
                 get("other", "note"),
             ],
-            json!([{}, {}, {"Item": matching.clone()}]),
-            &[Slot::NoMember, Slot::NoMember, Slot::Pairs][..],
+            json!([{"Item": {}}, {"Item": {}}, {"Item": matching.clone()}]),
+            &[Slot::EmptyMap, Slot::EmptyMap, Slot::Pairs][..],
         ),
     ] {
         let responses = transacted(&router, elements.clone()).await;

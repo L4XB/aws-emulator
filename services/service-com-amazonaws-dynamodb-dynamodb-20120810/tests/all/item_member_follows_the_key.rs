@@ -6,17 +6,13 @@
 //! RULE under test: the one optional `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape",shape="ItemResponse")`) holds the map that slot's read
 //! projected to, and each reader of that envelope states for itself when there is no member at
-//! all. A `TransactGetItems` slot carries the member only where its get came to at least one
-//! PAIR — "If a requested item could not be retrieved, the corresponding ItemResponse object is
-//! Null, or if the requested item has no projected attributes, the corresponding ItemResponse
-//! object is an empty Map" (`TransactGetItems$Responses`) names the `ItemResponse` OBJECT in
-//! both halves, and that object holds nothing but the one member — so a key that held no item
-//! and an item whose projection named no location of it are the same empty slot. The PartiQL
-//! read transaction instead carries the member wherever its statement MATCHED a row, holding the
-//! map with nothing in it where the projection selected nothing. The single-item reader states
-//! what each read came TO in its own member ("If there is no matching item, GetItem does not
-//! return any data and there will be no Item element in the response"), so it is the reference
-//! the map in every slot is held to.
+//! all. A `TransactGetItems` slot carries the member on EVERY read, so a key that held no item
+//! and an item whose projection named no location of it alike carry it holding the map with
+//! nothing in it. The PartiQL read transaction instead carries the member only wherever its
+//! statement MATCHED a row, holding the map with nothing in it where the projection selected
+//! nothing. The single-item reader states what each read came TO in its own member ("If there is
+//! no matching item, GetItem does not return any data and there will be no Item element in the
+//! response"), so it is the reference the map in every slot is held to.
 //!
 //! The rows differ along what the rule generalises over: what the key holds (an item with the
 //! projected attribute, an item without it, no item at all), the FORM of the projection that
@@ -73,13 +69,11 @@ struct Row {
 
 impl Row {
     /// The `Item` member a `TransactGetItems` slot must report for this row: the map the read
-    /// projected to wherever it holds at least one pair, and nothing at all wherever the get came
-    /// to no pair — the key that held no item and the item the projection named no location of
-    /// alike — whose whole `ItemResponse` is then the object with nothing in it.
+    /// projected to, which that reader carries on every slot — the map with nothing in it wherever
+    /// the get came to no pair, the key that held no item and the item the projection named no
+    /// location of alike.
     fn in_get_envelope(&self) -> Option<Value> {
-        self.reported
-            .clone()
-            .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
+        Some(self.reported.clone().unwrap_or_else(|| json!({})))
     }
 
     /// The `Item` member a PartiQL read transaction's slot must report for this row: the map the
@@ -205,15 +199,14 @@ async fn every_slot_reports_the_member_its_own_read_decides() {
             "case {:?} (TransactGetItems): expected Item {in_envelope:?}, got {responses}",
             row.case,
         );
-        // The envelope carries that one member and nothing else, and a key that held no item is
-        // the object with nothing in it.
+        // The envelope carries that one member and nothing else, on every slot: a key that held
+        // no item reports it holding the map with nothing in it.
         assert_eq!(
             responses[0].as_object().map(serde_json::Map::len),
-            Some(usize::from(in_envelope.is_some())),
-            "case {:?} (TransactGetItems): expected the ItemResponse to carry {} member(s), got \
+            Some(1),
+            "case {:?} (TransactGetItems): expected the ItemResponse to carry 1 member, got \
              {responses}",
-            row.case,
-            usize::from(in_envelope.is_some())
+            row.case
         );
     }
 }

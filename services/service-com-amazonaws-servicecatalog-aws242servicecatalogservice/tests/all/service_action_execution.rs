@@ -515,6 +515,11 @@ struct NotFoundCase {
     /// The self-service action the request names: `None` for the one the case created and
     /// associated.
     service_action_id: Option<&'static str>,
+    /// The error code that identifier's absence is reported with: the provisioned product
+    /// the action would be executed ON is judged as an input of the execute request, so its
+    /// absence is a `ValidationException`, while the action itself takes the modelled
+    /// not-found.
+    expected_code: &'static str,
 }
 
 /// An identifier that resolves to no stored resource is refused in that resource's own
@@ -526,11 +531,13 @@ async fn an_execution_naming_a_resource_nothing_stores_is_refused_for_that_resou
             case: "a provisioned-product id nothing stored carries",
             provisioned_product_id: Some("pp-nothingstores"),
             service_action_id: None,
+            expected_code: "ValidationException",
         },
         NotFoundCase {
             case: "a self-service action id nothing stored carries",
             provisioned_product_id: None,
             service_action_id: Some("act-nothingstores"),
+            expected_code: "ResourceNotFoundException",
         },
     ];
 
@@ -569,8 +576,9 @@ async fn an_execution_naming_a_resource_nothing_stores_is_refused_for_that_resou
         );
         assert_eq!(
             error_code(&refused),
-            "ResourceNotFoundException",
-            "case {}: expected the modelled not-found, got {refused}",
+            case.expected_code,
+            "case {}: expected the code that identifier's absence is reported with, got \
+             {refused}",
             case.case
         );
         assert_eq!(

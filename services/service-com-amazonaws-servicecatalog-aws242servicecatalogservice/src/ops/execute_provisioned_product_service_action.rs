@@ -179,13 +179,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
             }
 
-            // The provisioned product the action is executed ON, addressed by id alone.
+            // The provisioned product the action is executed ON, addressed by id alone. One
+            // that resolves to nothing — never stored, or terminated — is refused as an
+            // invalid input rather than as the modelled not-found
+            // (`provisioned_product_not_found`).
             let Some(provisioned) = state.provisioned_product(&input.provisioned_product_id, now)
             else {
-                return Err(not_found(crate::state::not_found_message(
-                    crate::state::KIND_PROVISIONED_PRODUCT,
-                    &input.provisioned_product_id,
-                )));
+                return Err(provisioned_product_not_found(
+                    crate::state::not_found_message(
+                        crate::state::KIND_PROVISIONED_PRODUCT,
+                        &input.provisioned_product_id,
+                    ),
+                ));
             };
             let provisioned = provisioned.clone();
 
@@ -390,8 +395,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// This operation's not-found error, carrying the sentence the resource that could not be
-/// resolved is reported missing with: the provisioned product, the self-service action and
-/// the pair that is not associated are each refused in their own words.
+/// resolved is reported missing with: the self-service action and the pair that is not
+/// associated are each refused in their own words. The provisioned product the action would
+/// be executed ON does NOT take this channel — see [`provisioned_product_not_found`].
 fn not_found(message: String) -> ExecuteProvisionedProductServiceActionError {
     ExecuteProvisionedProductServiceActionErrorModeled::ResourceNotFoundException(
         ResourceNotFoundException {
@@ -411,5 +417,21 @@ fn not_found(message: String) -> ExecuteProvisionedProductServiceActionError {
 /// is answered through the channel that carries an error the model does not list, not as the
 /// modelled `InvalidStateException`.
 fn not_executable(message: String) -> ExecuteProvisionedProductServiceActionError {
+    crate::scaffolded::Scaffolded::validation(message)
+}
+
+/// This operation's refusal of a `ProvisionedProductId` that names no provisioned product
+/// this account holds.
+///
+/// The provisioned product an action is executed ON is judged as an INPUT of the execute
+/// request, the same way the status it is in is: Service Catalog refuses both with HTTP 400
+/// and the error code `ValidationException` — RECORDED BEHAVIOUR (corpus
+/// `simparity-behavioral-aws-v1`, check
+/// `servicecatalog.execute-service-action-unknown-provisioned-product-rejected`) — so the
+/// absence is answered through the channel that carries an error the model does not list,
+/// not as the modelled `ResourceNotFoundException` the other resources this operation
+/// resolves are reported missing with. The sentence is unchanged: the same words every read
+/// of a provisioned product reports a missing one with.
+fn provisioned_product_not_found(message: String) -> ExecuteProvisionedProductServiceActionError {
     crate::scaffolded::Scaffolded::validation(message)
 }

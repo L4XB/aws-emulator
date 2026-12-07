@@ -121,7 +121,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## CreateOpenIDConnectProvider
 
-- **Input:** `Url` (string, len 1..255, required), `ClientIDList` (list<string>), `ThumbprintList` (list<string>), `Tags` (list<Tag>, len 0..50), `ContextProvider` (ContextProvider), `IdentityCenterInstanceArn` (string, len 1..1224)
+- **Input:** `Url` (string, len 1..255, required), `ClientIDList` (list<string>), `ThumbprintList` (list<string>), `Tags` (list<Tag>, len 0..50), `ContextProvider` (ContextProvider), `IdentityCenterInstanceArn` (string, len 10..1224)
 - **Output:** `OpenIDConnectProviderArn` (string, len 20..2048), `Tags` (list<Tag>, len 0..50)
 - **Errors:** `ConcurrentModificationException (HTTP 409)`, `EntityAlreadyExistsException (HTTP 409)`, `InvalidInputException (HTTP 400)`, `LimitExceededException (HTTP 409)`, `OpenIdIdpCommunicationErrorException (HTTP 400)`, `ServiceFailureException (HTTP 500)`
 
@@ -145,7 +145,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## CreateSAMLProvider
 
-- **Input:** `SAMLMetadataDocument` (string, len 1000..10000000, required), `Name` (string, len 1..128, pattern ^[\w._-]+$, required), `Tags` (list<Tag>, len 0..50), `AssertionEncryptionMode` (assertionEncryptionModeType, one of: Allowed | Required), `AddPrivateKey` (string, len 1..16384, pattern ^[\u0009\u000A\u000D\u0020-\u00FF]+$), `ContextProvider` (ContextProvider), `IdentityCenterInstanceArn` (string, len 1..1224)
+- **Input:** `SAMLMetadataDocument` (string, len 1000..10000000, required), `Name` (string, len 1..128, pattern ^[\w._-]+$, required), `Tags` (list<Tag>, len 0..50), `AssertionEncryptionMode` (assertionEncryptionModeType, one of: Allowed | Required), `AddPrivateKey` (string, len 1..16384, pattern ^[\u0009\u000A\u000D\u0020-\u00FF]+$), `ContextProvider` (ContextProvider), `IdentityCenterInstanceArn` (string, len 10..1224)
 - **Output:** `SAMLProviderArn` (string, len 20..2048), `Tags` (list<Tag>, len 0..50)
 - **Errors:** `ConcurrentModificationException (HTTP 409)`, `EntityAlreadyExistsException (HTTP 409)`, `InvalidInputException (HTTP 400)`, `LimitExceededException (HTTP 409)`, `ServiceFailureException (HTTP 500)`
 
@@ -562,7 +562,7 @@ contents — read that shape in the model above when you need its own members.
 ## GetOpenIDConnectProvider
 
 - **Input:** `OpenIDConnectProviderArn` (string, len 20..2048, required)
-- **Output:** `Url` (string, len 1..255), `ClientIDList` (list<string>), `ThumbprintList` (list<string>), `CreateDate` (timestamp), `Tags` (list<Tag>, len 0..50), `ContextProvider` (ContextProvider), `IdentityCenterInstanceArn` (string, len 1..1224), `IdentityStoreArn` (string, len 20..2048)
+- **Output:** `Url` (string, len 1..255), `ClientIDList` (list<string>), `ThumbprintList` (list<string>), `CreateDate` (timestamp), `Tags` (list<Tag>, len 0..50), `ContextProvider` (ContextProvider), `IdentityCenterInstanceArn` (string, len 10..1224), `IdentityStoreArn` (string, len 62..93)
 - **Errors:** `InvalidInputException (HTTP 400)`, `NoSuchEntityException (HTTP 404)`, `ServiceFailureException (HTTP 500)`
 
 ## GetOrganizationsAccessReport
@@ -610,7 +610,7 @@ contents — read that shape in the model above when you need its own members.
 ## GetSAMLProvider
 
 - **Input:** `SAMLProviderArn` (string, len 20..2048, required)
-- **Output:** `SAMLProviderUUID` (string, len 22..64, pattern ^[A-Z0-9]+$), `SAMLMetadataDocument` (string, len 1000..10000000), `ContextProvider` (ContextProvider), `SAMLKeyHashes` (list<SAMLKeyHashEntry>), `CreateDate` (timestamp), `ValidUntil` (timestamp), `Tags` (list<Tag>, len 0..50), `AssertionEncryptionMode` (assertionEncryptionModeType, one of: Allowed | Required), `PrivateKeyList` (list<SAMLPrivateKey>, len 0..2), `IdentityCenterInstanceArn` (string, len 1..1224), `IdentityStoreArn` (string, len 20..2048)
+- **Output:** `SAMLProviderUUID` (string, len 22..64, pattern ^[A-Z0-9]+$), `SAMLMetadataDocument` (string, len 1000..10000000), `ContextProvider` (ContextProvider), `SAMLKeyHashes` (list<SAMLKeyHashEntry>), `CreateDate` (timestamp), `ValidUntil` (timestamp), `Tags` (list<Tag>, len 0..50), `AssertionEncryptionMode` (assertionEncryptionModeType, one of: Allowed | Required), `PrivateKeyList` (list<SAMLPrivateKey>, len 0..2), `IdentityCenterInstanceArn` (string, len 10..1224), `IdentityStoreArn` (string, len 62..93)
 - **Errors:** `InvalidInputException (HTTP 400)`, `NoSuchEntityException (HTTP 404)`, `ServiceFailureException (HTTP 500)`
 
 ## GetServerCertificate
@@ -1240,7 +1240,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## UpdateOpenIDConnectProvider
 
-- **Input:** `OpenIDConnectProviderArn` (string, len 20..2048, required), `ContextProvider` (ContextProvider), `IdentityCenterInstanceArn` (string, len 1..1224), `RemoveContextProvider` (boolean, default false, required), `RemoveIdentityCenterInstance` (boolean, default false, required)
+- **Input:** `OpenIDConnectProviderArn` (string, len 20..2048, required), `ContextProvider` (ContextProvider), `IdentityCenterInstanceArn` (string, len 10..1224), `RemoveContextProvider` (boolean, default false, required), `RemoveIdentityCenterInstance` (boolean, default false, required)
 - **Output:** (no members)
 - **Errors:** `ConcurrentModificationException (HTTP 409)`, `InvalidInputException (HTTP 400)`, `NoSuchEntityException (HTTP 404)`, `ServiceFailureException (HTTP 500)`
 
@@ -1264,7 +1264,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## UpdateSAMLProvider
 
-- **Input:** `SAMLMetadataDocument` (string, len 1000..10000000), `SAMLProviderArn` (string, len 20..2048, required), `AssertionEncryptionMode` (assertionEncryptionModeType, one of: Allowed | Required), `AddPrivateKey` (string, len 1..16384, pattern ^[\u0009\u000A\u000D\u0020-\u00FF]+$), `RemovePrivateKey` (string, len 22..64, pattern ^[A-Z0-9]+$), `ContextProvider` (ContextProvider), `IdentityCenterInstanceArn` (string, len 1..1224), `RemoveContextProvider` (boolean, default false, required), `RemoveIdentityCenterInstance` (boolean, default false, required)
+- **Input:** `SAMLMetadataDocument` (string, len 1000..10000000), `SAMLProviderArn` (string, len 20..2048, required), `AssertionEncryptionMode` (assertionEncryptionModeType, one of: Allowed | Required), `AddPrivateKey` (string, len 1..16384, pattern ^[\u0009\u000A\u000D\u0020-\u00FF]+$), `RemovePrivateKey` (string, len 22..64, pattern ^[A-Z0-9]+$), `ContextProvider` (ContextProvider), `IdentityCenterInstanceArn` (string, len 10..1224), `RemoveContextProvider` (boolean, default false, required), `RemoveIdentityCenterInstance` (boolean, default false, required)
 - **Output:** `SAMLProviderArn` (string, len 20..2048)
 - **Errors:** `ConcurrentModificationException (HTTP 409)`, `InvalidInputException (HTTP 400)`, `LimitExceededException (HTTP 409)`, `NoSuchEntityException (HTTP 404)`, `ServiceFailureException (HTTP 500)`
 

@@ -301,13 +301,13 @@ pub fn status_in_prose(status: &str) -> String {
 /// configuration. An operation on the gateway's TARGETS is refused in a
 /// different sentence, which is [`gateway_target_status_conflict`]'s.
 ///
-/// A gateway reaches `READY` on the clock, so a mutation that CHANGES its
-/// configuration is refused while it is still `CREATING`, `UPDATING` or on its
-/// way out in `DELETING`: nothing is wrong with the request's members, so
-/// `reason` is [`VALIDATION_REASON_RESOURCE_CONFLICT`] and there is no
-/// `fieldList`. A gateway's DELETION is not one of those mutations — it is the
-/// last transition of the gateway's own lifecycle and supersedes any the clock
-/// still owes it, so it is served from every status.
+/// A gateway reaches a settled status on the clock, so a call on its own
+/// lifecycle — a change of its configuration, and the deletion of the gateway
+/// itself — is refused while it is still `CREATING` or `UPDATING`, or (for a
+/// change) on its way out in `DELETING`: nothing is wrong with the request's
+/// members, so `reason` is [`VALIDATION_REASON_RESOURCE_CONFLICT`] and there is
+/// no `fieldList`. Which status serves which call is
+/// [`gateway_lifecycle`]'s.
 pub fn gateway_status_conflict(operation: &str, status: &str) -> ValidationException {
     ValidationException {
         message: format!(
@@ -1887,7 +1887,13 @@ pub mod delete_idempotency;
 /// read of a bundle reports them in the one form. Re-exported, so a handler
 /// names `crate::state::…` for it exactly as it does for the records themselves.
 pub mod component_configurations;
+/// Which status a gateway has SETTLED in, and the refusal a call on the
+/// gateway's own lifecycle owes while the clock still owes it a transition.
+/// Re-exported, so a handler names `crate::state::…` for it exactly as it does
+/// for the gateway record it is about.
+pub mod gateway_lifecycle;
 pub use component_configurations::*;
+pub use gateway_lifecycle::*;
 pub use delete_idempotency::*;
 pub use ec2_vpc_placement::*;
 pub use harnesses::*;

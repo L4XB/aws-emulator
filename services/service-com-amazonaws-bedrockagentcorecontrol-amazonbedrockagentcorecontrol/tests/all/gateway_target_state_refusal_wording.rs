@@ -402,9 +402,10 @@ async fn a_target_operation_is_refused_in_the_target_familys_own_sentence() {
 async fn an_operation_on_the_gateway_itself_keeps_the_gateway_familys_sentence() {
     // (case, the operation attempted, its HTTP method, the status as that family's sentence
     // spells it)
-    // A gateway's own DELETION is not among them: it is the last transition of the gateway's
-    // lifecycle and is served from every status, which
-    // `tests/all/gateway_delete_is_served_from_every_status.rs` pins.
+    // A gateway's own DELETION is refused in this same sentence, which
+    // `tests/all/gateway_delete_is_served_from_every_status.rs` pins over the whole of
+    // `GatewayStatus`; here the point is only that the two FAMILIES word their refusals
+    // differently, so one row of the gateway family is enough.
     let rows: [(&str, &str, &str, &str); 1] = [
         (
             "UpdateGateway while the gateway is still being created",

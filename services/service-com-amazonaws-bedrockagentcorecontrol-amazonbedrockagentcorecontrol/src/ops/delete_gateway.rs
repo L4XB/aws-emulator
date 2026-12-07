@@ -8,10 +8,11 @@
 //! of it, `GetGateway` above all, resolves to the modelled `ResourceNotFoundException`.
 //! That is how a client that deletes a gateway and polls for it to disappear finishes.
 //!
-//! The deletion is the LAST transition of a gateway's lifecycle, so no status the gateway
-//! reports withholds it: one the clock has not finished creating or updating yet, and one
-//! that settled into a failed status, are accepted by the same call that removes a ready
-//! one — the deletion supersedes whatever transition was still owed.
+//! The deletion is a call on the gateway's own LIFECYCLE, so it waits on the status the
+//! gateway reports: one the clock has not finished creating or updating yet is left to
+//! finish and the delete is refused `ValidationException` (400) naming this operation and
+//! that status, while a gateway at rest — ready, or settled into a failed status — is
+//! removed. A repeat of a deletion already accepted reports that same gateway again.
 //!
 //! A gateway that still has a target attached serves no deletion at all: a target is
 //! addressed only through its gateway, so the delete is refused `ValidationException`
@@ -196,16 +197,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `DeleteGateway` is `@idempotent`, so a repeat while the deletion is
         // still under way reports that same gateway instead of re-arming the
         // clock.
-        //
-        // No status the gateway reports withholds the deletion: it is the last
-        // transition of the gateway's lifecycle and supersedes any the clock
-        // still owes it, so a gateway mid-create, mid-update or settled into a
-        // failed status is accepted for removal exactly as a ready one is. The
-        // model gates the delete on nothing but the gateway's own existence, and
-        // a status that withheld it would leave a gateway that never settles
-        // undeletable. The one thing that conflicts with it is a dependent the
-        // caller has to remove first.
         if !record.is_deleting() {
+            // A gateway serves a call on its own lifecycle only from a status it
+            // has settled in: one the clock has not finished creating or updating
+            // is left to finish provisioning, and the caller is told to come back,
+            // rather than having a gateway that was still being built destroyed
+            // under it. Nothing is written before the refusal.
+            if let Some(refusal) =
+                crate::state::refusal_for_gateway_deletion(Self::NAME, record, now)
+            {
+                return Err(DeleteGatewayErrorModeled::ValidationException(refusal).into());
+            }
+
             // A target is addressed only THROUGH the gateway that serves it, so a
             // gateway that still has one attached is not destroyed: the delete is
             // refused as the conflict with the gateway's own dependents that it is,

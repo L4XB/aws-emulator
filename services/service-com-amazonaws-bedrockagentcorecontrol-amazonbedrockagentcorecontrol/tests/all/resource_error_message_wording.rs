@@ -399,8 +399,8 @@ async fn a_version_a_stored_runtime_never_published_is_reported_with_that_versio
 /// it is refused with the operation it was, the status spelled as prose, and the remedy.
 ///
 /// The rows are the operations that CHANGE a gateway's configuration. A gateway's own
-/// deletion is not one of them: it is the last transition of the gateway's lifecycle and is
-/// served from every status (`tests/all/gateway_delete_is_served_from_every_status.rs`).
+/// deletion is refused in the same sentence, over the whole of `GatewayStatus`, in
+/// `tests/all/gateway_delete_is_served_from_every_status.rs`.
 #[tokio::test]
 async fn an_operation_a_gateways_status_cannot_serve_is_refused_in_one_sentence() {
     // (case, the operation under test, the request that moves the gateway out of CREATING

@@ -20,10 +20,11 @@
 //!   about; and it stays a transition a client waits out by POLLING the resource rather than
 //!   an open-ended one.
 //!
-//! A gateway's own DELETION is outside that window: it is the last transition of the
-//! gateway's lifecycle and supersedes whichever one the clock still owes, so it is served
-//! from the transient status too — only a mutation of the gateway's CONFIGURATION is keyed
-//! on the status the due instant implies.
+//! Every call on the gateway's own lifecycle is keyed on the status that due instant implies
+//! — the change of its configuration and the deletion of the gateway alike — so while the
+//! window lasts both are refused and the gateway is left to finish. Which status serves which
+//! call is pinned over the whole of `GatewayStatus` in
+//! `tests/all/gateway_delete_is_served_from_every_status.rs`.
 //!
 //! The tests below pin all three halves of that rule: the status a stored due instant
 //! implies (and that reads never move it), the SIZE of the window every gateway-family
@@ -80,7 +81,7 @@ pub(crate) fn router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 
 /// A SigV4 `Authorization` header for this service: what the router routes on, and what the
 /// handlers read the ARN Region from.
-fn authorization() -> String {
+pub(crate) fn authorization() -> String {
     format!(
         "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{REGION}/bedrock-agentcore/\
          aws4_request, SignedHeaders=host, Signature=abc"
@@ -233,7 +234,7 @@ pub(crate) fn hold_transient(engine: &Arc<engine::InMemoryEngine>, id: &str) {
 
 /// Make the gateway's clock-owed transition fall due, so the next request materialises the
 /// settled status without waiting a span out on the wall clock.
-fn settle_now(engine: &Arc<engine::InMemoryEngine>, id: &str) {
+pub(crate) fn settle_now(engine: &Arc<engine::InMemoryEngine>, id: &str) {
     let store = engine.state::<Store>();
     let mut store = store.lock();
     let gateway = store
@@ -268,12 +269,11 @@ const GATEWAY_NOT_FOUND: &str = "Failed to retrieve gateway because it doesn't e
                                  request with a different resource identifier.";
 
 /// RULE: the status a gateway reports is the one its stored due instant implies — and
-/// reading it, however often, moves nothing. A mutation of the gateway's CONFIGURATION is
-/// refused while that instant is still ahead, in the modelled sentence; the gateway's own
-/// DELETION is not, because a deletion is the last transition of the gateway's lifecycle and
-/// supersedes the one the clock still owes: it is served from the transient status, the
-/// gateway reports `DELETING` from then on, and it is gone once the removal the delete owes
-/// falls due.
+/// reading it, however often, moves nothing. Every call on the gateway's own lifecycle is
+/// refused while that instant is still ahead, in the modelled sentence: the change of its
+/// configuration and the deletion of the gateway alike. Once the instant passes the gateway
+/// reports the status it settled in, the delete is served, the gateway reports `DELETING`
+/// from then on, and it is gone once the removal the delete owes falls due.
 ///
 /// The rows differ along the `authorizerType` the gateway was created with (every value
 /// `AuthorizerType` declares, `CUSTOM_JWT` with the configuration it requires) and along
@@ -353,8 +353,41 @@ async fn a_gateway_serves_its_delete_from_the_status_its_due_instant_implies() {
             text(&survived, "status")
         );
 
-        // The deletion is not keyed on the window: the same gateway the update could not
-        // touch is accepted for removal while it is still CREATING.
+        // The deletion is keyed on the same window: the gateway the update could not touch
+        // serves no delete either while the clock still owes it the transition out of
+        // CREATING, and the refusal is the same sentence with this operation's own name in
+        // it.
+        let (status, refused) = delete_gateway(&router, &id).await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: a delete inside the window is the modelled 400, got {status} {} \
+             ({refused})",
+            error_code(&refused)
+        );
+        assert_eq!(
+            text(&refused, "message"),
+            status_conflict("DeleteGateway", "Creating"),
+            "case {case:?}: expected the modelled state-conflict sentence, got {:?}",
+            text(&refused, "message")
+        );
+        let (status, kept) = get_gateway(&router, &id).await;
+        assert_eq!(
+            (status, text(&kept, "status").as_str()),
+            (200, "CREATING"),
+            "case {case:?}: the refused delete left the gateway alone, got {status} {} ({kept})",
+            text(&kept, "status")
+        );
+
+        // Once the transition the clock owed comes due, the identical delete is served.
+        settle_now(&engine, &id);
+        let (status, settled) = get_gateway(&router, &id).await;
+        assert_eq!(
+            (status, text(&settled, "status").as_str()),
+            (200, "READY"),
+            "case {case:?}: the gateway settles on the clock, got {status} {} ({settled})",
+            text(&settled, "status")
+        );
         let (status, accepted) = delete_gateway(&router, &id).await;
         assert_eq!(
             (

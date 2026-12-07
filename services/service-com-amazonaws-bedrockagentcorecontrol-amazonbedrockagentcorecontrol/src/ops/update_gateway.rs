@@ -304,14 +304,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A gateway whose deletion has been accepted is on its way out, so it is not
         // a gateway an update can reconfigure, and neither is one the clock has not
-        // finished creating or updating yet: a gateway serves a mutation only in the
-        // terminal status it settles into.
-        let status = record.status_at(now).to_string();
-        if status != crate::state::STATUS_READY {
-            return Err(UpdateGatewayErrorModeled::ValidationException(
-                crate::state::gateway_status_conflict(Self::NAME, &status),
-            )
-            .into());
+        // finished creating or updating yet: a gateway serves a change of its own
+        // configuration only from a status it has settled in — the same precondition
+        // the deletion of the gateway waits on.
+        if let Some(refusal) = crate::state::refusal_for_gateway_change(Self::NAME, record, now) {
+            return Err(UpdateGatewayErrorModeled::ValidationException(refusal).into());
         }
 
         // Every mutable member of the gateway is replaced by what this request

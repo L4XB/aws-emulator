@@ -25,9 +25,9 @@
 //!    deleted gateway carried. A gateway that still has a TARGET attached serves no
 //!    deletion at all until that target is deleted (the dependent-children precondition
 //!    `tests/all/gateway_dependent_children.rs` covers over a table of its own).
-//! 3. A gateway serves a mutation only in the terminal status it settles into: while the
-//!    clock still owes it a transition — `CREATING` after a create, `UPDATING` after an
-//!    update, `DELETING` after a delete — both mutations are refused `400`
+//! 3. A gateway serves a call on its own lifecycle only from a status it has settled in:
+//!    while the clock still owes it a transition — `CREATING` after a create, `UPDATING`
+//!    after an update, `DELETING` after a delete — the mutation is refused `400`
 //!    `ValidationException` naming the operation and the status, and nothing is written.
 //!    The rows differ along the status and the operation.
 
@@ -879,9 +879,10 @@ async fn the_gateway_mutations_refuse_what_the_model_states_they_must() {
 /// after an update, `DELETING` after a delete — every non-terminal `GatewayStatus` this
 /// service drives, from `smithy_query shape=GatewayStatus`).
 ///
-/// `DeleteGateway` is NOT one of those mutations: a deletion is the last transition of the
-/// gateway's own lifecycle and supersedes any the clock still owes it, so it is served from
-/// every status — pinned in `tests/all/gateway_delete_is_served_from_every_status.rs`.
+/// `DeleteGateway` waits on the same settled status, with the one carve-out that the status an
+/// accepted deletion itself left behind (`DELETING`) answers the `@idempotent` repeat rather
+/// than refusing it — pinned over the whole of `GatewayStatus` in
+/// `tests/all/gateway_delete_is_served_from_every_status.rs`.
 #[tokio::test]
 async fn a_gateway_the_clock_still_owes_a_transition_refuses_a_configuration_change() {
     // (case, the status to leave the gateway in, that status as the refusal's prose spells

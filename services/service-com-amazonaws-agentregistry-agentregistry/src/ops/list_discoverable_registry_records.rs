@@ -155,34 +155,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let filters = input.filters.unwrap_or_default();
+
+        // A filter's `name` and its `values` are as much part of a well-formed request
+        // as each other: one filter narrows ONE dimension to ONE of the values that
+        // dimension admits, so a name no dimension is read in, a `values` list of any
+        // other length, or a value the named dimension does not have, is refused rather
+        // than applied. Checked for every filter before the caller is authorized, before
+        // the registry is resolved and before any record is read, so whether a request is
+        // well formed never depends on who asked or on what the store holds.
+        //
+        // Each filter the request carried is resolved HERE into the dimension it names
+        // ([`filter_dimension`], the one lookup into [`RECORD_FILTER_DIMENSIONS`]) paired
+        // with the single value it narrows that dimension to: the shape a record is read
+        // against below. The names this read admits are therefore that one table's own
+        // entries — the same table the value set and the record reader come from — so what
+        // is applied cannot name a dimension no value was admitted for, and a name admitted
+        // here cannot be one no record can be read in.
+        let mut narrowed: Vec<(&FilterDimension, &str)> = Vec::with_capacity(filters.len());
         for filter in &filters {
-            if !REGISTRY_RECORD_FILTER_NAME_VALUES.contains(&filter.name.as_str()) {
+            // Unreachable for a name outside the enumerated type: `RegistryRecordFilter$name`
+            // targets `RegistryRecordFilterName`, so the boundary validator refuses one
+            // before `handle` runs. Stated anyway, so the names this handler admits are the
+            // dimensions it reads and nothing silently falls back.
+            let Some(dimension) = filter_dimension(&filter.name) else {
                 return Err(field_validation(
                     "filters",
                     &format!(
                         "'{}' is not a supported filter name; supported names are {}.",
                         filter.name,
-                        REGISTRY_RECORD_FILTER_NAME_VALUES.join(", ")
+                        filter_dimension_names().join(", ")
                     ),
                 ));
-            }
-        }
-
-        // A filter's `values` is as much part of a well-formed request as its name:
-        // one filter narrows ONE dimension to ONE of the values that dimension
-        // admits, so a `values` list of any other length, or a value the named
-        // dimension does not have, is refused rather than applied. Checked for every
-        // filter before the caller is authorized, before the registry is resolved and
-        // before any record is read, so whether a request is well formed never depends
-        // on who asked or on what the store holds.
-        //
-        // Each filter the request carried is resolved HERE into the dimension it names
-        // ([`filter_dimension`], the one lookup into [`RECORD_FILTER_DIMENSIONS`]) paired
-        // with the single value it narrows that dimension to: the shape a record is read
-        // against below, so what is applied cannot name a dimension the validation above
-        // did not admit a value of.
-        let mut narrowed: Vec<(&FilterDimension, &str)> = Vec::with_capacity(filters.len());
-        for filter in &filters {
+            };
             if filter.values.len() != VALUES_PER_FILTER {
                 return Err(validation(&format!(
                     "Filter {} must specify exactly one value.",
@@ -190,14 +194,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
             for value in &filter.values {
-                let Some(dimension) = filter_dimension(&filter.name)
-                    .filter(|dimension| dimension.admissible_values.contains(&value.as_str()))
-                else {
+                if !dimension.admissible_values.contains(&value.as_str()) {
                     return Err(validation(&format!(
                         "Invalid value for filter {}: {value}",
                         filter.name
                     )));
-                };
+                }
                 narrowed.push((dimension, value.as_str()));
             }
         }
@@ -327,8 +329,8 @@ const VALUES_PER_FILTER: usize = 1;
 /// refused rather than misread as a record id.
 const TOKEN_PREFIX: &str = "v1:";
 
-/// The `recordType` member of `RegistryRecordFilterName`; validated against the
-/// model's own `REGISTRY_RECORD_FILTER_NAME_VALUES` before it is matched here.
+/// The `recordType` member of `RegistryRecordFilterName`, as the entry of
+/// [`RECORD_FILTER_DIMENSIONS`] a filter spelling it resolves to.
 const FILTER_RECORD_TYPE: &str = "recordType";
 
 /// The `descriptorType` member of `RegistryRecordFilterName`.
@@ -396,12 +398,14 @@ struct FilterDimension {
 /// holds — is not expressible. A member added to `RegistryRecordFilterName` is one entry
 /// here, the way the parallel filterable-field set of the search read is one table
 /// (`FILTERABLE_RECORD_FIELDS`).
+///
+/// It is also the one set of NAMES a `filters` entry may carry: a name is admissible
+/// exactly because it has an entry here, so no name can be admitted anywhere without the
+/// value set and the reader that make it filterable. The entries read in the order this
+/// service states an enumerated type's set in — lexicographic by member name, which is the
+/// order the generated catalogue of `RegistryRecordFilterName` carries — so the set
+/// [`filter_dimension_names`] lists reads alike wherever that set appears.
 const RECORD_FILTER_DIMENSIONS: &[FilterDimension] = &[
-    FilterDimension {
-        name: FILTER_RECORD_TYPE,
-        admissible_values: RECORD_TYPE_VALUES,
-        matches: |record: &RegistryRecord, value: &str| record.record_type == value,
-    },
     FilterDimension {
         name: FILTER_DESCRIPTOR_TYPE,
         admissible_values: &crate::state::DESCRIPTOR_TYPE_KEYS,
@@ -412,6 +416,11 @@ const RECORD_FILTER_DIMENSIONS: &[FilterDimension] = &[
                 .any(|present| present == value)
         },
     },
+    FilterDimension {
+        name: FILTER_RECORD_TYPE,
+        admissible_values: RECORD_TYPE_VALUES,
+        matches: |record: &RegistryRecord, value: &str| record.record_type == value,
+    },
 ];
 
 /// The dimension `filter_name` narrows, or `None` for a name no filter may carry: the one
@@ -421,6 +430,16 @@ fn filter_dimension(filter_name: &str) -> Option<&'static FilterDimension> {
     RECORD_FILTER_DIMENSIONS
         .iter()
         .find(|dimension| dimension.name == filter_name)
+}
+
+/// The names a `filters` entry may carry: the entries of [`RECORD_FILTER_DIMENSIONS`],
+/// read off the same table the lookup above resolves a filter through, so the set a
+/// refusal lists is the set that refusal was decided by.
+fn filter_dimension_names() -> Vec<&'static str> {
+    RECORD_FILTER_DIMENSIONS
+        .iter()
+        .map(|dimension| dimension.name)
+        .collect()
 }
 
 /// Whether `record` satisfies every filter the request carried: filters are conjunctive,

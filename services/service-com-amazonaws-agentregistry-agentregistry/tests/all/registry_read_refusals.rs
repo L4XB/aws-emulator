@@ -39,7 +39,13 @@
 //!    are ONE table, so a value the list read admits is exactly a value it can read off a
 //!    record — over both members of `RegistryRecordFilterName`, every value each of them
 //!    admits, records carrying one value of a dimension and none of it, every pair of
-//!    values the two dimensions can be filtered on at once, and values outside the sets.
+//!    values the two dimensions can be filtered on at once, and values outside the sets;
+//! 8. which NAMES a `filters` entry may carry comes from that same one table, so a name is
+//!    admissible exactly when the read can narrow by it: every name the model declares is
+//!    served and narrows the page, a name the enumerated type does not declare is answered
+//!    by that type's own clause, and the only filter refusal a caller reads back is about a
+//!    filter's `values` — over both members, the first and last value each admits, values
+//!    outside those sets, five forms of undeclared name and requests carrying two filters.
 //!
 //! Two tests pin the other direction: a value AT each published bound is served, and a
 //! registry that DOES resolve is served by every read — so the refusals above are about
@@ -1650,4 +1656,185 @@ async fn every_value_a_filter_dimension_admits_is_also_read_off_a_record() {
             .await;
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Rule 8: which NAMES a `filters` entry may carry comes from that same one table.
+// ---------------------------------------------------------------------------
+
+/// Names `RegistryRecordFilterName` does not declare, in the forms a caller reaches for: a
+/// name this model spells nowhere, a declared name in another casing, a declared name with a
+/// suffix, a declared name written with a separator, and the empty string. Each is a value
+/// outside the enumerated type `RegistryRecordFilter$name` targets
+/// (`smithy_query(query="shape", shape="RegistryRecordFilter")`), so the validating walk
+/// refuses it before the read's own handler runs.
+const NAMES_THE_TYPE_DOES_NOT_DECLARE: [&str; 5] = [
+    "no-such-filter-name",
+    "RECORDTYPE",
+    "recordTypes",
+    "descriptor_type",
+    "",
+];
+
+/// The member path the validating walk states a clause about the FIRST filter's name at, as
+/// `tests/all/enum_value_set_order.rs` pins the whole sentence.
+const FIRST_FILTER_NAME_PATH: &str = "filters.1.member.name";
+
+/// What tells a refusal about a filter's NAME from one about its value: the fixed part of
+/// the sentence a read would state for a name no dimension of its table is read in. The
+/// enumerated type above answers such a name first, so this fragment reaches no caller — and
+/// a declared name, which that type admits, must never draw it either.
+const NAME_REFUSAL_FRAGMENT: &str = "is not a supported filter name";
+
+/// THE RULE: which names a `filters` entry may carry and which values each of those names
+/// narrows its dimension to come from the ONE dimension table, so a name is admissible
+/// exactly when the read can narrow by it: every name `RegistryRecordFilterName` declares is
+/// served and narrows the page by that dimension's own reader, a name the type does not
+/// declare is answered by that type's own constraint clause, and the only filter refusals a
+/// caller can read back are the ones about a filter's `values` — never one about a name the
+/// type already admitted.
+///
+/// The rows span what the rule generalises over: both members of
+/// `RegistryRecordFilterName` (through this crate's generated catalogue of it), the first and
+/// the last value each of those dimensions admits, values outside a dimension's set (a value
+/// of the other dimension and one no dimension has), five forms of name the type does not
+/// declare, and — since one loop now decides a filter's name, its value count and its value
+/// — requests carrying two filters, where the refusal is the first offending filter's in
+/// request order.
+#[tokio::test]
+async fn the_names_a_filter_may_carry_are_the_dimensions_whose_values_it_narrows() {
+    let rows = dimension_rows();
+    let router = dimension_router(&rows);
+
+    // Every name the model declares resolves to a dimension of that table: the read serves
+    // it and narrows the page by that dimension's own reader, rather than refusing it as a
+    // name it reads no record in.
+    for filter_name in REGISTRY_RECORD_FILTER_NAME_VALUES.iter().copied() {
+        let values = dimension_values(filter_name);
+        let first = values[0];
+        let last = *values.last().expect("a dimension admits at least one value");
+        for value in [first, last] {
+            let case = format!("{filter_name}={value} is admitted and narrows the page");
+            let expected = records_carrying(&rows, &[(filter_name, value)]);
+            assert!(
+                !expected.is_empty(),
+                "case {case:?}: a record must carry this value for the read to be exercised"
+            );
+            let body = json!({ "filters": [filter(filter_name, &[value])] });
+            let ids = listed(&router, &case, &body).await;
+            assert_eq!(
+                ids, expected,
+                "case {case:?}: expected {expected:?}, got {ids:?}"
+            );
+        }
+
+        // A name the type declares is never refused for its NAME: a filter carrying it and
+        // a value its dimension does not have is refused about that VALUE, whichever form
+        // the offending value takes.
+        let other = REGISTRY_RECORD_FILTER_NAME_VALUES
+            .iter()
+            .copied()
+            .find(|name| *name != filter_name)
+            .expect("RegistryRecordFilterName has another member");
+        for value in [admissible_value(other), NO_DIMENSION_HAS_IT] {
+            let case = format!("{filter_name} given {value}");
+            let body = json!({ "filters": [filter(filter_name, &[value])] });
+            assert_filter_refused(
+                &router,
+                &case,
+                FILTER_TABLE_REGISTRY,
+                &body,
+                &invalid_value(filter_name, value),
+            )
+            .await;
+        }
+    }
+
+    // A name the enumerated type does not declare is answered by that type's own clause,
+    // stated at the member the name sits at — so the sentence a read would state for a name
+    // no dimension is read in reaches no caller, which is why the admissible-name set has to
+    // be the table the values come from.
+    let well_formed_value = admissible_value(REGISTRY_RECORD_FILTER_NAME_VALUES[0]);
+    for name in NAMES_THE_TYPE_DOES_NOT_DECLARE {
+        let case = format!("a filter named {name:?}");
+        let body = json!({ "filters": [filter(name, &[well_formed_value])] });
+        let (status, response) = post(&router, &list_path(FILTER_TABLE_REGISTRY), &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status}: {response}"
+        );
+        let code = error_code(&response);
+        assert!(
+            code.contains("ValidationException"),
+            "case {case:?}: expected a ValidationException, got {code:?}: {response}"
+        );
+        let actual = stated(&response);
+        assert!(
+            actual.contains(FIRST_FILTER_NAME_PATH),
+            "case {case:?}: expected a clause at {FIRST_FILTER_NAME_PATH:?}, got {actual:?}"
+        );
+        assert!(
+            !actual.contains(NAME_REFUSAL_FRAGMENT),
+            "case {case:?}: no caller reads a sentence about an unsupported filter name, got \
+             {actual:?}"
+        );
+    }
+
+    // One loop decides a filter's name, its value count and its value, so a request carrying
+    // two filters is refused about the first offending filter in request order — and a
+    // request whose filters are all well formed is served.
+    let first_name = REGISTRY_RECORD_FILTER_NAME_VALUES[0];
+    let second_name = REGISTRY_RECORD_FILTER_NAME_VALUES
+        .iter()
+        .copied()
+        .find(|name| *name != first_name)
+        .expect("RegistryRecordFilterName has another member");
+    let admitted_first = admissible_value(first_name);
+    let admitted_second = admissible_value(second_name);
+    // (case, the two filters the request carries, the sentence it is refused with)
+    let ordered: [(&str, Value, String); 3] = [
+        (
+            "the first filter's value count offends and the second's value does too",
+            json!([
+                filter(first_name, &[admitted_first, admitted_first]),
+                filter(second_name, &[NO_DIMENSION_HAS_IT]),
+            ]),
+            exactly_one_value(first_name),
+        ),
+        (
+            "the first filter is well formed and the second's value offends",
+            json!([
+                filter(first_name, &[admitted_first]),
+                filter(second_name, &[NO_DIMENSION_HAS_IT]),
+            ]),
+            invalid_value(second_name, NO_DIMENSION_HAS_IT),
+        ),
+        (
+            "the first filter's value offends and the second's count does too",
+            json!([
+                filter(first_name, &[NO_DIMENSION_HAS_IT]),
+                filter(second_name, &[admitted_second, admitted_second]),
+            ]),
+            invalid_value(first_name, NO_DIMENSION_HAS_IT),
+        ),
+    ];
+    for (case, filters, expected) in ordered {
+        let body = json!({ "filters": filters });
+        assert_filter_refused(&router, case, FILTER_TABLE_REGISTRY, &body, &expected).await;
+    }
+
+    let case = "both dimensions filtered at once, each by a value it admits";
+    let expected = records_carrying(
+        &rows,
+        &[(first_name, admitted_first), (second_name, admitted_second)],
+    );
+    let body = json!({ "filters": [
+        filter(first_name, &[admitted_first]),
+        filter(second_name, &[admitted_second]),
+    ] });
+    let ids = listed(&router, case, &body).await;
+    assert_eq!(
+        ids, expected,
+        "case {case:?}: expected {expected:?}, got {ids:?}"
+    );
 }

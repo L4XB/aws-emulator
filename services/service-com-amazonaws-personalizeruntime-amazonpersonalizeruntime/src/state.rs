@@ -97,6 +97,7 @@
 //! truth for the refusals named above and for nothing else.
 
 pub mod authorization;
+pub mod columns;
 pub mod filter;
 pub mod ingested;
 pub mod resolution;
@@ -108,6 +109,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ::aws_smithy_schema_server::ViolationKind;
 
 pub use authorization::authorization_refusal;
+pub use columns::names_same_column;
 pub use filter::{BoundFilter, Entity, EntryFacts, FilterExpression, FilterKind};
 pub use ingested::{Ingested, RecordedInteractions};
 pub use resolution::Activated;
@@ -1037,7 +1039,13 @@ fn num_results_outside(kind: ViolationKind) -> Denied {
     )
 }
 
-/// The Items-dataset columns the stored catalog carries, across every entry.
+/// The Items-dataset columns the stored catalog carries, across every entry, each under
+/// the name its own entry keys it by.
+///
+/// A column a reader NAMES is matched against these through the one correspondence a
+/// column name is identified by ([`columns`]), so the spelling an entry happens to key a
+/// field under — a schema field's own, or the `properties` key the ingestion plane took
+/// the value under — never decides whether the catalog has that column.
 pub fn catalog_columns(items: &[Item]) -> BTreeSet<String> {
     items
         .iter()
@@ -1166,6 +1174,14 @@ pub fn requested_metadata_columns(
 /// metadata in recommendations has to have been enabled on the campaign or
 /// recommender, and the columns come "from your Items dataset". `None` carries through
 /// a request that asked for no metadata.
+///
+/// A requested column NAMES a field of that dataset, so it is matched against the
+/// catalog's columns as a field name ([`columns`]) and not as a string: a request naming
+/// the field the way a schema spells it asks for the column whichever spelling the
+/// catalog keys the value under, and asking twice for one field in two spellings asks for
+/// one column. The admitted columns are returned as the REQUEST spelled them, because
+/// that is the name the caller asked for the field under and the key the response reports
+/// it by ([`metadata_for`]).
 pub fn metadata_columns_in_catalog(
     requested: Option<&[String]>,
     metadata_enabled: bool,
@@ -1183,13 +1199,16 @@ pub fn metadata_columns_in_catalog(
     }
     let mut columns: Vec<String> = Vec::new();
     for column in requested {
-        if !columns_in_catalog.contains(column) {
+        if !columns::is_among(
+            columns_in_catalog.iter().map(String::as_str),
+            column,
+        ) {
             return Err(Denied::constraint(
                 METADATA_COLUMNS_PATH,
                 "the column is not in the Items dataset",
             ));
         }
-        if !columns.contains(column) {
+        if !columns::is_among(columns.iter().map(String::as_str), column) {
             columns.push(column.clone());
         }
     }
@@ -1206,17 +1225,21 @@ pub fn metadata_columns_in_catalog(
 /// does not carry is left out of the map rather than reported empty: the value is
 /// absent in the stored Items dataset, and an entry carrying none of the requested
 /// columns is therefore reported with an empty map, not with no member.
+///
+/// A requested column names a dataset FIELD, so the entry's value for it is read through
+/// the one correspondence a column name is identified by ([`columns`]) — the spelling the
+/// entry keys that field under does not decide whether the value comes back — and is
+/// reported under the name the request asked for it by.
 pub fn metadata_for(
     attributes: &BTreeMap<String, String>,
-    columns: Option<&[String]>,
+    requested: Option<&[String]>,
 ) -> Option<HashMap<String, String>> {
-    let columns = columns?;
+    let requested = requested?;
     Some(
-        columns
+        requested
             .iter()
             .filter_map(|column| {
-                attributes
-                    .get(column)
+                columns::value_of(attributes, column)
                     .map(|value| (column.clone(), value.clone()))
             })
             .collect(),

@@ -64,6 +64,7 @@ use std::time::SystemTime;
 
 use ::service_com_amazonaws_personalizeevents_amazonpersonalizeevents::state as ingestion;
 
+use super::columns;
 use super::filter::EntryFacts;
 use super::{Action, Item};
 
@@ -357,16 +358,23 @@ fn in_dataset_group(dataset_arn: &str, group_arn: &str) -> bool {
 /// Copy the `kind` records of `dataset` into `into`, as metadata columns keyed by entity
 /// id. A record put again for an id replaced the earlier one where it was stored, so the
 /// columns here are the ones the latest put left.
+///
+/// A record's `properties` key names a column of the dataset ([`columns`]), so it is
+/// applied as that FIELD's value: a record naming one field twice, in two spellings of its
+/// name, describes one column rather than two. The row is filled through
+/// [`columns::Row`], which indexes it by field, so a record costs one indexed write per
+/// property however many columns it carries.
 fn collect_records(
     into: &mut BTreeMap<String, BTreeMap<String, String>>,
     dataset: &ingestion::Dataset,
     kind: ingestion::MetadataKind,
 ) {
     for (id, record) in dataset.records(kind) {
-        let columns = into.entry(id.clone()).or_default();
+        let mut row = columns::Row::holding(into.remove(id).unwrap_or_default());
         for (name, value) in properties(record.properties.as_ref()) {
-            columns.insert(name, value);
+            row.set(&name, value);
         }
+        into.insert(id.clone(), row.into_columns());
     }
 }
 
@@ -449,59 +457,53 @@ impl<'a> InteractionRecord<'a> {
 /// AFTERWARDS, through [`merge_properties`], so a property can never shadow a derived
 /// column.
 fn interaction_columns(record: InteractionRecord<'_>) -> BTreeMap<String, String> {
-    let mut columns = BTreeMap::new();
+    let mut row = columns::Row::default();
     if let Some(user_id) = record.user_id {
-        columns.insert(USER_ID_COLUMN.to_string(), user_id.to_string());
+        row.set(USER_ID_COLUMN, user_id.to_string());
     }
     if let Some(entity_id) = record.entity_id {
-        columns.insert(record.entity_id_column.to_string(), entity_id.to_string());
+        row.set(record.entity_id_column, entity_id.to_string());
     }
-    columns.insert(
-        TIMESTAMP_COLUMN.to_string(),
-        record.timestamp_secs.to_string(),
-    );
-    columns.insert(EVENT_TYPE_COLUMN.to_string(), record.event_type.to_string());
+    row.set(TIMESTAMP_COLUMN, record.timestamp_secs.to_string());
+    row.set(EVENT_TYPE_COLUMN, record.event_type.to_string());
     if let Some(event_value) = record.event_value {
-        columns.insert(EVENT_VALUE_COLUMN.to_string(), event_value.to_string());
+        row.set(EVENT_VALUE_COLUMN, event_value.to_string());
     }
     if !record.impression.is_empty() {
-        columns.insert(IMPRESSION_COLUMN.to_string(), record.impression.join("|"));
+        row.set(IMPRESSION_COLUMN, record.impression.join("|"));
     }
     if let Some(recommendation_id) = record.recommendation_id {
-        columns.insert(
-            RECOMMENDATION_ID_COLUMN.to_string(),
-            recommendation_id.to_string(),
-        );
+        row.set(RECOMMENDATION_ID_COLUMN, recommendation_id.to_string());
     }
-    merge_properties(&mut columns, record.properties);
-    columns
+    merge_properties(&mut row, record.properties);
+    row.into_columns()
 }
 
-/// Merge a record's `properties` into `columns`, DROPPING any whose name is a column the
-/// row ALREADY DERIVED from the stored record — the keys `columns` holds when this is
-/// called: what identifies a row and when it happened come from the record, so a property
-/// a caller happens to name the same cannot reshape it.
+/// Merge a record's `properties` into `row`, DROPPING any whose name is a column the row
+/// ALREADY DERIVED from the stored record — the keys `row` holds when this is called: what
+/// identifies a row and when it happened come from the record, so a property a caller
+/// happens to name the same cannot reshape it.
 ///
 /// A column the row derived NOTHING for — a name its own record carries no value under, so
-/// `columns` holds no key for it — is not that row's identity to protect, and the property
-/// is kept like any other: dropping it would lose a value the ingestion plane stored and
+/// `row` holds no key for it — is not that row's identity to protect, and the property is
+/// kept like any other: dropping it would lose a value the ingestion plane stored and
 /// leave the column absent, which no filter predicate can match. The derived keys are
-/// snapshotted first, so one property can never shadow another that differs from it only
-/// in case. Names are compared case-insensitively, the way Personalize compares a schema
-/// field name.
-fn merge_properties(
-    columns: &mut BTreeMap<String, String>,
-    raw: Option<&::serde_json::Value>,
-) {
-    let derived: Vec<String> = columns.keys().cloned().collect();
+/// snapshotted first, so one property can never shadow another that merely names the same
+/// field.
+///
+/// A property key and a column name are two spellings of one dataset field, so both sides
+/// of that decision read the name as the FIELD it names ([`columns`]): a property naming a
+/// derived column is dropped whichever spelling it is written in, and a property that is
+/// kept fills one column for its field rather than one per spelling. The derived fields
+/// are taken as the row's own index ([`columns::Row::fields`]), so screening a property
+/// costs one lookup rather than a walk of the row.
+fn merge_properties(row: &mut columns::Row, raw: Option<&::serde_json::Value>) {
+    let derived = row.fields();
     for (name, value) in properties(raw) {
-        if derived
-            .iter()
-            .any(|column| column.eq_ignore_ascii_case(&name))
-        {
+        if columns::among_fields(&derived, &name) {
             continue;
         }
-        columns.insert(name, value);
+        row.set(&name, value);
     }
 }
 
@@ -601,12 +603,22 @@ fn merge(
 
     let mut merged: Vec<(String, f64, BTreeMap<String, String>)> = Vec::new();
     let mut held: BTreeSet<String> = BTreeSet::new();
-    for (id, base_score, mut attributes) in stored {
-        if let Some(columns) = records.get(&id) {
-            for (name, value) in columns {
-                attributes.insert(name.clone(), value.clone());
+    for (id, base_score, attributes) in stored {
+        let attributes = match records.get(&id) {
+            // A record's column is the value of the dataset FIELD it names, so it replaces
+            // the fitted value of that field under the name the fitted catalog keys it by
+            // ([`columns`]) rather than adding a second column for the same field. The
+            // fitted columns are indexed once per entry, so the overlay is one indexed
+            // write per record column.
+            Some(record) => {
+                let mut row = columns::Row::holding(attributes);
+                for (name, value) in record {
+                    row.set(name, value.clone());
+                }
+                row.into_columns()
             }
-        }
+            None => attributes,
+        };
         let recorded = since_fitted.get(id.as_str()).copied().unwrap_or_default();
         held.insert(id.clone());
         merged.push((id, base_score + recorded as f64, attributes));

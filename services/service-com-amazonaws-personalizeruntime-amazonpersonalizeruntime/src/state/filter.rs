@@ -1288,8 +1288,14 @@ fn evaluate(clause: &BoundClause, facts: EntryFacts<'_>) -> bool {
 /// value carries at either end is part of that value, as much as whitespace inside it
 /// is. A comparison of QUANTITIES is unaffected: the number a value names is read past
 /// the whitespace around it ([`numeric`]).
+///
+/// A clause's column NAMES a field of its dataset, so the value it reads is the one the
+/// row holds for that field, under whichever of the field's spellings the row keys it by
+/// ([`super::columns`]) — a value the ingestion plane stored under the camel case a
+/// `properties` key is documented to use is the value of the column a clause spells the
+/// way a schema field is spelled.
 fn holds_for(clause: &BoundClause, columns: &BTreeMap<String, String>) -> bool {
-    let Some(stored) = columns.get(&clause.column) else {
+    let Some(stored) = super::columns::value_of(columns, &clause.column) else {
         return false;
     };
     let held = || stored.split(VALUE_SEPARATOR_WITHIN_COLUMN);

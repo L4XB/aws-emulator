@@ -3,8 +3,16 @@
 //! @op CreateBillingView
 //! Mints a `CUSTOM` billing view, persists it in this service's state keyed by the
 //! ARN it mints, and answers with that ARN and the record's `createdAt`.
-//! `clientToken` makes the call idempotent: a replay returns the ARN the first
-//! call minted and creates no second view. A caller that is not the management
+//! `clientToken` makes the call idempotent: a replay of the same request
+//! returns the ARN the first call minted and creates no second view, while a
+//! token reused for a request asking for DIFFERENT attributes is refused with
+//! `ConflictException` (409) naming the view that token already minted, rather
+//! than answered with a view the caller never asked for — the comparison every
+//! writer of an `@idempotencyToken` member in this crate makes against the
+//! request it recorded ([`crate::state::BillingViewCreation`]). What a token
+//! remembers lives exactly as long as the view it named: the delete that
+//! removes that view reclaims the record with it, so the token is free for a
+//! create of its own afterwards. A caller that is not the management
 //! account of the organization AWS Organizations holds — read from that
 //! service's own store, so an account becomes one by creating an organization
 //! there — is refused with `ValidationException` (400) before anything is
@@ -180,6 +188,31 @@ fn source_view_not_found(arn: &str) -> CreateBillingViewError {
     .into()
 }
 
+/// Refuse a `clientToken` that already created a DIFFERENT billing view, in the
+/// modeled `ConflictException` shape (HTTP 409) this operation declares: the
+/// request "would cause a conflict with the current state of a service resource
+/// associated with the request", and the resource it conflicts with is the view
+/// that token already minted, which this refusal names.
+///
+/// The same channel and the same sentence shape this crate's other create under
+/// an `@idempotencyToken` refuses the reuse of one with
+/// (`CreateContractualInvestmentAttestation`), with this operation's resource.
+fn client_token_made_another_view(arn: &str) -> CreateBillingViewError {
+    CreateBillingViewErrorModeled::ConflictException(ConflictException {
+        message: CLIENT_TOKEN_REUSED_MESSAGE.to_string(),
+        resource_id: arn.to_string(),
+        resource_type: crate::state::BILLING_VIEW_RESOURCE_TYPE.to_string(),
+    })
+    .into()
+}
+
+/// The sentence [`client_token_made_another_view`] refuses with. FIXED for this
+/// error class: it names neither the token nor any attribute of either request,
+/// so a caller learns from the refusal that its token was spent on another
+/// view, not what that view holds — `name` and `description` are `@sensitive`.
+const CLIENT_TOKEN_REUSED_MESSAGE: &str =
+    "The clientToken in the request was already used to create a different billing view.";
+
 /// Refuse a request member as invalid, in the modeled `ValidationException`
 /// shape (HTTP 400) this operation declares.
 fn invalid_field(member: &str, why: &str) -> CreateBillingViewError {
@@ -287,13 +320,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(str::to_string)
         });
 
-        // An idempotent replay: the token already named a view that still
-        // exists, so answer with that view and create nothing.
-        if let Some(arn) = client_token
+        // A view's source list is the SET of views it draws from, so the
+        // request's list is collected through the one rule every writer of that
+        // field shares (`crate::state::add_source_views`): a source named twice
+        // is one association, exactly as it is for the association that adds a
+        // source later. Otherwise the stored record would hold the same ARN
+        // twice and every read derived from it — `sourceViewCount`, the paged
+        // source listing, the per-view source bound — would report one
+        // association as two. Collected here, before the token is consulted, so
+        // the set is also what a replay's parameters are compared as.
+        let mut source_views: Vec<String> = Vec::with_capacity(input.source_views.len());
+        crate::state::add_source_views(&mut source_views, input.source_views);
+
+        // A `clientToken` names the REQUEST it was sent with, not just its
+        // outcome: "if the original request completes successfully, any
+        // subsequent retries complete successfully without performing any
+        // further actions". So a replay carrying the token AND the same
+        // parameters is answered with the view that request already minted and
+        // creates nothing, while a token reused for a DIFFERENT request is
+        // refused through this operation's modeled conflict channel rather than
+        // being handed the ARN of a view it never asked for — the comparison
+        // every `@idempotencyToken` writer of this crate makes against the
+        // request it recorded (`crate::state::BillingViewCreation`).
+        //
+        // A record is reclaimed when the view it names is deleted
+        // (`ComAmazonawsBillingAwsbillingState::forget_view`), so a record found
+        // here names a view this store holds; the membership is still checked,
+        // and a token whose view is gone names no request any more — the call
+        // goes on to be the create it is, under its own new ARN.
+        if let Some(made) = client_token
             .as_deref()
-            .and_then(|token| state.idempotency_tokens.get(token))
-            .cloned()
+            .and_then(|token| state.billing_view_creation_of_token(token))
         {
+            if !made.was_made_by(
+                &input.name,
+                input.description.as_deref(),
+                &source_views,
+                input.data_filter_expression.as_ref(),
+                &tags,
+            ) {
+                return Err(client_token_made_another_view(&made.arn));
+            }
+            let arn = made.arn.clone();
             if let Some(view) = state.billing_views.get(&arn) {
                 return Ok(CreateBillingViewOutput {
                     arn,
@@ -311,15 +379,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ComAmazonawsBillingAwsbillingState::unknown_source_view`. Decided
         // before anything is minted or stored, so the refusal leaves no view
         // behind and records no idempotency token.
-        if let Some(missing) = state.unknown_source_view(&input.source_views) {
+        if let Some(missing) = state.unknown_source_view(&source_views) {
             return Err(source_view_not_found(missing));
         }
 
         let created_at = std::time::SystemTime::now();
         // The store grows with every create, so it carries an explicit ceiling:
         // past it the request is refused with the modeled quota error rather
-        // than letting a caller's request rate size the process.
-        if !state.has_room_for_another_view(client_token.is_some()) {
+        // than letting a caller's request rate size the process. Both of the
+        // stores this call writes are weighed, whatever the request carries, so
+        // nothing the caller chooses decides whether the ceiling applies.
+        if !state.has_room_for_another_view() {
             return Err(CreateBillingViewErrorModeled::ServiceQuotaExceededException(
                 ServiceQuotaExceededException {
                     message: format!(
@@ -334,17 +404,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // A view's source list is the SET of views it draws from, so the
-        // request's list is collected through the one rule every writer of that
-        // field shares (`crate::state::add_source_views`): a source named twice
-        // is one association, exactly as it is for the association that adds a
-        // source later. Otherwise the stored record would hold the same ARN
-        // twice and every read derived from it — `sourceViewCount`, the paged
-        // source listing, the per-view source bound — would report one
-        // association as two.
-        let mut source_views: Vec<String> = Vec::with_capacity(input.source_views.len());
-        crate::state::add_source_views(&mut source_views, input.source_views);
-
         let arn = state.mint_view_arn();
         let view = crate::state::BillingView {
             arn: arn.clone(),
@@ -363,9 +422,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             health_status_reasons: Vec::new(),
             tags,
         };
+        // What the token is remembered with is the whole request, not just the
+        // ARN: that is what lets the replay above tell a retry of this request
+        // from a different one sent under the same token.
+        let creation = crate::state::BillingViewCreation {
+            arn: arn.clone(),
+            name: view.name.clone(),
+            description: view.description.clone(),
+            source_views: view.source_views.clone(),
+            data_filter_expression: view.data_filter_expression.clone(),
+            tags: view.tags.clone(),
+        };
         state.billing_views.insert(arn.clone(), view);
         if let Some(token) = client_token {
-            state.idempotency_tokens.insert(token, arn.clone());
+            let remembered = state.record_billing_view_creation(token, creation);
+            // The capacity guard above decided this predicate under the same
+            // lock, so the record this create made must have been kept.
+            // Asserted in a debug build, where a test sees the invariant break;
+            // a release build answers the request rather than panicking.
+            debug_assert!(
+                remembered,
+                "a store with room for another view must keep the record of the create that \
+                 minted it"
+            );
         }
 
         Ok(CreateBillingViewOutput {

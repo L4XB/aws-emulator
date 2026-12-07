@@ -238,6 +238,12 @@ mod benefit_sharing;
 
 pub use benefit_sharing::*;
 
+/// What one `CreateBillingView` call was asked for, remembered under the
+/// `clientToken` that asked — what a replay of that token is answered from.
+mod view_creations;
+
+pub use view_creations::*;
+
 /// `CUSTOM`, the `BillingViewType` a view created through `CreateBillingView`
 /// carries (one of `BILLING_VIEW_TYPE_VALUES` in `ops::types`).
 pub const BILLING_VIEW_TYPE_CUSTOM: &str = "CUSTOM";
@@ -276,7 +282,8 @@ pub const BILLING_VIEW_RESOURCE_TYPE: &str = "billingview";
 /// reached the limit of resources you can create").
 pub const MAX_BILLING_VIEWS: usize = 256;
 
-/// The most `clientToken` -> ARN entries this emulator keeps resident.
+/// The most remembered `CreateBillingView` requests this emulator keeps
+/// resident, one per `clientToken`.
 ///
 /// An entry is written only beside a view it names and removed when that view is
 /// deleted, so the map stays no larger than `billing_views`; the cap is checked
@@ -985,11 +992,14 @@ pub struct ComAmazonawsBillingAwsbillingState {
     /// an account whose bills no credit of it covers has no history — and one
     /// that redeems a credit covering a recorded bill has one.
     pub credit_allocations: BTreeMap<String, CreditAllocation>,
-    /// `clientToken` -> the ARN its first `CreateBillingView` minted, so a
-    /// replayed create returns that ARN instead of making a second view.
-    /// Bounded by [`MAX_IDEMPOTENCY_TOKENS`]: an entry is reclaimed by
+    /// `clientToken` -> what the `CreateBillingView` carrying it was asked for:
+    /// the ARN that call minted and the attributes it minted the view with, so
+    /// a replay of the SAME request returns that ARN instead of making a second
+    /// view and a token reused for a DIFFERENT request is recognised as the
+    /// reuse it is — see the `view_creations` module. Bounded by
+    /// [`MAX_IDEMPOTENCY_TOKENS`]: an entry is reclaimed by
     /// [`Self::forget_view`] when its view is deleted.
-    pub idempotency_tokens: HashMap<String, String>,
+    pub idempotency_tokens: HashMap<String, BillingViewCreation>,
     /// Source of the next `billingview/custom-<n>` resource id. Used ONLY to
     /// build an ARN that is then stored in `billing_views`.
     pub next_view_id: u64,
@@ -1303,7 +1313,7 @@ impl ComAmazonawsBillingAwsbillingState {
     /// changes no record of another.
     pub fn forget_view(&mut self, arn: &str, at: SystemTime) -> Option<BillingView> {
         let removed = self.billing_views.remove(arn);
-        self.idempotency_tokens.retain(|_, stored| stored != arn);
+        self.idempotency_tokens.retain(|_, made| made.arn != arn);
         // The deleted view's timeline is a contiguous key range of the segment
         // store, the one [`Self::billing_view_segments_of`] walks, so the whole
         // of it goes with the view: a segment record names the view it belongs
@@ -1422,10 +1432,15 @@ impl ComAmazonawsBillingAwsbillingState {
     }
 
     /// Whether another view fits under [`MAX_BILLING_VIEWS`], counting the
-    /// idempotency entry it would write against [`MAX_IDEMPOTENCY_TOKENS`].
-    pub fn has_room_for_another_view(&self, writes_token: bool) -> bool {
+    /// idempotency record a create would write against
+    /// [`MAX_IDEMPOTENCY_TOKENS`].
+    ///
+    /// Both stores are weighed on every call, whatever the request carries, so
+    /// no attribute a caller chooses decides whether the ceiling applies: a
+    /// create that gets past here writes at most one record to each.
+    pub fn has_room_for_another_view(&self) -> bool {
         self.billing_views.len() < MAX_BILLING_VIEWS
-            && (!writes_token || self.idempotency_tokens.len() < MAX_IDEMPOTENCY_TOKENS)
+            && self.idempotency_tokens.len() < MAX_IDEMPOTENCY_TOKENS
     }
 
     /// Whether `account_id` is the management (payer) account of the

@@ -248,6 +248,11 @@ pub use output_ami_production::*;
 mod build_instance;
 pub use build_instance::*;
 
+/// What a distribution configuration does with that AMI: the copy of it each other target
+/// Region gets.
+mod output_ami_distribution;
+pub use output_ami_distribution::*;
+
 /// What the schedule an image pipeline fires on has to be, and how one this service cannot
 /// read is refused.
 mod schedule_expression;

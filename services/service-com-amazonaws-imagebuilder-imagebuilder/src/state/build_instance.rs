@@ -130,6 +130,9 @@ pub struct PlannedImageBuild {
     /// "The block device mappings of the image recipe", which are the devices the build
     /// instance is launched with and therefore the devices its AMI describes.
     pub block_device_mappings: Vec<InstanceBlockDeviceMapping>,
+    /// The OTHER target Regions the build's distribution configuration names, each of which
+    /// gets a copy of the AMI this build registers ([`super::PlannedDistribution`]).
+    pub distributions: Vec<super::PlannedDistribution>,
 }
 
 /// Run the build `planned` describes: launch its instance with Amazon EC2 and record the AMI
@@ -408,9 +411,17 @@ fn image_the_build_instance_when_it_is_running(
             return;
         };
         if let Some(produced) = imaged_build_instance(&client, &planned, &instance_id).await {
+            // "The list contains one entry per AMI, including copies that distribution created
+            // in each target Amazon Web Services Region": the AMI the build made of its
+            // instance, and then the copy each other target Region of its distribution
+            // configuration gets — which exist only once that AMI does.
+            let distributed =
+                super::distributed_output_amis(&callback, &planned, &produced).await;
+            let mut amis = vec![produced];
+            amis.extend(distributed);
             state
                 .lock()
-                .record_output_amis(&planned.build_version_arn, vec![produced]);
+                .record_output_amis(&planned.build_version_arn, amis);
         }
         // "Terminate the build and test instances": the build instance exists for the build, so
         // it is given back once the image has been made of it, whether or not one was.
@@ -450,13 +461,7 @@ async fn imaged_build_instance(
         );
         return None;
     }
-    let mut tags = service_applied_tags(&planned.build_version_arn);
-    tags.extend(planned.ami_tags.iter().map(|(key, value)| {
-        ::aws_sdk_ec2::types::Tag::builder()
-            .key(key)
-            .value(value)
-            .build()
-    }));
+    let tags = output_ami_tags(&planned.build_version_arn, &planned.ami_tags);
     let created = client
         .create_image()
         .instance_id(instance_id)
@@ -544,12 +549,35 @@ async fn build_instance_is_imageable(client: &::aws_sdk_ec2::Client, instance_id
 /// assembled is one EC2's clock has not finished with, so the read is repeated until it reports
 /// the state the image settles in — and what is recorded is EC2's last answer either way, never
 /// a state invented here.
-async fn registered_output_ami(
+///
+/// The one reader of a freshly made AMI of this crate: the image a build makes of its build
+/// instance is read back through it, and so is each copy a distribution configuration's targets
+/// get ([`super::distributed_output_amis`]).
+pub async fn registered_output_ami(
     client: &::aws_sdk_ec2::Client,
     region: &str,
     image_id: &str,
 ) -> Option<OutputAmiRecord> {
-    let deadline = Instant::now() + EC2_READINESS_DEADLINE;
+    registered_output_ami_by(client, region, image_id, readiness_deadline()).await
+}
+
+/// The instant a wait for a state Amazon EC2's own clock owes a resource gives up at.
+///
+/// One deadline covers resources that were ASKED FOR together, which is what bounds the work a
+/// build leaves behind by the wait itself rather than by how many resources it waited for
+/// ([`super::distributed_output_amis`]).
+#[must_use]
+pub fn readiness_deadline() -> Instant {
+    Instant::now() + EC2_READINESS_DEADLINE
+}
+
+/// [`registered_output_ami`], giving up at `deadline` rather than one of its own.
+pub async fn registered_output_ami_by(
+    client: &::aws_sdk_ec2::Client,
+    region: &str,
+    image_id: &str,
+    deadline: Instant,
+) -> Option<OutputAmiRecord> {
     let mut reported = None;
     loop {
         let described = client.describe_images().image_ids(image_id).send().await;
@@ -581,6 +609,36 @@ async fn registered_output_ami(
         }
         ::tokio::time::sleep(EC2_READINESS_POLL_INTERVAL).await;
     }
+}
+
+/// The tags EC2 is asked to put on an AMI this service creates for the build version `arn`: the
+/// ones `configured` asked for, and the two tags the service marks what it creates with.
+///
+/// Merged BY KEY, the service's own value winning: those two keys are among the ones a caller
+/// may not write itself ("Tag keys can't begin with `aws:` or match one of the following
+/// reserved keys: CreatedBy, Ec2ImageBuilderArn, Name, or Tags"), so a configuration naming one
+/// of them cannot hand EC2 the same key twice.
+///
+/// The one reader of that question for an AMI: the image a build makes of its build instance
+/// carries these tags, and so does the copy each target Region of the build's distribution
+/// configuration gets ([`super::distributed_output_amis`]).
+#[must_use]
+pub fn output_ami_tags(
+    arn: &str,
+    configured: &BTreeMap<String, String>,
+) -> Vec<::aws_sdk_ec2::types::Tag> {
+    let mut applied = configured.clone();
+    applied.insert(EC2_IMAGE_BUILDER_ARN_TAG.to_string(), arn.to_string());
+    applied.insert(CREATED_BY_TAG.to_string(), CREATED_BY_VALUE.to_string());
+    applied
+        .iter()
+        .map(|(key, value)| {
+            ::aws_sdk_ec2::types::Tag::builder()
+                .key(key)
+                .value(value)
+                .build()
+        })
+        .collect()
 }
 
 /// The two tags Image Builder applies to the resources it creates for the build version `arn`:
@@ -667,6 +725,73 @@ mod tests {
             Some(CREATED_BY_VALUE),
             "case \"the service tag\": got {applied:?}"
         );
+    }
+
+    /// RULE: the tags an output AMI is created with are the ones its configuration asked for
+    /// together with the service's own two, merged by key with the service's value winning —
+    /// those keys being ones a caller may not write itself, so EC2 is never handed one twice.
+    #[test]
+    fn an_output_amis_tags_merge_the_configured_ones_with_the_services_own() {
+        let arn = "arn:aws:imagebuilder:us-west-2:000000000000:image/my-image/1.0.0/1";
+        /// One case: its name, the tags the configuration asked for, and what the AMI carries
+        /// for each key.
+        type Row<'row> = (
+            &'row str,
+            &'row [(&'row str, &'row str)],
+            &'row [(&'row str, &'row str)],
+        );
+        let rows: &[Row<'_>] = &[
+            (
+                "a configuration that asks for none",
+                &[],
+                &[
+                    (EC2_IMAGE_BUILDER_ARN_TAG, arn),
+                    (CREATED_BY_TAG, CREATED_BY_VALUE),
+                ],
+            ),
+            (
+                "a configuration that asks for its own",
+                &[("Channel", "golden"), ("DistributionRegion", "us-east-2")],
+                &[
+                    ("Channel", "golden"),
+                    ("DistributionRegion", "us-east-2"),
+                    (EC2_IMAGE_BUILDER_ARN_TAG, arn),
+                    (CREATED_BY_TAG, CREATED_BY_VALUE),
+                ],
+            ),
+            (
+                "a configuration that names one of the reserved keys",
+                &[(CREATED_BY_TAG, "someone else")],
+                &[
+                    (EC2_IMAGE_BUILDER_ARN_TAG, arn),
+                    (CREATED_BY_TAG, CREATED_BY_VALUE),
+                ],
+            ),
+        ];
+        for (case, configured, expected) in rows {
+            let asked: BTreeMap<String, String> = configured
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect();
+            let applied = output_ami_tags(arn, &asked);
+            let keys: Vec<&str> = applied.iter().filter_map(|tag| tag.key()).collect();
+            assert_eq!(
+                keys.len(),
+                expected.len(),
+                "case {case:?}: expected one tag per key, got {applied:?}"
+            );
+            let carried: BTreeMap<String, String> = applied
+                .iter()
+                .filter_map(|tag| Some((tag.key()?.to_string(), tag.value()?.to_string())))
+                .collect();
+            for (key, value) in *expected {
+                assert_eq!(
+                    carried.get(*key).map(String::as_str),
+                    Some(*value),
+                    "case {case:?}: expected the tag {key} to carry {value:?}, got {carried:?}"
+                );
+            }
+        }
     }
 
     /// RULE: a recipe's block device mappings reach the launch of the build instance as the

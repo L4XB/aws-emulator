@@ -106,6 +106,9 @@ pub async fn managed_image_output_resources(
 ///   description is that configuration's — "and if you don't specify a description, the AMI in
 ///   the build Region uses the image recipe's description, if the recipe has one"
 ///   (`smithy_query(query="doc",shape="AmiDistributionConfiguration",member="description")`);
+/// * the TARGETS the build distributes that AMI to are the configuration's OTHER entries, one
+///   per target Region ([`super::planned_distributions`]), since "each entry defines how output
+///   images are distributed in one target Amazon Web Services Region";
 /// * the AMI's tags are the ones that configuration asks for ("the tags to apply to AMIs
 ///   distributed to this Region", `amiTags`) and the ones the recipe asks for ("the tags to
 ///   apply to AMIs created from this recipe", `ImageRecipe`'s `amiTags`), the configuration's
@@ -132,17 +135,17 @@ pub fn planned_image_build(
     // "Each entry defines how output images are distributed in one target Amazon Web Services
     // Region" (`DistributionConfiguration`'s `distributions`), so the entry that configures
     // the AMI of THIS build is the one naming the Region the build runs in.
-    let configured = record
+    let configuration = record
         .distribution_configuration_arn
         .as_deref()
-        .and_then(|reference| store.distribution_configuration(reference, region))
-        .and_then(|configuration| {
-            configuration
-                .distributions
-                .iter()
-                .find(|entry| entry.region == region)
-                .and_then(|entry| entry.ami_distribution_configuration.clone())
-        });
+        .and_then(|reference| store.distribution_configuration(reference, region));
+    let configured = configuration.and_then(|configuration| {
+        configuration
+            .distributions
+            .iter()
+            .find(|entry| entry.region == region)
+            .and_then(|entry| entry.ami_distribution_configuration.clone())
+    });
     let recipe = record
         .image_recipe_arn
         .as_deref()
@@ -195,6 +198,12 @@ pub fn planned_image_build(
         block_device_mappings: recipe
             .and_then(|recipe| recipe.block_device_mappings.clone())
             .unwrap_or_default(),
+        distributions: super::planned_distributions(
+            configuration.map_or(&[], |configuration| configuration.distributions.as_slice()),
+            region,
+            &record.name,
+            queued.queued_at,
+        ),
     })
 }
 

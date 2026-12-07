@@ -20,6 +20,10 @@
 //! each published bound included — is served and round-trips through
 //! `GetGraphqlApiEnvironmentVariables`.
 //!
+//! The same rules over a store that already HOLDS a list are asserted by
+//! `crate::environment_variable_refusal_leaves_store`, which drives its rows through the
+//! constants and helpers declared here rather than restating them.
+//!
 //! The rows differ along WHICH part of the shape the value breaks (each length bound, the
 //! leading-letter rule and the alphabet), how many entries the map holds, whether the
 //! offending entry sits before or after well-formed ones, and how far past the bound it is.
@@ -35,22 +39,22 @@ use crate::error_contract::{call, router, Answer};
 /// `EnvironmentVariableKey`'s declared bounds and expression. Source:
 /// `smithy_query(query="shape", shape="EnvironmentVariableKey")` — `@length` 2..64 and
 /// `@pattern` `^[A-Za-z]+\w*$`.
-const KEY_MIN_LEN: usize = 2;
-const KEY_MAX_LEN: usize = 64;
-const KEY_PATTERN: &str = r"^[A-Za-z]+\w*$";
+pub(crate) const KEY_MIN_LEN: usize = 2;
+pub(crate) const KEY_MAX_LEN: usize = 64;
+pub(crate) const KEY_PATTERN: &str = r"^[A-Za-z]+\w*$";
 
 /// `EnvironmentVariableValue`'s declared bounds. Source:
 /// `smithy_query(query="shape", shape="EnvironmentVariableValue")` — `@length` 0..512.
-const VALUE_MIN_LEN: usize = 0;
-const VALUE_MAX_LEN: usize = 512;
+pub(crate) const VALUE_MIN_LEN: usize = 0;
+pub(crate) const VALUE_MAX_LEN: usize = 512;
 
 /// The error the operation models for a request that is not well formed, and its status.
 /// Source: `smithy_query(query="operation", operation="PutGraphqlApiEnvironmentVariables")`.
-const BAD_REQUEST: &str = "BadRequestException";
-const BAD_REQUEST_STATUS: u16 = 400;
+pub(crate) const BAD_REQUEST: &str = "BadRequestException";
+pub(crate) const BAD_REQUEST_STATUS: u16 = 400;
 
 /// Create one GraphQL API and answer its id.
-async fn api(router: &smithy_server_runtime::MultiServiceRouter) -> String {
+pub(crate) async fn api(router: &smithy_server_runtime::MultiServiceRouter) -> String {
     let answer = call(
         router,
         "POST",
@@ -62,34 +66,47 @@ async fn api(router: &smithy_server_runtime::MultiServiceRouter) -> String {
         answer.status, 200,
         "case \"fixture\": expected CreateGraphqlApi 200, got {answer:?}"
     );
-    answer.body["graphqlApi"]["apiId"]
+    let api_id = answer.body["graphqlApi"]["apiId"]
         .as_str()
         .unwrap_or_default()
-        .to_string()
+        .to_string();
+    assert!(
+        !api_id.is_empty(),
+        "case \"fixture\": expected CreateGraphqlApi to answer an apiId, got {answer:?}"
+    );
+    api_id
 }
 
 /// `PutGraphqlApiEnvironmentVariables` for `pairs`.
-async fn put(
+pub(crate) async fn put(
     router: &smithy_server_runtime::MultiServiceRouter,
     api_id: &str,
     pairs: &[(String, String)],
 ) -> Answer {
-    let variables: Value = pairs
-        .iter()
-        .map(|(key, value)| (key.clone(), Value::String(value.clone())))
-        .collect::<serde_json::Map<String, Value>>()
-        .into();
     call(
         router,
         "PUT",
         &format!("/v1/apis/{api_id}/environmentVariables"),
-        Some(json!({"environmentVariables": variables})),
+        Some(json!({"environmentVariables": served(pairs)})),
     )
     .await
 }
 
+/// `pairs` as the list is carried on the wire and served back: a JSON object in the order
+/// the entries are given.
+pub(crate) fn served(pairs: &[(String, String)]) -> Value {
+    pairs
+        .iter()
+        .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+        .collect::<serde_json::Map<String, Value>>()
+        .into()
+}
+
 /// `GetGraphqlApiEnvironmentVariables` for the API.
-async fn stored(router: &smithy_server_runtime::MultiServiceRouter, api_id: &str) -> Value {
+pub(crate) async fn stored(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    api_id: &str,
+) -> Value {
     let answer = call(
         router,
         "GET",
@@ -106,7 +123,7 @@ async fn stored(router: &smithy_server_runtime::MultiServiceRouter, api_id: &str
 
 /// `pairs` as a clause quotes the map: `{<key>=<value>, …}` in the order the request wrote
 /// its entries, which is the order these rows send them in.
-fn quoted(pairs: &[(String, String)]) -> String {
+pub(crate) fn quoted(pairs: &[(String, String)]) -> String {
     let entries: Vec<String> = pairs
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
@@ -115,7 +132,7 @@ fn quoted(pairs: &[(String, String)]) -> String {
 }
 
 /// The report a map whose KEYS broke the key shape is refused with.
-fn key_report(pairs: &[(String, String)]) -> String {
+pub(crate) fn key_report(pairs: &[(String, String)]) -> String {
     format!(
         "1 validation error detected: Value '{}' at 'environmentVariables' failed to satisfy \
          constraint: Map keys must satisfy constraint: [Member must have length less than or \
@@ -126,7 +143,7 @@ fn key_report(pairs: &[(String, String)]) -> String {
 }
 
 /// The report a map one of whose VALUES broke the value shape is refused with.
-fn value_report(pairs: &[(String, String)]) -> String {
+pub(crate) fn value_report(pairs: &[(String, String)]) -> String {
     format!(
         "1 validation error detected: Value '{}' at 'environmentVariables' failed to satisfy \
          constraint: Map value must satisfy constraint: [Member must have length less than or \
@@ -137,7 +154,7 @@ fn value_report(pairs: &[(String, String)]) -> String {
 }
 
 /// `pairs` as owned strings.
-fn pairs(entries: &[(&str, &str)]) -> Vec<(String, String)> {
+pub(crate) fn pairs(entries: &[(&str, &str)]) -> Vec<(String, String)> {
     entries
         .iter()
         .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
@@ -146,7 +163,7 @@ fn pairs(entries: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// One row of a table: what it exercises, and the map the request carries, in the order it
 /// is sent.
-type Row<'a> = (&'a str, Vec<(String, String)>);
+pub(crate) type Row<'a> = (&'a str, Vec<(String, String)>);
 
 /// RULE 1: a key outside the key shape the model declares is refused with the map-key report,
 /// and the write stores nothing.
@@ -290,11 +307,7 @@ async fn a_map_inside_the_declared_bounds_round_trips() {
             "case {case:?}: expected the write to be served, got {}",
             answer.status
         );
-        let expected: Value = submitted
-            .iter()
-            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
-            .collect::<serde_json::Map<String, Value>>()
-            .into();
+        let expected = served(submitted);
         assert_eq!(
             answer.body["environmentVariables"], expected,
             "case {case:?}: expected the write to answer the list it stored"

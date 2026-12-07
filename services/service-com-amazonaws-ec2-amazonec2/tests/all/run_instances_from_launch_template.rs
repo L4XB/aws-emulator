@@ -636,7 +636,7 @@ async fn a_template_the_account_does_not_hold_launches_nothing() {
             ],
             "InvalidParameterValue",
             "Invalid value 'latest' for version. Valid values are $Latest, $Default, \
-             and version numbers"
+             and numbers"
                 .to_string(),
         ),
         (

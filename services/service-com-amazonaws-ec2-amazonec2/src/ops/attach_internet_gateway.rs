@@ -175,18 +175,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Guide, "Connect to the internet using an internet gateway"), and a gateway
         // attaches at most one VPC — so an attachment either side of the pair already has
         // is refused rather than silently added beside the one that holds. The two sides are
-        // DIFFERENT refusals: the gateway being spoken for is the association conflict
-        // `Resource.AlreadyAssociated`, naming the pair that holds, while a network that
-        // already has a gateway is a bad `VpcId` ([`state::network_already_has_internet_gateway`]).
+        // DIFFERENT refusals, and the NETWORK's side is answered first: a VPC that already
+        // has an internet gateway is a bad `VpcId`
+        // ([`state::network_already_has_internet_gateway`]) whichever gateway the request
+        // named — the one already attached to it included, so a repeat of an attachment that
+        // holds is answered about the network rather than about the gateway. Only a gateway
+        // spoken for by ANOTHER network is the association conflict
+        // `Resource.AlreadyAssociated`, which names the pair that holds.
+        if store.internet_gateway_of_vpc(&input.vpc_id).is_some() {
+            return Err(state::network_already_has_internet_gateway(&input.vpc_id));
+        }
         if let Some(attached_vpc) = store.internet_gateway_attached_vpc(&input.internet_gateway_id)
         {
             return Err(state::resource_already_attached(
                 &input.internet_gateway_id,
                 &attached_vpc,
             ));
-        }
-        if store.internet_gateway_of_vpc(&input.vpc_id).is_some() {
-            return Err(state::network_already_has_internet_gateway(&input.vpc_id));
         }
 
         // The request is one that would have succeeded, so a dry run stops HERE: "If you

@@ -29,10 +29,14 @@
 //!   specify either the IP addresses or the IP address count in the request" (below), so the
 //!   request asks for nothing.
 //! * `InvalidParameterValue` (400) — a negative count, a value that is not an IPv4 address,
-//!   or one outside the subnet's assignable range.
-//! * `InvalidIPAddress.InUse` (400) — an address something in the account already holds,
-//!   which only `AllowReassignment` admits, and only for a SECONDARY address of another
-//!   interface: the primary address of an interface is not one that can be moved away.
+//!   one outside the subnet's block, one of the five addresses AWS reserves inside it, or an
+//!   address another interface of the VPC holds that this request may not move onto the
+//!   interface it named: only `AllowReassignment` admits a move, and only of a SECONDARY
+//!   address of another interface, the primary address of an interface being one no move can
+//!   take.
+//! * `InvalidIPAddress.InUse` (400) — an address something that is NOT a network interface
+//!   already holds, or one the request itself named twice: there is no interface to move it
+//!   off, so no opt-in admits it.
 //! * `PrivateIpAddressLimitExceeded` (400) — the assignment would leave the interface
 //!   holding more private IPv4 addresses than one may hold.
 //! * `InsufficientFreeAddressesInSubnet` (400) — the subnet has fewer free addresses than
@@ -230,9 +234,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         let secondary_count = input.secondary_private_ip_address_count.unwrap_or_default();
         if !named.is_empty() && secondary_count > 0 {
-            return Err(state::invalid_parameter_combination(
-                "You cannot specify both privateIpAddresses and \
-                 secondaryPrivateIpAddressCount",
+            // Two parameters that select mutually exclusively, refused with the ONE sentence
+            // this service states such a pair in
+            // ([`crate::state::parameters_cannot_be_combined`]), naming each member as the
+            // wire spells it.
+            return Err(state::parameters_cannot_be_combined(
+                state::PRIVATE_IP_ADDRESS_PARAMETER,
+                "secondaryPrivateIpAddressCount",
             ));
         }
         // The model declares no `@range` on the count, so a negative one reaches here; a
@@ -322,18 +330,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut reported: Vec<String> = Vec::new();
         for address in &named {
             let Ok(parsed) = address.parse::<::std::net::Ipv4Addr>() else {
+                // The member is named as the WIRE names it
+                // ([`crate::state::PRIVATE_IP_ADDRESS_PARAMETER`]), which is the name EC2's
+                // core parameter validator states — the same sentence the unassignment of a
+                // private address answers for a value that is no address.
                 return Err(state::invalid_parameter_value(format!(
-                    "Value ({address}) for parameter privateIpAddresses is invalid. \
-                     This is not a valid IPv4 address."
+                    "Value ({address}) for parameter {parameter} is invalid. \
+                     This is not a valid IPv4 address.",
+                    parameter = state::PRIVATE_IP_ADDRESS_PARAMETER
                 )));
             };
             let canonical = parsed.to_string();
-            // An address has to be one of the subnet's assignable addresses: outside its
-            // CIDR block, or one of the five AWS reserves in it, there is nothing to assign.
-            // The same question a service-chosen address is drawn by
-            // ([`crate::state::is_assignable_subnet_address`]), so the two cannot disagree.
+            // An address has to be one of the subnet's assignable addresses. The same
+            // question a service-chosen address is drawn by
+            // ([`crate::state::is_assignable_subnet_address`]), so the two cannot disagree —
+            // and the two ways a named address fails it are told apart, because they are not
+            // the same mistake: an address of ANOTHER block does not fall within this
+            // subnet's range, while one of the five AWS reserves inside the block does fall
+            // within it and is simply not assignable.
             if !state::is_assignable_subnet_address(&cidr_block, &canonical) {
-                return Err(state::address_outside_subnet_range());
+                return Err(
+                    if state::cidr_block_contains_address(&cidr_block, &canonical) {
+                        state::address_in_subnet_reserved_range(&canonical)
+                    } else {
+                        state::address_outside_subnet_range()
+                    },
+                );
             }
             // An address named twice in one request is in use the second time, the way one
             // another resource holds is: nothing has been written yet, so the request's own
@@ -353,10 +375,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // another network interface or instance [may] be reassigned to the specified
                 // network interface" (`AllowReassignment`) — but only a SECONDARY address
                 // moves: an interface cannot be left without the primary address it was
-                // created with, so that one stays in use.
+                // created with, so that one stays in use. Either way, what the request got
+                // wrong is that it asked for a MOVE it may not have — the opt-in it left
+                // out, or one no opt-in admits — which is the refusal the service answers
+                // for an address another interface holds
+                // ([`crate::state::private_ip_assigned_but_move_not_allowed`]) rather than
+                // the in-use class of an address no interface holds at all.
                 Some((holder, primary)) => {
                     if !allow_reassignment || primary {
-                        return Err(Scaffolded::invalid_ip_address_in_use(&canonical));
+                        return Err(state::private_ip_assigned_but_move_not_allowed(&canonical));
                     }
                     to_move.push((holder, canonical.clone()));
                     to_record.push(canonical.clone());

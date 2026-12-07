@@ -324,11 +324,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let available = source.available_instance_count();
         if input.instance_count > available {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{}' for instanceCount: Capacity Reservation \
-                 '{source_id}' has {available} instances available for allocation",
-                input.instance_count
-            )));
+            // The source's unused capacity cannot fulfil the allocation, worded through the
+            // crate's ONE sentence for that condition
+            // ([`crate::state::allocation_capacity_unavailable`]).
+            return Err(state::allocation_capacity_unavailable(
+                available,
+                input.instance_count,
+            ));
         }
 
         // The interruptible reservation reserves the same capacity as the source it is

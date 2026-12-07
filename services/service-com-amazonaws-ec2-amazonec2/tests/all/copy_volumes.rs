@@ -672,10 +672,12 @@ async fn the_copy_is_encrypted_when_the_request_or_the_source_says_so() {
             "case {case:?}: expected HTTP {expected_status}, got {status} with body {body}"
         );
         if expected_status != 200 {
+            // Both refused rows name a `KmsKeyId` the request does not pair with encryption,
+            // which is the parameter DEPENDENCY EC2 answers its own code for.
             assert_eq!(
                 error_code(&body),
-                "InvalidParameterValue",
-                "case {case:?}: expected InvalidParameterValue, got {}",
+                "InvalidParameterDependency",
+                "case {case:?}: expected InvalidParameterDependency, got {}",
                 error_code(&body)
             );
             continue;

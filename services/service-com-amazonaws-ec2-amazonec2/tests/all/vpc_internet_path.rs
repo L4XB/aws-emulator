@@ -300,11 +300,13 @@ async fn a_second_claim_on_either_side_of_an_internet_gateway_attachment_is_refu
     // (case, the gateway, the VPC, the error code, what the message has to name)
     let cases = [
         (
+            // The NETWORK's side is answered first, whichever gateway the request named: the
+            // VPC already has one, which is what the caller has to repair.
             "the same gateway again",
             internet_gateway_id.as_str(),
             vpc_id.as_str(),
-            "Resource.AlreadyAssociated",
-            internet_gateway_id.as_str(),
+            "InvalidParameterValue",
+            vpc_id.as_str(),
         ),
         (
             "the gateway attached elsewhere",

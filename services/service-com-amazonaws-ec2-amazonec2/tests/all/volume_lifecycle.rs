@@ -1141,10 +1141,18 @@ async fn the_kms_key_identifier_is_bounded_and_round_trips() {
             "case {case:?}: expected HTTP {expected}, got {status} with body {body}"
         );
         if expected != 200 {
+            // A key named WITHOUT the request's own `Encrypted` flag is the parameter
+            // DEPENDENCY EC2 answers its own code for; a key identifier past the published
+            // bound is a value that member may not carry.
+            let expected_code = if encrypted {
+                "InvalidParameterValue"
+            } else {
+                "InvalidParameterDependency"
+            };
             assert_eq!(
                 error_code(&body),
-                "InvalidParameterValue",
-                "case {case:?}: expected InvalidParameterValue, got {body}"
+                expected_code,
+                "case {case:?}: expected {expected_code}, got {body}"
             );
             assert!(
                 described_ids(&router, case, &[]).await.is_empty(),

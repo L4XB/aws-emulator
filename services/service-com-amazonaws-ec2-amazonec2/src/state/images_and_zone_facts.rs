@@ -980,17 +980,61 @@ pub fn image_name_is_well_formed(name: &str) -> bool {
     })
 }
 
+/// EC2's sentence for an AMI name outside the published name constraints: fixed text end to
+/// end, stating the bounds and the characters a name may carry rather than echoing the name
+/// back.
+///
+/// ONE sentence for the WHOLE constraint — "Constraints: 3-128 alphanumeric characters,
+/// parentheses (`()`), square brackets (`[]`), spaces (` `), periods (`.`), slashes (`/`),
+/// dashes (`-`), single quotes (`'`), at-signs (`@`), or underscores(`_`)"
+/// (`RegisterImageRequest$Name`) — so the half this service reads itself
+/// ([`image_name_is_well_formed`], the character set) and the half the model declares as the
+/// member's `@length` are refused in the same words, as one rule to a caller.
+pub const INVALID_AMI_NAME_MALFORMED_MESSAGE: &str =
+    "AMI names must be between 3 and 128 characters long, and may contain letters, \
+     digits, '(', ')', '.', '-', '/' and '_'";
+
+/// The input shapes whose `Name` member is an AMI NAME, held to the constraints above.
+///
+/// The member targets `ImageNameRequest`, whose `@length` the framework's constraint walk
+/// refuses before any handler runs
+/// (`smithy_query(query="shape",shape="ImageNameRequest")` — 3 to 128) — so the LENGTH half of
+/// one rule is answered on the framework's side of dispatch and the character half inside the
+/// handler. Both are the same refusal to a caller, so this names the requests whose `Name`
+/// carries an AMI name and [`is_image_name_member`] is what the refusal override reads to
+/// answer EC2's own code and sentence for either half. Keyed to the INPUT SHAPE because a
+/// member spelled `name` on another operation names something else entirely.
+pub const IMAGE_NAME_INPUT_SHAPES: &[&str] = &[
+    "CopyImageRequest",
+    "CreateImageRequest",
+    "RegisterImageRequest",
+];
+
+/// The dotted member path an AMI name arrives under, as the constraint walk spells it (a
+/// member names itself in lowerCamel).
+pub const IMAGE_NAME_MEMBER_PATH: &str = "name";
+
+/// Whether the violation the constraint walk reported at `path`, reading `input_shape`, is
+/// about an AMI NAME ([`IMAGE_NAME_INPUT_SHAPES`]).
+///
+/// A refusal given before any input shape was read (`None`) is not one, so such a refusal
+/// keeps the framework's own answer rather than taking another request's.
+pub fn is_image_name_member(input_shape: Option<&str>, path: &str) -> bool {
+    path == IMAGE_NAME_MEMBER_PATH
+        && input_shape.is_some_and(|shape| IMAGE_NAME_INPUT_SHAPES.contains(&shape))
+}
+
 /// Refuse an AMI name outside those constraints, the way EC2 does: HTTP 400
 /// `InvalidAMIName.Malformed`.
 ///
-/// The message is the service's own fixed sentence for this error class, which states the
-/// bounds and the characters rather than echoing the name back.
+/// The message is the service's own fixed sentence for this error class
+/// ([`INVALID_AMI_NAME_MALFORMED_MESSAGE`]), which states the bounds and the characters rather
+/// than echoing the name back.
 pub fn invalid_ami_name_malformed<E>() -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_AMI_NAME_MALFORMED,
         400,
-        "AMI names must be between 3 and 128 characters long, and may contain letters, \
-         digits, '(', ')', '.', '-', '/' and '_'",
+        INVALID_AMI_NAME_MALFORMED_MESSAGE,
     )
 }
 

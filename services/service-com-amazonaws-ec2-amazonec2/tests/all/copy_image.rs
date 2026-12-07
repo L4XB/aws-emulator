@@ -61,8 +61,13 @@ const OTHER_REGION: &str = "eu-west-1";
 /// account's.
 const PARTNER_ACCOUNT: &str = "210987654321";
 
-/// A well-formed long-form AMI id this store mints no image under.
-const UNKNOWN_IMAGE_ID: &str = "ami-0123456789abcdef0";
+/// A long-form AMI id of the shape the documentation examples take, which no mint of this
+/// service ever allots: a value the copy's validator cannot READ as an AMI id at all.
+const UNREADABLE_IMAGE_ID: &str = "ami-0123456789abcdef0";
+
+/// A SHORT-form AMI id this store mints no image under — one this service CAN read, so the
+/// account simply has no image for it.
+const UNKNOWN_IMAGE_ID: &str = "ami-12345678";
 
 /// A KMS key identifier of the `Key ID` form the member documents
 /// (`CopyImageRequest$KmsKeyId`: "Key ID. For example,
@@ -1033,7 +1038,18 @@ fn refusal_rows(source_id: &str, duplicate_name: &str) -> Vec<RefusalRow> {
             "InvalidAMIID.Malformed",
         ),
         (
-            "a well-formed source id the account can see no image for",
+            "a long-form source id no mint of this service ever allotted",
+            copy_params(
+                "copy-unreadable-source",
+                UNREADABLE_IMAGE_ID,
+                REGION,
+                Vec::new(),
+            ),
+            400,
+            "InvalidAMIID.Malformed",
+        ),
+        (
+            "a readable source id the account can see no image for",
             copy_params("copy-unknown-source", UNKNOWN_IMAGE_ID, REGION, Vec::new()),
             400,
             "InvalidAMIID.NotFound",
@@ -1115,7 +1131,7 @@ fn refusal_rows(source_id: &str, duplicate_name: &str) -> Vec<RefusalRow> {
                 vec![p("KmsKeyId", A_KMS_KEY_ID)],
             ),
             400,
-            "InvalidParameterValue",
+            "InvalidParameterDependency",
         ),
         (
             "a KMS key identifier longer than AWS KMS accepts",

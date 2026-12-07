@@ -698,7 +698,7 @@ async fn a_request_outside_what_the_model_documents_is_refused_and_stores_nothin
             "a KMS key without the encrypted flag",
             [one_disk(), vec![p("KmsKeyId", "alias/aws/ebs")]].concat(),
             400,
-            "InvalidParameterCombination",
+            "InvalidParameterDependency",
         ),
         (
             "no disk container at all",

@@ -831,6 +831,12 @@ pub fn max_results_outside_published_range<E>(
 /// What the account or a Capacity Reservation can currently SATISFY is a different refusal:
 /// this one is about the parameter's own published range, so it is answered before any
 /// capacity is looked at.
+///
+/// The wording of the validators recorded answering it: the allocation of capacity out of a
+/// Capacity Reservation and the resize of one. The CREATE of a Capacity Reservation words the
+/// same rule its own way ([`instance_count_value_is_invalid`]) — EC2's per-operation
+/// validators do not agree about how they state a count outside its range — so which sentence
+/// an operation answers is a fact of that operation, recorded by its caller.
 pub fn instance_count_outside_published_range<E>(
     range: &::std::ops::RangeInclusive<i32>,
 ) -> crate::scaffolded::Scaffolded<E> {
@@ -839,6 +845,31 @@ pub fn instance_count_outside_published_range<E>(
          and try again",
         range.start(),
         range.end(),
+    ))
+}
+
+/// How EC2 refuses an instance count outside the range the action publishes on the validator
+/// that states the VALUE: the count the REQUEST sent, then the member it sent it for and the
+/// two bounds that member admits — `<value> is an invalid value for <Member>. <Member> must be
+/// between <lowest> and <highest>.`
+///
+/// FIXED text apart from those three: the count comes from the request and the bounds from the
+/// range the operation publishes, so an operation whose range differs states its own rather
+/// than a number written down here. `member` is the member as the MODEL spells it, which is
+/// how the sentence names it, so no operation answering this sentence can word the member a
+/// second way. The wording recorded for the CREATE of a Capacity Reservation, where the
+/// allocation operations beside it answer the range-only sentence
+/// ([`instance_count_outside_published_range`]).
+pub fn instance_count_value_is_invalid<E>(
+    member: &str,
+    value: i32,
+    range: &::std::ops::RangeInclusive<i32>,
+) -> crate::scaffolded::Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "{value} is an invalid value for {member}. {member} must be between {lowest} and \
+         {highest}.",
+        lowest = range.start(),
+        highest = range.end(),
     ))
 }
 

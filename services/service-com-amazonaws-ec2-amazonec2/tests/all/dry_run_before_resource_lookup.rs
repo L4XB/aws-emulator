@@ -271,7 +271,7 @@ async fn an_unreadable_id_is_refused_even_under_a_dry_run() {
             ],
             "InvalidParameterValue",
             "Invalid value 'latest' for version. Valid values are $Latest, $Default, \
-             and version numbers"
+             and numbers"
                 .to_string(),
         ),
         (

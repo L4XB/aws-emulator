@@ -39,8 +39,8 @@ pub fn private_ip_address_limit_exceeded<E>() -> Scaffolded<E> {
 }
 
 /// Refuse an ASSIGNMENT of a private IPv4 address that is not one of the subnet's
-/// assignable addresses — outside its CIDR block, or one of the five AWS reserves inside
-/// it: HTTP 400 `InvalidParameterValue`.
+/// assignable addresses because it lies OUTSIDE its CIDR block: HTTP 400
+/// `InvalidParameterValue`.
 ///
 /// AWS words this refusal as FIXED TEXT when the address is being assigned to an interface
 /// that already exists: the sentence states that the address is not one of the subnet's and
@@ -50,8 +50,46 @@ pub fn private_ip_address_limit_exceeded<E>() -> Scaffolded<E> {
 /// wording of its own rather than a second caller of that one — the two operations are given
 /// different sentences by the service, and each site carries the one its own operation
 /// answers.
+///
+/// An address INSIDE the block that AWS reserves is a DIFFERENT diagnosis
+/// ([`address_in_subnet_reserved_range`]): the address does fall within the range, so
+/// telling a caller it does not sends it looking for the wrong mistake.
 pub fn address_outside_subnet_range<E>() -> Scaffolded<E> {
     invalid_parameter_value("Address does not fall within the subnet's address range")
+}
+
+/// Refuse an ASSIGNMENT of a private IPv4 address that IS one of the subnet's addresses but
+/// one of the five AWS reserves in every block: HTTP 400 `InvalidParameterValue`.
+///
+/// "AWS reserves five IP addresses in each subnet CIDR block"
+/// ([`SUBNET_RESERVED_ADDRESSES`]) — the first four and the last — and the sentence AWS
+/// answers names that condition, with the address the REQUEST asked for as its one variable
+/// part. Distinct from [`address_outside_subnet_range`] because the two are not the same
+/// mistake: an address outside the block belongs to another network, while a reserved one
+/// belongs to this subnet and is simply not assignable.
+pub fn address_in_subnet_reserved_range<E>(address: &str) -> Scaffolded<E> {
+    invalid_parameter_value(format!("Address {address} is in subnet's reserved range."))
+}
+
+/// Refuse an ASSIGNMENT of a private IPv4 address another network interface of the VPC
+/// already holds and that this request may not take off it: HTTP 400
+/// `InvalidParameterValue`.
+///
+/// "Indicates whether to allow an IP address that is already assigned to another network
+/// interface or instance to be reassigned to the specified network interface"
+/// (`AssignPrivateIpAddressesRequest$AllowReassignment`) is the modelled opt-in for the MOVE,
+/// so a request that did not ask for one — and one asking to move an address no move can take,
+/// the primary address an interface cannot be left without — is told that the address is
+/// assigned and that moving it is not allowed, rather than that the address is in use: the
+/// address is assignable and the caller's remedy is the member it left out. The sentence's one
+/// variable part is the address the request named, in brackets, as the service lists the
+/// addresses a request named.
+///
+/// An address held by something that is NOT a network interface is the in-use class
+/// ([`crate::scaffolded::Scaffolded::invalid_ip_address_in_use`]): there is no interface to
+/// move it off, so no opt-in could admit it.
+pub fn private_ip_assigned_but_move_not_allowed<E>(address: &str) -> Scaffolded<E> {
+    invalid_parameter_value(format!("[{address}] assigned, but move is not allowed."))
 }
 
 /// Refuse an UNASSIGNMENT naming a private IPv4 address the named interface does not hold at
@@ -102,11 +140,14 @@ pub fn primary_private_ip_is_not_unassignable<E>(private_ip_address: &str) -> Sc
 
 /// How the ec2Query wire spells the member that carries ONE private IPv4 address of a request
 /// about an interface's addresses: `privateIpAddress`, the `@xmlName` of
+/// `AssignPrivateIpAddressesRequest$PrivateIpAddresses` and of
 /// `UnassignPrivateIpAddressesRequest$PrivateIpAddresses`
-/// (`smithy_query(query="shape",shape="UnassignPrivateIpAddressesRequest")`).
+/// (`smithy_query(query="shape",shape="AssignPrivateIpAddressesRequest")`) — the SINGULAR
+/// spelling, whatever the model calls the member.
 ///
 /// EC2's value template names the parameter as the WIRE carries it, so the refusals that quote
-/// one of those addresses name it this way.
+/// one of those addresses name it this way — the ASSIGNMENT's and the UNASSIGNMENT's alike, so
+/// the two cannot name one wire parameter two ways.
 pub const PRIVATE_IP_ADDRESS_PARAMETER: &str = "privateIpAddress";
 
 impl ComAmazonawsEc2Amazonec2State {

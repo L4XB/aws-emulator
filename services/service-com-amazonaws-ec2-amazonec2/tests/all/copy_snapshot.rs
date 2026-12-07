@@ -898,8 +898,8 @@ async fn a_request_that_cannot_be_served_is_refused_with_ec2s_own_code() {
         (
             "a KMS key for a copy that is not encrypted",
             vec![p("KmsKeyId", A_KMS_KEY_ID)],
-            "InvalidParameterValue",
-            "kmsKeyId may be specified only when the snapshot copy is encrypted".to_string(),
+            "InvalidParameterDependency",
+            "The parameter KmsKeyId requires the parameter Encrypted to be set.".to_string(),
         ),
         (
             "a KMS key identifier past the published bound",

@@ -416,8 +416,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the volume this call stores (below), it does not supply the parameter dependency
         // this one asks for.
         if input.kms_key_id.is_some() && input.encrypted != Some(true) {
-            return Err(Scaffolded::invalid_parameter_value(
-                "kmsKeyId may be specified only when encrypted is true",
+            return Err(Scaffolded::invalid_parameter_dependency(
+                "KmsKeyId", "Encrypted",
             ));
         }
 

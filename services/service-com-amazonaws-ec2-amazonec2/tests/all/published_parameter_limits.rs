@@ -407,12 +407,30 @@ fn reservation_params(instance_count: i64) -> Vec<(String, String)> {
     ]
 }
 
-/// EC2's sentence for an instance count outside the range the action publishes: the range
-/// stated as the rule, with nothing of the request in it.
+/// EC2's sentence for an instance count outside the range the action publishes, on the
+/// validators that state the RANGE as the rule and nothing of the request: the allocation of
+/// capacity out of a Capacity Reservation, its resize, and the modify of a reservation's size.
 fn instance_count_message(range: &std::ops::RangeInclusive<i32>) -> String {
     format!(
         "The instance count isn't valid. Enter a value between {} and {} instances, \
          and try again",
+        range.start(),
+        range.end()
+    )
+}
+
+/// EC2's sentence for the same violation on the validator that states the VALUE: the count
+/// the request sent, the member that carried it and the two bounds it admits. The wording the
+/// CREATE of a Capacity Reservation answers, where the operations above answer the sentence
+/// that states the range alone — EC2's per-operation validators do not agree about how they
+/// word one rule.
+fn instance_count_value_message(
+    member: &str,
+    value: i64,
+    range: &std::ops::RangeInclusive<i32>,
+) -> String {
+    format!(
+        "{value} is an invalid value for {member}. {member} must be between {} and {}.",
         range.start(),
         range.end()
     )
@@ -430,7 +448,8 @@ async fn published_instance_count_range() {
     let highest = *published.end();
 
     // Rows: a count of none, a negative count, one past the published maximum and far past
-    // it — the rule generalises over the value, not over one recorded number.
+    // it — the rule generalises over the value, not over one recorded number. The create
+    // states the count it was given, so every row's sentence carries that row's value.
     for value in [i64::from(lowest) - 1, -1, i64::from(highest) + 1, 1_000_000] {
         let case = format!("CreateCapacityReservation with InstanceCount={value}");
         refused(
@@ -439,7 +458,7 @@ async fn published_instance_count_range() {
             "CreateCapacityReservation",
             &reservation_params(value),
             "InvalidParameterValue",
-            &expected,
+            &instance_count_value_message("InstanceCount", value, &published),
         )
         .await;
     }
@@ -466,8 +485,8 @@ async fn published_instance_count_range() {
     .await;
     let source_id = element(&source, "capacityReservationId").unwrap_or_default();
     // The same range on the MODIFY that changes a reservation's size: a count below the
-    // published floor reserves nothing, and the modify states that range in the one sentence
-    // the create states it in rather than a second wording of its own.
+    // published floor reserves nothing, and the modify states that range in the sentence the
+    // allocations beside it state it in rather than a second wording of its own.
     for value in [i64::from(lowest) - 1, -1] {
         let case = format!("ModifyCapacityReservation with InstanceCount={value}");
         refused(

@@ -564,6 +564,26 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
                 message: crate::state::EK_PUB_KEY_REFUSAL_MESSAGE.to_string(),
             })
         }
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+            if crate::state::is_image_name_member(
+                input_being_read().as_deref(),
+                &violation.path,
+            ) =>
+        {
+            // The LENGTH half of the AMI-name constraint. "Constraints: 3-128 alphanumeric
+            // characters, parentheses (()), square brackets ([]), spaces ( ), periods (.),
+            // slashes (/), dashes (-), single quotes ('), at-signs (@), or underscores(_)"
+            // (`RegisterImageRequest$Name`) is ONE rule, whose character half this service
+            // reads inside the handlers that store an AMI: EC2 answers its own
+            // `InvalidAMIName.Malformed` and the one sentence that states the whole rule for
+            // either half ([`crate::state::INVALID_AMI_NAME_MALFORMED_MESSAGE`]), so a caller
+            // reads one code and one wording whichever side of dispatch refused the name.
+            // Nothing of the request is echoed: the sentence states the rule.
+            Some(Refused {
+                code: crate::state::INVALID_AMI_NAME_MALFORMED.to_string(),
+                message: crate::state::INVALID_AMI_NAME_MALFORMED_MESSAGE.to_string(),
+            })
+        }
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
             if crate::state::range_refused_as_invalid_request(input_being_read().as_deref()) =>
         {

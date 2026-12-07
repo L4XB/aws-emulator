@@ -337,10 +337,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.encrypted == Some(true) || source.view.encrypted == Some(true);
         // "If KmsKeyId is specified, the encrypted state must be true"
         // (`CreateVolumeRequest$KmsKeyId`) — a key only names how the copy is encrypted, so
-        // naming one for a copy that is not encrypted at all cannot be honoured.
+        // naming one for a copy that is not encrypted at all cannot be honoured: the
+        // parameter DEPENDENCY EC2 answers its own code and sentence for.
         if input.kms_key_id.is_some() && !requested_encrypted {
-            return Err(Scaffolded::invalid_parameter_value(
-                "kmsKeyId may be specified only when the volume copy is encrypted",
+            return Err(Scaffolded::invalid_parameter_dependency(
+                "KmsKeyId", "Encrypted",
             ));
         }
         // The copy is a NEW EBS volume in this Region, so the account's encryption-by-default

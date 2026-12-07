@@ -854,6 +854,32 @@ pub fn require_capacity_reservation_in_region_by_id_shape<'store, E>(
     Ok(record)
 }
 
+/// Refuse an allocation the source Capacity Reservation has not got the unused capacity for:
+/// HTTP 400 `InvalidParameterValue`, in the sentence EC2 states that shortfall with.
+///
+/// "You can only allocate available instances (also called unused capacity)"
+/// (`CreateInterruptibleCapacityReservationAllocationRequest$InstanceCount`): the fixed text
+/// states the condition, and its two variable parts are the numbers it was decided by — what
+/// the reservation has unused, read off the stored reservation, and what the request asked to
+/// allocate out of it. A caller is given both, so it can retry with a size the source can
+/// serve.
+///
+/// The ONE wording of that condition, for the call that CREATES an allocation and the one
+/// that resizes it: the shortfall is a fact of the source reservation, not of either
+/// operation, so neither can word it its own way. The parameter's own published range is a
+/// DIFFERENT refusal ([`instance_count_outside_published_range`]), answered before any
+/// capacity is looked at.
+pub fn allocation_capacity_unavailable<E>(
+    available: i32,
+    requested: i32,
+) -> crate::scaffolded::Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "The capacity reservation doesn't have enough available instance capacity to fulfill \
+         this allocation request. Available instances: {available}, Requested allocation: \
+         {requested}."
+    ))
+}
+
 /// The record of the Capacity Reservation `capacity_reservation_id` names, read by the SHAPE
 /// every EC2 resource id takes ([`prefixed_id_is_well_formed`]) rather than by the stricter
 /// issued-id reading [`require_known_capacity_reservation`] applies: a value of that shape
@@ -2236,8 +2262,27 @@ pub fn require_resolvable_image<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,
     image_id: &str,
 ) -> Result<&'store Image, Scaffolded<E>> {
+    require_resolvable_image_by(store, image_id, unresolvable_image_id)
+}
+
+/// [`require_resolvable_image`] for an operation whose recorded refusal of a value it cannot
+/// read as an AMI id words that code ITS own way.
+///
+/// The RULE is the one above and is not repeated: the FORM question
+/// ([`image_id_is_readable`]) before the EXISTENCE one, and the images the account can see
+/// ([`image_is_visible`]) as the set an id resolves against. Only the malformed SENTENCE is
+/// the asking operation's, because EC2's per-operation validators do not agree about how they
+/// word that code: the strict ones recorded with [`unresolvable_image_id`] state their own
+/// sentence, while the copy of an AMI states the shared quoted-id template every other
+/// malformed-id refusal of this crate uses ([`invalid_ami_id_malformed`]) — the same reason
+/// [`require_own_image_by`] takes its not-found sentence from its caller.
+pub fn require_resolvable_image_by<'store, E>(
+    store: &'store ComAmazonawsEc2Amazonec2State,
+    image_id: &str,
+    malformed: fn(&str) -> Scaffolded<E>,
+) -> Result<&'store Image, Scaffolded<E>> {
     if !image_id_is_readable(store, image_id) {
-        return Err(unresolvable_image_id(image_id));
+        return Err(malformed(image_id));
     }
     store
         .images
@@ -2290,23 +2335,43 @@ pub enum LaunchTemplateVersionRequest {
     Numbered(i64),
 }
 
+/// EC2's sentence for a launch template version a request carried with NO value in it:
+/// fixed text end to end, naming neither the template nor the member.
+///
+/// A member that arrived empty is a parameter the request did not supply, which is EC2's
+/// `MissingParameter` rather than a value outside the range the member admits — a caller
+/// branching on the code is told to SEND the version, not to choose another one.
+pub const EMPTY_LAUNCH_TEMPLATE_VERSION_MESSAGE: &str =
+    "The launch template version number cannot be empty.";
+
 /// The version a request named, or the refusal for a word that is neither an alias nor a
 /// number.
 ///
 /// The ONE reading of that member, so every operation that takes a launch template version
-/// refuses the same word the same way.
+/// refuses the same word the same way — including the word with nothing in it, which is a
+/// version the request did not supply at all and is answered `MissingParameter` with EC2's
+/// fixed sentence for it ([`EMPTY_LAUNCH_TEMPLATE_VERSION_MESSAGE`]) rather than as a value
+/// outside the set the member admits.
 pub fn launch_template_version_request<E>(
     version: &str,
 ) -> Result<LaunchTemplateVersionRequest, Scaffolded<E>> {
     match version {
+        "" => Err(Scaffolded::missing_parameter(
+            EMPTY_LAUNCH_TEMPLATE_VERSION_MESSAGE,
+        )),
         LAUNCH_TEMPLATE_VERSION_LATEST => Ok(LaunchTemplateVersionRequest::Latest),
         LAUNCH_TEMPLATE_VERSION_DEFAULT => Ok(LaunchTemplateVersionRequest::Default),
         other => match other.parse::<i64>() {
             Ok(number) => Ok(LaunchTemplateVersionRequest::Numbered(number)),
+            // "Valid values are $Latest, $Default, and numbers"
+            // (`DescribeLaunchTemplateVersionsRequest$Versions`): the refusal states that
+            // rule, the value the request sent and the two aliases and the kind of value
+            // admitted beside it, with the aliases spelled as the model spells them rather
+            // than written out a second time.
             Err(_) => Err(invalid_parameter_value(format!(
                 "Invalid value '{version}' for version. Valid values are \
                  {LAUNCH_TEMPLATE_VERSION_LATEST}, {LAUNCH_TEMPLATE_VERSION_DEFAULT}, \
-                 and version numbers"
+                 and numbers"
             ))),
         },
     }

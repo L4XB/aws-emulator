@@ -307,9 +307,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`InstanceCount`). The model puts no range on the member, so this is the only
         // place the published one is enforced, and a value outside it is refused with the
         // sentence EC2 states that range in
-        // ([`crate::state::instance_count_outside_published_range`]).
+        // ([`crate::state::instance_count_value_is_invalid`], this validator's own wording,
+        // which states the count the request sent beside the range it has to stay inside).
         if !state::CAPACITY_RESERVATION_INSTANCE_COUNT_RANGE.contains(&input.instance_count) {
-            return Err(state::instance_count_outside_published_range(
+            return Err(state::instance_count_value_is_invalid(
+                "InstanceCount",
+                input.instance_count,
                 &state::CAPACITY_RESERVATION_INSTANCE_COUNT_RANGE,
             ));
         }

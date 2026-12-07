@@ -507,9 +507,10 @@ async fn a_second_assignment_adds_to_what_the_interface_already_holds() {
 
 /// "Indicates whether to allow an IP address that is already assigned to another network
 /// interface or instance to be reassigned to the specified network interface"
-/// (`AllowReassignment`): without it an address another interface holds is in use, with it a
-/// SECONDARY address of another interface MOVES — and either way the primary address of
-/// another interface stays where it is, because an interface cannot be left without one.
+/// (`AllowReassignment`): without it an address another interface holds is assigned and not
+/// movable, with it a SECONDARY address of another interface MOVES — and either way the
+/// primary address of another interface stays where it is, because an interface cannot be left
+/// without one.
 ///
 /// The rows differ along what the member generalises over: whether reassignment was allowed,
 /// and whether the address another interface holds is its primary or a secondary one. Both
@@ -577,9 +578,9 @@ async fn reassignment_moves_a_secondary_address_and_never_a_primary_one() {
             );
             let code = error_code(&body);
             assert_eq!(
-                code, "InvalidIPAddress.InUse",
-                "case {row:?}: expected error code \"InvalidIPAddress.InUse\", got {code:?} \
-                 in {body}"
+                code, "InvalidParameterValue",
+                "case {row:?}: expected error code \"InvalidParameterValue\" for an address \
+                 another interface holds that no move may take, got {code:?} in {body}"
             );
         }
 
@@ -740,7 +741,7 @@ async fn a_refused_assignment_says_why_and_records_nothing() {
         (
             "an address another interface already holds",
             assign_params(&subject, &["10.80.31.110"], 0, false),
-            "InvalidIPAddress.InUse",
+            "InvalidParameterValue",
         ),
         (
             "the same address twice in one request",
@@ -829,7 +830,12 @@ async fn a_refused_assignment_says_why_and_records_nothing() {
         (
             "an address another interface already holds",
             assign_params(&subject, &["10.80.31.110"], 0, false),
-            "Address 10.80.31.110 is in use.",
+            "[10.80.31.110] assigned, but move is not allowed.",
+        ),
+        (
+            "one of the addresses AWS reserves inside the block",
+            assign_params(&subject, &["10.80.31.1"], 0, false),
+            "Address 10.80.31.1 is in subnet's reserved range.",
         ),
     ] {
         let (_, body) = call(router, "AssignPrivateIpAddresses", &params).await;

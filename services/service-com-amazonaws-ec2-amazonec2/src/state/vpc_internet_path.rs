@@ -340,12 +340,14 @@ pub fn route_is_local(route: &Route) -> bool {
 /// that "is already associated".
 ///
 /// This is the GATEWAY's side of the pair, and only that side: the gateway the request named
-/// is already attached to a network, so there is no second attachment for it to take. The
-/// message names the pair that is in the way — a caller cannot act on the refusal without
+/// is already attached to ANOTHER network, so there is no second attachment for it to take.
+/// The message names the pair that is in the way — a caller cannot act on the refusal without
 /// being told which association holds. The VPC's side is a different refusal with a
 /// different code ([`network_already_has_internet_gateway`]), because the two conditions are
 /// not the same thing to a caller: one says "this gateway is spoken for", the other says
-/// "this network already has one".
+/// "this network already has one" — and the network's side is the one asked FIRST, so a
+/// request naming a network that already has a gateway is answered about that network
+/// whichever gateway it named.
 pub fn resource_already_attached<E>(internet_gateway_id: &str, vpc_id: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         super::RESOURCE_ALREADY_ASSOCIATED,
@@ -364,7 +366,8 @@ pub fn resource_already_attached<E>(internet_gateway_id: &str, vpc_id: &str) -> 
 /// [`resource_already_attached`] answers for the gateway's side: what the caller got wrong
 /// is the `VpcId` it passed, and the gateway it named is free to attach another network. The
 /// gateway already attached is NOT named — the refusal is about the network the request
-/// chose.
+/// chose, which is also why it is the side answered FIRST: the network's ceiling holds
+/// whether or not the gateway named is the one already attached to it.
 pub fn network_already_has_internet_gateway<E>(vpc_id: &str) -> Scaffolded<E> {
     super::invalid_parameter_value(format!(
         "Network {vpc_id} already has an internet gateway attached"

@@ -481,10 +481,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             || store.ebs_encryption_by_default(&region);
         // "If KmsKeyId is specified, the encrypted state must be true"
         // (`CopySnapshotRequest$KmsKeyId`) — a key only names HOW the copy is encrypted, so
-        // naming one for a copy that is not encrypted at all cannot be honoured.
+        // naming one for a copy that is not encrypted at all cannot be honoured. That is the
+        // parameter DEPENDENCY EC2 answers its own code and sentence for, worded through the
+        // crate's one site for that class.
         if input.kms_key_id.is_some() && !encrypted {
-            return Err(Scaffolded::invalid_parameter_value(
-                "kmsKeyId may be specified only when the snapshot copy is encrypted",
+            return Err(Scaffolded::invalid_parameter_dependency(
+                "KmsKeyId", "Encrypted",
             ));
         }
         // "If this parameter is not specified, your KMS key for Amazon EBS is used"

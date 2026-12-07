@@ -464,14 +464,26 @@ async fn create_volume_takes_its_encryption_state_from_the_account_setting() {
 async fn a_kms_key_needs_the_requests_own_encrypted_flag_whatever_the_setting_says() {
     // `(case, the setting, what the request says about Encrypted, status, error code)`.
     let rows: [(&str, bool, Option<&str>, u16, &str); 5] = [
-        ("setting off, key alone", false, None, 400, "InvalidParameterValue"),
-        ("setting on, key alone", true, None, 400, "InvalidParameterValue"),
+        (
+            "setting off, key alone",
+            false,
+            None,
+            400,
+            "InvalidParameterDependency",
+        ),
+        (
+            "setting on, key alone",
+            true,
+            None,
+            400,
+            "InvalidParameterDependency",
+        ),
         (
             "setting on, key with Encrypted=false",
             true,
             Some("false"),
             400,
-            "InvalidParameterValue",
+            "InvalidParameterDependency",
         ),
         ("setting off, key with Encrypted=true", false, Some("true"), 200, ""),
         ("setting on, key with Encrypted=true", true, Some("true"), 200, ""),

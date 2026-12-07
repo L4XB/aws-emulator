@@ -726,7 +726,7 @@ async fn a_request_outside_the_parameters_deletes_nothing() {
             400,
             "InvalidParameterValue",
             "Invalid value 'newest' for version. Valid values are $Latest, $Default, and \
-             version numbers"
+             numbers"
                 .to_string(),
         ),
         (

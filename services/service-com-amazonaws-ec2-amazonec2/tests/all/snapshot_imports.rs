@@ -679,7 +679,7 @@ fn refusal_rows() -> Vec<RefusalRow> {
                 p("DiskContainer.Url", "s3://disk-images/appliance.vmdk"),
                 p("KmsKeyId", KMS_KEY_ARN),
             ],
-            "InvalidParameterCombination",
+            "InvalidParameterDependency",
         ),
         (
             "a KMS key identifier past the width one may be",

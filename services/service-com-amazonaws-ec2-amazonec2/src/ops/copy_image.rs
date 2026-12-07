@@ -254,10 +254,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             SNAPSHOT_STORAGE_TIER_STANDARD, SNAPSHOT_TAGGABLE_RESOURCE,
             SNAPSHOT_TRANSFER_TYPE_STANDARD, SNAPSHOT_TRANSFER_TYPE_TIME_BASED, SnapshotView,
             TRANSITION_DELAY, VOLUME_ID_PREFIX, dry_run_operation, image_name_is_well_formed,
-            image_payload_bytes, invalid_ami_id_not_found, invalid_ami_name_duplicate,
-            invalid_ami_name_malformed, is_catalog_region, iso8601_utc, regions_in_partition_of,
-            request_region, require_service_state, require_visible_image,
-            resource_limit_exceeded, snapshot_limit_exceeded, snapshot_payload_bytes,
+            image_payload_bytes, invalid_ami_id_malformed, invalid_ami_id_not_found,
+            invalid_ami_name_duplicate, invalid_ami_name_malformed, is_catalog_region,
+            iso8601_utc, regions_in_partition_of, request_region, require_resolvable_image_by,
+            require_service_state, resource_limit_exceeded, snapshot_limit_exceeded,
+            snapshot_payload_bytes,
         };
 
         // "The name of the new AMI" (`Name`) is `@required` but modelled `clientOptional`, so
@@ -373,10 +374,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // "If you specify a KMS key, you must also set the encrypted state to true"
         // (`KmsKeyId`): a key only names HOW the copy's snapshots are encrypted, so naming
-        // one without asking for encryption cannot be honoured.
+        // one without asking for encryption cannot be honoured — the parameter DEPENDENCY
+        // EC2 answers its own code and sentence for, through the crate's one wording of that
+        // class ([`crate::scaffolded::Scaffolded::invalid_parameter_dependency`]), naming the
+        // pair as the model declares it.
         if input.kms_key_id.is_some() && input.encrypted != Some(true) {
-            return Err(Scaffolded::invalid_parameter_value(
-                "kmsKeyId may be specified only when the encrypted state is set to true",
+            return Err(Scaffolded::invalid_parameter_dependency(
+                "KmsKeyId", "Encrypted",
             ));
         }
 
@@ -456,13 +460,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .ok_or_else(|| invalid_ami_id_not_found(&image_id));
         }
 
-        // The copy's source is an image of this account's store, resolved through the crate's
-        // shared image-id policy: something that is not an AMI id at all is malformed, and a
-        // well-formed id the account can see no image for does not exist.
-        require_visible_image(&store, &input.source_image_id)?;
-        let Some(source) = store.images.get(&input.source_image_id).cloned() else {
-            return Err(invalid_ami_id_not_found(&input.source_image_id));
-        };
+        // The copy's source is an image of this account's store, resolved through EC2's STRICT
+        // image-id reading: a value this service cannot read as an AMI id it ever issued is
+        // answered as malformed before any image is looked up — in the quoted-id sentence this
+        // crate words that code with — and only a readable id the account can see no image for
+        // is reported absent, so a caller can tell a value EC2 cannot read from an AMI that is
+        // not there.
+        let source = require_resolvable_image_by(
+            &store,
+            &input.source_image_id,
+            invalid_ami_id_malformed,
+        )?
+        .clone();
 
         // "The name must be unique for AMIs in the Region for this account": the one reader
         // of that question, so the refusal names the AMI that already holds the name.

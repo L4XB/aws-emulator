@@ -172,11 +172,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = request_region(ctx.parts());
 
         // "If a KmsKeyId is specified, the Encrypted flag must also be set"
-        // (`ImportSnapshotRequest$KmsKeyId`).
+        // (`ImportSnapshotRequest$KmsKeyId`) — the parameter DEPENDENCY EC2 answers its own
+        // code and sentence for, worded through the crate's one site for that class.
         let encrypted = input.encrypted.unwrap_or(false);
         if input.kms_key_id.is_some() && !encrypted {
-            return Err(Scaffolded::invalid_parameter_combination(
-                "kmsKeyId may be specified only when encrypted is true",
+            return Err(Scaffolded::invalid_parameter_dependency(
+                "KmsKeyId", "Encrypted",
             ));
         }
         // The model declares no `@length` on `KmsKeyId`, so the handler is the only place

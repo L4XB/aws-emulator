@@ -243,10 +243,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let available = source.available_instance_count();
         let added = target.saturating_sub(current_target);
         if added > available {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{target}' for targetInstanceCount: Capacity Reservation \
-                 '{source_id}' has {available} instances available for allocation"
-            )));
+            // The capacity the resize asks to take out of the source is an allocation request
+            // like the one that created the allocation, so the same sentence states it
+            // ([`crate::state::allocation_capacity_unavailable`]): what the source has unused,
+            // and the capacity this request asks to allocate on top of what the allocation
+            // already holds.
+            return Err(state::allocation_capacity_unavailable(available, added));
         }
 
         // DryRun sits AFTER every parameter has been validated and the allocation resolved,

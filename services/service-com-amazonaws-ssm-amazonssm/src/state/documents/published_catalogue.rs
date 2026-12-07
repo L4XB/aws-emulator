@@ -1455,41 +1455,48 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
     runbook!("AWSQuickStarts-Microsoft-RdGateway-Existing-VPC"),
     runbook!("AWSRefactorSpaces-CreateResources"),
     runbook!("AWSSSO-CreateSSOUser"),
-    // The Quick Setup configuration definitions (`AWSQuickSetupType-*`): a configuration
-    // type is defined by a `QuickSetup` document, and the `-CFN-*` entries beside it hold
-    // the CloudFormation template that type deploys.
+    // The Quick Setup entries (`AWSQuickSetupType-*`), which are of THREE kinds: a
+    // configuration type is defined by a `QuickSetup` document, the `-CFN-*` entries beside
+    // it hold the CloudFormation template that type deploys, and the entries naming an
+    // action Quick Setup PERFORMS to apply a configuration — enabling a feature, deploying
+    // a conformance pack, propagating a policy, managing an instance profile, moving a
+    // node's state — are the Automation runbooks it runs, so each of those is an
+    // `Automation` document like any other runbook of the catalogue rather than a template
+    // (RECORDED BEHAVIOUR, corpus `simparity-wire-aws-v1`, fixture
+    // `ssm-catalog-list-documents`: those entries are reported with a `PlatformTypes` list,
+    // which a document of a template type carries none of).
     template!("AWSQuickSetupType-CFGCPacks", QUICK_SETUP),
     template!("AWSQuickSetupType-CFGCPacks-CFN-DA", CLOUD_FORMATION),
     template!("AWSQuickSetupType-CFGRecording", QUICK_SETUP),
     template!("AWSQuickSetupType-CFGRecording-CFN-TA", CLOUD_FORMATION),
     template!("AWSQuickSetupType-CWASetup", QUICK_SETUP),
     template!("AWSQuickSetupType-CWASetup-CFN-TA", CLOUD_FORMATION),
-    template!("AWSQuickSetupType-ConfigureDevOpsGuru", QUICK_SETUP),
+    runbook!("AWSQuickSetupType-ConfigureDevOpsGuru"),
     template!("AWSQuickSetupType-DHMC", QUICK_SETUP),
     template!("AWSQuickSetupType-DHMC-CFN-TA", CLOUD_FORMATION),
-    template!("AWSQuickSetupType-DeployConformancePack", QUICK_SETUP),
+    runbook!("AWSQuickSetupType-DeployConformancePack"),
     template!("AWSQuickSetupType-DevOpsGuru", QUICK_SETUP),
     template!("AWSQuickSetupType-DevOpsGuru-CFN-TA", CLOUD_FORMATION),
     template!("AWSQuickSetupType-Distributor", QUICK_SETUP),
     template!("AWSQuickSetupType-Distributor-CFN-TA", CLOUD_FORMATION),
-    template!("AWSQuickSetupType-EnableAREX", QUICK_SETUP),
-    template!("AWSQuickSetupType-EnableConfigRecording", QUICK_SETUP),
-    template!("AWSQuickSetupType-EnableDHMC", QUICK_SETUP),
+    runbook!("AWSQuickSetupType-EnableAREX"),
+    runbook!("AWSQuickSetupType-EnableConfigRecording"),
+    runbook!("AWSQuickSetupType-EnableDHMC"),
     template!("AWSQuickSetupType-InstallAndManageCloudWatchAgent", QUICK_SETUP),
     template!("AWSQuickSetupType-JITNA", QUICK_SETUP),
     template!("AWSQuickSetupType-JITNA-CFN-DA", CLOUD_FORMATION),
     template!("AWSQuickSetupType-JITNA-CFN-TA", CLOUD_FORMATION),
-    template!("AWSQuickSetupType-ManageInstanceProfile", QUICK_SETUP),
+    runbook!("AWSQuickSetupType-ManageInstanceProfile"),
     template!("AWSQuickSetupType-PatchPolicy", QUICK_SETUP),
     template!("AWSQuickSetupType-PatchPolicy-CFN-MA", CLOUD_FORMATION),
     template!("AWSQuickSetupType-PatchPolicy-CFN-TA", CLOUD_FORMATION),
-    template!("AWSQuickSetupType-PropagateJustInTimeNodeAccessPolicies", QUICK_SETUP),
+    runbook!("AWSQuickSetupType-PropagateJustInTimeNodeAccessPolicies"),
     template!("AWSQuickSetupType-ResourceExplorer", QUICK_SETUP),
     template!("AWSQuickSetupType-ResourceExplorer-CFN-TA", CLOUD_FORMATION),
     template!("AWSQuickSetupType-SSM", QUICK_SETUP),
     template!("AWSQuickSetupType-SSM-CFN-DA", CLOUD_FORMATION),
     template!("AWSQuickSetupType-SSM-CFN-TA", CLOUD_FORMATION),
-    template!("AWSQuickSetupType-SSM-ManageResources", QUICK_SETUP),
+    runbook!("AWSQuickSetupType-SSM-ManageResources"),
     template!("AWSQuickSetupType-SSMChangeMgr", QUICK_SETUP),
     template!("AWSQuickSetupType-SSMChangeMgr-CFN-DA", CLOUD_FORMATION),
     template!("AWSQuickSetupType-SSMChangeMgr-CFN-TA", CLOUD_FORMATION),
@@ -1499,10 +1506,10 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
     template!("AWSQuickSetupType-SSMOpsCenter-CFN-DA", CLOUD_FORMATION),
     template!("AWSQuickSetupType-SSMOpsCenter-CFN-TA", CLOUD_FORMATION),
     template!("AWSQuickSetupType-Scheduler", QUICK_SETUP),
-    template!("AWSQuickSetupType-Scheduler-ApplyInstanceState", QUICK_SETUP),
+    runbook!("AWSQuickSetupType-Scheduler-ApplyInstanceState"),
     template!("AWSQuickSetupType-Scheduler-CFN-TA", CLOUD_FORMATION),
-    template!("AWSQuickSetupType-Scheduler-ChangeCalendarState", QUICK_SETUP),
-    template!("AWSQuickSetupType-SetupJITNAResources", QUICK_SETUP),
+    runbook!("AWSQuickSetupType-Scheduler-ChangeCalendarState"),
+    runbook!("AWSQuickSetupType-SetupJITNAResources"),
     // The Resilience Hub standard operating procedures and chaos tests
     // (`AWSResilienceHub-*`): each is an Automation runbook an assessment's recommendation
     // names, apart from the two whose names say they are the command documents the tests

@@ -310,7 +310,7 @@ async fn the_instance_count_range_is_the_roles_own() {
     for (instance_type, data_range) in [
         ("m5.large.search", (1, 80)),
         ("m5.24xlarge.search", (1, 80)),
-        ("t3.nano.search", (1, 10)),
+        ("t3.nano.search", (1, 20)),
         ("r6g.12xlarge.search", (1, 80)),
         ("or1.medium.search", (1, 80)),
         ("ultrawarm1.xlarge.search", (1, 80)),

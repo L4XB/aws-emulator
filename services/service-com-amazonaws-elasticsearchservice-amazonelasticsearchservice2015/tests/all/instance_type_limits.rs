@@ -535,7 +535,7 @@ async fn the_domain_the_read_narrows_to_has_to_exist() {
 }
 
 /// RULE: the ceiling the data role publishes is the service's documented per-domain
-/// data-node quota — eighty data nodes, and ten on a burstable instance type, which the
+/// data-node quota — eighty data nodes, and twenty on a burstable instance type, which the
 /// quota caps separately — and the master and warm roles publish their own ranges.
 #[tokio::test]
 async fn each_role_publishes_its_documented_node_range() {
@@ -549,19 +549,19 @@ async fn each_role_publishes_its_documented_node_range() {
             "the burstable class's data ceiling",
             "t3.small.elasticsearch",
             ROLE_DATA,
-            (1, 10),
+            (1, 20),
         ),
         (
             "another burstable family's data ceiling",
             "t4g.small.elasticsearch",
             ROLE_DATA,
-            (1, 10),
+            (1, 20),
         ),
         (
             "the previous burstable generation's data ceiling",
             "t2.small.elasticsearch",
             ROLE_DATA,
-            (1, 10),
+            (1, 20),
         ),
         (
             "a general-purpose type's data ceiling",

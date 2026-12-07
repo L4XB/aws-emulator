@@ -1334,9 +1334,13 @@ pub const MAXIMUM_DATA_NODE_COUNT: i32 = 80;
 
 /// The same ceiling on a BURSTABLE instance type ([`BURSTABLE_FAMILIES`]), which the quota
 /// caps far lower: a burstable node bursts from a credit balance rather than holding a
-/// steady share of a host, and the documented quota states ten data nodes for that class
+/// steady share of a host, and the documented quota states twenty data nodes for that class
 /// where it states eighty for every other.
-pub const MAXIMUM_BURSTABLE_DATA_NODE_COUNT: i32 = 10;
+///
+/// The ceiling is the CLASS's, not one size's and not one release's: every size a burstable
+/// family is offered in publishes this same figure, on every release that offers it, because
+/// what the quota caps is the class of hardware and not the release asking about it.
+pub const MAXIMUM_BURSTABLE_DATA_NODE_COUNT: i32 = 20;
 
 /// The most data nodes `instance_type` publishes for its data role: the burstable class's
 /// own ceiling for a burstable type and the per-domain quota for every other.
@@ -2060,13 +2064,18 @@ pub fn zone_awareness_refusal(cluster: Option<&ClusterConfig>) -> Option<Validat
         return None;
     }
     let zones = requested_zone_count(cluster)?;
+    // The requirement that zone count publishes is resolved BEFORE the spread is computed,
+    // so the count the nodes are divided among is one of the counts the service places a
+    // cluster across and nothing else is ever divided by: a count outside them names no
+    // supported placement, is refused by [`zone_count_refusal`] on its own, and leaves this
+    // rule with nothing to say.
+    let (_, zones_word, multiple, floor) = ZONE_COUNT_WORDS
+        .into_iter()
+        .find(|(count, ..)| *count == zones)?;
     let nodes = cluster.instance_count?;
     if nodes > 0 && nodes % zones == 0 {
         return None;
     }
-    let (_, zones_word, multiple, floor) = ZONE_COUNT_WORDS
-        .into_iter()
-        .find(|(count, ..)| *count == zones)?;
     let requirement = match floor {
         Some(floor) if nodes < zones => floor,
         _ => multiple,

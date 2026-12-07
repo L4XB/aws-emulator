@@ -338,7 +338,7 @@ async fn storage_limit_pairs_are_published_ceiling_before_floor() {
     // publishes for it: the documented per-domain data-node quota, which is stated
     // separately for the burstable class the first row belongs to.
     for (instance_type, ceiling) in [
-        ("t3.nano.search", 10),
+        ("t3.nano.search", 20),
         ("m5.large.search", 80),
         ("m5.2xlarge.search", 80),
         ("m5.24xlarge.search", 80),

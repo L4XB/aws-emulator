@@ -37,3 +37,50 @@ Actual (emulator): DescribeTargetHealth(TargetGroupArn=<wired TG>) keeps returni
 4. ecs: CreateService #1 with launchType=FARGATE, awsvpcConfiguration over those subnets/SG, desiredCount=1 and NO loadBalancers. CreateService #2 identical but with loadBalancers=[{targetGroupArn: B, containerName: app, containerPort: 80}] and healthCheckGracePeriodSeconds=120.
 5. Poll DescribeServices until both services report runningCount == 1 (both do).
 6. Poll elbv2 DescribeTargetHealth(TargetGroupArn=B) for one TargetHealthDescription: it stays [] until the budget ends, so the sustained check that DescribeTargetHealth(TargetGroupArn=A) stays [] is never graded.
+
+## Resolution
+Cause 1 of 1 — "ECS→ELBv2 target registration never happens" — is DECLINED: the registration
+effect is present and is made per RUNNING TASK of the binding, which is now pinned over a set of
+placements rather than for the one shape the report describes.
+
+Where the effect lives:
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/src/state/load_balancer_targets.rs`
+(`load_balancer_target_registrations` builds the set of targets the live tasks of every ACTIVE
+service's bindings owe, `reconcile_target_group_registrations` writes it into the Elastic Load
+Balancing v2 store through the one shared engine, and `settle_load_balancer_targets` is called by
+every Amazon ECS door that moves a task plus the clock pump in
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/src/state/task_events.rs`,
+so a client that makes no further Amazon ECS call still sees the registration appear). A task of a
+load-balanced service is `ACTIVATING` until the group HOLDS its target
+(`state/load_balancer_target_health.rs`), so the order the report states as its observable —
+`runningCount == 1` first, one `TargetHealthDescription` after — holds by construction.
+
+Driven end to end over the reported network (VPC 10.99.0.0/16, two public subnets in two zones, an
+internet gateway with a default route, a security group admitting itself, an `awsvpc`/FARGATE
+revision whose container serves HTTP on 80, one unreferenced `ip` target group beside an
+ALB + `ip` target group + listener, then the two identical services), the wired group reports one
+`TargetHealthDescription` (`Target.Id` = the task ENI's private IPv4 address, `Target.Port` = 80)
+about one and a half seconds after `CreateService`, while the unreferenced group stays empty on
+every read.
+
+Pinned by `core/router/tests/all/ecs_binding_registers_every_running_task.rs` (added here: one
+registration per running task, over rows that differ in `desiredCount` and in how many subnets the
+placement spans, beside a service that declares no `loadBalancers` and a group nothing binds) and
+by the suites that already covered the other generalisations of the same rule:
+`core/router/tests/all/elbv2_unbound_group_stays_empty_beside_its_registered_ecs_task.rs`,
+`core/router/tests/all/ecs_service_registers_its_task_in_every_bound_group.rs`,
+`core/router/tests/all/ecs_load_balanced_task_runs_once_its_target_is_registered.rs` and
+`core/router/tests/all/ecs_target_registration_over_every_path_to_the_registry.rs`.
+
+Why the replay key cannot clear, and why a later scan should not re-file this as a missing
+registration: the check body ENDS with a 60 s sustained-emptiness window over the unreferenced
+group (`_wait_running_count` -> `_wait_target_count(tg_wired, 1, 180)` -> a 60 s loop asserting
+`describe_target_health(tg_unused) == []`), while the replay harness kills a check at 60.0 s, so
+the check cannot complete inside its own budget however fast the emulator converges. The replay
+run confirms where the budget goes: the kill lands in that trailing loop (`run#14`, at its
+`while time.monotonic() < deadline:` line) and not in the poll helpers earlier filings of this same
+check named (`_poll_until#9`, `_poll_until#11`), i.e. both `runningCount` waits and the
+positive-control target poll are satisfied first. Earlier filings of the same check reached the
+same conclusion (`issues/things-that-now-work/20261201T142336Z-ecr-ecs-elbv2-an-ecs-service-with-a-1775fe.md`,
+`issues/things-that-now-work/20261128T225213Z-ecr-ecs-elbv2-an-ecs-service-with-a.md`,
+`issues/things-that-now-work/20261121T212846Z-ecr-ecs-elbv2-the-no-loadbalancers-target-registration.md`).

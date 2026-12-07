@@ -813,6 +813,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
             // The sequence runs with the state lock released, so the leg leaves the block
             // with what it needs to drive it ([`crate::state::custom_auth`]).
             if guard.custom_auth_exchange(&session_token).is_some() {
+                // ONE response is what a custom challenge gets: a round the pool's own
+                // functions already ended — completed, refused, or left with no verdict
+                // because a trigger of the sequence failed — leaves the challenge this
+                // session was waiting on outstanding no longer, so a further response
+                // presenting it answers nothing and earns the refusal every session whose
+                // challenge the sign-in no longer owes earns
+                // ([`crate::state::custom_auth::answer_custom_challenge`]).
+                if guard.custom_auth_round_ended(&session_token) {
+                    return Err(session_not_for_this_request());
+                }
                 let answer = responses
                     .get(crate::state::ANSWER_RESPONSE)
                     .ok_or_else(|| missing_parameter(crate::state::ANSWER_RESPONSE))?

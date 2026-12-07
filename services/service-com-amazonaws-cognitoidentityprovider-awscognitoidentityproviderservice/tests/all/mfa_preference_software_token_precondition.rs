@@ -26,8 +26,10 @@
 //! and which half of the preference surface the request arrives on — the
 //! token-addressed one and the administrative one, which read the same settings.
 //! A second table takes the other two `UserMFASettingList` settings through the
-//! same pool, where each is SERVED without any address of its own, so neither
-//! sentence is handed out for a factor whose settings state no prerequisite.
+//! same pool, where each is refused for the delivery configuration of its own
+//! medium — the verified address its code would be sent to — so the sentence a
+//! message-delivered factor earns names that factor and never the software
+//! token's verification.
 //!
 //! The pools, app clients, users, access tokens, associations and verifications
 //! are all real: they come from `CreateUserPool`, `SetUserPoolMfaConfig`,
@@ -463,21 +465,19 @@ async fn a_software_token_activation_reports_the_precondition_that_is_missing() 
     }
 }
 
-/// RULE, the other two factors: the delivery-configuration sentence is NOT what
-/// an activation of a message-delivered factor earns — those settings only
-/// "activate or deactivate" their factor and set it as preferred, and state no
-/// prerequisite (`SMSMfaSettings`, `EmailMfaSettings` in this service's model) —
-/// so each is served and recorded for a user holding no address at all, in a pool
-/// that DOES turn the software token on, where the verification sentence is not
-/// handed out for a factor it says nothing about either.
+/// RULE, the other two factors: a factor whose code is DELIVERED to an address
+/// needs that address proven before it can be activated, so each message setting
+/// is refused for the delivery configuration of its OWN medium, naming that
+/// setting — in a pool that DOES turn the software token on, where the
+/// verification sentence is not handed out for a factor it says nothing about —
+/// and on both halves of the preference surface, which read the same settings.
 #[tokio::test]
-async fn the_other_factors_are_served_without_a_delivery_configuration() {
+async fn the_other_factors_are_refused_without_their_delivery_configuration() {
     let emulator = emulator();
     let fixture = fixture(&emulator, "other-factor-pool").await;
 
     // The user holds no phone number and no email address, so neither message
-    // factor has an address to be delivered to — which is read at the challenge
-    // that delivers a code, not at this write.
+    // factor has a proven address its code could be delivered to.
     for (setting, member, half) in [
         (SMS_MFA, "SMSMfaSettings", Half::SignedInUser),
         (EMAIL_OTP_MFA, "EmailMfaSettings", Half::SignedInUser),
@@ -488,20 +488,23 @@ async fn the_other_factors_are_served_without_a_delivery_configuration() {
         let body = preference_body(&fixture, half, member, true);
         let (status, payload) = set_preference(&emulator, half, &body).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected the activation to be served, got {status} with {payload}"
+            (status, error_code(&payload)),
+            (REFUSED, INVALID_PARAMETER),
+            "case {case:?}: expected a {REFUSED} {INVALID_PARAMETER}, got {status} with {payload}"
         );
-        // What the write left behind, read back: the factor it named is activated
-        // and is the one the user prefers.
-        let (settings, preferred) = reported(&emulator, &fixture.access_token).await;
-        assert!(
-            settings.iter().any(|activated| activated == setting),
-            "case {case:?}: expected {setting:?} among the activated settings, got {settings:?}"
-        );
+        let message = error_message(&payload);
+        let wanted = no_delivery_config(setting);
         assert_eq!(
-            preferred.as_deref(),
-            Some(setting),
-            "case {case:?}: expected {setting:?} preferred, got {preferred:?}"
+            message, wanted,
+            "case {case:?}: expected the refusal to report {wanted:?}, got {message:?}"
+        );
+        // A refused request writes nothing, so the user still has no factor
+        // activated and prefers none.
+        let (settings, preferred) = reported(&emulator, &fixture.access_token).await;
+        assert_eq!(
+            (settings, preferred),
+            (Vec::new(), None),
+            "case {case:?}: a refused activation must leave the user with no factor"
         );
     }
 }

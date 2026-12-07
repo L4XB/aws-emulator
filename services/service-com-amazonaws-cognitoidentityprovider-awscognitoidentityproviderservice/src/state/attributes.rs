@@ -1337,9 +1337,9 @@ pub enum MfaPreferenceRejection {
     TwoPreferred,
     /// The `UserMFASettingList` setting the request asks to ACTIVATE while no
     /// delivery configuration the factor would reach the user through is in
-    /// place. The one factor an activation is refused for this way is the
-    /// software token, whose registered authenticator the model requires before
-    /// the factor is preferred ([`User::set_mfa_preference`]).
+    /// place: the authenticator a one-time password is read from, or the verified
+    /// address a message-delivered code is sent to
+    /// ([`User::holds_mfa_delivery_config`]).
     NoDeliveryConfig(String),
     /// The request asks to ACTIVATE software token MFA in a pool that DOES turn
     /// that factor on, for a user that has not verified an authenticator for it:
@@ -1359,9 +1359,8 @@ impl MfaPreferenceRejection {
     ///
     /// Activating the software token needs TWO things: the pool's own
     /// configuration of that factor, which `SetUserPoolMfaConfig` writes, and the
-    /// user's enrolment in it ([`User::holds_mfa_delivery_config`]) — and it is
-    /// the one factor whose activation the model conditions on either
-    /// ([`User::set_mfa_preference`]). The verification sentence
+    /// user's enrolment in it ([`User::holds_mfa_delivery_config`]). The
+    /// verification sentence
     /// ([`SOFTWARE_TOKEN_NOT_VERIFIED_MESSAGE`]) is about a verification the user
     /// has BEGUN and not finished, so it is reported only where every other step
     /// is already done: the pool turns TOTP MFA on AND the user holds the private

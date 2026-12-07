@@ -9,14 +9,12 @@
 //! replacing what that user held for the factor it configures and leaving every
 //! factor the request does not name alone, with at most one factor preferred —
 //! and refuses with HTTP 400 `InvalidParameterException`, changing nothing, a
-//! request that asks to ACTIVATE the software token before the TOTP authenticator
-//! the model requires for it is registered ("users must register a TOTP
-//! authenticator before they set this as their preferred MFA method",
-//! `SoftwareTokenMfaSettings` in this service's model). The message-delivered
-//! factors carry no such prerequisite — their settings only "activate or
-//! deactivate" the factor and set it as preferred — so SMS and email message MFA
-//! are stored whatever address the user holds for them, the address being read
-//! where the factor is PRESENTED. A factor the request does not activate is not
+//! request that asks to ACTIVATE a factor whose delivery configuration the user
+//! does not hold: the TOTP authenticator the model requires for the software token
+//! ("users must register a TOTP authenticator before they set this as their
+//! preferred MFA method", `SoftwareTokenMfaSettings` in this service's model), and
+//! the verified address a factor whose code is DELIVERED to one is delivered to. A
+//! factor the request does not activate is not
 //! one it can also make PREFERRED, so a setting that asks for the preference
 //! without the activation is refused for the preference itself. Turning a factor
 //! OFF needs nothing either way.
@@ -525,54 +523,46 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        case: "activating SMS MFA for a user holding no phone number at all is served",
+        case: "activating SMS MFA for a user holding no phone number at all is refused",
         attributes: &[],
         software_token_registered: false,
         sms: Some((true, false)),
         software_token: None,
         email: None,
-        expected: Expect::Stored {
-            settings: &[SMS_MFA],
-            preferred: None,
-        },
+        expected: Expect::Refused { setting: SMS_MFA },
     },
     Case {
         case: "activating and preferring SMS MFA for a user whose phone number is not verified \
-               is served",
+               is refused",
         attributes: UNVERIFIED_PHONE,
         software_token_registered: false,
         sms: Some((true, true)),
         software_token: None,
         email: None,
-        expected: Expect::Stored {
-            settings: &[SMS_MFA],
-            preferred: Some(SMS_MFA),
-        },
+        expected: Expect::Refused { setting: SMS_MFA },
     },
     Case {
         case: "activating email message MFA for a user whose email address is not verified is \
-               served",
+               refused",
         attributes: UNVERIFIED_EMAIL,
         software_token_registered: false,
         sms: None,
         software_token: None,
         email: Some((true, false)),
-        expected: Expect::Stored {
-            settings: &[EMAIL_OTP_MFA],
-            preferred: None,
+        expected: Expect::Refused {
+            setting: EMAIL_OTP_MFA,
         },
     },
     Case {
         case: "activating and preferring email message MFA for a user whose email address is \
-               not verified is served too",
+               not verified is refused too",
         attributes: UNVERIFIED_EMAIL,
         software_token_registered: false,
         sms: None,
         software_token: None,
         email: Some((true, true)),
-        expected: Expect::Stored {
-            settings: &[EMAIL_OTP_MFA],
-            preferred: Some(EMAIL_OTP_MFA),
+        expected: Expect::Refused {
+            setting: EMAIL_OTP_MFA,
         },
     },
     Case {

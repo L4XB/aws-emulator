@@ -520,6 +520,59 @@ async fn a_continuation_answers_only_the_app_client_that_served_it() {
     );
 }
 
+/// A continuation belongs to the sign-in of ITS OWN pool as well: the same claim
+/// presented administratively against another pool of this emulator answers
+/// nothing and mints no token, the pool a response names being the tenant every
+/// state it writes and every token it mints is keyed by — and the continuation it
+/// did not answer is still answerable where it was served.
+#[tokio::test]
+async fn a_continuation_answers_only_the_pool_it_was_served_for() {
+    let case = "a claim presented administratively against another pool";
+    let emulator = emulator();
+    let served_for = fixture(&emulator, "srp-own-pool", json!({}), GOOD_PASSWORD).await;
+    // A second tenant holding a user of the same name and the same password, so
+    // the only thing that differs between the two calls below is the pool the
+    // response names.
+    let other = fixture(&emulator, "srp-other-pool", json!({}), GOOD_PASSWORD).await;
+    let exchange = ClientExchange::new(case);
+    let served = serve(&emulator, Driver::Admin, &served_for, &exchange, case).await;
+
+    let responses = complete_responses(&served_for, &exchange, &served, GOOD_PASSWORD);
+    let (status, payload) = respond(
+        &emulator,
+        Driver::Admin,
+        &other,
+        Value::Object(responses),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&payload), error_message(&payload)),
+        (REFUSED, NOT_AUTHORIZED, INCORRECT_CREDENTIALS_MESSAGE),
+        "case {case:?}: a continuation of another pool's sign-in answers nothing, got {status} \
+         with {payload}"
+    );
+    assert!(
+        payload.get("AuthenticationResult").is_none(),
+        "case {case:?}: a response that answered no challenge mints no tokens, got {payload}"
+    );
+
+    // Against the pool that served it, the same claim completes the sign-in.
+    let (status, payload) = claim(
+        &emulator,
+        Driver::Admin,
+        &served_for,
+        &exchange,
+        &served,
+        GOOD_PASSWORD,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the pool that served the challenge takes its claim, got {status} with \
+         {payload}"
+    );
+}
+
 /// The two calls of the handshake are ONE sign-in attempt, so the pool's threat
 /// protection logs ONE event for it: the continuation the challenge was left
 /// outstanding on is what the response that answers it is matched to, exactly as

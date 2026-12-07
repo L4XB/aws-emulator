@@ -573,6 +573,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                 let proved = guard
                     .answer_password_verifier(&input.client_id, &responses, now)
                     .map_err(srp_refused)?;
+                // The continuation the claim was proved against belongs to ONE
+                // pool, and the pool this request NAMES is the one every state
+                // this leg writes and every token it mints is keyed by: a
+                // continuation another pool's sign-in served answers no challenge
+                // of this request, whatever it proved, so it earns the refusal
+                // every session bound to a sign-in this request is not part of
+                // earns ([`crate::state::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`]) —
+                // before anything is written, spent or minted. From here the two
+                // keys name the same pool.
+                if proved.user_pool_id != input.user_pool_id {
+                    return Err(session_not_for_this_request());
+                }
                 // A response that names a DEVICE answers for that device, so the
                 // key has to name one this pool registered to the user the
                 // challenge was served for.
@@ -770,6 +782,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
             // The sequence runs with the state lock released, so the leg leaves the block
             // with what it needs to drive it ([`crate::state::custom_auth`]).
             if guard.custom_auth_exchange(&session_token).is_some() {
+                // ONE response is what a custom challenge gets: a round the pool's own
+                // functions already ended — completed, refused, or left with no verdict
+                // because a trigger of the sequence failed — leaves the challenge this
+                // session was waiting on outstanding no longer, so a further response
+                // presenting it answers nothing and earns the refusal every session whose
+                // challenge the sign-in no longer owes earns
+                // ([`crate::state::custom_auth::answer_custom_challenge`]).
+                if guard.custom_auth_round_ended(&session_token) {
+                    return Err(session_not_for_this_request());
+                }
                 let answer = responses
                     .get(crate::state::ANSWER_RESPONSE)
                     .ok_or_else(|| missing_parameter(crate::state::ANSWER_RESPONSE))?

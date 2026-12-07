@@ -87,6 +87,10 @@ pub struct CustomAuthExchange {
     /// The metadata the create function recorded for the outstanding challenge, which
     /// becomes that leg's own metadata once it is answered.
     pub challenge_metadata: Option<String>,
+    /// Whether this exchange is OVER: the sign-in it carried has ended, so the
+    /// challenge its session was waiting on is outstanding no longer and no further
+    /// response answers it ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::end_custom_auth_exchange`]).
+    pub ended: bool,
 }
 
 /// Where the custom sequence left the sign-in after one step of it.
@@ -173,10 +177,31 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         self.custom_auth_exchanges.get(session)
     }
 
-    /// Drop the custom-auth exchange bound to `session`: the sign-in it belonged to is
-    /// over, completed or refused, so nothing judges an answer against it any more.
+    /// END the custom-auth exchange bound to `session`: the sign-in it belonged to is
+    /// over — completed, refused, or left undecided because a trigger of the sequence
+    /// failed — so nothing judges an answer against it any more.
+    ///
+    /// The RECORD stays, marked [`CustomAuthExchange::ended`], while the session it is
+    /// bound to is stored: a caller presenting that session again is answering a
+    /// challenge that is outstanding no longer
+    /// ([`Self::custom_auth_round_ended`]), which is a different refusal from the one a
+    /// value carrying no custom exchange at all earns. What the answer WAS judged
+    /// against goes, since nothing is judged against it again.
     pub fn end_custom_auth_exchange(&mut self, session: &str) {
-        self.custom_auth_exchanges.remove(session);
+        if let Some(exchange) = self.custom_auth_exchanges.get_mut(session) {
+            exchange.ended = true;
+            exchange.private_challenge_parameters.clear();
+        }
+    }
+
+    /// Whether the custom round the session `session` carried is already OVER: its
+    /// sign-in ended on an earlier call, so the challenge the session was waiting on is
+    /// outstanding no longer.
+    #[must_use]
+    pub fn custom_auth_round_ended(&self, session: &str) -> bool {
+        self.custom_auth_exchanges
+            .get(session)
+            .is_some_and(|exchange| exchange.ended)
     }
 }
 
@@ -286,6 +311,9 @@ pub async fn start_custom_auth(
                     history,
                     private_challenge_parameters: created.private_challenge_parameters,
                     challenge_metadata: created.challenge_metadata,
+                    // Outstanding: the challenge this exchange carries has not been
+                    // answered yet.
+                    ended: false,
                 },
             );
             Ok(CustomAuthStage::Challenge {
@@ -310,10 +338,51 @@ pub async fn start_custom_auth(
 /// and nothing here judges the answer itself.
 ///
 /// A step that ENDS the sign-in — completed, or failed by the define function — spends the
-/// session and drops the exchange; one that leaves another challenge outstanding keeps both,
+/// session and ends the exchange; one that leaves another challenge outstanding keeps both,
 /// so the sign-in stays on the value it was minted with.
+///
+/// A round the pool's own functions did not carry to a verdict ends the sign-in too: a
+/// function that could not be invoked, that reported an error, or that answered something
+/// this service cannot read the stage's verdict out of leaves the response refused with no
+/// leg judged, so the challenge the presented session was waiting on is outstanding no
+/// longer and the exchange is ended for it ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::end_custom_auth_exchange`]).
+/// A caller cannot answer such a session a second time: ONE response is what a custom
+/// challenge gets, whatever the pool's functions made of it.
 #[allow(clippy::too_many_arguments)]
 pub async fn answer_custom_challenge(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    store: &::engine::ServiceState<
+        ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState,
+    >,
+    session_token: &str,
+    session: &AuthSession,
+    challenge_answer: &str,
+    caller: lambda_triggers::Caller<'_>,
+    client_metadata: Option<&HashMap<String, String>>,
+) -> Result<CustomAuthStage, CustomAuthRefusal> {
+    let answered = drive_custom_round(
+        ctx,
+        store,
+        session_token,
+        session,
+        challenge_answer,
+        caller,
+        client_metadata,
+    )
+    .await;
+    if answered.is_err() {
+        // The response reached the sequence and the sequence refused it, so this sign-in
+        // is over on the session it presented. Already ended for the refusals the inner
+        // step ends the session on, and ending one that is over again moves nothing.
+        store.lock().end_custom_auth_exchange(session_token);
+    }
+    answered
+}
+
+/// Drive the one round [`answer_custom_challenge`] performs: judge the answer, hand the
+/// judgement to the define function, and serve whatever it named next.
+#[allow(clippy::too_many_arguments)]
+async fn drive_custom_round(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     store: &::engine::ServiceState<
         ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState,
@@ -327,6 +396,9 @@ pub async fn answer_custom_challenge(
     let exchange = store
         .lock()
         .custom_auth_exchange(session_token)
+        // An exchange that is already over judges nothing: the sign-in it belonged to
+        // ended on an earlier call, so this round has no challenge to answer.
+        .filter(|exchange| !exchange.ended)
         .cloned()
         .ok_or(CustomAuthRefusal::Unresolved)?;
     // A sign-in cannot be challenged without limit ([`MAX_CUSTOM_AUTH_LEGS`]): one that has
@@ -411,6 +483,9 @@ pub async fn answer_custom_challenge(
                     history,
                     private_challenge_parameters: created.private_challenge_parameters,
                     challenge_metadata: created.challenge_metadata,
+                    // The next challenge is outstanding on the same session, so the
+                    // exchange carrying it is not over.
+                    ended: false,
                 },
             );
             Ok(CustomAuthStage::Challenge {

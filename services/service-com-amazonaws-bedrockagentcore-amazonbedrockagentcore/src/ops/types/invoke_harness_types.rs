@@ -20,13 +20,20 @@
 //! smithy-model/com-amazonaws-bedrockagentcore-amazonbedrockagentcore.json")`, and the
 //! derive re-checks each one against that model at compile time.
 //!
-//! Two request members are declared `unsupported`, which means they are not read at all
-//! rather than read and dropped: `tools` and `skills` are what a harness invocation would
-//! offer a language model and fetch instructions from, and no language model runs in this
-//! emulator ([`crate::ops::invoke_harness`]), so nothing here could act on either. They
-//! reach `HarnessGatewayOutboundAuth`, a union whose members target `smithy.api#Unit` —
-//! which the vendored codegen cannot type at all — so declaring them would also mean
-//! hand-writing a codec for configuration nothing reads.
+//! One request member is declared `unsupported`, which means it is not read at all rather
+//! than read and dropped: `skills` names a filesystem path, an S3 object or a git
+//! repository the agent would FETCH its instructions from, and this emulator reaches none of
+//! those, so nothing in a served turn could act on one.
+//!
+//! `tools` IS read: it is the tools the agent loop may request for this invocation, which
+//! the model says override the harness's own
+//! (`InvokeHarnessRequest$tools`), and the loop acts on them
+//! ([`crate::state::tool_request_for_turn`]). The two nested unions that say how a harness
+//! AUTHENTICATES to a gateway or to a remote MCP server (`HarnessGatewayOutboundAuth`,
+//! `HarnessRemoteMcpOutboundAuth`) carry members targeting `smithy.api#Unit`, which the
+//! vendored codegen cannot type, and no turn composed here opens an outbound connection to
+//! either, so those two members are the `unsupported` ones inside the tool configurations
+//! below.
 //!
 //! Each structure is declared exactly once across this service's `types/` modules, and
 //! `types/mod.rs` re-exports them all.
@@ -40,7 +47,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockagentcore-amazon
 /// `runtimeSessionId` and the tracing members are headers, and the rest is the JSON body.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.bedrockagentcore#InvokeHarnessRequest",
-    unsupported = ["tools", "skills"]
+    unsupported = ["skills"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct InvokeHarnessInput {
@@ -55,6 +62,7 @@ pub struct InvokeHarnessInput {
     pub messages: Vec<HarnessMessage>,
     pub model: Option<HarnessModelConfiguration>,
     pub system_prompt: Option<Vec<HarnessSystemContentBlock>>,
+    pub tools: Option<Vec<HarnessTool>>,
     pub allowed_tools: Option<Vec<String>>,
     pub max_iterations: Option<i32>,
     pub max_tokens: Option<i32>,
@@ -194,6 +202,82 @@ pub struct HarnessLiteLlmModelConfig {
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
     pub additional_params: Option<::aws_smithy_types::Document>,
+}
+
+/// `HarnessTool`: one tool the invocation makes available to the agent loop.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#HarnessTool")]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessTool {
+    pub r#type: String,
+    pub name: Option<String>,
+    pub config: Option<HarnessToolConfiguration>,
+}
+
+/// `HarnessToolConfiguration`: the configuration the tool's own kind takes.
+#[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#HarnessToolConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum HarnessToolConfiguration {
+    remoteMcp(HarnessRemoteMcpConfig),
+    agentCoreBrowser(HarnessAgentCoreBrowserConfig),
+    agentCoreGateway(HarnessAgentCoreGatewayConfig),
+    inlineFunction(HarnessInlineFunctionConfig),
+    agentCoreCodeInterpreter(HarnessAgentCoreCodeInterpreterConfig),
+}
+
+/// `HarnessRemoteMcpConfig`: the remote MCP server a tool of that kind is served by.
+///
+/// `outboundAuth` is not read: it is how a harness would AUTHENTICATE to that server, and a
+/// turn composed here opens no connection to it (its union also carries a member targeting
+/// `smithy.api#Unit`, which the vendored codegen cannot type).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockagentcore#HarnessRemoteMcpConfig",
+    unsupported = ["outboundAuth"]
+)]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessRemoteMcpConfig {
+    pub url: String,
+    pub headers: Option<std::collections::HashMap<String, String>>,
+}
+
+/// `HarnessAgentCoreBrowserConfig`: the browser a tool of that kind is served by, or none
+/// for the built-in one.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#HarnessAgentCoreBrowserConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessAgentCoreBrowserConfig {
+    pub browser_arn: Option<String>,
+}
+
+/// `HarnessAgentCoreGatewayConfig`: the gateway a tool of that kind is served by.
+///
+/// `outboundAuth` is not read, for the same reason as on the remote-MCP configuration
+/// above.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockagentcore#HarnessAgentCoreGatewayConfig",
+    unsupported = ["outboundAuth"]
+)]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessAgentCoreGatewayConfig {
+    pub gateway_arn: String,
+}
+
+/// `HarnessInlineFunctionConfig`: what an inline-function tool does and the JSON Schema its
+/// input takes — the schema a request for that tool instantiates its arguments from.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#HarnessInlineFunctionConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessInlineFunctionConfig {
+    pub description: String,
+    pub input_schema: ::aws_smithy_types::Document,
+}
+
+/// `HarnessAgentCoreCodeInterpreterConfig`: the code interpreter a tool of that kind is
+/// served by, or none for the built-in one.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockagentcore#HarnessAgentCoreCodeInterpreterConfig"
+)]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessAgentCoreCodeInterpreterConfig {
+    pub code_interpreter_arn: Option<String>,
 }
 
 /// `HarnessSystemContentBlock`: one block of the system prompt the turn is given.

@@ -238,6 +238,12 @@ pub use harness_hooks::*;
 mod harness_tool_use;
 pub use harness_tool_use::*;
 
+/// What a served turn of that plane STATES: [`computed_answer_clauses`], the clauses the
+/// loop computed from the conversation in front of it, and [`returned_tool_results`], the
+/// results the caller handed back for the requests a previous turn made.
+mod harness_answer;
+pub use harness_answer::*;
+
 /// The browser tools plane: [`BrowserStore`] and [`BrowserSessionRecord`], plus the
 /// lookups and the write path the browser session operations go through.
 mod browser;

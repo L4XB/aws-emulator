@@ -120,6 +120,25 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # samples are appended there rather than kept in a copy of this plane's own
 # (src/state/session_metrics.rs). Only its `state` accessor is used.
 service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = true }
+# `evalexpr`: the expression engine a harness turn's arithmetic is really EVALUATED by. No
+# language model runs in this emulator, so a served turn states only what was computed from
+# the conversation it was given, and the arithmetic an instruction asks for is computed by
+# this maintained engine over the expression's own literals rather than by arithmetic written
+# here (src/state/harness_answer.rs).
+#
+# It EVALUATES text, so what reaches it is bounded and narrowed in that module: the only
+# input is a string of ASCII digits, the operators `+ - * / % ^`, parentheses and spaces,
+# assembled there from what the instruction carries; it is evaluated with NO context, so no
+# variable is bound and no function of the engine's own can be named or called; its length,
+# the number of evaluations one turn attempts and the characters of the instruction scanned
+# for them are each capped by a constant; and the whole evaluation runs on the blocking pool
+# rather than on an async worker. The engine computes in process and reaches no socket, no
+# file and no environment variable. `default-features = false` keeps the crate's optional
+# serialization and regex surface out, it compiles Rust only (no C, no FFI, no build script
+# of its own), and the version is pinned and resolves with a checksum in Cargo.lock. The same
+# engine, at the same version, this workspace already runs IoT SiteWise transform formulas
+# through.
+evalexpr = { version = "11.3", default-features = false }
 # Amazon Bedrock Runtime, which is where this emulator's INFERENCE lives: `InvokeHarness`
 # serves one turn of a managed agent loop, and no language model runs in this emulator, so
 # the text, the token counts and the stop reason of that turn come from that plane's own

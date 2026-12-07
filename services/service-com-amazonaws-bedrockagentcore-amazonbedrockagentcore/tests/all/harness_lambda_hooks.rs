@@ -38,7 +38,7 @@ use smithy_server_runtime::MultiServiceRouter;
 const REGION: &str = "us-west-2";
 
 /// A role ARN inside `RoleArn`'s pattern, for every service here.
-const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/harness-exec";
+pub(crate) const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/harness-exec";
 
 /// The session every invocation runs in: `SessionId` is `@length(33..100)` with
 /// `@pattern(^[a-zA-Z0-9][a-zA-Z0-9-_]*$)`.
@@ -70,7 +70,7 @@ pub(crate) const STOP_HOOK_STOPPED: &str = "hook_stopped";
 const FAILURE_MODE_REASON: &str = "The hook target did not return a valid decision.";
 
 /// The media type an event-stream answer carries.
-const EVENT_STREAM: &str = "application/vnd.amazon.eventstream";
+pub(crate) const EVENT_STREAM: &str = "application/vnd.amazon.eventstream";
 
 /// How long the setup waits for a created function to reach the state an invocation needs,
 /// and how long it waits between two looks. Generous: the setup waits for the CONDITION, so
@@ -164,7 +164,7 @@ fn authorization(signing_name: &str) -> String {
 
 /// One call to the service whose signing name is `signing_name`: the status, the media type
 /// and the body as they arrived.
-async fn send(
+pub(crate) async fn send(
     router: &MultiServiceRouter,
     signing_name: &str,
     method: &str,
@@ -198,7 +198,7 @@ async fn send(
 }
 
 /// One call whose answer is a JSON document.
-async fn call(
+pub(crate) async fn call(
     router: &MultiServiceRouter,
     signing_name: &str,
     method: &str,
@@ -216,7 +216,7 @@ async fn call(
 
 /// Percent-encode one `@httpQuery` value the way an AWS SDK does, so an ARN's `:` and `/`
 /// reach the server as part of the value.
-fn label(value: &str) -> String {
+pub(crate) fn label(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
@@ -420,7 +420,7 @@ pub(crate) async fn invoke_harness(
 
 /// Decode an event-stream body with the maintained decoder this crate declares, asserting
 /// the frame headers an SDK decoder requires.
-fn decode_frames(case: &str, body: &[u8]) -> Vec<Frame> {
+pub(crate) fn decode_frames(case: &str, body: &[u8]) -> Vec<Frame> {
     let mut buffer = Bytes::copy_from_slice(body);
     let mut frames = Vec::new();
     while !buffer.is_empty() {
@@ -811,8 +811,9 @@ async fn the_tool_a_turn_asks_for_is_decided_by_the_before_tool_call_hooks() {
     }
 }
 
-/// RULE: a turn that is handed a tool's RESULT asks for no tool — the loop answers in text
-/// instead, and the hooks of a tool call have nothing to decide on.
+/// RULE: a turn that is handed a tool's RESULT asks for no tool — the loop REPORTS the
+/// result the caller produced, under the id it answers and the status the call ended in, and
+/// then answers in text, so the hooks of a tool call have nothing to decide on.
 #[tokio::test]
 async fn a_turn_handed_a_tool_result_asks_for_no_tool() {
     let router = router();
@@ -844,9 +845,46 @@ async fn a_turn_handed_a_tool_result_asks_for_no_tool() {
     )
     .await;
     let kinds = event_kinds(&frames);
-    assert!(
-        !kinds.contains(&"contentBlockStart".to_string()),
-        "case {case:?}: expected no tool request, got the event kinds {kinds:?}"
+    let opened: Vec<String> = frames
+        .iter()
+        .filter(|(event_type, _)| event_type == "contentBlockStart")
+        .map(|(_, payload)| {
+            if payload["start"]["toolUse"].is_null() {
+                "toolResult".to_string()
+            } else {
+                "toolUse".to_string()
+            }
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        vec!["toolResult".to_string()],
+        "case {case:?}: expected the result the caller returned to be reported and no tool \
+         to be requested, got the blocks {opened:?} from the event kinds {kinds:?}"
+    );
+    let reported: Vec<(String, String)> = frames
+        .iter()
+        .filter(|(event_type, payload)| {
+            event_type == "contentBlockStart" && !payload["start"]["toolResult"].is_null()
+        })
+        .map(|(_, payload)| {
+            let member = |name: &str| {
+                payload["start"]["toolResult"][name]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            (member("toolUseId"), member("status"))
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        vec![(
+            "tooluse_0000000000000001".to_string(),
+            "success".to_string()
+        )],
+        "case {case:?}: expected the result to be reported under the id it answers, got \
+         {reported:?}"
     );
     assert_eq!(
         hook_events(&frames),
@@ -856,8 +894,9 @@ async fn a_turn_handed_a_tool_result_asks_for_no_tool() {
     );
     assert_eq!(
         stop_reasons(&frames),
-        vec![STOP_END_TURN.to_string()],
-        "case {case:?}: expected the turn to answer in text, got the event kinds {kinds:?}"
+        vec![STOP_TOOL_RESULT.to_string(), STOP_END_TURN.to_string()],
+        "case {case:?}: expected the result to be carried back and the turn to answer in \
+         text, got the event kinds {kinds:?}"
     );
 }
 

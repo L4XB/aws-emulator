@@ -171,7 +171,8 @@ pub use stop_reason::{converse_stop_reason, family_stop_reason, TurnStop};
 // generation stage where it reached it before: the stage MOVED into its own
 // module, it did not change, and nothing about the text a turn serves differs.
 pub use generation::{
-    emulated_completion, emulated_completion_with, EmulatedCompletion, EMULATED_COMPLETION_FLOOR,
+    emulated_completion, emulated_completion_stating, emulated_completion_with,
+    EmulatedCompletion, EMULATED_COMPLETION_FLOOR,
 };
 
 /// The most async-invoke records this emulator retains.

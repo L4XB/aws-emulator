@@ -111,6 +111,59 @@ pub fn emulated_completion_with(
     stop_sequences: &[String],
     closing: &[String],
 ) -> EmulatedCompletion {
+    composed(
+        model_id,
+        messages,
+        input_tokens,
+        max_output_tokens,
+        stop_sequences,
+        &[],
+        closing,
+    )
+}
+
+/// The same completion STATING what the caller computed, before the facts of the request it
+/// was served for.
+///
+/// For a surface whose caller asked for a value rather than for an account of the request:
+/// a managed agent loop answering the instruction a conversation carries
+/// (`…bedrockagentcore…::state::computed_answer_clauses`). The clauses are what that caller
+/// computed — not inference, and not the request's own text echoed back — so they are
+/// stated first among the clauses and get the generation budget ahead of the model id and
+/// the message counts, which are facts about the call rather than the answer to it. The
+/// notice that no model ran still OPENS the completion, so it can never be read as
+/// inference, and every clause is admitted under the same budget rule as the ones above.
+pub fn emulated_completion_stating(
+    model_id: &str,
+    messages: u32,
+    input_tokens: u32,
+    max_output_tokens: u32,
+    stop_sequences: &[String],
+    stated: &[String],
+) -> EmulatedCompletion {
+    composed(
+        model_id,
+        messages,
+        input_tokens,
+        max_output_tokens,
+        stop_sequences,
+        stated,
+        &[],
+    )
+}
+
+/// The one composition behind the two entry points above: the notice, the clauses `stated`
+/// ahead of the facts of the request, those facts, and the clauses `closing` after them —
+/// each admitted only while the budget still has room for it.
+fn composed(
+    model_id: &str,
+    messages: u32,
+    input_tokens: u32,
+    max_output_tokens: u32,
+    stop_sequences: &[String],
+    stated: &[String],
+    closing: &[String],
+) -> EmulatedCompletion {
     let halted = |text: String, truncated: bool| match halt_at_stop_sequence(&text, stop_sequences)
     {
         Some(halt) => EmulatedCompletion {
@@ -134,12 +187,19 @@ pub fn emulated_completion_with(
     // Whether anything of the completion was left unsaid: the clause that did not
     // fit the budget, and everything after it.
     let mut left_unsaid = false;
-    for clause in [
-        format!(" {model_id} generated no text for this request."),
-        format!(" The request carried {messages} message(s) and {input_tokens} input token(s)."),
-    ]
-    .iter()
-    .chain(closing.iter())
+    for clause in stated
+        .iter()
+        .chain(
+            [
+                format!(" {model_id} generated no text for this request."),
+                format!(
+                    " The request carried {messages} message(s) and {input_tokens} input \
+                     token(s)."
+                ),
+            ]
+            .iter(),
+        )
+        .chain(closing.iter())
     {
         let extended = format!("{text}{clause}");
         if count_text_tokens(&extended) > max_output_tokens {

@@ -9,15 +9,20 @@
 //! `tool_use` for the first of those — a turn that requested a tool and is waiting for its
 //! result.
 //!
+//! The tools on offer are the INVOCATION's own when it declares any — `InvokeHarnessRequest`
+//! says of `tools`, `skills`, `allowedTools`, `model`, `systemPrompt`, `maxIterations` and
+//! `maxTokens` alike that the member "overrides the harness default" — and the stored
+//! harness's otherwise ([`offered_tools`], [`registered_tools`]).
+//!
 //! # Which of them a turn requests
 //!
 //! No language model runs in this emulator ([`super::harness_invocation`]), so the choice
-//! is not a model's: it is taken from the state of the CONVERSATION, exactly as this
-//! emulator's inference plane takes it for a request that offers tools
-//! (`…bedrockruntime…::state::tool_use_for_turn`) — a turn whose latest message answers no
-//! tool request asks for the first tool the harness offers, and the turn that is handed the
-//! tool's result answers in text. One rule, one place it is stated, so the harness loop and
-//! the inference surface cannot disagree about when a tool is requested.
+//! is not a model's: it is taken from the state of the CONVERSATION — a turn asks for a tool
+//! when it needs one, which is when the loop cannot answer out of the conversation itself
+//! ([`super::is_answerable_from_the_conversation`]) and the latest message answers no tool
+//! request. It asks for the first tool on offer that the invocation allows; the turn that is
+//! handed the tool's result, and the turn whose answer the loop computed from the
+//! conversation, answer in text.
 //!
 //! The ARGUMENTS are the instantiation of the schema the requested tool was DECLARED with
 //! (`…bedrockruntime…::state::declared_tool_arguments`), so a client reading the request's
@@ -124,8 +129,35 @@ impl RequestedTool {
     }
 }
 
-/// The tool this turn requests: the first tool the harness offers and the invocation
-/// allows, for a conversation whose latest turn does not already answer a tool request.
+/// The tools one INVOCATION offers its agent loop, in the order it declares them.
+///
+/// `InvokeHarnessRequest$tools` "overrides the harness default", so an invocation that
+/// declares tools is offered exactly these and none of the stored harness's; the reading is
+/// otherwise the stored harness's own ([`registered_tools`]), member for member.
+pub fn offered_tools(tools: &[crate::ops::types::HarnessTool]) -> Vec<RegisteredTool> {
+    use crate::ops::types::HarnessToolConfiguration as Configured;
+    tools
+        .iter()
+        .filter_map(|tool| {
+            let name = tool.name.clone().filter(|name| !name.is_empty())?;
+            let input_schema = match &tool.config {
+                Some(Configured::inlineFunction(config)) => {
+                    Some(runtime_state::document_to_json(&config.input_schema))
+                }
+                Some(_) | None => None,
+            };
+            Some(RegisteredTool {
+                name,
+                tool_type: tool.r#type.clone(),
+                input_schema,
+            })
+        })
+        .collect()
+}
+
+/// The tool this turn requests: the first tool on offer that the invocation allows, for a
+/// conversation the loop can answer neither out of itself nor out of a tool result it was
+/// just handed.
 ///
 /// `seq` is the invocation's own sequence value, which the `toolUseId` is minted from.
 pub fn tool_request_for_turn(
@@ -135,6 +167,10 @@ pub fn tool_request_for_turn(
     seq: u64,
 ) -> Option<RequestedTool> {
     if latest_turn_answers_a_tool_request(messages) {
+        return None;
+    }
+    // A turn that can state the answer it was asked for needs no tool to get it.
+    if super::is_answerable_from_the_conversation(messages) {
         return None;
     }
     let tool = tools
@@ -161,6 +197,29 @@ pub fn latest_turn_answers_a_tool_request(messages: &[HarnessMessage]) -> bool {
             .content
             .iter()
             .any(|block| matches!(block, HarnessContentBlock::toolResult(_)))
+    })
+}
+
+/// The sentence a conversation whose FINAL message carries a tool request is refused in.
+///
+/// A `toolUse` block is a question put to the CALLER: the loop issues it and the caller
+/// answers it with a `toolResult` carrying the same `toolUseId`. The final message is the
+/// one the loop is asked to go on from, so a request standing there is one nothing can have
+/// answered, and the invocation is refused rather than served a turn over a turn that never
+/// finished. The text is entirely fixed: the refusal is about the KIND of block and where it
+/// stands, so there is nothing of the request to fill into it.
+pub const FINAL_TOOL_USE_REFUSAL: &str =
+    "A toolUse content block is not permitted in the final message.";
+
+/// Whether the conversation's FINAL message carries a tool request, which is what
+/// [`FINAL_TOOL_USE_REFUSAL`] refuses. A request in an EARLIER message is the loop's own
+/// from a previous turn, which the conversation goes on from.
+pub fn final_message_requests_a_tool(messages: &[HarnessMessage]) -> bool {
+    messages.last().is_some_and(|message| {
+        message
+            .content
+            .iter()
+            .any(|block| matches!(block, HarnessContentBlock::toolUse(_)))
     })
 }
 
@@ -308,6 +367,17 @@ mod tests {
                 None,
             ),
             (
+                "an instruction the loop can answer out of the conversation itself",
+                Vec::new(),
+                vec![message(
+                    "user",
+                    vec![HarnessContentBlock::Text(
+                        "Compute 4093 + 5724. Reply with ONLY the digits.".to_string(),
+                    )],
+                )],
+                None,
+            ),
+            (
                 "a conversation whose latest turn answers a tool request",
                 Vec::new(),
                 vec![
@@ -342,6 +412,68 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {requested:?}"
             );
         }
+    }
+
+    /// RULE: the tools one INVOCATION declares are read the way the stored harness's own
+    /// are — the name, the kind, and the schema an inline function declares its input with —
+    /// and a tool nothing can name is not among them.
+    #[test]
+    fn the_tools_an_invocation_declares_are_what_it_offers() {
+        use crate::ops::types::{
+            HarnessInlineFunctionConfig, HarnessTool as DeclaredTool,
+            HarnessToolConfiguration as DeclaredConfig,
+        };
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {"tracking_code": {"type": "string"}},
+            "required": ["tracking_code"],
+        });
+        let declared = vec![
+            DeclaredTool {
+                r#type: "inline_function".to_string(),
+                name: Some("parcel_weight".to_string()),
+                config: Some(DeclaredConfig::inlineFunction(HarnessInlineFunctionConfig {
+                    description: "look up a parcel's weight".to_string(),
+                    input_schema: runtime_state::json_to_document(&schema),
+                })),
+            },
+            // `HarnessTool$name` is optional, and a request names the tool it is for, so a
+            // tool nothing can name is not requestable.
+            DeclaredTool {
+                r#type: "agentcore_browser".to_string(),
+                name: None,
+                config: None,
+            },
+        ];
+        let offered = offered_tools(&declared);
+        assert_eq!(
+            offered
+                .iter()
+                .map(|tool| (tool.name.as_str(), tool.tool_type.as_str()))
+                .collect::<Vec<(&str, &str)>>(),
+            vec![("parcel_weight", "inline_function")],
+            "case \"an invocation declaring one named tool\": expected only the named tool, \
+             got {offered:?}"
+        );
+        let messages = vec![message(
+            "user",
+            vec![HarnessContentBlock::Text("look up parcel XYZ".to_string())],
+        )];
+        let requested = tool_request_for_turn(&offered, &[], &messages, 9);
+        let arguments = requested.as_ref().map(RequestedTool::input_json);
+        assert_eq!(
+            requested.as_ref().map(|tool| tool.name.as_str()),
+            Some("parcel_weight"),
+            "case \"an invocation declaring one named tool\": expected the turn to request \
+             it, got {requested:?}"
+        );
+        assert!(
+            arguments
+                .as_ref()
+                .is_some_and(|input| input.get("tracking_code").is_some()),
+            "case \"an invocation declaring one named tool\": expected the arguments to \
+             instantiate the declared schema, got {arguments:?}"
+        );
     }
 
     /// RULE: a harness that offers no tool at all has none to request.

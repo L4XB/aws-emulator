@@ -12,16 +12,20 @@
 //! harness itself rather than an alias on it.
 //!
 //! NO LANGUAGE MODEL RUNS IN THIS EMULATOR, and nothing here pretends otherwise. The text
-//! a served turn carries is the notice the Bedrock Runtime plane of this same emulator
-//! answers every inference surface with ([`runtime_state::EMULATED_COMPLETION_FLOOR`], the
-//! one place that sentence is worded), composed by that plane's own generation stage from
-//! the facts of the invocation that was really served — which model the harness is
-//! configured with, how many messages the conversation carried and how many input tokens
-//! they were. It is never the caller's own messages handed back as if an agent had replied,
-//! and never prose synthesised to look like orchestration. Everything AROUND the text is
-//! real and computed from the request that was served: the token counts come from that
-//! plane's tokenizer, the stop reason from whether the caller's generation ceiling cut the
-//! notice off, and the latency from how long serving the invocation actually took.
+//! a served turn carries is composed by the Bedrock Runtime plane's own generation stage
+//! from the facts of the invocation that was really served: it OPENS with the notice that
+//! plane answers every inference surface with
+//! ([`runtime_state::EMULATED_COMPLETION_FLOOR`], the one place that sentence is worded),
+//! extended with which model the harness is configured with and how large the conversation
+//! was, and it then STATES what this emulator COMPUTED from the conversation in front of
+//! the loop ([`super::computed_answer_clauses`]) — the value of the arithmetic the
+//! instruction asks for, and what the tools the caller ran returned. The text is therefore
+//! derived from the conversation the invocation carried, and it is never the caller's own
+//! messages handed back as if an agent had replied, nor prose synthesised to look like
+//! orchestration. Everything AROUND it is real and computed from the request that was
+//! served too: the token counts come from that plane's tokenizer, the stop reason from
+//! whether the caller's generation ceiling cut the turn off, and the latency from how long
+//! serving the invocation actually took.
 //!
 //! The same reason is why a model configured with a THIRD-PARTY provider cannot be served
 //! at all ([`ConfiguredModel`]): reaching that provider's API would be an outbound call
@@ -211,6 +215,9 @@ pub struct InvokedHarness {
     pub system_prompt: Vec<String>,
     /// The generation ceiling the harness is configured with, when it carries one.
     pub max_tokens: Option<i32>,
+    /// The iteration ceiling the harness is configured with, when it carries one: how many
+    /// iterations its agent loop may run, which an invocation may name its own instead of.
+    pub max_iterations: Option<i32>,
     /// The tools the harness offers its agent loop, in the order it holds them
     /// ([`super::registered_tools`]).
     pub tools: Vec<super::RegisteredTool>,
@@ -288,6 +295,7 @@ pub fn resolve_harness<Eng: Send + Sync + 'static>(
             })
             .collect(),
         max_tokens: harness.max_tokens,
+        max_iterations: harness.max_iterations,
         tools: super::registered_tools(&harness.tools),
         allowed_tools: harness.allowed_tools.clone(),
         hooks: super::configured_hooks(&harness.hooks),
@@ -318,13 +326,14 @@ pub struct HarnessTurn {
 
 /// Compose the turn an invocation of `model_id` over a conversation of `messages` messages
 /// whose text is `prompt` serves, bounded by the generation ceiling `max_output_tokens` the
-/// configuration carried.
+/// configuration carried, stating the clauses `computed` the loop computed from that
+/// conversation ([`super::computed_answer_clauses`]).
 ///
 /// Every number here is counted rather than chosen: the input tokens are what the Bedrock
 /// Runtime plane's tokenizer makes of the text the conversation and the system prompt
 /// carried ([`harness_prompt_text`]), the output tokens are what it makes of the text
 /// served, and the stop reason is `max_tokens` exactly when that plane reports the ceiling
-/// cut the notice off.
+/// cut the turn off.
 ///
 /// CPU-bound (the tokenizer is a byte-pair encode), so a caller of this runs it OFF the
 /// async worker and with no state guard held.
@@ -333,12 +342,14 @@ pub fn harness_turn(
     messages: u32,
     prompt: &str,
     max_output_tokens: Option<i32>,
+    computed: &[String],
 ) -> HarnessTurn {
     harness_text_turn(
         model_id,
         messages,
         runtime_state::count_text_tokens(prompt),
         max_output_tokens,
+        computed,
     )
 }
 
@@ -350,6 +361,7 @@ pub fn harness_text_turn(
     messages: u32,
     input_tokens: u32,
     max_output_tokens: Option<i32>,
+    computed: &[String],
 ) -> HarnessTurn {
     // A configuration that names no ceiling leaves the generation uncapped: AWS publishes
     // no default `maxTokens` for a harness, and the model's own default is the model's, so
@@ -357,7 +369,7 @@ pub fn harness_text_turn(
     let ceiling = max_output_tokens
         .and_then(|tokens| u32::try_from(tokens).ok())
         .unwrap_or(u32::MAX);
-    let composed = runtime_state::emulated_completion(
+    let composed = runtime_state::emulated_completion_stating(
         model_id,
         messages,
         input_tokens,
@@ -365,6 +377,10 @@ pub fn harness_text_turn(
         // The harness model configuration declares no stop sequences, so a turn can only
         // end on its own text or on the ceiling.
         &[],
+        // What the loop computed from the conversation, which is what the caller asked for:
+        // stated ahead of the facts of the invocation, and admitted clause by clause only
+        // while the ceiling still has room for it.
+        computed,
     );
     let output_tokens = runtime_state::count_text_tokens(&composed.text);
     HarnessTurn {
@@ -465,20 +481,25 @@ pub fn harness_session(
 mod tests {
     use super::*;
 
-    /// RULE: the turn says that no model ran, names the model it was configured with, and
-    /// reports token counts taken over the text that was really served.
+    /// RULE: the turn says that no model ran, names the model it was configured with,
+    /// states what the loop computed from the conversation, and reports token counts taken
+    /// over the text that was really served.
     #[test]
     fn the_turn_says_no_model_ran_and_counts_what_it_served() {
         let messages = vec![HarnessMessage {
             role: "user".to_string(),
-            content: vec![HarnessContentBlock::Text("plan the trip".to_string())],
+            content: vec![HarnessContentBlock::Text(
+                "plan the trip over 2 + 3 days".to_string(),
+            )],
         }];
         let prompt = harness_prompt_text(&messages, &[]);
+        let computed = super::super::computed_answer_clauses(&messages);
         let turn = harness_turn(
             "anthropic.claude-3-5-sonnet-20241022-v2:0",
             1,
             &prompt,
             None,
+            &computed,
         );
         assert!(
             turn.text.starts_with(runtime_state::EMULATED_COMPLETION_FLOOR),
@@ -492,8 +513,14 @@ mod tests {
             turn.text
         );
         assert!(
+            turn.text.contains("evaluates to 5."),
+            "case \"an uncapped turn\": expected the turn to state the value the loop \
+             computed from the conversation, got {:?}",
+            turn.text
+        );
+        assert!(
             !turn.text.contains("plan the trip"),
-            "case \"an uncapped turn\": expected the caller's own text not to be answered \
+            "case \"an uncapped turn\": expected the caller's own prose not to be answered \
              back, got {:?}",
             turn.text
         );
@@ -518,7 +545,7 @@ mod tests {
             content: vec![HarnessContentBlock::Text("hello".to_string())],
         }];
         let prompt = harness_prompt_text(&messages, &[]);
-        let turn = harness_turn("amazon.titan-text-express-v1", 1, &prompt, Some(2));
+        let turn = harness_turn("amazon.titan-text-express-v1", 1, &prompt, Some(2), &[]);
         assert_eq!(
             turn.stop_reason, HARNESS_STOP_MAX_TOKENS,
             "case \"a two-token ceiling\": expected {HARNESS_STOP_MAX_TOKENS}, got {:?}",

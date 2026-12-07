@@ -38,30 +38,40 @@
 //!    continues — the request the loop made is answered with the result
 //!    [`crate::state::skipped_tool_result`] composes for a call that was not carried out,
 //!    fed back into the conversation before the turn ends.
-//! 6. The TURN is composed and framed: a turn offered tools requests one
-//!    ([`crate::state::tool_request_for_turn`]), and one that is not — or that is handed a
-//!    tool's result — carries one assistant text block, then the stop reason and the
-//!    metadata.
+//! 6. The TURN is composed and framed: the loop answers out of the conversation when this
+//!    emulator can compute the answer from it ([`crate::state::computed_answer_clauses`]),
+//!    asks for a tool when it cannot and tools are on offer
+//!    ([`crate::state::tool_request_for_turn`]), and reports the results the caller handed
+//!    back for the requests a previous turn made
+//!    ([`crate::state::returned_tool_results`]) before answering the turn they were produced
+//!    for. A turn that answers carries one assistant text block, then the stop reason and
+//!    the metadata. How many assistant messages one invocation may serve is the
+//!    `maxIterations` in force.
 //!
 //! # No language model runs in this emulator
 //!
-//! The text the stream carries is the notice the Bedrock Runtime plane of this same
+//! The text the stream carries OPENS with the notice the Bedrock Runtime plane of this same
 //! emulator answers every inference surface with, composed by that plane's own generation
-//! stage from the facts of the invocation really served (see
-//! [`crate::state::harness_turn`]). It is never the caller's own messages handed back as if
-//! an agent had replied, and never prose synthesised to look like orchestration. Everything
-//! around it is real: the token counts are that plane's tokenizer over the text that went
-//! in and the text that came out, the stop reason is what ended each message the loop
-//! served, and the latency is how long serving this invocation took.
+//! stage from the facts of the invocation really served, and then STATES what this emulator
+//! COMPUTED from the conversation in front of the loop (see
+//! [`crate::state::harness_turn`]): the value of the arithmetic the instruction asks for,
+//! evaluated by a real expression engine, and what the tools the caller ran returned. It is
+//! never the caller's own messages handed back as if an agent had replied, and never prose
+//! synthesised to look like orchestration. Everything around it is real too: the token
+//! counts are that plane's tokenizer over the text that went in and the text that came out,
+//! the stop reason is what ended each message the loop served, and the latency is how long
+//! serving this invocation took.
 //!
 //! WHICH TOOL a turn asks for is not a model's choice here either: it is taken from the
-//! state of the conversation, by the one rule this emulator's inference plane already
-//! applies to a request that offers tools ([`crate::state::tool_request_for_turn`]). The
-//! arguments are the instantiation of the schema the tool was DECLARED with, and a request
-//! that STANDS is handed to the CALLER, which answers it with a `toolResult` in the
-//! conversation of the next invocation: nothing here reports a tool as having run. A request
-//! a hook of the call denied is answered by the loop itself, with a result stating that the
-//! tool was not invoked and what withheld it — never with output invented for the tool.
+//! state of the conversation ([`crate::state::tool_request_for_turn`]) — a turn asks for one
+//! when it needs one, which is when the loop cannot answer out of the conversation itself.
+//! The tools on offer are the INVOCATION's own when it declares any, as
+//! `InvokeHarnessRequest$tools` says, and the stored harness's otherwise. The arguments are
+//! the instantiation of the schema the tool was DECLARED with, and a request that STANDS is
+//! handed to the CALLER, which answers it with a `toolResult` in the conversation of the
+//! next invocation: nothing here reports a tool as having run. A request a hook of the call
+//! denied is answered by the loop itself, with a result stating that the tool was not
+//! invoked and what withheld it — never with output invented for the tool.
 //!
 //! ## Input
 //!
@@ -75,8 +85,14 @@
 //! * `messages` (HarnessMessages) **required** — the conversation.
 //! * `model` (HarnessModelConfiguration) — the model to run the turn against; the stored
 //!   harness's own is used when the invocation names none.
+//! * `tools` (HarnessTools) — the tools the agent loop may request for this invocation,
+//!   which override the harness's own; the stored harness's are offered when the invocation
+//!   declares none.
 //! * `systemPrompt`, `allowedTools`, `maxIterations`, `maxTokens`, `timeoutSeconds`,
 //!   `actorId`, `runtimeUserId` and the tracing headers — the rest of the invocation.
+//! * `skills` (HarnessSkills) — not read: a skill names a path, an S3 object or a git
+//!   repository the agent would FETCH its instructions from, and this emulator reaches none
+//!   of those (`src/ops/types/invoke_harness_types.rs`).
 //!
 //! ## Output
 //!
@@ -88,6 +104,11 @@
 //!   account, or the `qualifier` names no endpoint on it.
 //! * `ValidationException` (HTTP 400) — the request could not be read, or neither it nor
 //!   the harness it addresses configures a model to run the turn against.
+//! * `validationException` (HTTP 400) is not how a conversation the loop cannot go on from
+//!   is refused: a `toolUse` block standing in the final message is refused ON THE STREAM
+//!   (HTTP 200) as `runtimeClientError`, the member that carries what the runtime refused
+//!   ([`crate::state::FINAL_TOOL_USE_REFUSAL`]), because the invocation reached the agent
+//!   loop.
 //! * `RuntimeClientError` (HTTP 424) — the configured model is served by a provider this
 //!   emulator cannot reach.
 //! * `AccessDeniedException` (403), `InternalServerException` (500),
@@ -119,9 +140,16 @@ pub enum InvokeHarnessErrorModeled {
     ValidationException(ValidationException),
 }
 
-/// The index of the one content block a served turn carries: the whole assistant message
-/// is one text block, so every event about it names block zero.
+/// The index of the FIRST content block of a message: the blocks of one message are
+/// numbered from here in the order the stream opens them, because
+/// `HarnessContentBlockStartEvent$contentBlockIndex` is "the index of the content block
+/// within the message".
 const FIRST_CONTENT_BLOCK: i32 = 0;
+
+/// How many assistant messages one invocation serves when nothing bounds it: the loop runs
+/// to its own end rather than to a cap this emulator invented, since AWS publishes no
+/// default `maxIterations` for a harness.
+const UNBOUNDED_ITERATIONS: u32 = u32::MAX;
 
 /// The `InvokeHarnessStreamOutput` members a served turn is framed as, each the
 /// `:event-type` of one frame (source: `smithy_query(query="shape",
@@ -139,6 +167,13 @@ const EVENT_MESSAGE_STOP: &str = "messageStop";
 const EVENT_HOOK_EVENT: &str = "hookEvent";
 /// See [`EVENT_MESSAGE_START`].
 const EVENT_METADATA: &str = "metadata";
+
+/// The `InvokeHarnessStreamOutput` member a refusal the AGENT LOOP makes of the
+/// conversation it was handed travels under, which the frame carries as its
+/// `:exception-type` (source: `smithy_query(query="shape",
+/// shape="InvokeHarnessStreamOutput")`, whose `runtimeClientError` is "an error returned by
+/// the runtime container during agent execution").
+const EVENT_RUNTIME_CLIENT_ERROR: &str = "runtimeClientError";
 
 /// This operation's modelled 400, for a request that cannot be read or that configures no
 /// model to run its turn against.
@@ -263,6 +298,18 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
             ));
         }
 
+        // The CONVERSATION the loop is asked to go on from has to be one it can: a tool
+        // request standing in the FINAL message is a question put to the caller that nothing
+        // can have answered, so the loop refuses it rather than serving a turn over a turn
+        // that never finished. The request reached the agent loop, so the refusal travels on
+        // the stream the invocation opened, as the member of the output union that carries
+        // what the runtime refused.
+        if crate::state::final_message_requests_a_tool(&input.messages) {
+            let mut refused = ServedStream::new(protocol);
+            refused.runtime_client_error(crate::state::FINAL_TOOL_USE_REFUSAL)?;
+            return Ok(event_stream_only_response(refused.into_frames()));
+        }
+
         // The generation ceiling in force: the invocation's own, else the model
         // configuration's, else the harness's.
         let max_output_tokens = input.max_tokens.or(model.max_tokens).or(harness.max_tokens);
@@ -284,10 +331,18 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
         // cannot stall another caller's request.
         let prompt = crate::state::harness_prompt_text(&input.messages, &system_prompt);
         let counted = prompt.clone();
-        let input_tokens =
-            ::tokio::task::spawn_blocking(move || crate::state::harness_text_tokens(&counted))
-                .await
-                .map_err(|error| internal(format!("the turn could not be composed: {error}")))?;
+        let conversation = input.messages.clone();
+        // What the loop COMPUTED from the conversation in front of it is CPU-bound for the
+        // same reason and is taken on the same blocking thread: it scans a text the caller
+        // chose the size of and evaluates the arithmetic it finds.
+        let (input_tokens, computed) = ::tokio::task::spawn_blocking(move || {
+            (
+                crate::state::harness_text_tokens(&counted),
+                crate::state::computed_answer_clauses(&conversation),
+            )
+        })
+        .await
+        .map_err(|error| internal(format!("the turn could not be composed: {error}")))?;
         let model_id = model.model_id.clone();
         let message_count = u32::try_from(input.messages.len()).unwrap_or(u32::MAX);
         let now = SystemTime::now();
@@ -341,17 +396,52 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
             .allowed_tools
             .clone()
             .unwrap_or_else(|| harness.allowed_tools.clone());
+        // The tools ON OFFER: `InvokeHarnessRequest$tools` overrides the harness default,
+        // so an invocation that declares tools is offered exactly those.
+        let offered_tools = match input.tools.as_ref() {
+            Some(declared) => crate::state::offered_tools(declared),
+            None => harness.tools.clone(),
+        };
+        // How many assistant messages this invocation may serve: `maxIterations` overrides
+        // the harness default, and a value that is not a positive count bounds nothing.
+        let max_iterations = input
+            .max_iterations
+            .or(harness.max_iterations)
+            .and_then(|iterations| u32::try_from(iterations).ok())
+            .filter(|iterations| *iterations > 0)
+            .unwrap_or(UNBOUNDED_ITERATIONS);
+        // What the loop COMPUTED from the conversation in front of it, taken above with the
+        // rest of this invocation's CPU-bound work, is what the turn it serves states beside
+        // the notice that no model ran.
+        // The results the CALLER handed back for the requests a previous turn made: the
+        // loop reports each one under the id it answers before answering the turn they were
+        // produced for.
+        let returned = crate::state::returned_tool_results(&input.messages);
         let requested = crate::state::tool_request_for_turn(
-            &harness.tools,
+            &offered_tools,
             &allowed_tools,
             &input.messages,
             seq,
         );
 
         let Some(tool) = requested else {
-            // A turn with no tool to ask for answers in text.
-            let turn = Self::compose_text_turn(&model_id, message_count, input_tokens, max_output_tokens)
-                .await?;
+            // A turn with no tool to ask for answers in text, after the results it was
+            // handed are reported.
+            let turn = Self::compose_text_turn(
+                &model_id,
+                message_count,
+                input_tokens,
+                max_output_tokens,
+                &computed,
+            )
+            .await?;
+            if !returned.is_empty() {
+                stream.message_start(crate::state::HARNESS_ROLE_USER)?;
+                for result in &returned {
+                    stream.tool_result(&result.tool_use_id, &result.status, &result.text)?;
+                }
+                stream.message_stop(crate::state::HARNESS_STOP_TOOL_RESULT)?;
+            }
             stream.message_start(crate::state::HARNESS_ROLE_ASSISTANT)?;
             stream.text_block(&turn.text)?;
             stream.message_stop(&turn.stop_reason)?;
@@ -398,23 +488,28 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
             // ever answered.
             let skipped = crate::state::skipped_tool_result(&tool, &before_tool_call);
             stream.message_start(crate::state::HARNESS_ROLE_USER)?;
-            stream.tool_result(&skipped)?;
+            stream.tool_result(&skipped.tool_use_id, &skipped.status, &skipped.text)?;
             stream.message_stop(crate::state::HARNESS_STOP_TOOL_RESULT)?;
             // That result is input the model had not been given when the conversation was
             // counted, and the conversation it answers over is one message longer, so both
             // are counted rather than reported as they stood before the loop continued.
             let fed_back =
                 input_tokens.saturating_add(crate::state::harness_text_tokens(&skipped.text));
-            let turn = Self::compose_text_turn(
-                &model_id,
-                message_count.saturating_add(1),
-                fed_back,
-                max_output_tokens,
-            )
-            .await?;
-            stream.message_start(crate::state::HARNESS_ROLE_ASSISTANT)?;
-            stream.text_block(&turn.text)?;
-            stream.message_stop(&turn.stop_reason)?;
+            // The loop answers having seen the result, which is a SECOND assistant message:
+            // an invocation whose `maxIterations` allows only one does not get it.
+            if max_iterations > 1 {
+                let turn = Self::compose_text_turn(
+                    &model_id,
+                    message_count.saturating_add(1),
+                    fed_back,
+                    max_output_tokens,
+                    &computed,
+                )
+                .await?;
+                stream.message_start(crate::state::HARNESS_ROLE_ASSISTANT)?;
+                stream.text_block(&turn.text)?;
+                stream.message_stop(&turn.stop_reason)?;
+            }
             let after = crate::state::apply_hooks(
                 ctx,
                 &harness.hooks,
@@ -441,14 +536,17 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
         message_count: u32,
         input_tokens: u32,
         max_output_tokens: Option<i32>,
+        computed: &[String],
     ) -> Result<crate::state::HarnessTurn, InvokeHarnessErrorModeled> {
         let model_id = model_id.to_string();
+        let computed = computed.to_vec();
         ::tokio::task::spawn_blocking(move || {
             crate::state::harness_text_turn(
                 &model_id,
                 message_count,
                 input_tokens,
                 max_output_tokens,
+                &computed,
             )
         })
         .await
@@ -484,6 +582,10 @@ struct ServedStream<'p> {
     protocol: &'p dyn ServerHttpProtocol,
     frames: Vec<u8>,
     output_tokens: u32,
+    /// The index the NEXT content block of the message being framed opens at: the blocks of
+    /// one message are numbered from [`FIRST_CONTENT_BLOCK`] in the order they open, and the
+    /// numbering restarts with each message the stream starts.
+    next_block: i32,
 }
 
 impl<'p> ServedStream<'p> {
@@ -493,7 +595,15 @@ impl<'p> ServedStream<'p> {
             protocol,
             frames: Vec::new(),
             output_tokens: 0,
+            next_block: FIRST_CONTENT_BLOCK,
         }
+    }
+
+    /// The index of the content block that is opening now, which the next one follows.
+    fn opening_block(&mut self) -> i32 {
+        let index = self.next_block;
+        self.next_block = index.saturating_add(1);
+        index
     }
 
     /// One event of `InvokeHarnessStreamOutput`, appended.
@@ -509,8 +619,34 @@ impl<'p> ServedStream<'p> {
         Ok(())
     }
 
+    /// The in-band refusal of an invocation the stream had already been opened for: the
+    /// modelled `runtimeClientError` member of the output union, framed as the EXCEPTION it
+    /// is (`:message-type: exception`) so a client's decoder raises it rather than reading it
+    /// as a turn.
+    fn runtime_client_error(&mut self, message: &str) -> Result<(), InvokeHarnessErrorModeled> {
+        let event = RuntimeClientError {
+            message: Some(message.to_string()),
+        };
+        let frame = frame_event(
+            self.protocol,
+            EVENT_RUNTIME_CLIENT_ERROR,
+            true,
+            &event,
+            &SCHEMA_RUNTIME_CLIENT_ERROR,
+        )
+        .map_err(|error| {
+            internal(format!(
+                "the {EVENT_RUNTIME_CLIENT_ERROR} event could not be framed: {error}"
+            ))
+        })?;
+        self.frames.extend(frame);
+        Ok(())
+    }
+
     /// The start of one message of the turn, on the side of the conversation `role` names.
+    /// Its content blocks are numbered from the first again.
     fn message_start(&mut self, role: &str) -> Result<(), InvokeHarnessErrorModeled> {
+        self.next_block = FIRST_CONTENT_BLOCK;
         self.framed(
             EVENT_MESSAGE_START,
             &HarnessMessageStartEvent {
@@ -522,13 +658,14 @@ impl<'p> ServedStream<'p> {
 
     /// The one text block of a message that answers in text.
     fn text_block(&mut self, text: &str) -> Result<(), InvokeHarnessErrorModeled> {
+        let index = self.opening_block();
         self.output_tokens = self
             .output_tokens
             .saturating_add(crate::state::harness_text_tokens(text));
         self.framed(
             EVENT_CONTENT_BLOCK_DELTA,
             &HarnessContentBlockDeltaEvent {
-                content_block_index: FIRST_CONTENT_BLOCK,
+                content_block_index: index,
                 delta: HarnessContentBlockDelta::Text(text.to_string()),
             },
             &HarnessContentBlockDeltaEvent::SCHEMA,
@@ -536,7 +673,7 @@ impl<'p> ServedStream<'p> {
         self.framed(
             EVENT_CONTENT_BLOCK_STOP,
             &HarnessContentBlockStopEvent {
-                content_block_index: FIRST_CONTENT_BLOCK,
+                content_block_index: index,
             },
             &HarnessContentBlockStopEvent::SCHEMA,
         )
@@ -549,6 +686,7 @@ impl<'p> ServedStream<'p> {
         &mut self,
         tool: &crate::state::RequestedTool,
     ) -> Result<(), InvokeHarnessErrorModeled> {
+        let index = self.opening_block();
         let arguments = tool.input_json().to_string();
         // What the stream carries for a tool request is the tool's name and the argument
         // document, so that is what its output tokens are counted over.
@@ -559,7 +697,7 @@ impl<'p> ServedStream<'p> {
         self.framed(
             EVENT_CONTENT_BLOCK_START,
             &HarnessContentBlockStartEvent {
-                content_block_index: FIRST_CONTENT_BLOCK,
+                content_block_index: index,
                 start: HarnessContentBlockStart::toolUse(HarnessToolUseBlockStart {
                     tool_use_id: tool.tool_use_id.clone(),
                     name: tool.name.clone(),
@@ -574,7 +712,7 @@ impl<'p> ServedStream<'p> {
         self.framed(
             EVENT_CONTENT_BLOCK_DELTA,
             &HarnessContentBlockDeltaEvent {
-                content_block_index: FIRST_CONTENT_BLOCK,
+                content_block_index: index,
                 delta: HarnessContentBlockDelta::toolUse(HarnessToolUseBlockDelta {
                     input: arguments,
                 }),
@@ -584,30 +722,38 @@ impl<'p> ServedStream<'p> {
         self.framed(
             EVENT_CONTENT_BLOCK_STOP,
             &HarnessContentBlockStopEvent {
-                content_block_index: FIRST_CONTENT_BLOCK,
+                content_block_index: index,
             },
             &HarnessContentBlockStopEvent::SCHEMA,
         )
     }
 
-    /// The one tool-result block of the message the loop feeds back for a proposed call it
-    /// did not carry out: the block opening under the id of the request it answers and the
-    /// status that call ended in, the text of the result, and the block's end.
+    /// One tool-result block of a message the loop carries back into the conversation: the
+    /// block opening under the id of the request it answers and the status that call ended
+    /// in, the text of the result, and the block's end.
+    ///
+    /// Framed both for a result the CALLER produced for a request that stood, which the loop
+    /// reports before answering the turn it was handed, and for the one the loop composes
+    /// itself for a proposed call it did not carry out
+    /// ([`crate::state::skipped_tool_result`]).
     ///
     /// Its text is INPUT the model is given rather than output a message produced, so it is
     /// not counted among the tokens this stream carried out; the invocation counts it with
     /// the rest of what went in ([`crate::ops::invoke_harness`]).
     fn tool_result(
         &mut self,
-        result: &crate::state::SkippedToolResult,
+        tool_use_id: &str,
+        status: &str,
+        text: &str,
     ) -> Result<(), InvokeHarnessErrorModeled> {
+        let index = self.opening_block();
         self.framed(
             EVENT_CONTENT_BLOCK_START,
             &HarnessContentBlockStartEvent {
-                content_block_index: FIRST_CONTENT_BLOCK,
+                content_block_index: index,
                 start: HarnessContentBlockStart::toolResult(HarnessToolResultBlockStart {
-                    tool_use_id: result.tool_use_id.clone(),
-                    status: Some(result.status.clone()),
+                    tool_use_id: tool_use_id.to_string(),
+                    status: Some(status.to_string()),
                 }),
             },
             &HarnessContentBlockStartEvent::SCHEMA,
@@ -615,9 +761,9 @@ impl<'p> ServedStream<'p> {
         self.framed(
             EVENT_CONTENT_BLOCK_DELTA,
             &HarnessContentBlockDeltaEvent {
-                content_block_index: FIRST_CONTENT_BLOCK,
+                content_block_index: index,
                 delta: HarnessContentBlockDelta::toolResult(vec![
-                    HarnessToolResultBlockDelta::Text(result.text.clone()),
+                    HarnessToolResultBlockDelta::Text(text.to_string()),
                 ]),
             },
             &HarnessContentBlockDeltaEvent::SCHEMA,
@@ -625,7 +771,7 @@ impl<'p> ServedStream<'p> {
         self.framed(
             EVENT_CONTENT_BLOCK_STOP,
             &HarnessContentBlockStopEvent {
-                content_block_index: FIRST_CONTENT_BLOCK,
+                content_block_index: index,
             },
             &HarnessContentBlockStopEvent::SCHEMA,
         )

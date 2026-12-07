@@ -483,6 +483,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Nothing is published until the registry's approval workflow approves the
             // record, so a record this call creates has no approved revision yet.
             approved_revision: None,
+            // The content a create stores is the record's first revision and no edit of a
+            // published one, so there is no newer revision beside what the workflow will
+            // publish from it.
+            holds_unpublished_edit: false,
             // A record is created with no quarantine status: "a record without a quarantine
             // status is not quarantined", and nothing has asked for one.
             quarantine: None,

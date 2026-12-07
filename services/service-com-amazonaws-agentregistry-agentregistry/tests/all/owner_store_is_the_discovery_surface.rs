@@ -2425,3 +2425,354 @@ fn only_the_url_scheme_decides_whether_a_descriptor_source_url_is_published() {
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// The verdict the approval workflow reaches on a NEWER revision, and what that leaves on
+// the discovery surface.
+// ---------------------------------------------------------------------------------------
+
+/// The value at a `.`-separated path inside `value`, or `Value::Null` where the answer
+/// carries nothing there.
+fn at_path(value: &Value, path: &str) -> Value {
+    let mut current = value;
+    for key in path.split('.') {
+        match current.get(key) {
+            Some(found) => current = found,
+            None => return Value::Null,
+        }
+    }
+    current.clone()
+}
+
+/// One row of the verdict table: the newer revision the record is given after its approval
+/// (or none at all), the curation step that then decides it, and what the discovery surface
+/// serves once that step has been taken.
+struct VerdictRow {
+    case: &'static str,
+    /// The record's name, which is also the term a search for it is ranked over.
+    name: &'static str,
+    /// The edit that leaves a newer revision on the record, or `None` for a record no edit
+    /// was made to, where the step decides the published revision itself.
+    edit: Option<Value>,
+    /// The members that edit changes, as `.`-separated paths into a read's answer, so the
+    /// content the record holds can be told apart from the revision the surface serves.
+    changed: &'static [&'static str],
+    /// The curation step taken on the record once it is back under review.
+    step: &'static str,
+    /// Whether the last approved revision is still served after that step.
+    serves_approved: bool,
+}
+
+/// THE RULE: the approval workflow's verdict settles the revision it reviewed and publishes
+/// nothing else, so a record whose newer revision is turned down goes on serving the
+/// revision its last approval published — `RegistryRecordStatus`: "Rejecting a newer
+/// revision keeps the last approved revision discoverable", while "[a] DEPRECATED record
+/// isn't discoverable" whatever it holds. A rejection withdraws the published revision only
+/// where that revision is itself the content it turned down.
+///
+/// The rows differ along what the newer revision changed (nothing at all, the description,
+/// the name and the version, the descriptor content) and along the step that decides it, so
+/// no row's answer follows from one member or one step. Each is read through all three
+/// discovery reads and back through the control plane's own `GetRegistryRecord`, so neither
+/// plane is asserted against a copy of the other's state.
+#[tokio::test]
+async fn a_turned_down_newer_revision_leaves_the_last_approved_revision_discoverable() {
+    let router = both_planes();
+
+    let rows: Vec<VerdictRow> = vec![
+        VerdictRow {
+            case: "a rejection of the published revision itself",
+            name: "verdict-unedited",
+            edit: None,
+            changed: &[],
+            step: "REJECTED",
+            serves_approved: false,
+        },
+        VerdictRow {
+            case: "a turned-down newer revision of the description",
+            name: "verdict-description",
+            edit: Some(
+                json!({ "description": { "optionalValue": "the newer revision's description" } }),
+            ),
+            changed: &["description"],
+            step: "REJECTED",
+            serves_approved: true,
+        },
+        VerdictRow {
+            case: "a turned-down newer revision of the name and version",
+            name: "verdict-name-and-version",
+            edit: Some(json!({ "name": "verdict-renamed", "recordVersion": "2.0.0" })),
+            changed: &["name", "recordVersion"],
+            step: "REJECTED",
+            serves_approved: true,
+        },
+        VerdictRow {
+            case: "a turned-down newer revision of the descriptor content",
+            name: "verdict-descriptors",
+            // The descriptor patch wrapper, level by level
+            // (`smithy_query(query="shape", shape="UpdatedDescriptors")`).
+            edit: Some(json!({
+                "descriptors": {
+                    "optionalValue": {
+                        "custom": {
+                            "optionalValue": {
+                                "data": { "optionalValue": "{\"kind\":\"newer\"}" }
+                            }
+                        }
+                    }
+                }
+            })),
+            changed: &["descriptors.custom.data"],
+            step: "REJECTED",
+            serves_approved: true,
+        },
+        VerdictRow {
+            case: "a deprecation while a newer revision stands",
+            name: "verdict-deprecated-with-an-edit",
+            edit: Some(
+                json!({ "description": { "optionalValue": "the newer revision's description" } }),
+            ),
+            changed: &["description"],
+            step: "DEPRECATED",
+            serves_approved: false,
+        },
+        VerdictRow {
+            case: "a deprecation of the published revision itself",
+            name: "verdict-deprecated-unedited",
+            edit: None,
+            changed: &[],
+            step: "DEPRECATED",
+            serves_approved: false,
+        },
+    ];
+
+    for row in rows {
+        let VerdictRow {
+            case,
+            name,
+            edit,
+            changed,
+            step,
+            serves_approved,
+        } = row;
+        // A registry of its own per row, so what each discovery read answers about this
+        // record is the whole answer rather than a position inside one.
+        let (registry_id, _) = registry_with_records(&router, case, false, &[]).await;
+        let created =
+            create_record(&router, &registry_id, name, &format!("{name} description")).await;
+        assert_eq!(
+            created.status, 202,
+            "case {case:?}: CreateRegistryRecord answers 202, got {} {:?}",
+            created.status, created.body
+        );
+        let record_id = id_of(created.str_field("recordArn")).to_string();
+        record_reaching(&router, case, &registry_id, &record_id, "DRAFT").await;
+
+        // This registry auto-approves nothing, so the submission waits for a curator, and
+        // the curator's approval publishes the content the record holds at that instant.
+        submit_record(&router, &registry_id, &record_id).await;
+        record_reaching(&router, case, &registry_id, &record_id, "PENDING_APPROVAL").await;
+        let approved = set_record_status(&router, &registry_id, &record_id, "APPROVED").await;
+        assert_eq!(
+            (approved.status, approved.str_field("status")),
+            (202, "APPROVED"),
+            "case {case:?}: the curator's approval answers 202 with APPROVED, got {} {:?}",
+            approved.status,
+            approved.body
+        );
+
+        // The revision the surface serves from here on, as the read that carries every
+        // published member reports it.
+        let fetched = batch_get_discoverable(&router, &registry_id, &[record_id.as_str()]).await;
+        let published = summary_of(&fetched, &record_id);
+        assert_eq!(
+            published["status"].as_str(),
+            Some("APPROVED"),
+            "case {case:?}: the approval publishes the record, got {:?}",
+            fetched.body
+        );
+
+        if let Some(edit) = edit {
+            let edited = patch_record(&router, &registry_id, &record_id, edit).await;
+            assert_eq!(
+                edited.status, 202,
+                "case {case:?}: UpdateRegistryRecord answers 202, got {} {:?}",
+                edited.status, edited.body
+            );
+            // An edit withdraws the record from the approval workflow, so it settles at
+            // DRAFT and is submitted again: the step below is then a verdict on the NEWER
+            // revision rather than on the published one.
+            record_reaching(&router, case, &registry_id, &record_id, "DRAFT").await;
+            submit_record(&router, &registry_id, &record_id).await;
+            record_reaching(&router, case, &registry_id, &record_id, "PENDING_APPROVAL").await;
+        }
+
+        let decided = set_record_status(&router, &registry_id, &record_id, step).await;
+        assert_eq!(
+            (decided.status, decided.str_field("status")),
+            (202, step),
+            "case {case:?}: the curation step to {step} answers 202, got {} {:?}",
+            decided.status,
+            decided.body
+        );
+
+        // The control plane reports the record as it stands: the status the step wrote, and
+        // the content the newer revision left on it.
+        let held = get_record(&router, &registry_id, &record_id).await;
+        assert_eq!(
+            held.str_field("status"),
+            step,
+            "case {case:?}: the owning plane reports the step's status, got {:?}",
+            held.body
+        );
+        for path in changed {
+            let holds = at_path(&held.body, path);
+            assert_ne!(
+                holds,
+                at_path(&published, path),
+                "case {case:?}: the record holds the newer revision's {path}, got {holds:?}"
+            );
+        }
+
+        let expected: Vec<String> = if serves_approved {
+            vec![record_id.clone()]
+        } else {
+            Vec::new()
+        };
+        let listed = list_discoverable(&router, &registry_id).await;
+        let searched = search_discoverable(&router, &registry_id, name).await;
+        let fetched = batch_get_discoverable(&router, &registry_id, &[record_id.as_str()]).await;
+        for (read, answer) in [
+            ("list", &listed),
+            ("search", &searched),
+            ("batch-get", &fetched),
+        ] {
+            assert_eq!(
+                (answer.status, answer.record_ids()),
+                (200, Some(expected.clone())),
+                "case {case:?} ({step}): the {read} read reports {expected:?}, got {} {:?}",
+                answer.status,
+                answer.body
+            );
+        }
+
+        if serves_approved {
+            // The verdict published nothing, so every member the surface publishes is still
+            // the one the approval published, under the status approved content is served
+            // in.
+            let served = summary_of(&fetched, &record_id);
+            assert_eq!(
+                served, published,
+                "case {case:?} ({step}): the surface still serves the approved revision \
+                 ({published:?}), got {served:?}"
+            );
+        } else {
+            let errors = fetched.body["errors"].as_array().cloned().unwrap_or_default();
+            assert_eq!(
+                (
+                    errors.len(),
+                    errors
+                        .first()
+                        .and_then(|error| error["errorCode"].as_str())
+                        .unwrap_or_default(),
+                ),
+                (1, RESOURCE_NOT_FOUND_CODE),
+                "case {case:?} ({step}): a record the surface no longer serves is reported \
+                 once under {RESOURCE_NOT_FOUND_CODE}, got {errors:?}"
+            );
+        }
+    }
+}
+
+/// THE RULE on the other side of a publication: an approval publishes the content the record
+/// holds at that instant, so the record then holds no revision newer than the published one
+/// and the next rejection is a verdict on the published revision itself — which withdraws
+/// it, exactly as a rejection of a record that was never edited does.
+#[tokio::test]
+async fn an_approved_newer_revision_is_what_a_later_rejection_withdraws() {
+    let router = both_planes();
+    let case = "a newer revision approved and then turned down";
+    let (registry_id, _) = registry_with_records(&router, case, false, &[]).await;
+
+    let name = "verdict-approved-then-rejected";
+    let created = create_record(&router, &registry_id, name, "the first revision").await;
+    assert_eq!(
+        created.status, 202,
+        "case {case:?}: CreateRegistryRecord answers 202, got {} {:?}",
+        created.status, created.body
+    );
+    let record_id = id_of(created.str_field("recordArn")).to_string();
+    record_reaching(&router, case, &registry_id, &record_id, "DRAFT").await;
+    submit_record(&router, &registry_id, &record_id).await;
+    record_reaching(&router, case, &registry_id, &record_id, "PENDING_APPROVAL").await;
+    set_record_status(&router, &registry_id, &record_id, "APPROVED").await;
+
+    // The newer revision, approved in turn: the surface moves to it.
+    let second = "the second revision";
+    let edited = patch_record(
+        &router,
+        &registry_id,
+        &record_id,
+        json!({ "description": { "optionalValue": second } }),
+    )
+    .await;
+    assert_eq!(
+        edited.status, 202,
+        "case {case:?}: UpdateRegistryRecord answers 202, got {} {:?}",
+        edited.status, edited.body
+    );
+    record_reaching(&router, case, &registry_id, &record_id, "DRAFT").await;
+    submit_record(&router, &registry_id, &record_id).await;
+    record_reaching(&router, case, &registry_id, &record_id, "PENDING_APPROVAL").await;
+    set_record_status(&router, &registry_id, &record_id, "APPROVED").await;
+
+    let fetched = batch_get_discoverable(&router, &registry_id, &[record_id.as_str()]).await;
+    let summary = summary_of(&fetched, &record_id);
+    assert_eq!(
+        summary["description"].as_str(),
+        Some(second),
+        "case {case:?}: the approved edit is the revision the surface serves, got {:?}",
+        fetched.body
+    );
+
+    // Nothing is left unpublished, so this rejection decides the published revision and
+    // takes the record off the surface.
+    let rejected = set_record_status(&router, &registry_id, &record_id, "REJECTED").await;
+    assert_eq!(
+        (rejected.status, rejected.str_field("status")),
+        (202, "REJECTED"),
+        "case {case:?}: the curation step to REJECTED answers 202, got {} {:?}",
+        rejected.status,
+        rejected.body
+    );
+
+    let listed = list_discoverable(&router, &registry_id).await;
+    let searched = search_discoverable(&router, &registry_id, name).await;
+    let fetched = batch_get_discoverable(&router, &registry_id, &[record_id.as_str()]).await;
+    for (read, answer) in [
+        ("list", &listed),
+        ("search", &searched),
+        ("batch-get", &fetched),
+    ] {
+        assert_eq!(
+            (answer.status, answer.record_ids()),
+            (200, Some(Vec::new())),
+            "case {case:?}: the {read} read serves the record no longer, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+    }
+    let errors = fetched.body["errors"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        (
+            errors.len(),
+            errors
+                .first()
+                .and_then(|error| error["errorCode"].as_str())
+                .unwrap_or_default(),
+        ),
+        (1, RESOURCE_NOT_FOUND_CODE),
+        "case {case:?}: the batch read reports it once under {RESOURCE_NOT_FOUND_CODE}, \
+         got {errors:?}"
+    );
+}
+

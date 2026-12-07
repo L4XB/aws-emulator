@@ -316,7 +316,8 @@ pub const RECORD_WITHDRAWN_BY_EDIT: &[&str] =
 ///
 /// The ONE place this rule is written, so an edit of any record of this service withdraws
 /// it on the same terms. The approved revision a withdrawn record had published stays
-/// published until the edit is approved in turn ([`RegistryRecord::settle_at_status`]).
+/// published until the workflow publishes another one, whether the edit is approved in turn
+/// or turned down ([`RegistryRecord::settle_at_status`]).
 pub fn status_after_edit(status: &str) -> &str {
     if RECORD_WITHDRAWN_BY_EDIT.contains(&status) {
         RECORD_DRAFT
@@ -592,7 +593,9 @@ impl Registry {
 /// its approval published, which the discovery reads report until the workflow publishes
 /// another one: an edit of an approved record withdraws the record from the workflow
 /// ([`status_after_edit`]) without publishing the edited content, so consumers keep
-/// resolving the last approved revision while the edit waits to be approved in turn.
+/// resolving the last approved revision while the edit waits to be approved in turn — and
+/// go on resolving it where that edit is turned down instead, since a rejection decides the
+/// revision it reviewed and publishes nothing ([`RegistryRecord::settle_at_status`]).
 ///
 /// It holds the content members alone. A record's identity (its ids and ARNs, the account
 /// that created it and when) does not change with a revision, so it is read from the record
@@ -645,6 +648,16 @@ pub struct RegistryRecord {
     /// The revision the approval workflow last published, or `None` for a record no
     /// approval has published: see [`ApprovedRevision`].
     pub approved_revision: Option<ApprovedRevision>,
+    /// Whether the content this record holds now is a NEWER revision than the published
+    /// one — an edit the approval workflow has not carried to a verdict yet.
+    ///
+    /// An edit stores content the workflow never saw, which is why it withdraws the record
+    /// from that workflow ([`status_after_edit`]), so it leaves a newer revision on the
+    /// record; an approval publishes the content the record holds at that instant, so from
+    /// then on the published revision IS that content. It is what tells a verdict on a
+    /// newer revision from a verdict on the published revision itself
+    /// ([`RegistryRecord::settle_at_status`]).
+    pub holds_unpublished_edit: bool,
     /// The quarantine the record's workload is under, or `None` for a record whose workload
     /// is not quarantined — "a record without a quarantine status is not quarantined". See
     /// [`Quarantine`].
@@ -657,18 +670,33 @@ impl RegistryRecord {
     /// Every settled status this service writes goes through here — a submission's verdict,
     /// a curator's step, and the status an asynchronous change settles at — so what the
     /// discovery surface serves follows from the workflow alone: entering `APPROVED`
-    /// publishes the content the record holds at that moment, and leaving the approved
-    /// state for a status that is not discoverable withdraws what was published. Any other
-    /// status leaves the published revision alone, which is what lets a withdrawn edit keep
-    /// the last approved revision available to consumers.
+    /// publishes the content the record holds at that moment, and a status the record is
+    /// not discoverable in withdraws what was published. Any other status leaves the
+    /// published revision alone, which is what lets a withdrawn edit keep the last approved
+    /// revision available to consumers.
+    ///
+    /// A revision the workflow TURNS DOWN is the one step whose effect depends on which
+    /// revision it decided: a rejection settles the revision that was under review and
+    /// nothing else, so it withdraws the published revision only where that published
+    /// revision is itself the content it turned down. A record holding a newer revision
+    /// ([`Self::holds_unpublished_edit`]) goes on serving its last approved revision, just
+    /// as it did while that edit waited for review.
     pub fn settle_at_status(&mut self, status: &str) {
         self.status = status.to_string();
         match status {
             RECORD_APPROVED => {
                 let published = self.revision();
                 self.approved_revision = Some(published);
+                // The published revision is the content the record holds, so the record
+                // holds nothing the workflow has not published.
+                self.holds_unpublished_edit = false;
             }
-            RECORD_REJECTED | RECORD_DEPRECATED => self.approved_revision = None,
+            RECORD_REJECTED => {
+                if !self.holds_unpublished_edit {
+                    self.approved_revision = None;
+                }
+            }
+            RECORD_DEPRECATED => self.approved_revision = None,
             _ => {}
         }
     }

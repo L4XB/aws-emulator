@@ -136,6 +136,9 @@ impl Seeded {
             // A seeded record publishes no revision of its own: a row states the status it
             // is in, and a discovery read projects the record as it stands.
             approved_revision: None,
+            // Nothing seeded here was edited after a publication, so no row holds a
+            // revision the approval workflow has not published.
+            holds_unpublished_edit: false,
             // A seeded record's workload is not quarantined: the discovery surface reports
             // no member of a quarantine, so no row of these tests varies over one.
             quarantine: None,

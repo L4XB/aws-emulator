@@ -573,7 +573,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The record carries UPDATING while this service processes the edit. The revision
         // the approval workflow published stays as it is — this edit publishes nothing, so
         // consumers of the registry keep resolving the last approved revision through the
-        // edit and past the status it settles at.
+        // edit and past the status it settles at. What the record now holds is a revision
+        // newer than the published one, which is what the workflow's next verdict decides
+        // ([`crate::state::RegistryRecord::holds_unpublished_edit`]).
+        record.holds_unpublished_edit = true;
         record.status = crate::state::RECORD_UPDATING.to_string();
         if withdrawn {
             // The reason described the status the edit took the record out of.

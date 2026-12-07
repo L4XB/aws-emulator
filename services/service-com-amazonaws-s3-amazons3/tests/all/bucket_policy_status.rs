@@ -44,6 +44,34 @@ use super::bucket_public_access_block::allow_public_access;
 /// The XML namespace botocore puts on an S3 request payload.
 const XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 
+/// `document` with the `Resource` element every bucket-policy statement has to name added
+/// wherever a row below leaves it out — the element covering every resource, which says
+/// nothing about the publicness this suite is about.
+///
+/// The GRAMMAR of a statement, that element included, is
+/// [`super::bucket_policy_document_grammar`]'s rule; the rows here vary the principal, the
+/// effect and the condition, so the element they all need is added in one place rather than
+/// spelled into every row.
+fn with_resources(document: &str) -> String {
+    let mut parsed: serde_json::Value = serde_json::from_str(document)
+        .unwrap_or_else(|error| panic!("the row's document must be JSON: {error}"));
+    let named = |statement: &mut serde_json::Value| {
+        if let Some(members) = statement.as_object_mut() {
+            members
+                .entry("Resource")
+                .or_insert_with(|| serde_json::json!("*"));
+        }
+    };
+    match parsed
+        .get_mut("Statement")
+        .unwrap_or_else(|| panic!("the row's document must carry a Statement: {document}"))
+    {
+        serde_json::Value::Array(statements) => statements.iter_mut().for_each(named),
+        statement => named(statement),
+    }
+    parsed.to_string()
+}
+
 /// Every condition key Amazon S3 lists under "The Meaning of 'Public'" (Amazon S3 User
 /// Guide, Blocking public access) as one whose fixed values keep a wildcard-principal
 /// statement from being public, paired with a value of the right FORM for that key.
@@ -256,11 +284,11 @@ fn status_rows() -> Vec<StatusRow> {
             false,
         ),
         (
-            "a statement naming no principal at all".to_string(),
-            "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\"}]}".to_string(),
-            false,
-        ),
-        (
+            // A statement granting NOBODY is non-public, which the publicness reading states
+            // — and a bucket-policy statement names a principal
+            // ([`super::bucket_policy_document_grammar`]), so the document carrying one is no
+            // document this operation can be asked about. The `Deny` row above is what pins
+            // the non-public side of the reading here.
             "a condition on a key outside the catalog leaves the grant public".to_string(),
             serde_json::json!({
                 "Statement": [{
@@ -452,7 +480,7 @@ async fn the_policy_status_reports_whether_the_stored_policy_grants_public_acces
     allow_public_access(&router, bucket).await;
 
     for (label, document, expected) in status_rows() {
-        let put = put_bucket_policy(&router, bucket, &document).await;
+        let put = put_bucket_policy(&router, bucket, &with_resources(&document)).await;
         assert_eq!(
             put.status, 204,
             "case {label:?}: the row's document must be accepted, got {} with body {:?}",
@@ -550,8 +578,10 @@ async fn a_bucket_with_no_policy_is_refused_the_way_the_document_readers_refuse_
         let attached = put_bucket_policy(
             &router,
             bucket,
-            "{\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\
-             \"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:GetObject\"}]}",
+            &with_resources(
+                "{\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\
+                 \"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:GetObject\"}]}",
+            ),
         )
         .await;
         assert_eq!(
@@ -607,7 +637,7 @@ async fn block_public_access_does_not_change_the_policy_status() {
         // would deny; the switches are turned back on below, which is what this test is
         // about.
         allow_public_access(&router, &bucket).await;
-        let put = put_bucket_policy(&router, &bucket, document).await;
+        let put = put_bucket_policy(&router, &bucket, &with_resources(document)).await;
         assert_eq!(
             put.status, 204,
             "case {label:?}: the document must be accepted, got {} with body {:?}",
@@ -722,8 +752,10 @@ async fn a_policy_status_read_is_refused_for_a_missing_bucket_or_another_owner()
     let attached = put_bucket_policy(
         &router,
         bucket,
-        "{\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\
-         \"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:GetObject\"}]}",
+        &with_resources(
+            "{\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\
+             \"arn:aws:iam::111122223333:root\"},\"Action\":\"s3:GetObject\"}]}",
+        ),
     )
     .await;
     assert_eq!(

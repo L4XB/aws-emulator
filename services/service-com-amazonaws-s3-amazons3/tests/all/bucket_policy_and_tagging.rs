@@ -177,8 +177,10 @@ async fn a_bucket_policy_round_trips_and_a_malformed_one_is_refused() {
             "two statements, one of them a Deny",
             serde_json::json!({
                 "Statement": [
-                    {"Effect": "Allow", "Principal": "*", "Action": "s3:PutObject"},
-                    {"Effect": "Deny", "Principal": "*", "Action": "s3:DeleteObject"},
+                    {"Effect": "Allow", "Principal": "*", "Action": "s3:PutObject",
+                     "Resource": "*"},
+                    {"Effect": "Deny", "Principal": "*", "Action": "s3:DeleteObject",
+                     "Resource": "*"},
                 ],
             })
             .to_string(),
@@ -186,7 +188,8 @@ async fn a_bucket_policy_round_trips_and_a_malformed_one_is_refused() {
         (
             "a single statement object rather than a list",
             serde_json::json!({
-                "Statement": {"Effect": "Allow", "Principal": "*", "Action": "s3:GetObject"},
+                "Statement": {"Effect": "Allow", "Principal": "*", "Action": "s3:GetObject",
+                               "Resource": "*"},
             })
             .to_string(),
         ),

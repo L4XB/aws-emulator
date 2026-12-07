@@ -72,17 +72,20 @@ fn documents() -> Vec<(String, String)> {
     vec![
         (
             "the smallest accepted document".to_string(),
-            "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\"}]}".to_string(),
+            "{\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"s3:*\",\"Resource\":\"*\"}]}"
+                .to_string(),
         ),
         (
             "three statements, one of them a Deny".to_string(),
             serde_json::json!({
                 "Version": "2012-10-17",
                 "Statement": [
-                    {"Effect": "Allow", "Principal": "*", "Action": ["s3:GetObject"]},
+                    {"Effect": "Allow", "Principal": "*", "Action": ["s3:GetObject"],
+                     "Resource": "*"},
                     {"Effect": "Allow", "Principal": {"Service": "example.amazonaws.com"},
-                     "Action": "s3:PutObject"},
-                    {"Effect": "Deny", "Principal": "*", "Action": "s3:DeleteObject"},
+                     "Action": "s3:PutObject", "Resource": "*"},
+                    {"Effect": "Deny", "Principal": "*", "Action": "s3:DeleteObject",
+                     "Resource": "*"},
                 ],
             })
             .to_string(),
@@ -90,14 +93,15 @@ fn documents() -> Vec<(String, String)> {
         (
             "a single statement object rather than a list".to_string(),
             serde_json::json!({
-                "Statement": {"Effect": "Allow", "Principal": "*", "Action": "s3:GetObject"},
+                "Statement": {"Effect": "Allow", "Principal": "*", "Action": "s3:GetObject",
+                               "Resource": "*"},
             })
             .to_string(),
         ),
         (
             "a document carrying newlines and tabs".to_string(),
             "{\n\t\"Statement\": [\n\t\t{\n\t\t\t\"Effect\": \"Allow\",\n\t\t\t\"Principal\": \
-             \"*\",\n\t\t\t\"Action\": \"s3:GetObject\"\n\t\t}\n\t]\n}"
+             \"*\",\n\t\t\t\"Action\": \"s3:GetObject\",\n\t\t\t\"Resource\": \"*\"\n\t\t}\n\t]\n}"
                 .to_string(),
         ),
         (
@@ -262,7 +266,7 @@ async fn a_refused_delete_bucket_policy_keeps_its_own_status_and_error_document(
         created.status,
         String::from_utf8_lossy(&created.body)
     );
-    let policy = r#"{"Statement":[{"Effect":"Allow","Principal":{"Service":"config.amazonaws.com"},"Action":"s3:PutObject"}]}"#;
+    let policy = r#"{"Statement":[{"Effect":"Allow","Principal":{"Service":"config.amazonaws.com"},"Action":"s3:PutObject","Resource":"*"}]}"#;
     let attached = put_bucket_policy(&router, bucket, policy).await;
     assert_eq!(
         attached.status, 204,
@@ -366,7 +370,7 @@ async fn deleting_the_policy_leaves_the_bucket_and_its_objects_alone() {
     let attached = put_bucket_policy(
         &router,
         bucket,
-        r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject"}]}"#,
+        r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"*"}]}"#,
     )
     .await;
     assert_eq!(

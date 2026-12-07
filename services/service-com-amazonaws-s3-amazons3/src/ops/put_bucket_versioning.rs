@@ -7,8 +7,10 @@
 //! answers 200 with an empty body, so `GetBucketVersioning` reports exactly what was
 //! last put. A configuration that names no usable `Status` is refused, a configuration that
 //! turns MFA Delete on (or changes the state of a bucket MFA Delete is already in force on)
-//! without the `x-amz-mfa` header is refused, and a bucket this emulator does not hold is
-//! `NoSuchBucket` (404).
+//! without the `x-amz-mfa` header is refused, a request that would CHANGE the versioning
+//! state of a bucket carrying an Object Lock or a replication configuration is refused for
+//! the state that bucket is in (`InvalidBucketState`, 409), and a bucket this emulator does
+//! not hold is `NoSuchBucket` (404).
 //!
 //! Object-level versioning is not performed HERE, but it follows from what this operation
 //! records: a bucket whose `Status` is `Enabled` makes every later `PutObject` store a new
@@ -175,6 +177,20 @@ impl From<PutBucketVersioningErrorModeled> for PutBucketVersioningError {
     }
 }
 
+/// The versioning status `bucket` is in now, as a `VersioningConfiguration` states one.
+///
+/// "If the versioning state has never been set on a bucket, it has no versioning state"
+/// (this operation's own documentation), and a bucket in no versioning state is in neither of
+/// the two the language names — so a request naming either of them CHANGES such a bucket's
+/// state, which is what the empty string stands for here: a value no
+/// `BucketVersioningStatus` takes.
+fn current_versioning_status(bucket: &crate::state::Bucket) -> &str {
+    bucket
+        .versioning
+        .as_ref()
+        .map_or("", |versioning| versioning.status.as_str())
+}
+
 /// The `PutBucketVersioning` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -330,6 +346,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::INVALID_BUCKET_STATE_CODE,
                 crate::state::INVALID_BUCKET_STATE_STATUS,
                 crate::state::OBJECT_LOCK_VERSIONING_IMMUTABLE_MESSAGE,
+            ));
+        }
+
+        // Replication copies object VERSIONS, so a bucket replicates only while its
+        // versioning is enabled (Amazon S3 User Guide, *Replication configuration*: the
+        // source and destination buckets must both have versioning enabled, which is also
+        // why `PutBucketReplication` refuses a bucket whose versioning is not `Enabled`). A
+        // bucket that carries a replication configuration therefore cannot be moved out of
+        // that state while it carries one: such a request is refused for the STATE the
+        // bucket is in — `InvalidBucketState` (HTTP 409), through the unmodelled channel the
+        // Object Lock guard above uses — and the sentence names the configuration the caller
+        // has to delete first. A request naming the state the bucket is already in changes
+        // nothing and is served, the way the Object Lock guard serves one.
+        if bucket.replication().is_some() && status != current_versioning_status(bucket) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_BUCKET_STATE_CODE,
+                crate::state::INVALID_BUCKET_STATE_STATUS,
+                crate::state::REPLICATION_VERSIONING_IMMUTABLE_MESSAGE,
             ));
         }
 

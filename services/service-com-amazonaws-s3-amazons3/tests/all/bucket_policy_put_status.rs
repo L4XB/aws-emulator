@@ -59,6 +59,7 @@ fn accepted_documents() -> Vec<(String, String)> {
                     "Effect": "Allow",
                     "Principal": {"Service": "example.amazonaws.com"},
                     "Action": "s3:*",
+                    "Resource": "*",
                 }],
             })
             .to_string(),
@@ -67,9 +68,12 @@ fn accepted_documents() -> Vec<(String, String)> {
             "three statements, one of them a Deny".to_string(),
             serde_json::json!({
                 "Statement": [
-                    {"Effect": "Allow", "Principal": "*", "Action": ["s3:GetObject"]},
-                    {"Effect": "Allow", "Principal": "*", "Action": "s3:PutObject"},
-                    {"Effect": "Deny", "Principal": "*", "Action": "s3:DeleteObject"},
+                    {"Effect": "Allow", "Principal": "*", "Action": ["s3:GetObject"],
+                     "Resource": "*"},
+                    {"Effect": "Allow", "Principal": "*", "Action": "s3:PutObject",
+                     "Resource": "*"},
+                    {"Effect": "Deny", "Principal": "*", "Action": "s3:DeleteObject",
+                     "Resource": "*"},
                 ],
             })
             .to_string(),
@@ -77,14 +81,15 @@ fn accepted_documents() -> Vec<(String, String)> {
         (
             "a single statement object rather than a list".to_string(),
             serde_json::json!({
-                "Statement": {"Effect": "Allow", "Principal": "*", "Action": "s3:GetObject"},
+                "Statement": {"Effect": "Allow", "Principal": "*", "Action": "s3:GetObject",
+                               "Resource": "*"},
             })
             .to_string(),
         ),
         (
             "a document carrying newlines and tabs".to_string(),
             "{\n\t\"Statement\": [\n\t\t{\n\t\t\t\"Effect\": \"Allow\",\n\t\t\t\"Principal\": \
-             \"*\",\n\t\t\t\"Action\": \"s3:GetObject\"\n\t\t}\n\t]\n}"
+             \"*\",\n\t\t\t\"Action\": \"s3:GetObject\",\n\t\t\t\"Resource\": \"*\"\n\t\t}\n\t]\n}"
                 .to_string(),
         ),
     ];
@@ -92,7 +97,8 @@ fn accepted_documents() -> Vec<(String, String)> {
     // ceiling: the status must not depend on how many bytes the body carries.
     rows.push((
         "the smallest accepted document".to_string(),
-        "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\"}]}".to_string(),
+        "{\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"s3:*\",\"Resource\":\"*\"}]}"
+            .to_string(),
     ));
     let at_ceiling = policy_of_size(MAX_BUCKET_POLICY_BYTES);
     assert_eq!(
@@ -208,7 +214,7 @@ async fn a_refused_put_bucket_policy_keeps_its_own_status_and_error_document() {
     // fail, and each must keep its own status and error code rather than being flattened
     // into a bodyless 204.
     let one_past_the_ceiling = policy_of_size(MAX_BUCKET_POLICY_BYTES + 1);
-    let valid = "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\"}]}";
+    let valid = "{\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"s3:*\",\"Resource\":\"*\"}]}";
     let refused: &[(&str, &str, &str, u16, &str)] = &[
         (
             "a document that is not JSON",

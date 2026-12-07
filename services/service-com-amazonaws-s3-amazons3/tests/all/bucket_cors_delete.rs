@@ -358,7 +358,7 @@ async fn deleting_the_cors_configuration_leaves_everything_else_alone() {
     // cors configuration must leave it exactly as it was. The document grants a wildcard
     // principal, which the Block Public Access configuration the bucket was created with
     // would deny, so that guardrail is lifted first.
-    let policy = r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject"}]}"#;
+    let policy = r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"*"}]}"#;
     allow_public_access(&router, bucket).await;
     let attached = put_bucket_policy(&router, bucket, policy).await;
     assert_eq!(

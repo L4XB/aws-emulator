@@ -37,7 +37,10 @@
 //! document through [`states_unprefaced_action_or_condition`]), and, for an IDENTITY-based
 //! document, whose statements name the resources their actions apply to, resources named by
 //! ARN or by the wildcard. The two are applied together by a service that STORES a policy,
-//! because IAM refuses a document breaking either.
+//! because IAM refuses a document breaking either. The COMPARISON a statement holds its grant
+//! under is read beside them ([`names_condition_operator`], [`unknown_condition_type`]): the
+//! language fixes the set of condition operators, so a clause keyed by a name outside it
+//! states a comparison nothing can perform.
 //!
 //! Which NAMES a document may carry its elements under, and which of them it must carry at
 //! all, is the third reading ([`attached_policy_defect`]): the validator a service runs
@@ -659,6 +662,128 @@ fn condition_keys(statement: &::serde_json::Value) -> Vec<&str> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The condition OPERATORS the IAM policy language defines, in the families its reference
+/// groups them in: string, numeric, date, boolean, binary, IP-address, ARN and existence
+/// comparisons (IAM User Guide, *IAM JSON policy elements: Condition operators*).
+///
+/// The set the LANGUAGE defines, which is a different question from which of them an
+/// evaluator can decide: a document may legitimately name an operator
+/// [`super::iam_authorization`] leaves a statement undecided over. A service that refuses a
+/// document whose clause names no operator at all reads it through
+/// [`names_condition_operator`].
+pub const CONDITION_OPERATORS: &[&str] = &[
+    // String comparisons.
+    "StringEquals",
+    "StringNotEquals",
+    "StringEqualsIgnoreCase",
+    "StringNotEqualsIgnoreCase",
+    "StringLike",
+    "StringNotLike",
+    // Numeric comparisons.
+    "NumericEquals",
+    "NumericNotEquals",
+    "NumericLessThan",
+    "NumericLessThanEquals",
+    "NumericGreaterThan",
+    "NumericGreaterThanEquals",
+    // Date comparisons.
+    "DateEquals",
+    "DateNotEquals",
+    "DateLessThan",
+    "DateLessThanEquals",
+    "DateGreaterThan",
+    "DateGreaterThanEquals",
+    // The boolean comparison.
+    "Bool",
+    // The binary comparison.
+    "BinaryEquals",
+    // Address comparisons.
+    "IpAddress",
+    "NotIpAddress",
+    // ARN comparisons.
+    "ArnEquals",
+    "ArnNotEquals",
+    "ArnLike",
+    "ArnNotLike",
+    // The existence comparison, which asks about a key's PRESENCE rather than its value.
+    CONDITION_NULL_OPERATOR,
+];
+
+/// The existence operator, which [`CONDITION_IF_EXISTS_SUFFIX`] is NOT defined for: it
+/// already asks whether the key is present, so the two together name no comparison.
+pub const CONDITION_NULL_OPERATOR: &str = "Null";
+
+/// The qualifiers a clause over a MULTI-VALUED key may be written under, ahead of the
+/// operator itself (`ForAllValues:StringEquals`).
+pub const CONDITION_SET_QUALIFIERS: &[&str] = &["ForAllValues:", "ForAnyValue:"];
+
+/// The suffix that makes a comparison hold for a key the request carries no value for
+/// (`StringEqualsIfExists`), defined for every operator but [`CONDITION_NULL_OPERATOR`].
+pub const CONDITION_IF_EXISTS_SUFFIX: &str = "IfExists";
+
+/// Whether `clause` names a condition operator the policy language defines — the operator
+/// itself, optionally under one [`CONDITION_SET_QUALIFIERS`] qualifier and optionally
+/// carrying [`CONDITION_IF_EXISTS_SUFFIX`].
+///
+/// The comparison folds case, so a document spelling an operator in another casing names the
+/// same comparison: what makes a clause unreadable is naming no operator at all, not how it
+/// is capitalised.
+#[must_use]
+pub fn names_condition_operator(clause: &str) -> bool {
+    let (operator, if_exists) = condition_comparison(clause);
+    // `NullIfExists` is the one combination the language leaves undefined.
+    if if_exists && operator.eq_ignore_ascii_case(CONDITION_NULL_OPERATOR) {
+        return false;
+    }
+    CONDITION_OPERATORS
+        .iter()
+        .any(|defined| defined.eq_ignore_ascii_case(operator))
+}
+
+/// The comparison `clause` performs, and whether it is written to hold for a key the request
+/// carries no value for: the operator with one [`CONDITION_SET_QUALIFIERS`] qualifier and the
+/// [`CONDITION_IF_EXISTS_SUFFIX`] stripped off it.
+#[must_use]
+pub fn condition_comparison(clause: &str) -> (&str, bool) {
+    let named = CONDITION_SET_QUALIFIERS
+        .iter()
+        .find_map(|qualifier| strip_prefix_ignore_ascii_case(clause, qualifier))
+        .unwrap_or(clause);
+    match strip_suffix_ignore_ascii_case(named, CONDITION_IF_EXISTS_SUFFIX) {
+        Some(operator) => (operator, true),
+        None => (named, false),
+    }
+}
+
+/// The first clause of `statement`'s condition block naming no condition operator, or `None`
+/// for a statement whose every clause names one — including a statement carrying no condition
+/// at all, which states no comparison to read.
+///
+/// A condition element that is not a map keys no clause, so there is no operator in it to
+/// refuse: whether such an element is a document a service stores at all is the grammar's own
+/// question, not this reading's.
+#[must_use]
+pub fn unknown_condition_type(statement: &::serde_json::Value) -> Option<&str> {
+    statement
+        .get(CONDITION_ELEMENT)?
+        .as_object()?
+        .keys()
+        .map(String::as_str)
+        .find(|clause| !names_condition_operator(clause))
+}
+
+/// `text` without `prefix`, comparing the prefix without regard to case.
+fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, rest) = text.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
+/// `text` without `suffix`, comparing the suffix without regard to case.
+fn strip_suffix_ignore_ascii_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    let (rest, tail) = text.split_at_checked(text.len().checked_sub(suffix.len())?)?;
+    tail.eq_ignore_ascii_case(suffix).then_some(rest)
 }
 
 /// Whether any statement of `text` — an IAM JSON policy document of either kind — names an

@@ -4812,6 +4812,8 @@ pub mod metadata_table_provisioning;
 mod notification_document;
 // One stored object version.
 mod object;
+// The grammar a submitted bucket policy has to satisfy before any of it is stored.
+mod bucket_policy_grammar;
 // Which resources the actions a bucket-policy statement names can be performed on at all.
 mod policy_action_scope;
 // Whether the resources a bucket-policy statement targets are resources this service names
@@ -4882,6 +4884,7 @@ pub use metadata_table_provisioning::{
 };
 pub use notification_document::*;
 pub use object::*;
+pub use bucket_policy_grammar::*;
 pub use policy_action_scope::*;
 pub use policy_document::*;
 pub use policy_document_detail::*;

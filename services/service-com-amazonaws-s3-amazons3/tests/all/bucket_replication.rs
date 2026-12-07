@@ -130,11 +130,6 @@ impl Rule {
         self
     }
 
-    fn with_existing_objects(mut self, status: &str) -> Self {
-        self.existing_object_replication = Some(status.to_string());
-        self
-    }
-
     /// The rule as XML, in the member order the shape declares.
     fn xml(&self) -> String {
         let mut body = String::from("<Rule>");
@@ -337,9 +332,13 @@ pub(crate) async fn versioned_bucket(router: &MultiServiceRouter, name: &str) {
 ///
 /// The rows differ along what the store-and-report rule generalises over: whether a rule
 /// names an `ID`, a `Priority`, the deprecated `Prefix` or a `Filter`; which `Status` the
-/// rule, its delete-marker replication and its existing-object replication carry; which
+/// rule and its delete-marker replication carry; which
 /// `StorageClass` the destination names; how MANY rules the container carries; and the
 /// ORDER they arrive in.
+///
+/// A rule naming `ExistingObjectReplication` is no row of this table: that container "is no
+/// longer supported" (`ReplicationRule$ExistingObjectReplication`), so a put naming it is
+/// refused rather than stored — see `bucket_replication_refusals`.
 fn round_trip_rows() -> Vec<(&'static str, Vec<Rule>)> {
     vec![
         (
@@ -370,11 +369,10 @@ fn round_trip_rows() -> Vec<(&'static str, Vec<Rule>)> {
                 .with_delete_markers("Disabled")],
         ),
         (
-            "a destination storage class and existing-object replication",
+            "a destination storage class",
             vec![Rule::enabled()
                 .with_id("to-glacier")
-                .with_storage_class("GLACIER")
-                .with_existing_objects("Enabled")],
+                .with_storage_class("GLACIER")],
         ),
         (
             "three rules at descending priorities, reported in arrival order",

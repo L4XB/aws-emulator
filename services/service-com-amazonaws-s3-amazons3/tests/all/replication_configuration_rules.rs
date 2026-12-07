@@ -565,9 +565,29 @@ fn rows() -> Vec<Case> {
             outcome: Outcome::Stored,
         },
         Case {
-            case: "criteria that do not opt in to the SSE-KMS objects",
+            case: "criteria that do not opt in to the SSE-KMS objects, naming no replica key",
             rules: vec![Rule::identified("kms-disabled").with_criteria(&sse_kms_criteria("Disabled"))],
+            outcome: Outcome::invalid_request(MISSING_REPLICA_KEY_MESSAGE),
+        },
+        Case {
+            case: "criteria that do not opt in to the SSE-KMS objects, naming the replica key",
+            rules: vec![Rule::identified("kms-disabled-with-key")
+                .with_criteria(&sse_kms_criteria("Disabled"))
+                .with_destination_members(&format!(
+                    "<EncryptionConfiguration><ReplicaKmsKeyID>{REPLICA_KEY}</ReplicaKmsKeyID>\
+                     </EncryptionConfiguration>"
+                ))],
             outcome: Outcome::Stored,
+        },
+        Case {
+            case: "an opt-in whose replica key the document spelled empty",
+            rules: vec![Rule::identified("kms-empty-key")
+                .with_criteria(&sse_kms_criteria(ENABLED))
+                .with_destination_members(
+                    "<EncryptionConfiguration><ReplicaKmsKeyID></ReplicaKmsKeyID>\
+                     </EncryptionConfiguration>",
+                )],
+            outcome: Outcome::invalid_request(MISSING_REPLICA_KEY_MESSAGE),
         },
     ]
 }

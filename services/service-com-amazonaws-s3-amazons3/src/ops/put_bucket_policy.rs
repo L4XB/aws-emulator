@@ -9,7 +9,11 @@
 //! written as that value, and an account principal named by its account id alone is written as
 //! that account's root ARN. The rendering is a fixed point, so a re-put of a document that was
 //! read back stores the same bytes again. The `Policy` is validated as a policy
-//! document and against the published size limit
+//! document — the clauses of the policy language itself, so a text that is no JSON object, a
+//! document stating a version the language does not define, and a statement leaving out the
+//! `Effect`, `Principal`, `Action` or `Resource` element a bucket-policy statement grants by
+//! are each refused naming the clause broken ([`crate::state::bucket_policy_defect`]) — and
+//! against the published size limit
 //! ([`crate::state::MAX_BUCKET_POLICY_BYTES`]) first (`MalformedPolicy`, 400) and the
 //! bucket is resolved second (`NoSuchBucket`, 404), so a refused request leaves the
 //! bucket's policy as it was. Neither code is in the model — this operation declares no
@@ -302,11 +306,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::bucket_policy_too_large_message(),
             ));
         }
-        if !crate::state::is_valid_policy_document(&input.policy) {
+        // A document is a policy only when it is written in the policy language: a JSON
+        // object, a `Version` the language defines, a `Statement` naming at least one
+        // statement, and in every statement an `Effect` of Allow or Deny beside the
+        // principal, action and resource elements a bucket-policy statement grants by
+        // ([`crate::state::bucket_policy_defect`] is the one reading of those clauses). The
+        // refusal states the CLAUSE the document broke — which element it owes, or that the
+        // text is no policy object at all — so a caller is told what to change rather than
+        // being read one sentence for every way a document can fail.
+        if let Some(defect) = crate::state::bucket_policy_defect(&input.policy) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_POLICY_CODE,
                 400,
-                crate::state::MALFORMED_POLICY_MESSAGE,
+                defect.message(),
             ));
         }
 
@@ -345,15 +357,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::service::policy_principals`] carries both halves, with the legacy origin
         // access identity read through CloudFront's own spelling). One value that names
         // nobody refuses the whole document, not just that statement, and the policy the
-        // bucket already carried is left exactly as it was.
-        if crate::service::policy_principals::ungrantable_principal(&*self.engine, &input.policy)
-            .is_some()
+        // bucket already carried is left exactly as it was. The `<Detail>` names the value
+        // and the principal TYPE it was read under
+        // ([`crate::state::PolicyPrincipalLocation`]), because the sentence states the
+        // condition alone and a caller of a document naming many principals has to be told
+        // which one it is about.
+        if let Some(value) =
+            crate::service::policy_principals::ungrantable_principal(&*self.engine, &input.policy)
         {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_POLICY_CODE,
                 400,
                 INVALID_PRINCIPAL_MESSAGE,
-            ));
+            )
+            .naming(crate::scaffolded::ErrorDetail::Detail(
+                crate::state::PolicyPrincipalLocation::of(&input.policy, &value).detail(),
+            )));
         }
 
         // WHO is asking is resolved BEFORE the store is locked, so the STS and IAM stores

@@ -358,7 +358,13 @@ pub(crate) async fn get_bucket_policy(router: &MultiServiceRouter, bucket: &str)
 /// catch a change in `serde_json`'s key ordering.
 pub(crate) fn policy_of_size(bytes: usize) -> String {
     let skeleton = serde_json::json!({
-        "Statement": [{"Sid": "", "Effect": "Allow", "Principal": "*", "Action": "s3:*"}],
+        "Statement": [{
+            "Sid": "",
+            "Effect": "Allow",
+            "Principal": "*",
+            "Action": "s3:*",
+            "Resource": "*",
+        }],
     })
     .to_string();
     let padding = bytes.saturating_sub(skeleton.len());
@@ -368,6 +374,7 @@ pub(crate) fn policy_of_size(bytes: usize) -> String {
             "Effect": "Allow",
             "Principal": "*",
             "Action": "s3:*",
+            "Resource": "*",
         }],
     })
     .to_string()

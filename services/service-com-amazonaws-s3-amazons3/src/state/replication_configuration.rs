@@ -15,8 +15,9 @@
 //! member is bound.
 
 use crate::ops::types::{
-    Destination, Metrics, ReplicationConfiguration, ReplicationRule, ReplicationRuleAndOperator,
-    ReplicationRuleFilter, ReplicationRuleNotOperator, ReplicationTimeValue, Tag,
+    Destination, EncryptionConfiguration, Metrics, ReplicationConfiguration, ReplicationRule,
+    ReplicationRuleAndOperator, ReplicationRuleFilter, ReplicationRuleNotOperator,
+    ReplicationTimeValue, Tag,
 };
 
 /// The refusal a submitted replication configuration earns: the S3 error code, the HTTP
@@ -125,6 +126,18 @@ pub fn replication_configuration_refusal(
 /// The refusal ONE rule of a configuration earns, or `None` for a rule every rule read here
 /// admits.
 fn rule_refusal(rule: &ReplicationRule) -> Option<ReplicationConfigurationRefusal> {
+    // "This parameter is no longer supported. To replicate existing objects, see Replicating
+    // existing objects with S3 Batch Replication" (`ReplicationRule$ExistingObjectReplication`):
+    // the container is still in the published shape of a rule, but S3 no longer accepts a PUT
+    // that names it, whatever `Status` it states — such a document does not validate against
+    // the schema the service publishes for this payload, which is what `MalformedXML` reports,
+    // and the replication of objects already in the bucket is asked for through S3 Batch
+    // Operations instead. Read first, because a document the schema does not admit is refused
+    // before anything it says is read.
+    if rule.existing_object_replication.is_some() {
+        return Some(ReplicationConfigurationRefusal::malformed_xml());
+    }
+
     // "A unique identifier for the rule. The maximum value is 255 characters"
     // (`ReplicationRule$ID`): the identifier is the handle a caller names this rule by, so a
     // value past that bound, or one carrying a character outside the ASCII an identifier is
@@ -157,6 +170,19 @@ fn rule_refusal(rule: &ReplicationRule) -> Option<ReplicationConfigurationRefusa
     // `MalformedXML` reports under that code's own published sentence.
     if rule.prefix.is_some() && rule.filter.is_some() {
         return Some(ReplicationConfigurationRefusal::malformed_xml());
+    }
+
+    // A tag predicate matches ONE key to one value ("the rule applies only to objects that
+    // have the tag in their tag set", `ReplicationRuleFilter$Tag`), so a container of such
+    // predicates naming one key TWICE states two values for the same key: one object cannot
+    // carry both, and which of the two the rule selects by is unanswerable. S3 refuses such a
+    // filter rather than applying a selection it cannot read
+    // ([`filter_repeats_a_tag_key`] reads the rule over every container of predicates the
+    // filter carries), and it is refused before anything the selection IMPLIES is read.
+    if rule.filter.as_ref().is_some_and(filter_repeats_a_tag_key) {
+        return Some(ReplicationConfigurationRefusal::invalid_request(
+            DUPLICATE_TAG_KEYS_MESSAGE,
+        ));
     }
 
     // "If your `Filter` includes a `Tag` element, including within a `Not` or `Or` element,
@@ -312,18 +338,24 @@ fn minutes_refusal(
 /// `EncryptionConfiguration$ReplicaKmsKeyID`, or the related multi-Region key
 /// `EncryptionConfiguration$UseSourceMultiRegionKey` names instead).
 ///
-/// Criteria that do NOT opt in need no key: a container carrying only
+/// Criteria that NAME no such container need no key: one carrying only
 /// `ReplicaModifications` ("you can specify this element and set the status to `Enabled` to
 /// replicate modifications on replicas", `SourceSelectionCriteria$ReplicaModifications`)
 /// selects no KMS-encrypted object, so there is nothing for a destination key to seal.
+///
+/// A rule that NAMES the container is held to the key whatever status it states — recorded
+/// behaviour, and the reading the requirement's own sentence states: the criteria put S3 in
+/// charge of those objects, and the only place a replica of one could be sealed is a key of
+/// the destination, so the configuration has to name that key for the rule to be applicable at
+/// all. Which of those objects the rule then COPIES is the status's own question, read where
+/// the replication is carried out ([`super::replication`]).
 fn source_selection_refusal(
     rule: &ReplicationRule,
 ) -> Option<ReplicationConfigurationRefusal> {
     let opted_in = rule
         .source_selection_criteria
         .as_ref()
-        .and_then(|criteria| criteria.sse_kms_encrypted_objects.as_ref())
-        .is_some_and(|objects| objects.status == SSE_KMS_ENCRYPTED_OBJECTS_ENABLED);
+        .is_some_and(|criteria| criteria.sse_kms_encrypted_objects.is_some());
     if !opted_in {
         return None;
     }
@@ -331,12 +363,31 @@ fn source_selection_refusal(
         .destination
         .encryption_configuration
         .as_ref()
-        .is_some_and(|encryption| {
-            encryption.replica_kms_key_id.is_some() || encryption.use_source_multi_region_key.is_some()
-        });
+        .is_some_and(names_a_replica_key);
     (!names_key).then(|| {
         ReplicationConfigurationRefusal::invalid_request(MISSING_REPLICA_KEY_MESSAGE)
     })
+}
+
+/// Whether a destination's `EncryptionConfiguration` NAMES the key a replica of a
+/// KMS-encrypted object is sealed under.
+///
+/// Two members name one: `ReplicaKmsKeyID` "specifies the ID (Key ARN or Alias ARN) of the
+/// customer managed Amazon Web Services KMS key … for the destination bucket" — so an element
+/// the document spelled EMPTY states no id and names no key — and `UseSourceMultiRegionKey`
+/// names the source object's multi-Region key instead, which it does when its status is the
+/// one that turns it on: a container stating the opt-out, or no status at all, names no key
+/// either ([`USE_SOURCE_MULTI_REGION_KEY_ENABLED`]).
+fn names_a_replica_key(encryption: &EncryptionConfiguration) -> bool {
+    let names_a_managed_key = encryption
+        .replica_kms_key_id
+        .as_deref()
+        .is_some_and(|key| !key.trim().is_empty());
+    let uses_the_source_key = encryption
+        .use_source_multi_region_key
+        .as_ref()
+        .is_some_and(|key| key.status == USE_SOURCE_MULTI_REGION_KEY_ENABLED);
+    names_a_managed_key || uses_the_source_key
 }
 
 /// Whether `filter` selects objects by TAG, wherever the tag travels: the `Tag` a filter
@@ -363,6 +414,46 @@ fn not_names_a_tag_predicate(not: &ReplicationRuleNotOperator) -> bool {
         || not.or.as_ref().is_some_and(|or| {
             or.tags.as_ref().is_some_and(|tags: &Vec<Tag>| !tags.is_empty())
         })
+}
+
+/// Whether `filter` names one tag KEY twice inside one container of tag predicates — the
+/// conjunction's `TagSet` and the `Or` of an exclusion, which are the two places the schema
+/// declares a LIST of predicates (`smithy_query(query="shape",shape="ReplicationRuleAndOperator")`
+/// and `smithy_query(query="shape",shape="ReplicationRuleOrOperator")`).
+///
+/// Judged per CONTAINER, because that is the scope a repetition is unanswerable in: the
+/// predicates of one list all have to hold of the object, so two of them on one key ask for a
+/// tag carrying two values at once. A key named in a conjunction and again under an exclusion
+/// is no repetition — the one states what the rule selects and the other what it leaves out,
+/// which is a selection S3 can carry out.
+#[must_use]
+pub fn filter_repeats_a_tag_key(filter: &ReplicationRuleFilter) -> bool {
+    filter.and.as_ref().is_some_and(and_repeats_a_tag_key)
+        || filter.not.as_ref().is_some_and(not_repeats_a_tag_key)
+}
+
+/// See [`filter_repeats_a_tag_key`] — the conjunction's half of it, which carries the
+/// predicate list itself and may carry an exclusion of its own.
+fn and_repeats_a_tag_key(and: &ReplicationRuleAndOperator) -> bool {
+    and.tags.as_deref().is_some_and(repeats_a_tag_key)
+        || and.not.as_ref().is_some_and(not_repeats_a_tag_key)
+}
+
+/// See [`filter_repeats_a_tag_key`] — the exclusion's half of it: the `Or` it names several
+/// predicates under is a container of its own, and its single `Tag` is one predicate, which
+/// repeats nothing.
+fn not_repeats_a_tag_key(not: &ReplicationRuleNotOperator) -> bool {
+    not.or
+        .as_ref()
+        .is_some_and(|or| or.tags.as_deref().is_some_and(repeats_a_tag_key))
+}
+
+/// Whether `tags` names one key more than once. The KEY is what identifies the predicate's
+/// subject, so two predicates on one key repeat it whatever values they state — including two
+/// predicates stating the same value twice.
+fn repeats_a_tag_key(tags: &[Tag]) -> bool {
+    let mut named = ::std::collections::BTreeSet::new();
+    tags.iter().any(|tag| !named.insert(tag.key.as_str()))
 }
 
 /// The two prefixes of a configuration whose rules OVERLAP, or `None` for one whose rules
@@ -616,6 +707,17 @@ pub const METRICS_ENABLED: &str = "Enabled";
 /// publishes `[Enabled, Disabled]`).
 pub const SSE_KMS_ENCRYPTED_OBJECTS_ENABLED: &str = "Enabled";
 
+/// The other of those two statuses: the one that OPTS OUT, and so the one a named container
+/// selects none of those objects under — read where a replication is carried out, not where a
+/// configuration is judged (see [`source_selection_refusal`]).
+pub const SSE_KMS_ENCRYPTED_OBJECTS_DISABLED: &str = "Disabled";
+
+/// The `UseSourceMultiRegionKeyStatus` that turns the source object's multi-Region key into
+/// the key a replica is sealed under
+/// (`smithy_query(query="shape",shape="com.amazonaws.s3#UseSourceMultiRegionKeyStatus")`
+/// publishes `[Enabled, Disabled]`): a container stating anything else names no key.
+pub const USE_SOURCE_MULTI_REGION_KEY_ENABLED: &str = "Enabled";
+
 /// The minutes a `ReplicationTimeValue` may state: "Valid value: 15"
 /// (`ReplicationTimeValue$Minutes`) — the whole published space of the member.
 pub const REPLICATION_TIME_MINUTES: i32 = 15;
@@ -682,6 +784,11 @@ pub fn overlapping_prefixes_message(first: &str, second: &str) -> String {
 /// The `<Message>` S3 refuses a filter conjunction naming more than one `Prefix` with: the
 /// requirement itself, as fixed text naming the container and the element it may carry one of.
 pub const AND_OPERATOR_ONE_PREFIX_MESSAGE: &str = "An And operator may only contain one 'Prefix'.";
+
+/// The `<Message>` S3 refuses a filter naming one tag key in two predicates of one container
+/// with ([`filter_repeats_a_tag_key`]): fixed text stating the rule and nothing of the
+/// request — neither the key that was repeated nor how often it was named is part of it.
+pub const DUPLICATE_TAG_KEYS_MESSAGE: &str = "Duplicate Tag Keys are not allowed.";
 
 /// The `<Message>` S3 refuses a tag predicate of a replication filter whose `Key` carries no
 /// characters with: fixed text naming the half of the predicate that was empty.

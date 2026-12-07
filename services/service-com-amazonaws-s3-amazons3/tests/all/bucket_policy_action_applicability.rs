@@ -20,9 +20,13 @@
 //! `POLICY_INVALID_ACTION_MESSAGE` for a value that is no action at all); everything variable
 //! about the refusal is in the `<Detail>`.
 //!
-//! An `s3:` action the applicability catalog has filed no row for is NOT a fault: the catalog
-//! is an excerpt, so it is read in one direction only and such a statement is stored, which
-//! the last rows of the accepted table pin.
+//! An `s3:` action the applicability catalog has filed no row for is NOT a fault of
+//! APPLICABILITY: that catalog is an excerpt, so it is read in one direction only and such a
+//! statement is stored, which one row of the accepted table pins. Whether the value names an
+//! action the service PUBLISHES at all is the other reading beside it
+//! (`state::policy_action_scope::PUBLISHED_ACTIONS`): a value in this service's own namespace
+//! that matches no published name — a misspelling of one — names no action a bucket policy can
+//! grant, which is the same refusal as a value the language cannot read.
 //!
 //! What the rule generalises over, and what the rows below therefore differ along: WHICH
 //! resource type the action takes (object, bucket, account-wide), which way round the
@@ -375,6 +379,57 @@ async fn a_value_the_policy_language_cannot_read_as_an_action_refuses_the_docume
             message: POLICY_INVALID_ACTION_MESSAGE,
             detail: detail("s3 GetObject", ""),
         },
+        Refused {
+            // Readable as an action, and no action this service publishes: a misspelling of
+            // one. The recorded case is a grant for a CloudFront origin access control whose
+            // object read is pluralised.
+            case: "a misspelling of an action the service publishes",
+            document: serde_json::json!({
+                "Statement": [{
+                    "Sid": "Pluralised",
+                    "Effect": "Allow",
+                    "Principal": {"Service": "cloudfront.amazonaws.com"},
+                    "Action": "s3:GetObjects",
+                    "Resource": object_arn(),
+                }],
+            })
+            .to_string(),
+            message: POLICY_INVALID_ACTION_MESSAGE,
+            detail: detail("s3:GetObjects", "Pluralised"),
+        },
+        Refused {
+            // A name S3 publishes no action under at all.
+            case: "a name the service publishes no action under",
+            document: serde_json::json!({
+                "Statement": [{
+                    "Sid": "Nonsense",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:Nonsense",
+                    "Resource": "*",
+                }],
+            })
+            .to_string(),
+            message: POLICY_INVALID_ACTION_MESSAGE,
+            detail: detail("s3:Nonsense", "Nonsense"),
+        },
+        Refused {
+            // A bucket policy grants the actions Amazon S3's own resources are performed
+            // with, so an action of ANOTHER service's namespace grants nothing here.
+            case: "an action of another service's namespace",
+            document: serde_json::json!({
+                "Statement": [{
+                    "Sid": "AnotherService",
+                    "Effect": "Allow",
+                    "Principal": {"Service": "cloudfront.amazonaws.com"},
+                    "Action": "cloudfront:GetDistribution",
+                    "Resource": object_arn(),
+                }],
+            })
+            .to_string(),
+            message: POLICY_INVALID_ACTION_MESSAGE,
+            detail: detail("cloudfront:GetDistribution", "AnotherService"),
+        },
     ];
     each_row_is_refused(rows).await;
 }
@@ -513,22 +568,8 @@ async fn a_grant_whose_action_reaches_a_resource_it_names_is_stored() {
             .to_string(),
         ),
         (
-            // A statement naming no resource at all states no resources for the action to
-            // be judged against.
-            "a statement naming no resource",
-            serde_json::json!({
-                "Statement": [{
-                    "Sid": "NoResource",
-                    "Effect": "Allow",
-                    "Principal": "*",
-                    "Action": "s3:GetObject",
-                }],
-            })
-            .to_string(),
-        ),
-        (
-            // An `s3:` action the applicability catalog has filed no row for: the catalog is
-            // an excerpt of the publication, so it is read in ONE direction only and a
+            // An `s3:` action the applicability catalog has filed no row for: THAT catalog is
+            // an excerpt of the publication, so it is read in one direction only and a
             // statement naming such an action is stored — a row that has not been filed yet
             // can never refuse a grant S3 accepts. (`s3:GetAccessPoint` is published against
             // the access point resource type, which this catalog does not carry.)
@@ -539,21 +580,6 @@ async fn a_grant_whose_action_reaches_a_resource_it_names_is_stored() {
                     "Effect": "Allow",
                     "Principal": "*",
                     "Action": "s3:GetAccessPoint",
-                    "Resource": object_arn(),
-                }],
-            })
-            .to_string(),
-        ),
-        (
-            // The same, for an action no published row names at all: the LANGUAGE can read
-            // it, so the document is stored.
-            "a readable action no publication names",
-            serde_json::json!({
-                "Statement": [{
-                    "Sid": "Pluralised",
-                    "Effect": "Allow",
-                    "Principal": "*",
-                    "Action": "s3:GetObjects",
                     "Resource": object_arn(),
                 }],
             })

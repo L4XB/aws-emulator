@@ -8,8 +8,10 @@
 //! S3 can apply: a bucket whose versioning is not `Enabled` (`InvalidRequest`), a
 //! configuration naming no rule or more than [`crate::state::MAX_REPLICATION_RULES`]
 //! (`MalformedXML` / `InvalidRequest`), a rule written in the V2 schema (one carrying a
-//! `Filter`) that leaves out an element that schema requires (`InvalidRequest`), two rules
-//! carrying the same `Priority` (`InvalidRequest`), a `Role`
+//! `Filter`) that leaves out an element that schema requires (`InvalidRequest`), a rule naming
+//! the `ExistingObjectReplication` the service no longer accepts (`MalformedXML`), a rule whose
+//! filter names one tag key twice in one container of tag predicates (`InvalidRequest`), two
+//! rules carrying the same `Priority` (`InvalidRequest`), a `Role`
 //! that is not an IAM role ARN or a rule
 //! `Destination.Bucket` that is not an S3 bucket ARN (`InvalidArgument`), or a destination
 //! objects could never be replicated into — one that does not exist, keeps no object versions,

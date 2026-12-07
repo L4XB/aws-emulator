@@ -1487,6 +1487,20 @@ pub const OBJECT_LOCK_VERSIONING_IMMUTABLE_MESSAGE: &str =
     "An Object Lock configuration is present on this bucket, so the versioning state cannot \
      be changed.";
 
+/// The `<Message>` S3 sends beside the 409 [`INVALID_BUCKET_STATE_CODE`] of a
+/// `PutBucketVersioning` that would change the versioning state of a bucket carrying a
+/// REPLICATION configuration: replication copies object VERSIONS, so it applies only to a
+/// bucket whose versioning is enabled (Amazon S3 User Guide, *Replication configuration*:
+/// both buckets must have versioning enabled), and the way out of that state is to take the
+/// configuration away first — which is what the sentence tells the caller to do.
+///
+/// A fixed sentence for that one condition, naming nothing of the request — which is why it
+/// lives here beside the other code/message pairs rather than being built in the handler.
+pub const REPLICATION_VERSIONING_IMMUTABLE_MESSAGE: &str =
+    "A replication configuration is present on this bucket, so you cannot change the \
+     versioning state. To change the versioning state, first delete the replication \
+     configuration.";
+
 /// The code S3 answers a call that cannot be served because of the state the object is in:
 /// `InvalidObjectState`, HTTP 403 — the status the shape itself carries
 /// (`smithy_query(query="shape",shape="InvalidObjectState")`).
@@ -2988,10 +3002,6 @@ pub const MFA_AUTHENTICATION_REQUIRED_MESSAGE: &str =
 
 /// "The policy must be a valid JSON policy document."
 pub const MALFORMED_POLICY_CODE: &str = "MalformedPolicy";
-/// See [`MALFORMED_POLICY_CODE`].
-pub const MALFORMED_POLICY_MESSAGE: &str =
-    "Policy must be a JSON policy document with a non-empty Statement list, each statement \
-     carrying an Effect of Allow or Deny and an Action";
 
 /// The most bytes a bucket policy may carry, and so the most one bucket's policy record
 /// can hold.
@@ -3084,25 +3094,12 @@ fn principal_element_values(element: &::serde_json::Value) -> Vec<String> {
 
 /// Whether `policy` is a policy document S3 accepts on `PutBucketPolicy`.
 ///
-/// The grammar an IAM resource policy has to satisfy: a JSON object carrying a
-/// `Statement` that is a non-empty list of objects (or a single statement object), each
-/// with an `Effect` of exactly `Allow` or `Deny` and an `Action`. A `Policy` that is not
-/// even JSON fails here first, which is what `MalformedPolicy` reports.
+/// The one reading of the policy language's grammar
+/// ([`super::bucket_policy_defect`], which says WHICH clause a document breaks and so what
+/// the refusal states), asked of a caller that only needs to know whether the document is a
+/// policy at all.
 pub fn is_valid_policy_document(policy: &str) -> bool {
-    let Ok(parsed) = ::serde_json::from_str::<::serde_json::Value>(policy) else {
-        return false;
-    };
-    let Some(statements) = policy_statements(&parsed) else {
-        return false;
-    };
-    !statements.is_empty()
-        && statements.iter().all(|statement| {
-            let Some(statement) = statement.as_object() else {
-                return false;
-            };
-            let effect = statement.get("Effect").and_then(::serde_json::Value::as_str);
-            matches!(effect, Some("Allow") | Some("Deny")) && statement.contains_key("Action")
-        })
+    super::bucket_policy_defect(policy).is_none()
 }
 
 /// The condition keys that, when a statement's `Condition` names one, keep that statement

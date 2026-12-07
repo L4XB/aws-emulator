@@ -21,92 +21,39 @@
 //! an evaluator can decide: what this emulator's policy evaluation decides is
 //! `service_common::iam_authorization`'s own reading, and a document may legitimately name
 //! an operator that evaluation leaves undecided.
+//!
+//! The catalogue and the reading of an operator's spelling are the TREE's one reading of
+//! them (`::service_common::iam_policy`), re-exported here under the names this service's
+//! grammar reads them by, so no two services can come to differ about which operators the
+//! language defines. What stays here is the one clause that is about an operator's VALUES
+//! ([`condition_compares_a_non_address`]).
 
-/// The condition operators the IAM policy language defines, in the families its reference
-/// groups them in: string, numeric, date, boolean, binary, IP-address, ARN and existence
-/// comparisons.
-pub const CONDITION_OPERATORS: &[&str] = &[
-    // String comparisons.
-    "StringEquals",
-    "StringNotEquals",
-    "StringEqualsIgnoreCase",
-    "StringNotEqualsIgnoreCase",
-    "StringLike",
-    "StringNotLike",
-    // Numeric comparisons.
-    "NumericEquals",
-    "NumericNotEquals",
-    "NumericLessThan",
-    "NumericLessThanEquals",
-    "NumericGreaterThan",
-    "NumericGreaterThanEquals",
-    // Date comparisons.
-    "DateEquals",
-    "DateNotEquals",
-    "DateLessThan",
-    "DateLessThanEquals",
-    "DateGreaterThan",
-    "DateGreaterThanEquals",
-    // The boolean comparison.
-    "Bool",
-    // The binary comparison.
-    "BinaryEquals",
-    // Address comparisons.
-    "IpAddress",
-    "NotIpAddress",
-    // ARN comparisons.
-    "ArnEquals",
-    "ArnNotEquals",
-    "ArnLike",
-    "ArnNotLike",
-    // The existence comparison, which asks about a key's PRESENCE rather than its value.
-    NULL_OPERATOR,
-];
+/// The condition operators the IAM policy language defines — the shared catalogue.
+pub use ::service_common::iam_policy::CONDITION_OPERATORS;
 
 /// The existence operator, which the `IfExists` suffix is NOT defined for: it already asks
 /// whether the key is present, so the two together name no comparison.
-pub const NULL_OPERATOR: &str = "Null";
+pub use ::service_common::iam_policy::CONDITION_NULL_OPERATOR as NULL_OPERATOR;
 
 /// The qualifiers a clause over a MULTI-VALUED key may be written under, ahead of the
 /// operator itself (`ForAllValues:StringEquals`).
-pub const SET_QUALIFIERS: &[&str] = &["ForAllValues:", "ForAnyValue:"];
+pub use ::service_common::iam_policy::CONDITION_SET_QUALIFIERS as SET_QUALIFIERS;
 
 /// The suffix that makes a comparison hold for a key the request carries no value for
 /// (`StringEqualsIfExists`), defined for every operator but [`NULL_OPERATOR`].
-pub const IF_EXISTS_SUFFIX: &str = "IfExists";
+pub use ::service_common::iam_policy::CONDITION_IF_EXISTS_SUFFIX as IF_EXISTS_SUFFIX;
 
 /// Whether `clause` names a condition operator the policy language defines — the operator
 /// itself, optionally under one [`SET_QUALIFIERS`] qualifier and optionally carrying
 /// [`IF_EXISTS_SUFFIX`].
-///
-/// The comparison folds case, so a document spelling an operator in another casing names
-/// the same comparison: what makes a clause unreadable is naming no operator at all, not
-/// how it is capitalised.
-#[must_use]
-pub fn names_condition_operator(clause: &str) -> bool {
-    let (operator, if_exists) = comparison(clause);
-    // `NullIfExists` is the one combination the language leaves undefined.
-    if if_exists && operator.eq_ignore_ascii_case(NULL_OPERATOR) {
-        return false;
-    }
-    CONDITION_OPERATORS
-        .iter()
-        .any(|defined| defined.eq_ignore_ascii_case(operator))
-}
+pub use ::service_common::iam_policy::names_condition_operator;
+
+/// The first clause of a statement's `Condition` block naming no condition operator.
+pub use ::service_common::iam_policy::unknown_condition_type;
 
 /// The comparison `clause` performs, and whether it is written to hold for a key the
-/// request carries no value for: the operator with one [`SET_QUALIFIERS`] qualifier and
-/// the [`IF_EXISTS_SUFFIX`] stripped off it.
-fn comparison(clause: &str) -> (&str, bool) {
-    let named = SET_QUALIFIERS
-        .iter()
-        .find_map(|qualifier| strip_prefix_ignore_ascii_case(clause, qualifier))
-        .unwrap_or(clause);
-    match strip_suffix_ignore_ascii_case(named, IF_EXISTS_SUFFIX) {
-        Some(operator) => (operator, true),
-        None => (named, false),
-    }
-}
+/// request carries no value for.
+use ::service_common::iam_policy::condition_comparison as comparison;
 
 /// The operators whose values are ADDRESSES: "IP address condition operators let you
 /// construct `Condition` elements that restrict access based on comparing a key to an IPv4
@@ -163,33 +110,4 @@ fn states_addresses(stated: &::serde_json::Value) -> bool {
 fn is_an_address(text: &str) -> bool {
     let text = text.trim();
     text.parse::<::std::net::IpAddr>().is_ok() || text.parse::<::ipnet::IpNet>().is_ok()
-}
-
-/// The first clause of `statement`'s `Condition` block naming no condition operator, or
-/// `None` for a statement whose every clause names one — including a statement carrying no
-/// `Condition` at all, which states no comparison to read.
-///
-/// A `Condition` element that is not a map keys no clause, so there is no operator in it to
-/// refuse: whether such an element is a document the service stores at all is the grammar's
-/// own question ([`super::validate_policy_document`]), not this reading's.
-#[must_use]
-pub fn unknown_condition_type(statement: &::serde_json::Value) -> Option<&str> {
-    statement
-        .get("Condition")?
-        .as_object()?
-        .keys()
-        .map(String::as_str)
-        .find(|clause| !names_condition_operator(clause))
-}
-
-/// `text` without `prefix`, comparing the prefix without regard to case.
-fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    let (head, rest) = text.split_at_checked(prefix.len())?;
-    head.eq_ignore_ascii_case(prefix).then_some(rest)
-}
-
-/// `text` without `suffix`, comparing the suffix without regard to case.
-fn strip_suffix_ignore_ascii_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
-    let (rest, tail) = text.split_at_checked(text.len().checked_sub(suffix.len())?)?;
-    tail.eq_ignore_ascii_case(suffix).then_some(rest)
 }

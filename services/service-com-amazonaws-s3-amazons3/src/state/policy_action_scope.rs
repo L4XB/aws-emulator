@@ -22,12 +22,16 @@
 //! * which RESOURCE TYPE an action is performed on — the `bucket` type, the `object` type, or
 //!   no resource type at all for an action performed on the account ([`ACTION_SCOPES`]).
 //!
-//! A value either reading cannot place is not judged here: a resource that is no general
-//! purpose bucket or object ARN (the wildcard, an access point, another service's resource,
-//! a bucket name carrying an IAM wildcard, which could expand into either form), an action
-//! outside the `s3:` namespace (`s3express:CreateSession`, the one action a directory bucket's
-//! policy names) and an action no row of the catalog knows leave the statement carrying them
-//! unjudged, because nothing about them says the grant cannot work.
+//! A value either reading cannot place is not judged for APPLICABILITY: a resource that is no
+//! general purpose bucket or object ARN (the wildcard, an access point, another service's
+//! resource, a bucket name carrying an IAM wildcard, which could expand into either form), an
+//! action outside the `s3:` namespace (`s3express:CreateSession`, the one action a directory
+//! bucket's policy names) and an action no row of the catalog knows leave the statement
+//! carrying them unjudged, because nothing about them says the grant cannot work. What IS
+//! judged for every action, before applicability, is the service it belongs to: a bucket
+//! policy grants the actions Amazon S3's own resources are performed with
+//! ([`SERVICE_ACTION_NAMESPACES`]), so a value naming another service's action grants nothing
+//! here whatever the resources beside it are.
 //!
 //! The reading is the document's own, so it holds for every statement of every document put
 //! on the subresource rather than for the forms one request happened to use.
@@ -61,6 +65,14 @@ pub enum PolicyActionFault {
     /// (`::service_common::iam_policy::readable_action`): a value that is neither the
     /// wildcard nor a `<namespace>:<action>` pair, so it names no action of any service.
     Unreadable(super::PolicyStatementLocation),
+    /// The value names an action of ANOTHER service's namespace: readable as an action, but
+    /// not one of the actions this service's resources are performed with, so a policy
+    /// attached to one of them could never grant it.
+    OutsideTheService(super::PolicyStatementLocation),
+    /// The value is written in this service's own namespace and names no action the service
+    /// PUBLISHES ([`PUBLISHED_ACTIONS`]): a misspelling of one, or a name S3 has never
+    /// defined, which no resource can be performed with.
+    Unpublished(super::PolicyStatementLocation),
     /// The action is one this service publishes, but it is performed on a resource TYPE none
     /// of the resources the statement names is of.
     InapplicableToResources(super::PolicyStatementLocation),
@@ -75,7 +87,9 @@ impl PolicyActionFault {
     #[must_use]
     pub fn message(&self) -> &'static str {
         match self {
-            Self::Unreadable(_) => ::service_common::iam_policy::POLICY_INVALID_ACTION_MESSAGE,
+            Self::Unreadable(_) | Self::OutsideTheService(_) | Self::Unpublished(_) => {
+                ::service_common::iam_policy::POLICY_INVALID_ACTION_MESSAGE
+            }
             Self::InapplicableToResources(_) => INAPPLICABLE_ACTION_MESSAGE,
         }
     }
@@ -88,9 +102,10 @@ impl PolicyActionFault {
     #[must_use]
     pub fn detail(&self) -> String {
         match self {
-            Self::Unreadable(location) | Self::InapplicableToResources(location) => {
-                location.detail()
-            }
+            Self::Unreadable(location)
+            | Self::OutsideTheService(location)
+            | Self::Unpublished(location)
+            | Self::InapplicableToResources(location) => location.detail(),
         }
     }
 }
@@ -136,6 +151,21 @@ fn statement_action_fault(
             let faulted = location.clone().naming(&action);
             if !::service_common::iam_policy::readable_action(&action) {
                 return Some(PolicyActionFault::Unreadable(faulted));
+            }
+            // A bucket policy grants actions performed ON a bucket or its objects, and those
+            // are the actions Amazon S3 itself publishes ([`SERVICE_ACTION_NAMESPACES`] are
+            // the namespaces its resources publish them under): a value naming another
+            // service's action is readable as an action and is still no action this document
+            // could ever grant, which is what the same sentence reports.
+            if names_another_service(&action) {
+                return Some(PolicyActionFault::OutsideTheService(faulted));
+            }
+            // And an action of this service's own namespace names one the service PUBLISHES
+            // ([`names_a_published_action`]): a value spelled like an action S3 has none of —
+            // a misspelling of one, or a name S3 never defined — grants nothing however the
+            // statement's resources read, which is the same sentence again.
+            if !names_a_published_action(&action) {
+                return Some(PolicyActionFault::Unpublished(faulted));
             }
             let published = published_action_scopes(&action)?;
             let named = named.as_ref()?;
@@ -255,6 +285,66 @@ pub(super) fn element_values(element: &::serde_json::Value) -> Vec<String> {
 /// The namespace Amazon S3's own actions are published under, which is the one
 /// [`ACTION_SCOPES`] answers for.
 const S3_ACTION_NAMESPACE: &str = "s3";
+
+/// Every namespace Amazon S3's own resources publish actions under, and so the ones an action
+/// a bucket policy grants may be written in: the general purpose service's own
+/// ([`S3_ACTION_NAMESPACE`]), the directory-bucket one a directory bucket's policy names
+/// (`s3express:CreateSession`, `PutBucketPolicy`'s own documentation), the Object Lambda one
+/// and the Outposts one (`s3-object-lambda:GetObject`, `s3-outposts:GetObject`; each is the
+/// namespace the Service Authorization Reference publishes that part of Amazon S3's actions
+/// under).
+const SERVICE_ACTION_NAMESPACES: [&str; 4] = [
+    S3_ACTION_NAMESPACE,
+    "s3express",
+    "s3-object-lambda",
+    "s3-outposts",
+];
+
+/// Whether `action` names an action of a service OTHER than this one: a
+/// `<namespace>:<action>` pair whose namespace is none of [`SERVICE_ACTION_NAMESPACES`].
+///
+/// A value naming NO namespace is not placed here — the bare wildcard stands for every action
+/// of every service, which is a grant S3 accepts, and a value the language cannot read as an
+/// action at all is the reading above. Neither is a namespace carrying an IAM wildcard: `*`
+/// stands for any run of characters, so such a pattern reaches this service's own actions too.
+/// The comparison folds case, the way IAM reads an action.
+fn names_another_service(action: &str) -> bool {
+    let Some((namespace, _)) = action.split_once(':') else {
+        return false;
+    };
+    if namespace.contains(&super::WILDCARD_CHARACTERS[..]) {
+        return false;
+    }
+    !SERVICE_ACTION_NAMESPACES
+        .iter()
+        .any(|published| published.eq_ignore_ascii_case(namespace))
+}
+
+/// Whether `element` names at least one action Amazon S3 PUBLISHES under the namespace the
+/// catalogue below answers for ([`PUBLISHED_ACTIONS`]).
+///
+/// An element is a pattern — "the wildcards `*` and `?` … within an action name" — so it is
+/// MATCHED against the published names rather than looked up, which is what makes `s3:Get*`
+/// name the actions it covers; the comparison folds case, the way IAM reads an action name.
+///
+/// Answered permissively wherever the catalogue is not the authority: a value naming no
+/// namespace (the bare wildcard, which stands for every action of every service), one whose
+/// namespace is itself a pattern, and one written in another of this service's namespaces
+/// ([`SERVICE_ACTION_NAMESPACES`] — a directory bucket's `s3express:`, an Object Lambda access
+/// point's or an Outposts bucket's), each of which publishes its own actions that this
+/// catalogue does not list.
+#[must_use]
+pub fn names_a_published_action(element: &str) -> bool {
+    let Some((namespace, _)) = element.split_once(':') else {
+        return true;
+    };
+    if !namespace.eq_ignore_ascii_case(S3_ACTION_NAMESPACE) {
+        return true;
+    }
+    PUBLISHED_ACTIONS.iter().any(|published| {
+        ::service_common::iam_authorization::wildcard_match(element, published, false)
+    })
+}
 
 /// Every action Amazon S3 publishes, with the resource type it is performed on.
 ///
@@ -393,6 +483,178 @@ pub const ACTION_SCOPES: &[(&str, ActionScope)] = &[
     ("s3:UpdateObjectEncryption", ActionScope::Object),
 ];
 
+/// Every action name Amazon S3 PUBLISHES under [`S3_ACTION_NAMESPACE`], and so the names an
+/// `Action` element of a bucket policy may match.
+///
+/// SOURCE: the same publication [`ACTION_SCOPES`] cites — the Service Authorization
+/// Reference's "Actions defined by Amazon S3" table — read for its ACTION column alone. The
+/// two catalogues answer two questions, which is why they are separate: this one says whether
+/// a value names an action of this service AT ALL, and is therefore read as authoritative (a
+/// value matching no name here is refused), while [`ACTION_SCOPES`] says which resource TYPE a
+/// known action is performed on and is read permissively (an action it has filed no row for
+/// leaves the statement unjudged). Every name that catalogue carries is a name here too
+/// (asserted below), so the two cannot drift.
+///
+/// Ascending, so a new name is filed at its place rather than appended and a duplicate cannot
+/// hide in the list (asserted below).
+pub const PUBLISHED_ACTIONS: &[&str] = &[
+    "s3:AbortMultipartUpload",
+    "s3:BypassGovernanceRetention",
+    "s3:CreateAccessPoint",
+    "s3:CreateAccessPointForObjectLambda",
+    "s3:CreateBucket",
+    "s3:CreateBucketMetadataConfiguration",
+    "s3:CreateBucketMetadataTableConfiguration",
+    "s3:CreateJob",
+    "s3:CreateMultiRegionAccessPoint",
+    "s3:CreateStorageLensGroup",
+    "s3:DeleteAccessPoint",
+    "s3:DeleteAccessPointForObjectLambda",
+    "s3:DeleteAccessPointPolicy",
+    "s3:DeleteAccessPointPolicyForObjectLambda",
+    "s3:DeleteAccountPublicAccessBlock",
+    "s3:DeleteBucket",
+    "s3:DeleteBucketMetadataConfiguration",
+    "s3:DeleteBucketMetadataTableConfiguration",
+    "s3:DeleteBucketPolicy",
+    "s3:DeleteBucketWebsite",
+    "s3:DeleteJobTagging",
+    "s3:DeleteMultiRegionAccessPoint",
+    "s3:DeleteObject",
+    "s3:DeleteObjectAnnotation",
+    "s3:DeleteObjectTagging",
+    "s3:DeleteObjectVersion",
+    "s3:DeleteObjectVersionTagging",
+    "s3:DeleteStorageLensConfiguration",
+    "s3:DeleteStorageLensConfigurationTagging",
+    "s3:DeleteStorageLensGroup",
+    "s3:DescribeJob",
+    "s3:DescribeMultiRegionAccessPointOperation",
+    "s3:GetAccelerateConfiguration",
+    "s3:GetAccessPoint",
+    "s3:GetAccessPointConfigurationForObjectLambda",
+    "s3:GetAccessPointForObjectLambda",
+    "s3:GetAccessPointPolicy",
+    "s3:GetAccessPointPolicyForObjectLambda",
+    "s3:GetAccessPointPolicyStatus",
+    "s3:GetAccessPointPolicyStatusForObjectLambda",
+    "s3:GetAccountPublicAccessBlock",
+    "s3:GetAnalyticsConfiguration",
+    "s3:GetBucketABAC",
+    "s3:GetBucketAcl",
+    "s3:GetBucketCORS",
+    "s3:GetBucketLocation",
+    "s3:GetBucketLogging",
+    "s3:GetBucketMetadataTableConfiguration",
+    "s3:GetBucketNotification",
+    "s3:GetBucketObjectLockConfiguration",
+    "s3:GetBucketOwnershipControls",
+    "s3:GetBucketPolicy",
+    "s3:GetBucketPolicyStatus",
+    "s3:GetBucketPublicAccessBlock",
+    "s3:GetBucketRequestPayment",
+    "s3:GetBucketTagging",
+    "s3:GetBucketVersioning",
+    "s3:GetBucketWebsite",
+    "s3:GetEncryptionConfiguration",
+    "s3:GetIntelligentTieringConfiguration",
+    "s3:GetInventoryConfiguration",
+    "s3:GetJobTagging",
+    "s3:GetLifecycleConfiguration",
+    "s3:GetMetricsConfiguration",
+    "s3:GetMultiRegionAccessPoint",
+    "s3:GetMultiRegionAccessPointPolicy",
+    "s3:GetMultiRegionAccessPointPolicyStatus",
+    "s3:GetMultiRegionAccessPointRoutes",
+    "s3:GetObject",
+    "s3:GetObjectAcl",
+    "s3:GetObjectAnnotation",
+    "s3:GetObjectAttributes",
+    "s3:GetObjectLegalHold",
+    "s3:GetObjectRetention",
+    "s3:GetObjectTagging",
+    "s3:GetObjectTorrent",
+    "s3:GetObjectVersion",
+    "s3:GetObjectVersionAcl",
+    "s3:GetObjectVersionAnnotation",
+    "s3:GetObjectVersionAttributes",
+    "s3:GetObjectVersionForReplication",
+    "s3:GetObjectVersionTagging",
+    "s3:GetObjectVersionTorrent",
+    "s3:GetReplicationConfiguration",
+    "s3:GetStorageLensConfiguration",
+    "s3:GetStorageLensConfigurationTagging",
+    "s3:GetStorageLensDashboard",
+    "s3:GetStorageLensGroup",
+    "s3:InitiateReplication",
+    "s3:ListAccessPoints",
+    "s3:ListAccessPointsForObjectLambda",
+    "s3:ListAllMyBuckets",
+    "s3:ListBucket",
+    "s3:ListBucketMultipartUploads",
+    "s3:ListBucketVersions",
+    "s3:ListJobs",
+    "s3:ListMultiRegionAccessPoints",
+    "s3:ListMultipartUploadParts",
+    "s3:ListObjectAnnotations",
+    "s3:ListStorageLensConfigurations",
+    "s3:ListStorageLensGroups",
+    "s3:ListTagsForResource",
+    "s3:ObjectOwnerOverrideToBucketOwner",
+    "s3:PutAccelerateConfiguration",
+    "s3:PutAccessPointConfigurationForObjectLambda",
+    "s3:PutAccessPointPolicy",
+    "s3:PutAccessPointPolicyForObjectLambda",
+    "s3:PutAccessPointPublicAccessBlock",
+    "s3:PutAccountPublicAccessBlock",
+    "s3:PutAnalyticsConfiguration",
+    "s3:PutBucketABAC",
+    "s3:PutBucketAcl",
+    "s3:PutBucketCORS",
+    "s3:PutBucketLogging",
+    "s3:PutBucketNotification",
+    "s3:PutBucketObjectLockConfiguration",
+    "s3:PutBucketOwnershipControls",
+    "s3:PutBucketPolicy",
+    "s3:PutBucketPublicAccessBlock",
+    "s3:PutBucketRequestPayment",
+    "s3:PutBucketTagging",
+    "s3:PutBucketVersioning",
+    "s3:PutBucketWebsite",
+    "s3:PutEncryptionConfiguration",
+    "s3:PutIntelligentTieringConfiguration",
+    "s3:PutInventoryConfiguration",
+    "s3:PutJobTagging",
+    "s3:PutLifecycleConfiguration",
+    "s3:PutMetricsConfiguration",
+    "s3:PutMultiRegionAccessPointPolicy",
+    "s3:PutObject",
+    "s3:PutObjectAcl",
+    "s3:PutObjectAnnotation",
+    "s3:PutObjectLegalHold",
+    "s3:PutObjectRetention",
+    "s3:PutObjectTagging",
+    "s3:PutObjectVersionAcl",
+    "s3:PutObjectVersionTagging",
+    "s3:PutReplicationConfiguration",
+    "s3:PutStorageLensConfiguration",
+    "s3:PutStorageLensConfigurationTagging",
+    "s3:ReplicateDelete",
+    "s3:ReplicateObject",
+    "s3:ReplicateTags",
+    "s3:RestoreObject",
+    "s3:SubmitMultiRegionAccessPointRoutes",
+    "s3:TagResource",
+    "s3:UntagResource",
+    "s3:UpdateBucketMetadataAnnotationTableConfiguration",
+    "s3:UpdateBucketMetadataInventoryTableConfiguration",
+    "s3:UpdateBucketMetadataJournalTableConfiguration",
+    "s3:UpdateJobPriority",
+    "s3:UpdateJobStatus",
+    "s3:UpdateObjectEncryption",
+    "s3:UpdateStorageLensGroup",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,6 +680,92 @@ mod tests {
             assert!(
                 named,
                 "case {action:?}: every row must name an action as s3:<Action>"
+            );
+        }
+    }
+
+    /// RULE: the published-name catalogue ascends strictly too, and it names every action the
+    /// scope catalogue files a row for — so an action one of them knows cannot be unknown to
+    /// the other.
+    #[test]
+    fn every_catalogued_action_is_a_published_name() {
+        for pair in PUBLISHED_ACTIONS.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "the published names must ascend strictly: {:?} is not before {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        for (action, _) in ACTION_SCOPES {
+            assert!(
+                PUBLISHED_ACTIONS.contains(action),
+                "case {action:?}: every catalogued action must be a published name"
+            );
+        }
+    }
+
+    /// RULE: an action element names a published action when it matches one of the names this
+    /// service publishes; a value in another of the service's namespaces, a value naming no
+    /// namespace, and a pattern are each answered permissively.
+    #[test]
+    fn a_published_action_is_matched_by_name() {
+        // Rows differ along what the rule generalises over: the exact name, its casing, the
+        // wildcard forms a pattern takes, the namespace, and the misspellings that name no
+        // action at all.
+        let rows: &[(&str, bool)] = &[
+            ("s3:GetObject", true),
+            ("s3:getobject", true),
+            ("s3:PutBucketPolicy", true),
+            // An action no row of the SCOPE catalogue carries, published all the same.
+            ("s3:GetAccessPoint", true),
+            ("s3:CreateJob", true),
+            // Patterns reach the names they match.
+            ("s3:Get*", true),
+            ("s3:GetObjec?", true),
+            ("s3:*", true),
+            ("*", true),
+            // Misspellings and names S3 publishes none of.
+            ("s3:GetObjects", false),
+            ("s3:GetObjectt", false),
+            ("s3:Nonsense", false),
+            // Other namespaces of this service publish their own actions, and a namespace
+            // that is itself a pattern reaches them too.
+            ("s3express:CreateSession", true),
+            ("s3-object-lambda:GetObject", true),
+            ("s3*:GetObject", true),
+        ];
+        for (element, expected) in rows {
+            assert_eq!(
+                names_a_published_action(element),
+                *expected,
+                "case {element:?}: expected {expected:?}, got {:?}",
+                names_a_published_action(element)
+            );
+        }
+    }
+
+    /// RULE: an action of another service's namespace is no action a bucket policy grants;
+    /// this service's own namespaces, a value naming none, and a patterned namespace are not.
+    #[test]
+    fn an_action_of_another_service_is_recognised() {
+        let rows: &[(&str, bool)] = &[
+            ("sqs:SendMessage", true),
+            ("cloudfront:GetDistribution", true),
+            ("s3:GetObject", false),
+            ("S3:GetObject", false),
+            ("s3express:CreateSession", false),
+            ("s3-object-lambda:GetObject", false),
+            ("s3-outposts:GetObject", false),
+            ("*", false),
+            ("*:GetObject", false),
+        ];
+        for (action, expected) in rows {
+            assert_eq!(
+                names_another_service(action),
+                *expected,
+                "case {action:?}: expected {expected:?}, got {:?}",
+                names_another_service(action)
             );
         }
     }

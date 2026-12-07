@@ -202,6 +202,12 @@ fn metadata_configuration(expiration: &str, algorithm: Option<&str>) -> String {
 /// closed enum, a document the schema does not match), along WHERE in the document the value
 /// sits (a filter's own tag and the one inside its conjunction, the first entry of a batch and a
 /// later one), and along which enum of one payload carries the value.
+///
+/// The three TABLE UPDATES address a bucket carrying NO metadata configuration, and are still
+/// refused for the VALUE: a value outside a set the published schema confines it to is refused
+/// at the request boundary, which is ahead of everything a handler judges — the resource the
+/// call addresses included (`metadata_configuration_precondition` pins that ordering from the
+/// other side).
 fn rows(bucket: &str) -> Vec<Row> {
     vec![
         Row {

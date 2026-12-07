@@ -19,6 +19,12 @@
 //! encryption configuration naming SSE-KMS with no KMS key ARN beside it `InvalidArgument`
 //! (HTTP 400) with nothing written.
 //!
+//! The RESOURCE is resolved before the payload: the bucket, then the metadata configuration it
+//! carries ([`crate::service::metadata_tables::addressed_configuration`]), and only then what
+//! the document asks for — so a bucket carrying no configuration is answered about that rather
+//! than about a state its payload asks for. A value outside a set the published schema confines
+//! it to is refused by the request boundary ahead of all of them.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -224,6 +230,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // The RESOURCE this update addresses is resolved FIRST — the bucket, and then the
+        // metadata configuration that bucket carries ("to use this operation, the bucket must
+        // have an existing Amazon S3 Metadata configuration", this operation's own
+        // documentation) — so a request about a configuration that is not there is answered
+        // about THAT rather than about the state its document asks for a configuration there
+        // is none of to be put in. Judged through the one reader the three table updates share
+        // ([`crate::service::metadata_tables::addressed_configuration`]), and ahead of every
+        // rule below, which is what each of those rules is about: the payload of a call on a
+        // configuration that exists.
+        //
+        // A value outside a set the PUBLISHED SCHEMA confines it to is refused before this
+        // handler runs at all (the request boundary words it), which is the one refusal of
+        // such a request that this ordering leaves ahead of the configuration.
+        match crate::service::metadata_tables::addressed_configuration(
+            &*self.engine,
+            &input.bucket,
+        ) {
+            crate::service::metadata_tables::AddressedConfiguration::Present => {}
+            crate::service::metadata_tables::AddressedConfiguration::NoSuchBucket => {
+                // The refusal names the bucket it is about, the way every resource-scoped
+                // refusal of this handler does — see
+                // [`crate::scaffolded::Scaffolded::naming`].
+                return Err(crate::scaffolded::Scaffolded::Modeled(
+                    UpdateBucketMetadataInventoryTableConfigurationErrorModeled::NoSuchBucket(
+                        NoSuchBucket {},
+                    ),
+                )
+                .naming_bucket(&input.bucket));
+            }
+            crate::service::metadata_tables::AddressedConfiguration::NoConfiguration => {
+                // The inventory table belongs to a metadata configuration, so a bucket
+                // carrying none has no table to enable or disable — the mutation is refused
+                // with the metadata configuration's own not-there condition, the same one a
+                // READ of it answers, and nothing is written (never a silent no-op that would
+                // look like a success).
+                return Err(crate::service::metadata_tables::configuration_not_found(
+                    &input.bucket,
+                ));
+            }
+        }
+
         // Refused BEFORE anything is written, so a refused update leaves the bucket carrying
         // exactly the configuration it carried: the one rule an encryption container is
         // judged by, shared with every other write of a metadata table that carries one.
@@ -356,14 +403,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // answers, and nothing is written (never a silent no-op that would look like a
             // success).
             crate::state::MetadataInventoryTableUpdate::NoConfiguration => {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    crate::state::METADATA_CONFIGURATION_NOT_FOUND_CODE,
-                    crate::state::METADATA_CONFIGURATION_NOT_FOUND_STATUS,
-                    crate::state::METADATA_CONFIGURATION_NOT_FOUND_MESSAGE,
-                )
-                // The code and the message are fixed text for this condition; the bucket
-                // whose configuration is not there is the variable part of the envelope.
-                .naming_bucket(&input.bucket));
+                return Err(crate::service::metadata_tables::configuration_not_found(
+                    &input.bucket,
+                ));
             }
             // The emulator's own ceiling on the managed namespace, so it goes out through the
             // framework's 400 refusal channel rather than as an AWS error code — where the

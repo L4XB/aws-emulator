@@ -18,6 +18,12 @@
 //! 400), and a retention outside the published day range `InvalidArgument` (HTTP 400) with
 //! nothing written.
 //!
+//! The RESOURCE is resolved before the payload: the bucket, then the metadata configuration it
+//! carries ([`crate::service::metadata_tables::addressed_configuration`]), and only then what
+//! the document asks for — so a bucket carrying no configuration is answered about that rather
+//! than about the settings its payload asks for. A value outside a set the published schema
+//! confines it to is refused by the request boundary ahead of all of them.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -219,6 +225,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // The RESOURCE this update addresses is resolved FIRST — the bucket, and then the
+        // metadata configuration that bucket carries ("to use this operation, the bucket must
+        // have an existing Amazon S3 Metadata configuration", this operation's own
+        // documentation) — so a request about a configuration that is not there is answered
+        // about THAT rather than about the settings its document asks for a configuration
+        // there is none of to be put in. Judged through the one reader the three table updates
+        // share ([`crate::service::metadata_tables::addressed_configuration`]), and ahead of
+        // every rule below, which is what each of those rules is about: the payload of a call
+        // on a configuration that exists.
+        //
+        // A value outside a set the PUBLISHED SCHEMA confines it to is refused before this
+        // handler runs at all (the request boundary words it), which is the one refusal of
+        // such a request that this ordering leaves ahead of the configuration.
+        match crate::service::metadata_tables::addressed_configuration(
+            &*self.engine,
+            &input.bucket,
+        ) {
+            crate::service::metadata_tables::AddressedConfiguration::Present => {}
+            crate::service::metadata_tables::AddressedConfiguration::NoSuchBucket => {
+                // The refusal names the bucket it is about, the way every resource-scoped
+                // refusal of this handler does — see
+                // [`crate::scaffolded::Scaffolded::naming`].
+                return Err(crate::scaffolded::Scaffolded::Modeled(
+                    UpdateBucketMetadataJournalTableConfigurationErrorModeled::NoSuchBucket(
+                        NoSuchBucket {},
+                    ),
+                )
+                .naming_bucket(&input.bucket));
+            }
+            crate::service::metadata_tables::AddressedConfiguration::NoConfiguration => {
+                // The journal table belongs to a metadata configuration, so a bucket carrying
+                // none has no records to expire — the mutation is refused with the metadata
+                // configuration's own not-there condition, the same one a READ of it answers,
+                // and nothing is written (never a silent no-op that would look like a
+                // success).
+                return Err(crate::service::metadata_tables::configuration_not_found(
+                    &input.bucket,
+                ));
+            }
+        }
+
         // Refused BEFORE anything is written, so a refused update leaves the configuration
         // expiring its journal records exactly as it did: the one rule every request carrying
         // a `RecordExpiration` is judged by, shared with the create that settles the journal
@@ -238,11 +285,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The bucket is looked up FIRST, so a request naming a bucket this emulator does not
-        // hold answers that rather than reporting whatever is wrong with the state of a
-        // bucket that does not exist (the order every other bucket-subresource write in this
-        // crate keeps). One clock read for the whole call, so every judgement below is made
-        // at one instant.
+        // The bucket and its configuration, re-read under the guard this write is made under:
+        // the resource was resolved above, before the payload was judged, and this is the read
+        // the mutation itself is made from — so the two cannot be a bucket apart. Each arm
+        // keeps the refusal that resource's absence earns, which is what a bucket deleted
+        // between the two reads is answered. One clock read for the whole call, so every
+        // judgement below is made at one instant.
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         let Some(bucket) = store.bucket_mut(&input.bucket) else {
@@ -259,17 +307,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configuration on a general purpose bucket" (this operation's own documentation):
         // the journal table belongs to a metadata configuration, so a bucket carrying none
         // has no records to expire — the mutation is refused with the metadata
-        // configuration's own not-there condition, the same one a READ of it answers, and
-        // nothing is written (never a silent no-op that would look like a success).
+        // configuration's own not-there condition, the same one a READ of it answers and the
+        // same one the precondition above answers, and nothing is written (never a silent
+        // no-op that would look like a success).
         let Some(configuration) = bucket.metadata_configuration() else {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::METADATA_CONFIGURATION_NOT_FOUND_CODE,
-                crate::state::METADATA_CONFIGURATION_NOT_FOUND_STATUS,
-                crate::state::METADATA_CONFIGURATION_NOT_FOUND_MESSAGE,
-            )
-            // The code and the message are fixed text for this condition; the bucket whose
-            // configuration is not there is the variable part of the envelope.
-            .naming_bucket(&input.bucket));
+            return Err(crate::service::metadata_tables::configuration_not_found(
+                &input.bucket,
+            ));
         };
         // The configuration's journal table has to be in service before its settings can be
         // changed, which is the one rule every update of a table of a metadata configuration
@@ -291,12 +335,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.journal_table_configuration.record_expiration.clone(),
         ) {
             // Unreachable: the configuration was read above under this same guard.
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::METADATA_CONFIGURATION_NOT_FOUND_CODE,
-                crate::state::METADATA_CONFIGURATION_NOT_FOUND_STATUS,
-                crate::state::METADATA_CONFIGURATION_NOT_FOUND_MESSAGE,
-            )
-            .naming_bucket(&input.bucket));
+            return Err(crate::service::metadata_tables::configuration_not_found(
+                &input.bucket,
+            ));
         }
 
         // `Unit` output: success is the modelled 200 and an empty body.

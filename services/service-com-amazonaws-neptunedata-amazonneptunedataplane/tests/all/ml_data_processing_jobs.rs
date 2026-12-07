@@ -14,113 +14,28 @@
 //! registry is seeded the way the operation that MINTS a data-processing job writes it,
 //! which is the only place these ids can come from.
 
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
-
-use bytes::Bytes;
-use serde_json::Value;
 use service_com_amazonaws_neptunedata_amazonneptunedataplane::state::{
-    ComAmazonawsNeptunedataAmazonneptunedataplaneState, MlJobRecord, DEFAULT_ML_LIST_MAX_ITEMS,
+    ComAmazonawsNeptunedataAmazonneptunedataplaneState, DEFAULT_ML_LIST_MAX_ITEMS,
 };
-use service_com_amazonaws_neptunedata_amazonneptunedataplane::EmulatedService;
-use smithy_server_runtime::MultiServiceRouter;
 
-/// A SigV4 credential scope naming this service. `neptune-db` is neptunedata's sigv4
-/// signing name, and it is what routes a request to this service.
-const SIGNED_FOR_NEPTUNE_DB: &str = "AWS4-HMAC-SHA256 \
-     Credential=AKIDEXAMPLE/20260101/us-east-1/neptune-db/aws4_request, \
-     SignedHeaders=host, Signature=abc";
+use crate::ml_job_list_harness::{
+    emulator, newest_first, record, seed, Answer, Emulator, Job, JobRegistry, MAX_ITEMS_BOUNDS,
+};
 
-/// The Region the credential scope above names, which is the Region the seeded ARNs carry.
-const REGION: &str = "us-east-1";
-
-/// The published bounds of `ListMLDataProcessingJobsInput$maxItems`.
-/// Source: smithy_query(query="operation", operation="ListMLDataProcessingJobs") — `maxItems`
-/// targets PositiveInteger with range {min: 1, max: 1024}, and the member's own
-/// documentation reads "the maximum number of items to return (from 1 to 1024; the default
-/// is 10)".
-const MAX_ITEMS_BOUNDS: (i32, i32) = (1, 1024);
+/// The route this list answers on.
+/// Source: smithy_query(query="operation", operation="ListMLDataProcessingJobs") — GET
+/// /ml/dataprocessing.
+const ROUTE: &str = "/ml/dataprocessing";
 
 /// An IAM role ARN a request may name, which a list of ids this engine already holds reads
 /// nothing of SageMaker or Amazon S3 for.
-const NEPTUNE_ROLE_ARN: &str = "arn:aws:iam::000000000001:role/NeptuneMLRole";
+const NEPTUNE_ROLE_ARN: &str = crate::ml_job_list_harness::NEPTUNE_ROLE_ARN;
 
-/// One emulator: a router carrying only this service, over one shared engine. The engine is
-/// handed back so a test can seed the registry the handler reports from.
-struct Emulator {
-    router: MultiServiceRouter,
-    engine: Arc<engine::InMemoryEngine>,
-}
-
-fn emulator() -> Emulator {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::clone(&engine)));
-    Emulator { router, engine }
-}
-
-/// What the emulator answered: the HTTP status and the JSON body.
-struct Answer {
-    status: u16,
-    body: Value,
-}
-
-impl Answer {
-    /// The wire error code (`__type`) without its shape namespace, or the empty string when
-    /// the body is not a modelled error.
-    fn error_code(&self) -> &str {
-        self.body["__type"]
-            .as_str()
-            .unwrap_or_default()
-            .rsplit('#')
-            .next()
-            .unwrap_or_default()
-    }
-
-    /// The job ids this answer carries, in the order it carries them.
-    fn listed_ids(&self) -> Vec<String> {
-        self.body["ids"]
-            .as_array()
-            .unwrap_or(&Vec::new())
-            .iter()
-            .map(|id| id.as_str().unwrap_or_default().to_string())
-            .collect()
-    }
-}
-
-async fn list_jobs(router: &MultiServiceRouter, query: &str) -> Answer {
-    let request = ::http::Request::builder()
-        .method("GET")
-        .uri(format!("/ml/dataprocessing{query}"))
-        .header("host", "neptune-db.us-east-1.amazonaws.com")
-        .header("authorization", SIGNED_FOR_NEPTUNE_DB)
-        .body(Bytes::new())
-        .expect("the test request is well formed");
-
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let bytes = response.into_body();
-    let body = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-            panic!(
-                "GET /ml/dataprocessing{query} answered a body that is not JSON ({error}): {:?}",
-                String::from_utf8_lossy(&bytes)
-            )
-        })
-    };
-    Answer { status, body }
-}
-
-/// One seeded data-processing job: its id, how long before "now" it was created, and the
-/// status it carries.
-#[derive(Debug, Clone, Copy)]
-struct Job {
-    id: &'static str,
-    created_secs_ago: u64,
-    status: &'static str,
+async fn list_jobs(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    query: &str,
+) -> Answer {
+    crate::ml_job_list_harness::list_jobs(router, ROUTE, query).await
 }
 
 /// The seeded rows. The rows differ along everything the rule generalises over: WHEN each
@@ -200,37 +115,20 @@ const TRAINING_JOB_ID: &str = "training-00000000-0000-4000-8000-000000000001";
 
 /// Put [`JOBS`] in the data-processing registry, plus one job in the model-training
 /// registry, the way the operations that mint those jobs write them.
-fn seed(engine: &engine::InMemoryEngine) {
-    let now = SystemTime::now();
+fn seed_registries(engine: &engine::InMemoryEngine) {
+    seed(engine, JobRegistry::DataProcessing, &JOBS);
     let state = engine.state::<ComAmazonawsNeptunedataAmazonneptunedataplaneState>();
     let mut store = state.lock();
-    for job in &JOBS {
-        let record = record(job.id, now - Duration::from_secs(job.created_secs_ago), job.status);
-        store.ml.data_processing_jobs.insert(job.id.to_string(), record);
-    }
-    let training = record(TRAINING_JOB_ID, now, "Completed");
+    let training = record(
+        JobRegistry::ModelTraining,
+        TRAINING_JOB_ID,
+        std::time::SystemTime::now(),
+        "Completed",
+    );
     store
         .ml
         .model_training_jobs
         .insert(TRAINING_JOB_ID.to_string(), training);
-}
-
-fn record(id: &str, created_at: SystemTime, status: &str) -> MlJobRecord {
-    MlJobRecord {
-        id: id.to_string(),
-        arn: ::engine::emulator_arn("sagemaker", REGION, &format!("processing-job/{id}")),
-        created_at,
-        status: status.to_string(),
-        output_location: Some(format!("s3://neptune-ml/{id}/")),
-    }
-}
-
-/// The seeded ids in the order the list must report them: newest first, ties broken by job
-/// id.
-fn newest_first() -> Vec<&'static str> {
-    let mut listed: Vec<&Job> = JOBS.iter().collect();
-    listed.sort_by_key(|job| (job.created_secs_ago, job.id));
-    listed.into_iter().map(|job| job.id).collect()
 }
 
 #[tokio::test]
@@ -254,9 +152,9 @@ async fn an_engine_holding_no_data_processing_job_lists_none() {
 #[tokio::test]
 async fn the_list_reports_the_jobs_the_registry_holds_newest_first() {
     let Emulator { router, engine } = emulator();
-    seed(&engine);
+    seed_registries(&engine);
 
-    let ordered = newest_first();
+    let ordered = newest_first(&JOBS);
     let default_page: Vec<&str> = ordered
         .iter()
         .take(usize::try_from(DEFAULT_ML_LIST_MAX_ITEMS).unwrap_or(0))
@@ -313,9 +211,9 @@ async fn the_list_reports_the_jobs_the_registry_holds_newest_first() {
 #[tokio::test]
 async fn max_items_takes_the_newest_jobs_and_is_bounded_by_the_published_range() {
     let Emulator { router, engine } = emulator();
-    seed(&engine);
+    seed_registries(&engine);
 
-    let ordered = newest_first();
+    let ordered = newest_first(&JOBS);
     let (min_items, max_items) = MAX_ITEMS_BOUNDS;
 
     // Inside the published range the answer is the first `maxItems` ids of the same order,
@@ -391,7 +289,7 @@ async fn max_items_takes_the_newest_jobs_and_is_bounded_by_the_published_range()
 #[tokio::test]
 async fn listing_the_jobs_changes_nothing_a_later_caller_sees() {
     let Emulator { router, engine } = emulator();
-    seed(&engine);
+    seed_registries(&engine);
 
     let whole = format!("?maxItems={}", JOBS.len());
     let first = list_jobs(&router, &whole).await;

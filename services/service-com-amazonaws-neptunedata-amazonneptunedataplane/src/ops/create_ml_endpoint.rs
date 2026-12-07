@@ -204,6 +204,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // `neptuneIamRoleArn` names the role Neptune reaches SageMaker and Amazon S3
+        // through. A value that is no IAM role ARN names no role at all, which is a
+        // parameter Neptune cannot act on, so it is refused before anything is written.
+        if input
+            .neptune_iam_role_arn
+            .as_deref()
+            .is_some_and(|role_arn| !crate::state::names_an_iam_role(role_arn))
+        {
+            record_access(ctx, "invalid-iam-role-arn");
+            return Err(CreateMLEndpointErrorModeled::InvalidParameterException(
+                crate::state::invalid_ml_iam_role_arn(),
+            )
+            .into());
+        }
+
         // "You must supply either the mlModelTrainingJobId or the mlModelTransformJobId":
         // the endpoint serves ONE model, and without a job id there is no model for it to
         // serve, so the request is missing the parameter that names one.

@@ -17,16 +17,17 @@
 //! comes from.
 //!
 //! A job LIST reports its own registry the same way: `ListMLDataProcessingJobs` answers
-//! from [`MlRegistry::data_processing_jobs`] through [`ml_job_ids`], so the page a client
-//! reads holds exactly the job ids this engine has, and an engine that holds none lists
-//! none.
+//! from [`MlRegistry::data_processing_jobs`] and `ListMLModelTrainingJobs` from
+//! [`MlRegistry::model_training_jobs`], both through [`ml_job_ids`], so the page a client
+//! reads holds exactly the job ids this engine has for that kind of job, and an engine that
+//! holds none lists none.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
-    ConstraintViolationException, MLResourceNotFoundException, MlConfigDefinition,
-    MlResourceDefinition, PreconditionsFailedException,
+    ConstraintViolationException, InvalidParameterException, MLResourceNotFoundException,
+    MlConfigDefinition, MlResourceDefinition, PreconditionsFailedException,
 };
 
 /// What Neptune answers a request naming a machine-learning resource it does not hold.
@@ -133,6 +134,52 @@ pub const DEFAULT_ML_LIST_MAX_ITEMS: i32 = 10;
 /// adjusted.
 pub const ML_LIST_MIN_MAX_ITEMS: i32 = 1;
 pub const ML_LIST_MAX_MAX_ITEMS: i32 = 1024;
+
+/// The `maxItems` member's wire name, which the refusal below names.
+pub const ML_LIST_MAX_ITEMS_MEMBER: &str = "maxItems";
+
+/// What Neptune answers an ML request whose `neptuneIamRoleArn` is not the ARN of an IAM
+/// role at all.
+///
+/// RECORDED BEHAVIOUR: the message is wholly fixed text with no variable part, so the value
+/// the caller sent is not echoed back to it.
+pub const INVALID_IAM_ROLE_ARN_MESSAGE: &str = "Invalid IAM Role ARN provided.";
+
+/// Whether `neptune_iam_role_arn` names what the member documents it does — "the ARN of an
+/// IAM role that provides Neptune access to SageMaker and Amazon S3 resources" — so a value
+/// that is not an IAM role ARN names no role Neptune could reach those services through.
+///
+/// What an IAM role ARN looks like is stated ONCE for every service that takes one
+/// (`::service_common::arn::IAM_ROLE`), so this crate holds no ARN grammar of its own.
+pub fn names_an_iam_role(neptune_iam_role_arn: &str) -> bool {
+    ::service_common::arn::IAM_ROLE.admits(neptune_iam_role_arn)
+}
+
+/// The `InvalidParameterException` payload for a `neptuneIamRoleArn` that is not an IAM
+/// role ARN: the member is a parameter whose value Neptune cannot use, and the message is
+/// [`INVALID_IAM_ROLE_ARN_MESSAGE`].
+pub fn invalid_ml_iam_role_arn() -> InvalidParameterException {
+    InvalidParameterException {
+        detailed_message: INVALID_IAM_ROLE_ARN_MESSAGE.to_string(),
+        request_id: super::new_request_id(),
+    }
+}
+
+/// The `InvalidParameterException` payload for an ML list asked for a page larger than the
+/// published maximum.
+///
+/// RECORDED BEHAVIOUR: Neptune states the ceiling rather than the value it was handed —
+/// "Max allowed value of maxItems is 1024" — so the message's variable parts are the
+/// member's own name and the maximum the endpoint publishes for it, and the value the
+/// caller sent is not echoed back.
+pub fn ml_list_max_items_exceeded() -> InvalidParameterException {
+    InvalidParameterException {
+        detailed_message: format!(
+            "Max allowed value of {ML_LIST_MAX_ITEMS_MEMBER} is {ML_LIST_MAX_MAX_ITEMS}"
+        ),
+        request_id: super::new_request_id(),
+    }
+}
 
 /// The AWS service whose resources a Neptune ML endpoint is made of: Neptune ML serves a
 /// model through a SageMaker inference endpoint, so the ARNs it reports are SageMaker's.
@@ -269,6 +316,13 @@ impl MlRegistry {
     /// holds, as [`ml_job_ids`] orders and bounds them.
     pub fn data_processing_job_ids(&self, limit: usize) -> Vec<String> {
         ml_job_ids(&self.data_processing_jobs, limit)
+    }
+
+    /// The ids `ListMLModelTrainingJobs` reports: the model-training jobs this registry
+    /// holds, as [`ml_job_ids`] orders and bounds them. A job id another registry holds is
+    /// not one this list reports — each ML list answers from its own registry.
+    pub fn model_training_job_ids(&self, limit: usize) -> Vec<String> {
+        ml_job_ids(&self.model_training_jobs, limit)
     }
 }
 

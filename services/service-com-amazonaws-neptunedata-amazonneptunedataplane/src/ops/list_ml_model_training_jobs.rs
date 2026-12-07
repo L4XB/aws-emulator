@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListMLModelTrainingJobs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListMLModelTrainingJobs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListMLModelTrainingJobs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the ids of the Neptune ML MODEL-TRAINING jobs this engine HOLDS, from the ML
+//! registry in [`crate::state`]: the jobs that registry holds, newest first and at most
+//! `maxItems` of them. The page is computed from that registry alone, so a job nothing
+//! started is never listed, an engine that holds none lists none, and a job id another ML
+//! registry holds is not one this list reports.
 //!
 //! ## Shape of an operation
 //!
@@ -169,18 +166,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListMLModelTrainingJobs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListMLModelTrainingJobsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListMLModelTrainingJobs"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListMLModelTrainingJobsErrorModeled::BadRequestException(
+                crate::state::store_unavailable_bad_request(),
+            )
+            .into());
+        };
+
+        // `maxItems`: "The maximum number of items to return (from 1 to 1024; the default
+        // is 10)". An absent member is the documented default; a page larger than the
+        // published maximum is one this endpoint cannot serve, so it is refused with the
+        // ceiling it publishes rather than quietly adjusted. A value below the published
+        // minimum never reaches here: the modelled range on the member refuses it first.
+        let requested = input
+            .max_items
+            .unwrap_or(crate::state::DEFAULT_ML_LIST_MAX_ITEMS);
+        let min_items = crate::state::ML_LIST_MIN_MAX_ITEMS;
+        let max_items = crate::state::ML_LIST_MAX_MAX_ITEMS;
+        if requested > max_items {
+            return Err(
+                ListMLModelTrainingJobsErrorModeled::InvalidParameterException(
+                    crate::state::ml_list_max_items_exceeded(),
+                )
+                .into(),
+            );
+        }
+        // `neptuneIamRoleArn` names the role Neptune reaches SageMaker and Amazon S3
+        // through. A list of job ids this engine already holds reads nothing of those
+        // services, so a role it can use decides nothing here — but a value that is no IAM
+        // role ARN names no role at all, which is a parameter Neptune cannot act on.
+        if input
+            .neptune_iam_role_arn
+            .as_deref()
+            .is_some_and(|role_arn| !crate::state::names_an_iam_role(role_arn))
+        {
+            return Err(
+                ListMLModelTrainingJobsErrorModeled::InvalidParameterException(
+                    crate::state::invalid_ml_iam_role_arn(),
+                )
+                .into(),
+            );
+        }
+        // The check above established the value is within the published range, and the
+        // clamp below makes that exactness visible at the conversion: no page size a
+        // caller can send turns into "report nothing".
+        let limit = usize::try_from(requested.clamp(min_items, max_items)).unwrap_or(0);
+
+        // A @readonly operation: the registry is read and never written, so listing the
+        // jobs changes nothing a later caller sees.
+        let ids = state.lock().ml.model_training_job_ids(limit);
+
+        Ok(ListMLModelTrainingJobsOutput { ids: Some(ids) })
     }
 }
+

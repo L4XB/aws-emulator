@@ -178,6 +178,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
 
+        // `neptuneIamRoleArn` names the role Neptune reaches SageMaker and Amazon S3
+        // through. Reporting an endpoint this engine holds reads nothing of those services,
+        // so a role it can use decides nothing here — but a value that is no IAM role ARN
+        // names no role at all, which is a parameter Neptune cannot act on.
+        if input
+            .neptune_iam_role_arn
+            .as_deref()
+            .is_some_and(|role_arn| !crate::state::names_an_iam_role(role_arn))
+        {
+            return Err(GetMLEndpointErrorModeled::InvalidParameterException(
+                crate::state::invalid_ml_iam_role_arn(),
+            )
+            .into());
+        }
+
         // A @readonly operation: the record is looked up, never created or changed. The
         // status it reports does follow the clock — an endpoint comes into service a span
         // after the create that started it, whether or not anybody reads it — so it is

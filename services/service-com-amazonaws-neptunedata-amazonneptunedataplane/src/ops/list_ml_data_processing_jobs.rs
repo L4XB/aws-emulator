@@ -130,9 +130,6 @@ impl From<ListMLDataProcessingJobsErrorModeled> for ListMLDataProcessingJobsErro
     }
 }
 
-/// The `maxItems` input member's wire name, as a refusal names it.
-const MAX_ITEMS_MEMBER: &str = "maxItems";
-
 /// The `ListMLDataProcessingJobs` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -178,25 +175,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `maxItems`: "The maximum number of items to return (from 1 to 1024; the default
-        // is 10)". An absent member is the documented default; a value outside the
-        // published range is a page this endpoint cannot serve, so it is refused rather
-        // than quietly adjusted. `neptuneIamRoleArn` names the role Neptune reaches
-        // SageMaker and Amazon S3 through, which a list of job ids this engine already
-        // holds reads nothing of those services for, so it decides nothing here.
+        // is 10)". An absent member is the documented default; a page larger than the
+        // published maximum is one this endpoint cannot serve, so it is refused with the
+        // ceiling it publishes rather than quietly adjusted. A value below the published
+        // minimum never reaches here: the modelled range on the member refuses it first.
         let requested = input
             .max_items
             .unwrap_or(crate::state::DEFAULT_ML_LIST_MAX_ITEMS);
         let min_items = crate::state::ML_LIST_MIN_MAX_ITEMS;
         let max_items = crate::state::ML_LIST_MAX_MAX_ITEMS;
-        if !(min_items..=max_items).contains(&requested) {
+        if requested > max_items {
             return Err(
                 ListMLDataProcessingJobsErrorModeled::InvalidParameterException(
-                    crate::state::invalid_parameter_range(
-                        MAX_ITEMS_MEMBER,
-                        requested,
-                        min_items,
-                        max_items,
-                    ),
+                    crate::state::ml_list_max_items_exceeded(),
+                )
+                .into(),
+            );
+        }
+        // `neptuneIamRoleArn` names the role Neptune reaches SageMaker and Amazon S3
+        // through. A list of job ids this engine already holds reads nothing of those
+        // services, so a role it can use decides nothing here — but a value that is no IAM
+        // role ARN names no role at all, which is a parameter Neptune cannot act on.
+        if input
+            .neptune_iam_role_arn
+            .as_deref()
+            .is_some_and(|role_arn| !crate::state::names_an_iam_role(role_arn))
+        {
+            return Err(
+                ListMLDataProcessingJobsErrorModeled::InvalidParameterException(
+                    crate::state::invalid_ml_iam_role_arn(),
                 )
                 .into(),
             );

@@ -11,6 +11,43 @@ Issue-Commit: 3eb28c53e20f71475357edd413e20cc3ec7639de
 
 # RegisterClient returns a clientSecret with the emulator's JOSE signing header appended instead of an opaque secret
 
+## Resolution (cause declined: a per-run generated credential)
+
+The one cause is DECLINED and no response changed. The replay key
+`oidc|RegisterClient|2xx->2xx|$.clientSecret` stays failing by construction: it is
+satisfied only by the characters the recorded run's service generated for that one
+registration.
+
+Two things were checked before declining it.
+
+1. The report's claim that the trailing base64url segment is an artifact the real service
+   never returns is contradicted by this service's own model. The `CreateToken` examples of
+   `smithy-model/com-amazonaws-ssooidc-awsssooidcservice.json`
+   (`smithy_query(query="operation",operation="CreateToken")`, `smithy.api#examples`) carry a
+   `RegisterClient`-issued pair whose `clientSecret` is
+   `VERYLONGSECRETeyJraWQiOiJrZXktMTU2NDAyODA5OSIsImFsZyI6IkhTMzg0In0` — secret material
+   followed by the base64url of a `{"kid":"key-<epoch second>","alg":"HS384"}` header. That
+   is the form `src/state/client_credentials.rs` mints, so the form is the model's and not
+   this emulator's invention. The key that header names is the key this service
+   authenticates client SECRETS under; the key it signs identity tokens with is another key
+   of another algorithm (`ID_TOKEN_SIGNING_ALGORITHM`, ES384), and no registration publishes
+   anything of it — so the report's hypothesis ("the same helper that stamps a JWS header for
+   CreateToken") does not hold for this code.
+2. The remedy the report proposes was tried and replayed: with the trailing header dropped,
+   the minted value changed and the replay answered the identical verdict (`unchanged`), so
+   `$.clientSecret` diverges because it is compared against one run's generated credential,
+   not because of the value's form.
+
+What the resolution adds is the test for the BOUND on what that form publishes, which no
+suite pinned yet: `tests/all/registration_secret_publishes_no_key_material.rs` asserts, over
+a table of Regions and registration metadata, that the protected header of an issued secret
+carries exactly `kid` and `alg` and no key material, that its `alg` is the keyed MAC and
+never the algorithm identity tokens are signed under, that the header is the only encoded
+structure anywhere in the response, and that the whole reported string is the credential —
+the material without its header, the header without its material, and the value short of a
+character at either end are each refused `401 InvalidClientException` without touching the
+stored credential.
+
 > _Note: this issue was identified against the code base at commit `3eb28c53e20f71475357edd413e20cc3ec7639de`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

@@ -474,6 +474,17 @@ async fn an_absent_cluster_gets_one_wording_from_every_operation() {
         let calls: Vec<(&str, &str, String, Option<Value>)> = vec![
             ("DescribeCluster", "GET", String::new(), None),
             ("DeleteCluster", "DELETE", String::new(), None),
+            (
+                // The target is decided before any member of the body, so the
+                // version this quotes is only of the shape the service mints.
+                "UpdateConnectivity",
+                "PUT",
+                "/connectivity".to_string(),
+                Some(json!({
+                    "currentVersion": "K3AEGXETSR30VB",
+                    "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
+                })),
+            ),
         ];
         for (operation, method, suffix, body) in calls {
             let reply = emulator
@@ -502,9 +513,10 @@ async fn an_absent_cluster_gets_one_wording_from_every_operation() {
 }
 
 /// RULE: a connectivity update is refused — changing nothing — for a `ClusterArn`
-/// this endpoint cannot parse (`BadRequestException`), for a well-formed one its
-/// region holds no cluster for (the authorization refusal: the document that could
-/// grant a call over this surface lives ON the target cluster, and there is none),
+/// this endpoint cannot parse (`BadRequestException`), for a well-formed one of this
+/// account its region holds no cluster for (the absence it is: `NotFoundException`),
+/// for the same ARN in another account (the authorization refusal, nothing this
+/// endpoint holds being able to grant a call over another account's cluster),
 /// for a cluster that is not
 /// `ACTIVE`, for a `CurrentVersion` that is not the one the cluster is at, and for
 /// a request that names neither thing the operation can change.
@@ -555,8 +567,8 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
     // empty region are cluster references identifying no cluster, which
     // authorization refuses before anything resolves; then a well-formed ARN no
     // cluster holds, and this cluster's own ARN seen from another region's
-    // endpoint — both of which carry no document for a call over the connectivity
-    // surface, so both reach no grant.
+    // endpoint — both of which rest on the caller's own documents, so both are
+    // reported as the absence they are.
     let rows: Vec<(&str, String, &str, Value, u16, &str)> = vec![
         (
             "not-an-arn",
@@ -605,16 +617,16 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
             ),
             REGION,
             json!({ "currentVersion": version, "connectivityInfo": connectivity }),
-            403,
-            "AccessDeniedException",
+            404,
+            "NotFoundException",
         ),
         (
             "another-region",
             arn.clone(),
             "us-east-1",
             json!({ "currentVersion": version, "connectivityInfo": connectivity }),
-            403,
-            "AccessDeniedException",
+            404,
+            "NotFoundException",
         ),
         (
             "stale-version",
@@ -669,10 +681,10 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
         }
     }
 
-    // A cluster this endpoint's Region holds no record of carries no resource-based
-    // policy, and that document is what can grant a call over the surface clients
-    // reach the brokers over: the call reaches no grant, and is refused over the ARN
-    // as submitted rather than told whether the cluster is there.
+    // A cluster of the caller's own account that this endpoint's Region holds no
+    // record of is reported as the absence it is: the grant for configuring it rests
+    // on the caller's own documents, which hold whether or not the cluster is there,
+    // so nothing about the decision waits on its existence.
     let absent_arn = format!(
         "arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/absent/11111111-2222-4333-8444-555555555555-1"
     );
@@ -685,22 +697,14 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
     .await;
     assert_eq!(
         absent.body["message"].as_str(),
-        Some(
-            format!(
-                "User: {} is not authorized to perform: kafka:UpdateConnectivity on resource: \
-                 {absent_arn} because no resource-based policy allows the \
-                 kafka:UpdateConnectivity action",
-                caller_principal()
-            )
-            .as_str()
-        ),
-        "case absent-cluster: expected the authorization refusal's wording, got {}",
+        Some("The requested resource doesn\u{2019}t exist."),
+        "case absent-cluster: expected the service's not-found wording, got {}",
         absent.body
     );
     assert_eq!(
-        absent.body["invalidParameter"],
-        Value::Null,
-        "case absent-cluster: an authorization refusal names no parameter at fault, got {}",
+        absent.body["invalidParameter"].as_str(),
+        Some("clusterArn"),
+        "case absent-cluster: expected the refusal to name clusterArn at fault, got {}",
         absent.body
     );
 

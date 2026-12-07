@@ -1039,11 +1039,13 @@ pub const DEFAULT_NETWORK_TYPE: &str = "IPV4";
 /// `NotFoundException$InvalidParameter`, not by the sentence, so a reader that
 /// knows which member it was still says the same thing about the resource.
 ///
-/// It is the WHOLE message of every refusal of this condition, on every surface of
-/// this service: the `Invalid parameter <member>: ` framing the replicator surface
-/// states a parameter it will not ACT ON with ([`parameter_fault_sentence`])
-/// introduces a fault of the VALUE, which a reference naming a resource this
-/// endpoint does not hold is not ([`replicator_resolves_to_nothing`]).
+/// It is the WHOLE message of every refusal of this condition on the resource
+/// families whose refusals carry no framing of their own — a cluster, a topic, a
+/// channel, a VPC connection, a cluster policy. The REPLICATOR surface states every
+/// refusal about the parameter it could not act on behind its own
+/// `Invalid parameter <member>: ` framing ([`parameter_fault_sentence`]), so there
+/// this sentence is what that framing introduces
+/// ([`replicator_resolves_to_nothing`]).
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The message Amazon MSK answers an update whose `CurrentVersion` is not the
@@ -1095,8 +1097,9 @@ pub const CURRENT_VERSION_MEMBER: &str = "currentVersion";
 /// (`NotFoundException$InvalidParameter`, "The parameter that caused the error")
 /// rather than in the sentence. So the attribution is read the same way whichever
 /// reference missed, and a client matching the service's one not-found sentence
-/// matches it for all of them. The REPLICATOR surface names this same answer for its
-/// own family ([`replicator_resolves_to_nothing`]).
+/// matches it for all of them. The REPLICATOR surface answers the same CONDITION
+/// behind its own framing of the parameter at fault
+/// ([`replicator_resolves_to_nothing`]).
 ///
 /// Built here because an operation whose own model does not DECLARE the shape
 /// still answers it for a reference it cannot resolve — the service answers the
@@ -1111,24 +1114,33 @@ pub fn resource_not_found(member: &str) -> crate::ops::types::NotFoundException 
 }
 
 /// The same refusal for a REPLICATOR reference: the same CONDITION as every other
-/// resource family's, answered the same way ([`resource_not_found`]).
+/// resource family's ([`resource_not_found`]), worded as the REPLICATOR surface of
+/// Amazon MSK words every refusal it states about a parameter it could not act on.
 ///
-/// A reference that resolves to NOTHING is one answer across this service, whatever
-/// family the reference names: the service's single fixed not-found sentence
-/// ([`RESOURCE_NOT_FOUND_MESSAGE`]) as the WHOLE message, with the member that
-/// carried the reference travelling where the model puts that attribution
-/// (`NotFoundException$InvalidParameter`) rather than in the text. RECORDED
-/// behaviour for this surface too: the `Invalid parameter <member>: ` framing it
-/// states a parameter it will not ACT ON with ([`parameter_fault_sentence`], in
-/// front of [`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`] and of the state refusals)
-/// introduces a fault of the VALUE, and a reference that names a resource this
-/// endpoint does not hold is no such fault — so no qualifier precedes the sentence.
+/// That surface puts the member at fault IN FRONT of the sentence
+/// ([`parameter_fault_sentence`]), which is the form its other recorded refusals
+/// over the same path label carry — the stale version a replicator call quotes
+/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]) and the state a replicator is in
+/// ([`replicator_not_in_accepted_state`]) — so a `ReplicatorArn` that resolves to
+/// nothing is
+/// stated the same way: the framing, then the service's single fixed not-found
+/// sentence ([`RESOURCE_NOT_FOUND_MESSAGE`]) and nothing else. No ARN, id or other
+/// value of the request reaches the text, and the member also travels where the
+/// model puts that attribution (`NotFoundException$InvalidParameter`). The families
+/// whose refusals carry no framing of their own answer the sentence bare
+/// ([`resource_not_found`]).
 ///
 /// Kept as the replicator surface's own name for that condition so the three
 /// operations that resolve a replicator by ARN cannot word it three ways, and so
 /// the member they name is spelled once.
 pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException {
-    resource_not_found(REPLICATOR_ARN_MEMBER)
+    crate::ops::types::NotFoundException {
+        invalid_parameter: Some(REPLICATOR_ARN_MEMBER.to_string()),
+        message: Some(parameter_fault_sentence(
+            REPLICATOR_ARN_MEMBER,
+            RESOURCE_NOT_FOUND_MESSAGE,
+        )),
+    }
 }
 
 /// `sentence` behind the `Invalid parameter <member>: ` framing the REPLICATOR
@@ -1139,12 +1151,12 @@ pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException 
 /// the WIRE carries it ([`REPLICATOR_ARN_MEMBER`] and its siblings), and no part
 /// of the request's own value reaches the text.
 ///
-/// It frames every refusal that surface states about a parameter it will not ACT ON —
+/// It frames every refusal that surface states about a parameter it could not act on —
 /// the stale version a replicator call quotes
-/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]) and the state a replicator is in. A
-/// reference that resolved to NOTHING is not such a fault: the resource is missing
-/// rather than the value unusable, so it answers the service's one fixed not-found
-/// sentence bare, as every family does ([`replicator_resolves_to_nothing`]).
+/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]), the state a replicator is in, and a
+/// `ReplicatorArn` that resolves to no replicator at all
+/// ([`replicator_resolves_to_nothing`]). The families that state their refusals
+/// without such framing answer the sentence bare ([`resource_not_found`]).
 pub fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
     format!("Invalid parameter {member}: {sentence}")
 }

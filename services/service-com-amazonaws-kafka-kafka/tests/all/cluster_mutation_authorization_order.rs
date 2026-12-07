@@ -21,14 +21,11 @@
 //! * only a caller the decision PERMITS is told about the target: a well-formed ARN
 //!   of this account that this endpoint's region holds no cluster for is
 //!   `NotFoundException` (HTTP 404) in the service's one sentence for a resource it
-//!   cannot resolve, and the cluster it DOES hold has the update accepted — except
-//!   where the call acts on the surface clients REACH the cluster over, which is the
-//!   surface a cluster's own resource-based policy is attached for: only a document
-//!   attached to the target cluster can grant such a call, and a cluster carrying
-//!   none reaches no grant, so there the permitted caller is refused as unauthorized
-//!   too and learns nothing about the registry either
-//!   (`client_vpc_connection_target_grant.rs` drives that rule for the calls that
-//!   manage the connections made over it).
+//!   cannot resolve, and the cluster it DOES hold has the update accepted. The calls
+//!   that MANAGE the connections made over the surface clients reach a cluster over
+//!   are the one exception — only a document attached to the target cluster can grant
+//!   one of those, and their own modelled error set declares no not-found refusal —
+//!   which `client_vpc_connection_target_grant.rs` drives.
 //!
 //! The rows differ along what the rule generalises over: the document in force on
 //! the calling principal (a deny of exactly this action, a deny of every action of
@@ -97,15 +94,6 @@ struct Mutation {
     /// What follows the `ClusterArn` path label in the operation's URI.
     suffix: &'static str,
     members: Value,
-    /// Whether the grant for this call can rest on a document attached to the
-    /// TARGET cluster — the surface clients reach the cluster over being the
-    /// surface such a document is attached for.
-    ///
-    /// Where it can, a target this endpoint holds no cluster for carries no
-    /// document and the call reaches no grant, so even a permitted caller is
-    /// refused as unauthorized instead of being told about the target. Part of the
-    /// table, so a renamed row cannot silently change what this suite covers.
-    grant_can_rest_on_the_targets_own_policy: bool,
 }
 
 impl Mutation {
@@ -141,32 +129,27 @@ fn mutations() -> Vec<Mutation> {
             method: "PUT",
             suffix: "/storage",
             members: json!({ "volumeSizeGB": 2000 }),
-            grant_can_rest_on_the_targets_own_policy: false,
         },
         Mutation {
             operation: "UpdateBrokerCount",
             method: "PUT",
             suffix: "/nodes/count",
             members: json!({ "targetNumberOfBrokerNodes": 6 }),
-            grant_can_rest_on_the_targets_own_policy: false,
         },
         Mutation {
             operation: "UpdateMonitoring",
             method: "PUT",
             suffix: "/monitoring",
             members: json!({ "enhancedMonitoring": "PER_BROKER" }),
-            grant_can_rest_on_the_targets_own_policy: false,
         },
-        // The call that CONFIGURES the surface clients REACH the cluster over is the
-        // one a cluster's own resource-based policy is attached for, so the grant for
-        // it can rest on a document living ON the target: a caller its policies permit
-        // still reaches no grant when this endpoint holds no cluster there.
+        // The call that CONFIGURES the surface clients REACH the cluster over rests on
+        // the caller's own documents as the others do, those being in force whether or
+        // not the cluster is there, so a permitted caller is told about the target.
         Mutation {
             operation: "UpdateConnectivity",
             method: "PUT",
             suffix: "/connectivity",
             members: json!({ "connectivityInfo": { "publicAccess": { "type": "DISABLED" } } }),
-            grant_can_rest_on_the_targets_own_policy: true,
         },
     ]
 }
@@ -240,9 +223,7 @@ async fn call_as(
 /// authorized and nothing about the target — the identical refusal for a cluster
 /// this endpoint holds and for an ARN it holds nothing for — while a caller it
 /// permits reaches the operation's own answer: the not-found sentence for the ARN
-/// nothing is held under (or, where only a document on the target cluster could
-/// have granted the call, that same authorization refusal), and the update
-/// accepted for the cluster that is.
+/// nothing is held under, and the update accepted for the cluster that is.
 #[tokio::test]
 async fn an_unauthorized_caller_is_refused_before_the_cluster_is_resolved() {
     let emulator = Emulator::new();
@@ -303,26 +284,18 @@ async fn an_unauthorized_caller_is_refused_before_the_cluster_is_resolved() {
             }
         }
 
-        // A caller the decision PERMITS is the one told about the target: a cluster
-        // mutation whose grant rests on the caller's own documents answers a
-        // well-formed ARN it holds no cluster for as the absence it is, and one
-        // whose grant could only have come from a document on the target cluster
-        // reaches no grant there and is refused as unauthorized.
+        // A caller the decision PERMITS is the one told about the target: the grant
+        // for a cluster mutation of the caller's own account rests on that caller's
+        // own documents, which hold whether or not the cluster is there, so a
+        // well-formed ARN this endpoint holds no cluster for is answered as the
+        // absence it is.
         given_role_inline_policy(&emulator.engine, ROLE, Some(&document("Allow", &action)));
         let missed = call_as(&emulator, SESSION_KEY_ID, &mutation, &absent, &version).await;
-        let expected: (u16, &str, String) = if mutation.grant_can_rest_on_the_targets_own_policy {
-            (
-                ACCESS_DENIED_STATUS,
-                ACCESS_DENIED_CODE,
-                no_resource_policy_message(&principal, &action, &absent),
-            )
-        } else {
-            (
-                NOT_FOUND_STATUS,
-                NOT_FOUND_CODE,
-                RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-            )
-        };
+        let expected: (u16, &str, String) = (
+            NOT_FOUND_STATUS,
+            NOT_FOUND_CODE,
+            RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        );
         assert_eq!(
             (missed.status, missed.error_code(), missed.error_message()),
             (expected.0, expected.1, expected.2.as_str()),

@@ -44,10 +44,11 @@ const TARGET_UNNAMED_MESSAGE: &str =
 
 /// The message this service's replicator APIs refuse an ARN they cannot resolve
 /// with: the service's fixed not-found sentence (whose apostrophe is U+2019,
-/// as the service writes it) as the whole message, with no parameter qualifier in
-/// front of it — the input member that carried the reference travelling in
-/// `invalidParameter` instead.
-const NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
+/// as the service writes it) behind the `Invalid parameter <member>: ` framing those
+/// APIs put in front of every refusal about a parameter they could not act on — the
+/// member travelling in `invalidParameter` as well.
+const NOT_FOUND_MESSAGE: &str =
+    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
 
 /// A well-formed Amazon MSK cluster ARN in the signing region that no cluster
 /// holds — enough for a request that is refused on its BODY, which never resolves

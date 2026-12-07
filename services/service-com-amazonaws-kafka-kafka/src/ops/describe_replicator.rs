@@ -4,7 +4,9 @@
 //! Reports the replicator the given ARN names, rendered from the record
 //! `CreateReplicator` registered in [`crate::state::ComAmazonawsKafkaKafkaState`].
 //! A value that is not shaped like a replicator ARN is a `BadRequestException`; a
-//! well-formed ARN this region holds no replicator for is a `NotFoundException`.
+//! well-formed ARN this region holds no replicator for is a `NotFoundException`,
+//! worded as this surface words a parameter it could not act on
+//! ([`crate::state::replicator_resolves_to_nothing`]).
 //!
 //! REPORTING, not mutating: the one write it makes materialises the transition the
 //! clock already owed THAT replicator — `CREATING` into `RUNNING`, or into the
@@ -211,10 +213,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             let Some(settled) = settled else {
                 // A reference this endpoint resolves nothing for is reported as the
-                // absence it is, in the one fixed sentence this service answers for
-                // an absent resource, with the member that carried the reference
-                // named in `invalidParameter` and no qualifier in front of the
-                // sentence. Nothing of this
+                // absence it is, worded as this surface words every refusal about a
+                // parameter it could not act on: the member at fault in front of
+                // the service's one fixed not-found sentence, and named in
+                // `invalidParameter` as well. Nothing of this
                 // endpoint's own state is reported.
                 return Err(DescribeReplicatorErrorModeled::NotFoundException(
                     crate::state::replicator_resolves_to_nothing(),

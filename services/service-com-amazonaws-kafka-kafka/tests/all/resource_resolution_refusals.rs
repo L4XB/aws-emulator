@@ -49,11 +49,16 @@ use crate::kafka_harness::{pct, ClusterRequest, Emulator, Reply, ACCOUNT, REGION
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The WHOLE message a refusal that resolved nothing carries: the service's one fixed
-/// sentence about the resource, on every surface of this service (RECORDED) — with the member
-/// at fault reported in `invalidParameter` rather than in the text. Stated
+/// sentence about the resource — which the REPLICATOR surface states behind the
+/// `Invalid parameter <member>: ` framing it puts in front of every refusal about a
+/// parameter it could not act on, and every other family states bare — with the member
+/// at fault reported in `invalidParameter` either way. Stated
 /// here rather than read from the code under test.
-fn not_found_message() -> String {
-    RESOURCE_NOT_FOUND.to_string()
+fn not_found_message(member: &str) -> String {
+    match member {
+        "replicatorArn" => format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}"),
+        _ => RESOURCE_NOT_FOUND.to_string(),
+    }
 }
 
 /// The whole message the tagging operations answer a well-formed `ResourceArn` they cannot
@@ -94,7 +99,7 @@ fn ghost_replicator(name: &str) -> String {
 /// parameter at fault and carrying NOTHING of `reference` — the reference itself,
 /// the region or the account — in its message.
 fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str) {
-    let expected = not_found_message();
+    let expected = not_found_message(member);
     assert_eq!(
         (reply.status, reply.error_code()),
         (404, "NotFoundException"),
@@ -316,7 +321,7 @@ async fn a_released_replicator_is_worded_like_one_that_never_existed() {
 
     // The one fixed refusal the replicator APIs answer for every reference they
     // resolve nothing for, with no part of the ARN in it.
-    let released_message = not_found_message();
+    let released_message = not_found_message("replicatorArn");
 
     // The rows differ along which operation addresses the released replicator —
     // its reader, its delete and the replication update, which is every operation

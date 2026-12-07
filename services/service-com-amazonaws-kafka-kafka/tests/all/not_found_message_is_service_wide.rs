@@ -9,8 +9,9 @@
 //! about the resource and nothing of the request, whatever family the ARN names; the input
 //! member that carried the reference is reported in `invalidParameter`, which is the member
 //! the model declares for naming it. One condition, one sentence, with the attribution where
-//! the model puts it — and with nothing in front of the sentence on any surface of this
-//! service, the replicator APIs included.
+//! the model puts it — and, on the REPLICATOR surface, behind the
+//! `Invalid parameter <member>: ` framing that surface puts in front of every refusal about
+//! a parameter it could not act on.
 //!
 //! The rows span what the rule generalises over: the resource family the ARN names
 //! (cluster, replicator), the operation that resolves it (both cluster readers, both
@@ -33,6 +34,12 @@ const CLUSTER_ARN_MEMBER: &str = "clusterArn";
 
 /// The wire name of the member a REPLICATOR call carries its target's ARN in.
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
+
+/// The whole message the REPLICATOR surface states the condition with: the member at fault
+/// behind that surface's own framing, then the same fixed sentence.
+fn parameter_fault(member: &str) -> String {
+    format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}")
+}
 
 /// The identifier form Amazon MSK assigns a resource: a UUID, then the ordinal of the
 /// resource within the registry.
@@ -58,6 +65,8 @@ struct Row {
     member: &'static str,
     /// The ARN the request carries, which must appear nowhere in the message.
     reference: String,
+    /// The whole message the family's own surface states the condition with.
+    message: String,
 }
 
 /// Every (family, operation, Region) combination the rule covers.
@@ -73,6 +82,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: CLUSTER_ARN_MEMBER,
             reference: cluster.clone(),
+            message: RESOURCE_NOT_FOUND.to_string(),
         });
         rows.push(Row {
             case: format!("DescribeClusterV2 on a cluster ARN of {region}"),
@@ -81,6 +91,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: CLUSTER_ARN_MEMBER,
             reference: cluster.clone(),
+            message: RESOURCE_NOT_FOUND.to_string(),
         });
         rows.push(Row {
             case: format!("DescribeReplicator on a replicator ARN of {region}"),
@@ -89,6 +100,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
+            message: parameter_fault(REPLICATOR_ARN_MEMBER),
         });
         rows.push(Row {
             case: format!("DeleteReplicator on a replicator ARN of {region}"),
@@ -97,6 +109,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
+            message: parameter_fault(REPLICATOR_ARN_MEMBER),
         });
         rows.push(Row {
             // Both ends of the replication are named and the quoted version is of the
@@ -115,16 +128,16 @@ fn rows() -> Vec<Row> {
             })),
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
+            message: parameter_fault(REPLICATOR_ARN_MEMBER),
         });
     }
     rows
 }
 
-/// Assert `reply` is the 404 the rule calls for: that one sentence as the WHOLE message, the
+/// Assert `reply` is the 404 the rule calls for: `expected` as the WHOLE message, the
 /// member at fault in `invalidParameter`, and nothing of the request
 /// in the text.
-fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str) {
-    let expected = RESOURCE_NOT_FOUND;
+fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str, expected: &str) {
     assert_eq!(
         (reply.status, reply.error_code()),
         (404, "NotFoundException"),
@@ -155,13 +168,13 @@ fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str) {
 }
 
 /// RULE: one sentence for one condition, across the families and the operations that
-/// resolve a reference — bare on every surface of this service.
+/// resolve a reference — behind the replicator surface's own framing on its paths.
 #[tokio::test]
 async fn every_family_words_an_unresolvable_reference_alike() {
     let emulator = Emulator::new();
     for row in rows() {
         let reply = emulator.call(row.method, &row.uri, row.body.clone()).await;
-        assert_not_found(&reply, &row.case, row.member, &row.reference);
+        assert_not_found(&reply, &row.case, row.member, &row.reference, &row.message);
     }
 }
 
@@ -243,5 +256,6 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
         "DescribeReplicator on a replicator this endpoint released",
         REPLICATOR_ARN_MEMBER,
         &held,
+        &parameter_fault(REPLICATOR_ARN_MEMBER),
     );
 }

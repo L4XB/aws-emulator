@@ -16,25 +16,23 @@
 //! state is asserted against itself.
 //!
 //! RULE 2 — which refusal a cluster-scoped call earns for a well-formed cluster ARN
-//! this endpoint holds no cluster for follows WHAT could grant it. A call over the
-//! surface clients reach the brokers over — public access and multi-VPC private
-//! connectivity, the surface a cluster's own resource-based policy is attached for —
-//! can be granted by a document living ON the cluster the request addresses, and a
-//! cluster this endpoint holds no record of carries none: the decision is taken on
-//! the ARN as submitted, before existence is resolved, so the call reaches no grant
-//! and is refused HTTP 403 `AccessDeniedException` with the sentence AWS words a
-//! decision no resource-based policy allowed. A call on any OTHER part of a cluster
+//! this endpoint holds no cluster for follows WHAT could grant it. A call on a cluster
+//! of the caller's OWN account — the surface clients reach the brokers over included —
 //! rests on the caller's own identity-based documents, which hold whether or not the
-//! cluster exists, and reports the absence instead.
+//! cluster exists, so it reports the absence as the absence it is. The SAME ARN in
+//! another ACCOUNT can be granted only by a document living ON that account's cluster,
+//! which this endpoint holds none of, so that one reaches no grant and is refused HTTP
+//! 403 `AccessDeniedException` with the sentence AWS words a decision no
+//! resource-based policy allowed.
 //!
-//! RULE 3 — a reference that resolves to NO resource is one answer on every surface
-//! of this service: HTTP 404 `NotFoundException` whose message is the service's single
-//! fixed sentence and nothing else, with the member that carried the reference
-//! reported in `invalidParameter`. The `Invalid parameter <member>: ` qualifier the
-//! replicator surface puts in front of a parameter it will not ACT ON does not
-//! introduce it — the resource is missing rather than the value unusable — and the
-//! suites that pin that qualifier's own uses are `guarded_update_sequences.rs` and
-//! `create_and_update_input_gates.rs`.
+//! RULE 3 — a reference that resolves to NO resource is one condition across this
+//! service: HTTP 404 `NotFoundException` whose message is the service's single
+//! fixed sentence, with the member that carried the reference
+//! reported in `invalidParameter`. The REPLICATOR surface states it behind the
+//! `Invalid parameter <member>: ` framing it puts in front of every refusal about a
+//! parameter it could not act on — the same framing its state and version refusals
+//! carry, which `guarded_update_sequences.rs` and `create_and_update_input_gates.rs`
+//! pin — and every other family answers the sentence bare.
 //!
 //! The rows of each test differ along what its rule generalises over: for rule 1,
 //! every row of the published table (the input space is the table itself), the
@@ -322,14 +320,21 @@ fn assert_reaches_no_grant(reply: &Reply, case: &str, action: &str, target: &str
     );
 }
 
-/// Assert `reply` reported the absence of the resource `member` carried: the service's
-/// one fixed sentence as the whole message, that member in `invalidParameter`, and no
+/// The whole message the REPLICATOR surface states that condition with: the member at
+/// fault behind the framing that surface puts in front of every refusal about a
+/// parameter it could not act on, then the same fixed sentence.
+fn replicator_parameter_fault() -> String {
+    format!("Invalid parameter replicatorArn: {RESOURCE_NOT_FOUND}")
+}
+
+/// Assert `reply` reported the absence of the resource `member` carried: `expected` as
+/// the whole message, that member in `invalidParameter`, and no
 /// part of `reference` in the text.
-fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &str) {
+fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &str, expected: &str) {
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
-        (404, "NotFoundException", RESOURCE_NOT_FOUND),
-        "case {case:?}: expected 404 NotFoundException {RESOURCE_NOT_FOUND:?}, got {} {}",
+        (404, "NotFoundException", expected),
+        "case {case:?}: expected 404 NotFoundException {expected:?}, got {} {}",
         reply.status,
         reply.body
     );
@@ -346,13 +351,14 @@ fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &s
     );
 }
 
-/// RULE 2: a mutation of a cluster's connectivity surface reaches no grant for a
-/// well-formed cluster ARN this endpoint holds no cluster for — whichever way it comes
-/// to hold none and whatever the body carries — while a mutation of any other part of
-/// the same cluster reports the absence, and the cluster this endpoint DOES hold has
-/// the same call accepted.
+/// RULE 2: a mutation of a cluster's connectivity surface reports the absence of a
+/// well-formed cluster ARN of the caller's own account that this endpoint holds no
+/// cluster for — whichever way it comes to hold none and whatever the body carries,
+/// and in the same words as a mutation of any other part of the same cluster — while
+/// the same ARN in another account reaches no grant, and the cluster this endpoint
+/// DOES hold has the same call accepted.
 #[tokio::test]
-async fn a_connectivity_mutation_of_an_absent_cluster_reaches_no_grant() {
+async fn a_connectivity_mutation_of_an_absent_cluster_reports_the_absence() {
     let emulator = Emulator::new();
     // A cluster this endpoint really holds: the version the rows quote is one a
     // request could otherwise be accepted at, and the control at the end is served
@@ -450,16 +456,20 @@ async fn a_connectivity_mutation_of_an_absent_cluster_reaches_no_grant() {
     for (target_case, target, region) in &targets {
         for (body_case, body) in &bodies {
             let reply = update_connectivity_in(&emulator, region, target, body).await;
-            assert_reaches_no_grant(
-                &reply,
-                &format!("{target_case}/{body_case}"),
-                "kafka:UpdateConnectivity",
-                target,
-            );
+            let case = format!("{target_case}/{body_case}");
+            // An ARN of another ACCOUNT is allowed by nothing this account holds, and
+            // only a document attached to that account's own cluster could allow it, so
+            // that row reaches no grant instead.
+            if *target_case == "another-account" {
+                assert_reaches_no_grant(&reply, &case, "kafka:UpdateConnectivity", target);
+            } else {
+                assert_reported_absent(&reply, &case, "clusterArn", target, RESOURCE_NOT_FOUND);
+            }
         }
 
-        // The CONTRAST: a call on any other part of the same cluster rests on the
-        // caller's own documents, so the same target is reported absent there.
+        // The other end of the generalisation: a call on any other part of the same
+        // cluster rests on the same documents, so the same target is reported absent
+        // there in the same words.
         for (operation, suffix, body) in [
             (
                 "UpdateStorage",
@@ -493,6 +503,7 @@ async fn a_connectivity_mutation_of_an_absent_cluster_reaches_no_grant() {
                 &format!("{target_case}/{operation}"),
                 "clusterArn",
                 target,
+                RESOURCE_NOT_FOUND,
             );
         }
     }
@@ -532,9 +543,9 @@ async fn a_connectivity_mutation_of_an_absent_cluster_reaches_no_grant() {
 }
 
 /// RULE 3: every replicator operation that resolves its target by ARN answers a
-/// reference it resolves no replicator for with the service's one fixed sentence and
-/// nothing in front of it — whatever the ARN spells, whichever Region and account it
-/// names — and so does every other resource family.
+/// reference it resolves no replicator for with the member at fault in front of the
+/// service's one fixed sentence — whatever the ARN spells, whichever Region and account
+/// it names — while every other resource family answers that sentence bare.
 #[tokio::test]
 async fn a_replicator_reference_that_resolves_to_nothing_is_the_one_fixed_sentence() {
     let emulator = Emulator::new();
@@ -611,13 +622,14 @@ async fn a_replicator_reference_that_resolves_to_nothing_is_the_one_fixed_senten
                 &format!("{reference_case}/{operation}"),
                 "replicatorArn",
                 reference,
+                &replicator_parameter_fault(),
             );
         }
     }
 
     // The other end of the generalisation: the other resource families answer the
-    // SAME sentence for the same condition, so the answer is the condition's and not
-    // one surface's.
+    // same condition in the service's bare sentence, so the framing above is the
+    // replicator surface's own and the sentence is the condition's.
     let cluster = format!("arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/never-minted/{ISSUED_IDENTIFIER}");
     let connection = format!(
         "arn:aws:kafka:{REGION}:{ACCOUNT}:vpc-connection/{ACCOUNT}/never-minted/\
@@ -648,6 +660,6 @@ async fn a_replicator_reference_that_resolves_to_nothing_is_the_one_fixed_senten
     ];
     for (case, method, uri, member, reference) in families {
         let reply = emulator.call(method, &uri, None).await;
-        assert_reported_absent(&reply, case, member, reference);
+        assert_reported_absent(&reply, case, member, reference, RESOURCE_NOT_FOUND);
     }
 }

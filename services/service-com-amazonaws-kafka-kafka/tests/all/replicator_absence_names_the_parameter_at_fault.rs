@@ -4,13 +4,14 @@
 //! where a client reads them: over the same `MultiServiceRouter` the emulator serves from
 //! (the shared `kafka_harness`).
 //!
-//! RULE: a reference that resolved to NOTHING is one answer on every surface of this
-//! service, the Replicator APIs included: HTTP 404 `NotFoundException` whose message is the
-//! service's fixed sentence for an absent resource and NOTHING else — the member that
+//! RULE: a reference that resolved to NOTHING is one condition across this
+//! service: HTTP 404 `NotFoundException` whose message is the
+//! service's fixed sentence for an absent resource, with the member that
 //! carried the reference reported in `invalidParameter`, where the model declares that
-//! attribution, and no part of the request in the text. The `Invalid parameter <member>: `
-//! qualifier the Replicator APIs put in front of a parameter they will not ACT ON does not
-//! introduce it: the resource is missing rather than the value unusable.
+//! attribution, and no part of the request in the text. On the Replicator APIs it is stated
+//! behind the `Invalid parameter <member>: ` framing those APIs put in front of every
+//! refusal about a parameter they could not act on; every other family answers the sentence
+//! bare.
 //!
 //! The rows differ along what the rule generalises over: the operation
 //! that resolves a replicator by ARN (its reader, its delete and the replication update),
@@ -68,11 +69,16 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
     kafka_arn(region, account, &format!("replicator/{name}/{identifier}"))
 }
 
-/// Assert `reply` is the 404 the rule calls for: the service's one sentence as the WHOLE
+/// The whole message the Replicator APIs state that condition with: the member at fault
+/// behind their own framing, then the same fixed sentence.
+fn parameter_fault(member: &str) -> String {
+    format!("Invalid parameter {member}: {ABSENT_SENTENCE}")
+}
+
+/// Assert `reply` is the 404 the rule calls for: `expected` as the WHOLE
 /// message, `member` in `invalidParameter`, and nothing of `reference`, the Region or the
 /// account in the text.
-fn assert_absent(reply: &Reply, case: &str, member: &str, reference: &str) {
-    let expected = ABSENT_SENTENCE;
+fn assert_absent(reply: &Reply, case: &str, member: &str, reference: &str, expected: &str) {
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
         (404, "NotFoundException", expected),
@@ -129,7 +135,7 @@ fn replicator_calls(
 }
 
 /// Address `arn` through every operation that resolves a replicator on its own path, from an
-/// endpoint serving `region`, and assert each answer carries the one unqualified sentence.
+/// endpoint serving `region`, and assert every answer carries the one framed sentence.
 async fn assert_every_replicator_path(
     emulator: &Emulator,
     case: &str,
@@ -151,14 +157,15 @@ async fn assert_every_replicator_path(
             &format!("{operation}: {case}"),
             REPLICATOR_ARN_MEMBER,
             arn,
+            &parameter_fault(REPLICATOR_ARN_MEMBER),
         );
     }
 }
 
 /// RULE, on the replicator surface: whatever a well-formed replicator ARN
 /// spells, and whichever of its operations is called, a reference this endpoint resolves no
-/// replicator for carries the one fixed sentence with the parameter named only in
-/// `invalidParameter`.
+/// replicator for carries the one fixed sentence behind this surface's framing of the
+/// parameter at fault, with that member named in `invalidParameter` too.
 #[tokio::test]
 async fn a_replicator_reference_that_resolves_to_nothing_names_the_parameter_in_the_attribution() {
     let emulator = Emulator::new();
@@ -287,9 +294,9 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
     .await;
 }
 
-/// RULE, the other end of the generalisation: the other resource families answer the SAME
-/// sentence for the same condition, with the member at fault reported in `invalidParameter`
-/// — so the answer is the condition's and not one surface's.
+/// RULE, the other end of the generalisation: the other resource families answer the same
+/// condition in that sentence BARE, with the member at fault reported in `invalidParameter`
+/// — so the sentence is the condition's and the framing is one surface's.
 #[tokio::test]
 async fn every_other_family_answers_the_same_sentence() {
     let emulator = Emulator::new();
@@ -362,6 +369,6 @@ async fn every_other_family_answers_the_same_sentence() {
 
     for (case, method, uri, member, reference) in &rows {
         let reply = emulator.call(method, uri, None).await;
-        assert_absent(&reply, case, member, reference);
+        assert_absent(&reply, case, member, reference, ABSENT_SENTENCE);
     }
 }

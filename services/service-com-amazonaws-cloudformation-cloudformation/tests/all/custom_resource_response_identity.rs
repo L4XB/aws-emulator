@@ -390,11 +390,21 @@ async fn a_failed_answer_fails_the_action_its_request_was_for() {
             row.stack_status
         );
         let summary = xml_text(&described, "StackStatusReason").unwrap_or_default();
-        assert!(
-            summary.contains(&format!("failed to {}: [Thing]", row.failed_action)),
-            "case {case:?}: the stack must report which action failed for which resource, got \
-             {summary:?}"
-        );
+        if row.stack_status == "ROLLBACK_COMPLETE" {
+            // The rollback of the failed CREATE was carried out, and such a stack reports no
+            // status reason: which action failed for which resource is on the events of the
+            // operation that failed, read just below.
+            assert!(
+                summary.is_empty(),
+                "case {case:?}: expected no reason on the rolled-back stack, got {summary:?}"
+            );
+        } else {
+            assert!(
+                summary.contains(&format!("failed to {}: [Thing]", row.failed_action)),
+                "case {case:?}: the stack must report which action failed for which resource, \
+                 got {summary:?}"
+            );
+        }
 
         // The resource's OWN event is that action's failure, reporting the FAILED response
         // CloudFormation received from the resource: the message that answer stated, and the

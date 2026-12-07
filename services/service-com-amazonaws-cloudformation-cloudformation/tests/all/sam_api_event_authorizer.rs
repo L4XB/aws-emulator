@@ -580,13 +580,15 @@ async fn a_stack_whose_event_names_an_authorizer_its_api_does_not_provide_rolls_
             .unwrap_or_default();
         match &row.cause {
             Some(cause) => {
-                let expected = transform_failure(cause);
+                // A rollback that was carried out reports no stack-level reason: the
+                // transform's diagnostic is on the stack's OWN events, asserted below.
                 assert_eq!(
                     (status.as_str(), reason.as_str()),
-                    ("ROLLBACK_COMPLETE", expected.as_str()),
-                    "case {case:?}: expected the stack to roll back carrying {expected:?}, got \
+                    ("ROLLBACK_COMPLETE", ""),
+                    "case {case:?}: expected the stack to roll back reporting no reason, got \
                      ({status:?}, {reason:?}) in {described}"
                 );
+                let expected = transform_failure(cause);
                 let held = held_apis(&router, case).await;
                 assert!(
                     held.is_empty(),

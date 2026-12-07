@@ -1646,6 +1646,14 @@ pub const IN_PROGRESS_SUFFIX: &str = "_IN_PROGRESS";
 /// it.
 pub const FAILED_SUFFIX: &str = "_FAILED";
 
+/// The suffix every status of an operation that was CARRIED THROUGH carries — the
+/// `*_COMPLETE` statuses of [`status`] and of [`resource_status`], the completed rollbacks
+/// among them: a rollback that finished is a rollback carried out. What a status in one of
+/// them says about the operation it belongs to is that the operation completed, which is what
+/// decides whether a deployment mode has anything to report about its completion
+/// ([`express_completion_reason`]).
+pub const COMPLETED_SUFFIX: &str = "_COMPLETE";
+
 /// The `StatusReason` CloudFormation puts on a change set that would change nothing —
 /// the message it answers for a change set whose computed change list is empty.
 pub const NO_CHANGES_REASON: &str = "The submitted information didn't contain changes. \

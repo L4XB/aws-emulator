@@ -524,11 +524,24 @@ async fn a_read_naming_no_output_fails_the_deployment_in_either_spelling() {
             "case {case:?}: expected the create to fail over the unresolvable read, got \
              {stack_status:?} ({reason:?})"
         );
+        // A rollback that was carried out reports no stack-level reason: the read that could
+        // not be resolved is on the events of the create that failed.
+        let expected = no_output_named(&reference);
+        let (_, events) = call(
+            &router,
+            "DescribeStackEvents",
+            &[member("StackName", stack_name)],
+        )
+        .await;
         assert!(
-            reason.contains(&no_output_named(&reference)),
-            "case {case:?}: expected the reason to name the output that could not be read \
-             ({:?}), got {reason:?}",
-            no_output_named(&reference)
+            events.contains(&expected),
+            "case {case:?}: expected an event naming the output that could not be read \
+             ({expected:?}), got {events}"
+        );
+        assert!(
+            reason.is_empty() || reason.contains(&expected),
+            "case {case:?}: expected the stack to report the failure or nothing at all, got \
+             {reason:?}"
         );
     }
 }

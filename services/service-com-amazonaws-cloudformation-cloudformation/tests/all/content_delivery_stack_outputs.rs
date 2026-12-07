@@ -653,9 +653,11 @@ async fn an_output_reading_an_attribute_no_type_publishes_rolls_the_stack_back()
         Some(status::ROLLBACK_COMPLETE),
         "case {case:?}: the stack must have rolled back, got {body}"
     );
+    // A rollback that was carried out reports no stack-level reason: the read that could not
+    // be resolved is on the events of the operation that failed.
     assert_eq!(
         xml_text(&body, "StackStatusReason").as_deref(),
-        Some("Requested attribute NotAnAttribute does not exist in schema for AWS::S3::Bucket"),
-        "case {case:?}: expected the unresolvable read's own reason, got {body}"
+        None,
+        "case {case:?}: expected no reason on the rolled-back stack, got {body}"
     );
 }

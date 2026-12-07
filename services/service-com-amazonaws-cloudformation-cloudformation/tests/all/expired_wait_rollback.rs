@@ -220,17 +220,32 @@ async fn a_create_whose_wait_runs_out_rolls_back_and_removes_what_it_made() {
             "case {case:?}: expected the create whose wait ran out to roll back, got \
              {settled:?}"
         );
-        // The STACK names the resource the wait was for, and that RESOURCE carries the
-        // sentence the expiry is worded with: the stack-level field reports WHICH resources
-        // the operation could not carry through, the per-resource field reports why.
+        // The rolled-back stack reports NO reason of its own — the rollback was carried out,
+        // which has nothing to explain — while the event that opened that rollback names the
+        // resources the operation could not carry through and the RESOURCE carries the
+        // sentence the expiry is worded with.
         let reason = reason_of(&router, row.stack).await;
+        assert!(
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+        );
         let summary = format!(
             "The following resource(s) failed to create: [{}]. ",
             row.gate
         );
+        let (code, events) = call(
+            &router,
+            "DescribeStackEvents",
+            &[member("StackName", row.stack)],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: expected DescribeStackEvents to answer 200, got {code} {events}"
+        );
         assert!(
-            reason.starts_with(&summary),
-            "case {case:?}: expected the stack to report {summary:?}, got {reason:?}"
+            events.contains(&summary),
+            "case {case:?}: expected an event reporting {summary:?}, got {events}"
         );
         let diagnosed =
             resource_event_reason(&router, row.stack, row.gate, resource_status::CREATE_FAILED)

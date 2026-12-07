@@ -538,13 +538,16 @@ async fn a_dynamic_reference_is_honoured_only_as_its_form_allows() {
                          {reason:?}",
                         row.case
                     );
-                    assert!(
-                        stack_reason.contains(&fragment),
-                        "case {:?}: expected StackStatusReason to carry {fragment:?}, got \
-                         {stack_reason:?}",
-                        row.case
-                    );
                 }
+                // ...and the stack the rollback left reports no status reason of its own: a
+                // rollback that was carried out has nothing to explain, so the diagnostic is
+                // read off those events alone.
+                assert!(
+                    stack_reason.is_empty(),
+                    "case {:?}: expected no reason on the rolled-back stack, got \
+                     {stack_reason:?}",
+                    row.case
+                );
                 // Nothing was asked of the service that owns the resource carrying the
                 // reference: CloudFormation refused the deployment before it deployed
                 // anything, so that resource has no event of its own at all.
@@ -651,15 +654,24 @@ async fn a_reference_that_cannot_be_honoured_is_refused_before_anything_is_deplo
         Some(status::ROLLBACK_COMPLETE),
         "a reference the deployment cannot honour rolls the create back, got {described}"
     );
+    // A rollback that was carried out reports no stack-level reason: the diagnostic is on
+    // the stack's OWN events, which is where a client reads why the deployment failed.
     let stack_reason = xml_text(&described, "StackStatusReason").unwrap_or_default();
+    assert!(
+        stack_reason.is_empty(),
+        "case {stack:?}: expected no reason on the rolled-back stack, got {stack_reason:?}"
+    );
+    let reported = resource_events(&router, stack, stack).await;
     for fragment in [
         "ssm-secure prefix was used for non-secure parameter",
         source.as_str(),
     ] {
         assert!(
-            stack_reason.contains(fragment),
-            "case {stack:?}: expected the stack's reason to carry {fragment:?}, got \
-             {stack_reason:?}"
+            reported
+                .iter()
+                .any(|(_, reason)| reason.contains(fragment)),
+            "case {stack:?}: expected the stack's own events to carry {fragment:?}, got \
+             {reported:?}"
         );
     }
 

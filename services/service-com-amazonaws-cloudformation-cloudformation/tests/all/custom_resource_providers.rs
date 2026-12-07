@@ -604,11 +604,11 @@ async fn a_provider_that_answers_failed_fails_the_resource() {
             status, "ROLLBACK_COMPLETE",
             "case {case:?}: a FAILED answer must fail the create, got {described}"
         );
+        // A rollback that was carried out reports no stack-level reason: which resource
+        // failed is on the events of the create that failed, which this call reads next.
         assert!(
-            xml_text(&described, "StackStatusReason")
-                .unwrap_or_default()
-                .contains("Thing"),
-            "case {case:?}: the stack must report which resource failed, got {described}"
+            xml_text(&described, "StackStatusReason").is_none(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {described}"
         );
         // The provider's own reason is what the resource's event carries.
         let (events_status, events) = call(
@@ -620,6 +620,10 @@ async fn a_provider_that_answers_failed_fails_the_resource() {
         assert_eq!(
             events_status, 200,
             "case {case:?}: expected DescribeStackEvents to answer, got {events_status} {events}"
+        );
+        assert!(
+            events.contains("Thing"),
+            "case {case:?}: the events must name the resource that failed, got {events}"
         );
         let expected = reason.unwrap_or("The custom resource provider reported FAILED");
         assert!(

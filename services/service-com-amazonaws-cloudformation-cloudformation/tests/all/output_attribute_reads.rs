@@ -355,10 +355,11 @@ async fn an_output_reading_an_attribute_the_type_does_not_publish_rolls_the_stac
         let (reasons, about_the_resource) = events(&router, case, row.stack).await;
         let (code, located) = sqs(&router, "GetQueueUrl", &json!({"QueueName": row.queue})).await;
         if let Some(attribute) = row.expect.unresolvable() {
-            assert_eq!(
-                reason,
-                unsupported_attribute(attribute),
-                "case {case:?}: expected the unresolvable read's own reason, got {reason:?}"
+            // The stack ROLLED BACK, so it reports no reason of its own: the unresolvable
+            // read is on the event stream, which the next assertion reads.
+            assert!(
+                reason.is_empty(),
+                "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
             );
             assert!(
                 reasons

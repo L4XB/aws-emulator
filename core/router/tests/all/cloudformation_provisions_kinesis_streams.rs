@@ -764,22 +764,30 @@ async fn a_stream_the_owning_service_refuses_fails_the_stack() {
             status, ROLLBACK_COMPLETE,
             "case {case:?}: expected the failed create to be rolled back, got {described}"
         );
+        // A rollback that was carried out reports no stack-level reason, whichever stage
+        // failed the create: the summary over a pre-deployment validation's errors and the one
+        // naming a refused resource are both on the events of that create.
         let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
-        if refused_before_provisioning {
-            // The value was decided before anything was provisioned, so CloudFormation refused
-            // the deployment at its pre-deployment validation: the stack carries the summary
-            // over that stage's errors, and which resource broke what is the detail on the
-            // validation result `DescribeEvents` reports.
-            assert_eq!(
-                reason, VALIDATION_SUMMARY,
-                "case {case:?}: expected the pre-deployment validation summary, got {reason:?}"
-            );
+        assert!(
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+        );
+        let (_, events) = cloudformation(
+            &router,
+            region,
+            "DescribeStackEvents",
+            &[("StackName", &stack_name)],
+        )
+        .await;
+        let expected = if refused_before_provisioning {
+            VALIDATION_SUMMARY
         } else {
-            assert!(
-                reason.contains("Stream"),
-                "case {case:?}: expected the failure to name the resource, got {reason:?}"
-            );
-        }
+            "Stream"
+        };
+        assert!(
+            events.contains(expected),
+            "case {case:?}: expected an event carrying {expected:?}, got {events}"
+        );
 
         if stream == "already-there" {
             // The stream the CLIENT created is still exactly as it was: the stack's failure

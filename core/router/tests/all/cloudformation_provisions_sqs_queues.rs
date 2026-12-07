@@ -1061,13 +1061,13 @@ async fn a_queue_sqs_refuses_to_create_fails_the_stack() {
         "case {case:?}: expected the failed create to be rolled back rather than publish a \
          queue url nothing answers to, got {body}"
     );
-    // The STACK's reason summarises which resource failed; SQS's own refusal is reported
-    // on that resource's event.
+    // A rollback that was carried out reports no stack-level reason: the summary of which
+    // resource failed is on the events of the create that failed, and SQS's own refusal is on
+    // that resource's event.
     let reason = xml_text(&body, "StackStatusReason").unwrap_or_default();
-    assert_eq!(
-        reason,
-        resource_failure_summary(failed_action::CREATE, ["Queue"]),
-        "case {case:?}: expected the stack reason to summarise what failed, got {reason:?}"
+    assert!(
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
     );
     let (_, events) =
         cloudformation(&router, "DescribeStackEvents", &[("StackName", stack_name)]).await;

@@ -7,9 +7,10 @@
 //! in the account and Region the deployment runs in, so an export name no LIVE stack of that
 //! Region publishes has no value to import and CloudFormation cannot carry the deployment
 //! out: it refuses it before anything is asked of the services that own the resources, the
-//! stack reports `No export named <export> found.` as its reason, and the create does not
-//! reach `CREATE_COMPLETE` — it fails and rolls back to `ROLLBACK_COMPLETE` (and an UPDATE
-//! to `UPDATE_ROLLBACK_COMPLETE`, leaving the configuration in force). An import of a name
+//! operation's own events report `No export named <export> found.`, and the create does not
+//! reach `CREATE_COMPLETE` — it fails and rolls back to `ROLLBACK_COMPLETE`, which carries no
+//! `StackStatusReason` of its own (and an UPDATE to `UPDATE_ROLLBACK_COMPLETE`, leaving the
+//! configuration in force). An import of a name
 //! that IS published resolves to that export's value and the deployment completes.**
 //!
 //! Why it matters: a typo'd or not-yet-deployed export must not produce a stack that reports
@@ -326,12 +327,11 @@ async fn an_import_of_an_unpublished_export_fails_the_stack_and_rolls_it_back() 
                      back, got {reported:?} ({reason:?})",
                     row.case
                 );
-                // The reason NAMES the export that could not be resolved, which is all a
-                // client has to go on.
-                assert_eq!(
-                    reason,
-                    no_export_reason(export_name),
-                    "case {:?}: expected the unresolved export's own reason, got {reason:?}",
+                // A rollback that was carried out reports no stack-level reason: the export
+                // that could not be resolved is on the event stream, read just below.
+                assert!(
+                    reason.is_empty(),
+                    "case {:?}: expected no reason on the rolled-back stack, got {reason:?}",
                     row.case
                 );
                 // The same failure is on the event stream a client polling the create reads,
@@ -527,10 +527,17 @@ async fn an_export_of_another_region_does_not_satisfy_an_import() {
         "case {case:?}: expected an import of another Region's export to fail the create, got \
          {reported:?} ({reason:?})"
     );
-    assert_eq!(
-        reason,
-        no_export_reason(export_name),
-        "case {case:?}: expected the unresolved export's own reason, got {reason:?}"
+    // A rollback that was carried out reports no stack-level reason: the export that could
+    // not be resolved is on the events of the create that failed.
+    assert!(
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+    );
+    let events = stack_event_reasons(case, &router, "home-importer").await;
+    assert!(
+        events.contains(&no_export_reason(export_name)),
+        "case {case:?}: expected the unresolved export's own reason on the event stream, got \
+         {events:?}"
     );
 
     // ...and the same name published HERE resolves, which is what says the Region is the
@@ -627,10 +634,17 @@ async fn a_change_set_execution_importing_an_unpublished_export_fails_and_rolls_
          {described}"
     );
     let reason = xml_text(&described, "StackStatusReason").unwrap_or_default();
-    assert_eq!(
-        reason,
-        no_export_reason("never-declared-on-execute"),
-        "case {case:?}: expected the unresolved export's own reason, got {reason:?}"
+    // A rollback that was carried out reports no stack-level reason: the export that could
+    // not be resolved is on the events of the execution that failed.
+    assert!(
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+    );
+    let events = stack_event_reasons(case, &router, "change-set-importer").await;
+    assert!(
+        events.contains(&no_export_reason("never-declared-on-execute")),
+        "case {case:?}: expected the unresolved export's own reason on the event stream, got \
+         {events:?}"
     );
     // Nothing was asked of the service that owns the resource the imported value would have
     // configured.

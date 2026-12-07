@@ -44,9 +44,6 @@ use bytes::Bytes;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{block_of, elements, form_encode, members_of, opt_element, outputs_of};
-use service_com_amazonaws_cloudformation_cloudformation::state::{
-    failed_action, resource_failure_summary,
-};
 
 /// The region every request here is signed for, and so the region the stack's receipt rule
 /// sets belong to. Deliberately NOT the emulator's default region: the call that creates the
@@ -786,13 +783,13 @@ async fn a_resource_ses_refuses_to_create_fails_the_stack_and_leaves_nothing_beh
             "case {case:?}: expected the failed create to be rolled back rather than publish \
              a name nothing answers to, got {body}"
         );
-        // The STACK's reason summarises which resource failed; the owning service's own
-        // refusal is reported on that resource's event.
+        // A rollback that was carried out reports no stack-level reason: the summary of which
+        // resource failed is on the events of the create that failed, and the owning service's
+        // own refusal is on that resource's event.
         let reason = opt_element(&body, "StackStatusReason").unwrap_or_default();
-        assert_eq!(
-            reason,
-            resource_failure_summary(failed_action::CREATE, [row.failing_logical_id]),
-            "case {case:?}: expected the stack reason to summarise what failed, got {reason:?}"
+        assert!(
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
         );
         let (_, events) =
             cloudformation(&router, "DescribeStackEvents", &[("StackName", row.stack_name)]).await;
@@ -802,6 +799,12 @@ async fn a_resource_ses_refuses_to_create_fails_the_stack_and_leaves_nothing_beh
                 .any(|reported| reported.contains(row.reason_fragment)),
             "case {case:?}: expected the failing resource's event to carry the owning \
              service's own refusal, got {events}"
+        );
+        assert!(
+            events.contains(row.failing_logical_id),
+            "case {case:?}: expected an event naming {:?}, the resource that failed, got \
+             {events}",
+            row.failing_logical_id
         );
 
         // Nothing of the stack is left in the owning service: neither the resource it

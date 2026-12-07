@@ -999,12 +999,25 @@ async fn an_alarm_in_alarm_rolls_the_create_it_monitors_back() {
             "case {case:?}: expected {expected_status}, got {status:?} in {settled}"
         );
         if trigger.state() == ALARM_STATE {
+            // The create was ROLLED BACK, and a rollback that was carried out reports no
+            // stack-level reason: the alarm that was in ALARM is named on the events of the
+            // create it aborted.
             let reason = opt_element(&settled, "StackStatusReason").unwrap_or_default();
-            assert_eq!(
-                reason,
-                expected_reason(&[alarm.as_str()]),
-                "case {case:?}: expected the reason to name the alarm that was in ALARM, got \
-                 {reason:?}"
+            assert!(
+                reason.is_empty(),
+                "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+            );
+            let (_, events) = cloudformation(
+                &router,
+                "DescribeStackEvents",
+                &[member("StackName", stack)],
+            )
+            .await;
+            let expected = expected_reason(&[alarm.as_str()]);
+            assert!(
+                events.contains(&expected),
+                "case {case:?}: expected an event naming the alarm that was in ALARM \
+                 ({expected:?}), got {events}"
             );
         }
 

@@ -38,7 +38,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -47,13 +47,47 @@ use smithy_server_runtime::MultiServiceRouter;
 // The awsQuery form encoder and the XML element readers this crate writes ONCE
 // (`tests/all/query_wire.rs`): "Nothing new should write another one — call this module."
 use super::query_wire::{elements, form_encode, opt_element};
-use service_com_amazonaws_cloudformation_cloudformation::state::{
-    failed_action, resource_failure_summary,
-};
 
 /// Long enough for the stack's clock-owed span (`STATUS_TRANSITION_DELAY`, 500 ms) to come
 /// due, so the stack reports the deployment it completed.
 const PAST_STACK_SPAN: Duration = Duration::from_millis(900);
+
+/// How long a case gives a stack's operation to settle, and how often it looks again: far
+/// longer than the span above, so a loaded host cannot fail a case — the STATUS appearing is
+/// what ends the wait, never the clock.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+/// See [`SETTLE_DEADLINE`].
+const SETTLE_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Poll `DescribeStacks` the way a client's waiter does and answer the body that reported the
+/// status the stack SETTLED on — the first status that is not an operation in flight.
+async fn settled_stack(
+    router: &MultiServiceRouter,
+    region: &str,
+    case: &str,
+    stack: &str,
+) -> String {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) =
+            cloudformation(router, region, "DescribeStacks", &[("StackName", stack)]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with {body}"
+        );
+        if !opt_element(&body, "StackStatus")
+            .unwrap_or_default()
+            .ends_with("_IN_PROGRESS")
+        {
+            return body;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the stack's operation never settled: {body}"
+        );
+        tokio::time::sleep(SETTLE_POLL_INTERVAL).await;
+    }
+}
 
 /// The longest name CodeDeploy accepts for any of these resources: `ApplicationName`,
 /// `DeploymentGroupName` and `DeploymentConfigName` are each `@length(min: 1, max: 100)`
@@ -1131,27 +1165,19 @@ async fn a_deployment_group_declaring_no_application_fails_the_stack() {
         status, 200,
         "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
     );
-    tokio::time::sleep(PAST_STACK_SPAN).await;
-
-    let (_, described) = cloudformation(
-        &router,
-        region,
-        "DescribeStacks",
-        &[("StackName", "codedeploy-no-application")],
-    )
-    .await;
+    let described = settled_stack(&router, region, case, "codedeploy-no-application").await;
     assert_eq!(
         opt_element(&described, "StackStatus").as_deref(),
         Some("ROLLBACK_COMPLETE"),
         "case {case:?}: expected the failed create to be rolled back, got {described}"
     );
-    // The STACK's reason is the summary naming the resource that failed; WHICH property
-    // the declaration lacks is that resource's own diagnosis, on its event.
+    // A rollback that was carried out reports no stack-level reason: the summary naming the
+    // resource that failed is on the events of the create that failed, and WHICH property the
+    // declaration lacks is that resource's own diagnosis, on its event.
     let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
-    assert_eq!(
-        reason,
-        resource_failure_summary(failed_action::CREATE, ["Group"]),
-        "case {case:?}: expected the stack reason to summarise what failed, got {reason:?}"
+    assert!(
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
     );
     let (_, events) = cloudformation(
         &router,
@@ -1223,24 +1249,18 @@ async fn a_deployment_group_the_owning_service_refuses_fails_the_stack() {
         status, 200,
         "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
     );
-    tokio::time::sleep(PAST_STACK_SPAN).await;
-
-    let (_, described) = cloudformation(
-        &router,
-        region,
-        "DescribeStacks",
-        &[("StackName", "codedeploy-unknown-application")],
-    )
-    .await;
+    let described = settled_stack(&router, region, case, "codedeploy-unknown-application").await;
     assert_eq!(
         opt_element(&described, "StackStatus").as_deref(),
         Some("ROLLBACK_COMPLETE"),
         "case {case:?}: expected the failed create to be rolled back, got {described}"
     );
+    // A rollback that was carried out reports no stack-level reason: which resource failed is
+    // on the events of the create that failed.
     let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
     assert!(
-        reason.contains("Group"),
-        "case {case:?}: expected the failure to name the resource, got {reason:?}"
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
     );
 
     let (status, read) = codedeploy(

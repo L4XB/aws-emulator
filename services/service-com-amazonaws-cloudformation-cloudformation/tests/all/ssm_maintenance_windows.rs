@@ -541,9 +541,21 @@ async fn a_target_of_a_window_systems_manager_does_not_hold_fails_the_resource()
         "case {case:?}: expected the stack to roll back rather than report a target nothing \
          registered, got {described}"
     );
+    // A rollback that was carried out reports no stack-level reason: which resource failed is
+    // on the events of the create that failed.
     let reason = xml_text(&described, "StackStatusReason").unwrap_or_default();
     assert!(
-        reason.contains("OrphanTarget"),
-        "case {case:?}: expected the failure to name the resource that failed, got {reason:?}"
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+    );
+    let (_, events) = call(
+        &router,
+        "DescribeStackEvents",
+        &[member("StackName", stack_name)],
+    )
+    .await;
+    assert!(
+        events.contains("OrphanTarget"),
+        "case {case:?}: expected an event naming the resource that failed, got {events}"
     );
 }

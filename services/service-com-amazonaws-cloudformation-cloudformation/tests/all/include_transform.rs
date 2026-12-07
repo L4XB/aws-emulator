@@ -477,24 +477,14 @@ async fn an_include_that_cannot_be_read_fails_the_stack_and_provisions_nothing()
             "case {:?}: a failed transform must roll the stack back, got {described}",
             row.case
         );
-        let reported = xml_text(&described, "StackStatusReason").unwrap_or_default();
+        // A rollback that was carried out reports no stack-level reason: the transform's own
+        // diagnostic is on the events of the operation that failed, read just below.
+        let settled_reason = xml_text(&described, "StackStatusReason").unwrap_or_default();
         assert!(
-            reported.contains(row.reason),
-            "case {:?}: expected the reason to carry {:?}, got {reported:?}",
-            row.case,
-            row.reason
-        );
-        // The failure is the TRANSFORM's, not a resource's: nothing was asked of Amazon S3
-        // for the resource, so no refusal of it can be what the stack reports.
-        assert!(
-            !reported.contains("failed to create"),
-            "case {:?}: the reason must name the transform rather than a resource, got \
-             {reported:?}",
+            settled_reason.is_empty(),
+            "case {:?}: expected no reason on the rolled-back stack, got {settled_reason:?}",
             row.case
         );
-
-        // The same reason is in the stack's event log, which is where a client that polled
-        // the create reads it.
         let (status, events) = call(
             &router,
             "DescribeStackEvents",
@@ -512,6 +502,23 @@ async fn an_include_that_cannot_be_read_fails_the_stack_and_provisions_nothing()
             "case {:?}: expected an event carrying {:?}, got {reasons:?}",
             row.case,
             row.reason
+        );
+        // The diagnostic the transform failure reports, as the event carries it: the one
+        // whose rollback-clause variant is in the log beside it.
+        let reported = reasons
+            .iter()
+            .find(|reason| {
+                reason.contains(row.reason) && reasons.contains(&rollback_requested(reason))
+            })
+            .cloned()
+            .unwrap_or_default();
+        // The failure is the TRANSFORM's, not a resource's: nothing was asked of Amazon S3
+        // for the resource, so no refusal of it can be what the events report.
+        assert!(
+            !reported.is_empty() && !reported.contains("failed to create"),
+            "case {:?}: the reason must name the transform rather than a resource, got \
+             {reported:?} among {reasons:?}",
+            row.case
         );
         // ...and it is an event reason of its OWN, verbatim: processing the template is
         // what failed, so nothing was ever asked of the service that owns the resource and

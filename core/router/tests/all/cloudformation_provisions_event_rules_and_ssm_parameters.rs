@@ -948,12 +948,24 @@ async fn a_resource_whose_name_is_already_held_fails_the_stack() {
                 .await;
         let reason = opt_element(&second, "StackStatusReason").unwrap_or_default();
         // The name was already held when the second create was weighed, so CloudFormation
-        // refused that deployment at its pre-deployment validation: the stack carries the
-        // summary over that stage's errors, and which resource collided with what is the detail
-        // on the validation result `DescribeEvents` reports.
-        assert_eq!(
-            reason, VALIDATION_SUMMARY,
-            "case {case:?}: expected the pre-deployment validation summary, got {reason:?}"
+        // refused that deployment at its pre-deployment validation — and the rollback that
+        // failure owes was carried out, so the stack reports no reason at all: the summary over
+        // that stage's errors is on the events of the create that failed, with the collision
+        // itself on the validation result `DescribeEvents` reports.
+        assert!(
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+        );
+        let (_, events) = cloudformation(
+            &router,
+            region,
+            "DescribeStackEvents",
+            &[("StackName", stack_names[1])],
+        )
+        .await;
+        assert!(
+            events.contains(VALIDATION_SUMMARY),
+            "case {case:?}: expected an event carrying the validation summary, got {events}"
         );
     }
 

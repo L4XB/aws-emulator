@@ -511,10 +511,12 @@ async fn a_refused_validation_reports_the_aggregate_reason_and_the_detail_apart(
         let aggregate = validation_summary(1);
         let detail = already_exists(EVENT_BUS_TYPE, row.declared);
         if row.collides {
+            // A rollback that was carried out reports no stack-level reason: the aggregate
+            // sentence is on the stack's own failure event, asserted below.
             let settled_reason = opt_element(&settled, "StackStatusReason").unwrap_or_default();
-            assert_eq!(
-                settled_reason, aggregate,
-                "case {case:?}: expected the stack to report {aggregate:?}, got \
+            assert!(
+                settled_reason.is_empty(),
+                "case {case:?}: expected no reason on the rolled-back stack, got \
                  {settled_reason:?}"
             );
         }

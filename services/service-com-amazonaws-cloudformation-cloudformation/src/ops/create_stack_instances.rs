@@ -137,8 +137,14 @@ struct Prepared {
     /// failed before any owning service was asked for a resource.
     cannot_deploy: Option<String>,
     /// Why CLOUDFORMATION refused this instance's deployment before anything was asked of
-    /// any owning service ([`crate::state::StoredStack::unresolved_cross_stack_failure`]).
+    /// any owning service ([`crate::state::StoredStack::unresolved_cross_stack_failure`], and
+    /// the PRE-DEPLOYMENT existence check this operation runs over the resources the instance
+    /// would create).
     refused: Option<String>,
+    /// Whether that refusal is the PRE-DEPLOYMENT VALIDATION stage's, which decides how the
+    /// instance stack's own failed event reports it
+    /// ([`crate::state::StoredStack::fail_transition_on_validation`]).
+    refused_by_validation: bool,
 }
 
 /// One instance's stack, as the write block hands it to the provisioning walk that creates
@@ -157,8 +163,12 @@ struct Deployment {
     cannot_deploy: Option<String>,
     /// Why CLOUDFORMATION refused this instance's deployment before anything was asked of
     /// any owning service: its template imports an export nothing publishes in the
-    /// instance's Region ([`crate::state::StoredStack::unresolved_cross_stack_failure`]).
+    /// instance's Region ([`crate::state::StoredStack::unresolved_cross_stack_failure`]), or
+    /// a resource it would create is already there ([`crate::state::early_validation`]).
     refused: Option<String>,
+    /// Whether that refusal is the PRE-DEPLOYMENT VALIDATION stage's
+    /// ([`crate::state::StoredStack::fail_transition_on_validation`]).
+    refused_by_validation: bool,
     /// The stack identity and tags CloudFormation gives each created resource.
     provenance: crate::state::provisioning::StackProvenance,
 }
@@ -296,6 +306,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+        // "The user-specified preferences for how CloudFormation performs a StackSet
+        // operation": what this request asked for, read once — it decides the order the
+        // target Regions are deployed in and how many failures each of them tolerates
+        // ([`crate::state::stack_set_instance_outcomes`]), and it is what the operation
+        // reports back.
+        let preferences = input
+            .operation_preferences
+            .as_ref()
+            .map(crate::state::stack_sets::stored_preferences);
         // "The operation ID also functions as an idempotency token": the caller's when it
         // named one, otherwise the one CloudFormation assigns the operation.
         let operation_id = input
@@ -511,39 +530,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Applying the template's transforms is caller-sized work, so it happens HERE,
         // between the two locks, and once for every instance this request deploys.
         let processed_template = crate::state::template::process(&template_body);
+        // ...and the values every expression of that template resolves against, which is the
+        // scope the physical names an instance would create are computed in
+        // ([`crate::state::early_validation::named_resources`]). One reading for every
+        // instance: they all deploy the same template with the same values, in their own
+        // Region.
+        let parameter_values = crate::state::parameter_value_map(&overrides);
 
         // What a `Fn::ImportValue` in the stack set's template resolves against, per TARGET
         // Region: a stack instance's template resolves its imports against the Region the
         // instance is deployed IN, the way any other stack of that Region does. Read under
         // ONE short lock, before any template is evaluated, so the evaluations below happen
         // with the store UNLOCKED.
-        let (exports_by_region, stack_outputs_by_region): (
-            ::std::collections::BTreeMap<String, ::std::collections::BTreeMap<String, String>>,
-            ::std::collections::BTreeMap<String, crate::state::stack_outputs::Values>,
-        ) = {
+        let mut exports_by_region = ::std::collections::BTreeMap::new();
+        // ...and what an `Fn::GetStackOutput` in it reads, per TARGET Region and for the same
+        // reason: the outputs of the stacks of the Region the instance is deployed in.
+        let mut stack_outputs_by_region = ::std::collections::BTreeMap::new();
+        // ...and which physical names the live stacks of each target Region already manage,
+        // read in the same breath: a name one of them holds is CloudFormation's own to report
+        // on the resource rather than the pre-deployment stage's to fail
+        // ([`crate::state::early_validation::named_additions`]).
+        let mut managed_names_by_region = ::std::collections::BTreeMap::new();
+        {
             let mut store = state.lock();
             store.settle(now);
-            (
-                regions
-                    .iter()
-                    .map(|target_region| {
-                        (target_region.clone(), store.exported_values(target_region))
-                    })
-                    .collect(),
-                // ...and what an `Fn::GetStackOutput` in it reads, per TARGET Region and for
-                // the same reason: the outputs of the stacks of the Region the instance is
-                // deployed in.
-                regions
-                    .iter()
-                    .map(|target_region| {
-                        (
-                            target_region.clone(),
-                            store.stack_output_values(target_region),
-                        )
-                    })
-                    .collect(),
-            )
-        };
+            for target_region in &regions {
+                exports_by_region
+                    .insert(target_region.clone(), store.exported_values(target_region));
+                stack_outputs_by_region
+                    .insert(target_region.clone(), store.stack_output_values(target_region));
+                managed_names_by_region.insert(
+                    target_region.clone(),
+                    store.managed_physical_names(target_region),
+                );
+            }
+        }
 
         // Each instance's stack: created in the TARGET Region, from the stack set's
         // template, and answered while its create is still in progress — exactly as
@@ -591,13 +612,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // stack": an export name nothing publishes in the instance's own Region has
                 // no value to import, so CloudFormation refuses this deployment before
                 // anything is asked of the services that own the resources.
-                let refused = stack.unresolved_cross_stack_failure();
+                let mut refused = stack.unresolved_cross_stack_failure();
+                // The PRE-DEPLOYMENT existence check, over the resources THIS instance would
+                // create in ITS OWN Region: deploying a stack instance is deploying that
+                // instance's stack, so the stage every operation that deploys a template runs
+                // runs here too ([`crate::state::early_validation`]) — a resource the
+                // instance would make under a physical name the service that owns the type
+                // already holds in that Region cannot be created, so CloudFormation refuses
+                // the deployment itself, nothing is asked of any owning service, and the
+                // failure is reported as the validation result it is. The question is put
+                // with no store lock held, exactly where `CreateStack` puts it, and not at
+                // all for a deployment already refused above, whose one diagnostic is that
+                // refusal.
+                let mut conflicting = None;
+                if refused.is_none() && cannot_deploy.is_none() {
+                    let candidates = crate::state::early_validation::named_additions(
+                        stack.processed_stage_body(),
+                        crate::state::template::StackScope {
+                            region: target_region,
+                            stack_name: &stack.stack_name,
+                            stack_id: &stack.stack_id,
+                            notification_arns: &stack.notification_arns,
+                        },
+                        &parameter_values,
+                        // A create manages nothing yet: every resource the template declares
+                        // is one this deployment would create.
+                        &[],
+                        managed_names_by_region
+                            .get(target_region)
+                            .map(|managed| managed.as_slice())
+                            .unwrap_or_default(),
+                    );
+                    conflicting =
+                        crate::state::early_validation::taken_names(ctx, target_region, &candidates)
+                            .await
+                            .into_iter()
+                            .next();
+                }
+                // The failure the stage reports on the stack is the SUMMARY over its errors,
+                // with each error's own detail on the validation result recorded for the
+                // resource it failed on — which is what `DescribeEvents` reports for a
+                // failure CloudFormation caught before provisioning
+                // ([`crate::state::early_validation::validation_failure_summary`]).
+                if let Some(conflicting) = &conflicting {
+                    stack.record_validation_failure(
+                        now,
+                        &conflicting.logical_id,
+                        &conflicting.resource_type,
+                        crate::state::early_validation::name_conflict_failure(conflicting),
+                        Some(operation_id.clone()),
+                        Some(operation_id.clone()),
+                    );
+                    // ONE error: the check refuses the deployment on the first resource whose
+                    // identifier the owning service already holds.
+                    refused = Some(crate::state::early_validation::validation_failure_summary(1));
+                }
                 prepared.push(Prepared {
                     stack,
                     account: account.clone(),
                     region: target_region.clone(),
                     cannot_deploy,
                     refused,
+                    refused_by_validation: conflicting.is_some(),
                 });
             }
         }
@@ -666,6 +742,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 region: target_region,
                 cannot_deploy,
                 refused,
+                refused_by_validation,
             } in prepared
             {
                 let stack_id = stack.stack_id.clone();
@@ -706,6 +783,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     declared,
                     cannot_deploy,
                     refused,
+                    refused_by_validation,
                     provenance,
                 });
             }
@@ -717,10 +795,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     operation_action::CREATE,
                     now,
                 );
-                operation.preferences = input
-                    .operation_preferences
-                    .as_ref()
-                    .map(crate::state::stack_sets::stored_preferences);
+                operation.preferences = preferences.clone();
                 operation.administration_role_arn = stack_set.administration_role_arn.clone();
                 operation.execution_role_name = stack_set.execution_role_name.clone();
                 stack_set.record_operation(operation);
@@ -737,51 +812,159 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // follows from them below, so nothing reports a success for work that did not
         // complete.
         let mut failed_instances: Vec<(String, String, String)> = Vec::new();
+        // ...and one per instance this operation did NOT attempt: "if the operation is
+        // stopped in a Region, CloudFormation doesn't attempt the operation in any subsequent
+        // Regions" (`FailureToleranceCount`), so a deployment the stop left behind is
+        // reported as the cancellation it is rather than as a failure of its own.
+        let mut cancelled_instances: Vec<(String, String, String)> = Vec::new();
         // How this emulator is reached, kept for the work a provider's answer owes once it
         // lands out of band ([`crate::state::provider_driver`]): an instance's stack can
         // declare a custom resource, whose answer arrives at a plane that is not a handler,
         // and what that answer makes due is a call only a handler can make. Remembered
         // BEFORE the walks below publish anything.
         state.lock().remember_provisioning_reach(ctx);
-        for deployment in deployments {
-            let materialised = crate::state::provisioning::reconcile(
-                ctx,
-                &deployment.region,
-                &deployment.provenance,
-                deployment.declared,
-                &[],
-                deployment.refused,
-                // A stack instance's create removes nothing of its own.
-                crate::state::provisioning::Policies::Honoured,
-            )
-            .await;
-            let mut store = state.lock();
-            // A template this service could not deploy at all failed the create before any
-            // service was asked for a resource, and that reason is the instance's.
-            let mut failure_reason = deployment.cannot_deploy;
-            if let Some(stack) = store.resolve_mut(&deployment.region, &deployment.stack_id) {
-                stack.schedule_resource_events(&materialised.transitions);
-                stack.record_materialised_resources(materialised.resources);
-                if let Some(failure) = materialised.failure {
-                    stack.fail_transition(
-                        ::std::time::SystemTime::now(),
-                        status::CREATE_FAILED,
-                        failure.clone(),
-                    );
-                    // What the INSTANCE reports is the failure as a stack instance states
-                    // one — the resource of its stack that the deployment could not carry
-                    // through, named ([`crate::state::stack_set_instance_stacks`]) — so a
-                    // failure this walk found and one the clock finds later read alike. A
-                    // deployment with no resource of its own to name keeps this walk's own
-                    // account of it.
-                    failure_reason = Some(
-                        crate::state::stack_set_instance_stacks::failure_reason(stack)
-                            .unwrap_or(failure),
-                    );
+        // The target Regions in the order this operation performs them in
+        // ([`crate::state::stack_set_instance_outcomes::regions_in_order`]), each with the
+        // deployments it holds: the tolerance is read PER REGION, so the Region a deployment
+        // belongs to is what its outcome counts towards.
+        let ordered: Vec<String> = crate::state::stack_set_instance_outcomes::regions_in_order(
+            preferences.as_ref(),
+            &regions,
+        );
+        // Whether a Region this operation stops in HAS subsequent Regions to leave
+        // unattempted: only one deploying its Regions one at a time does.
+        let one_region_at_a_time =
+            crate::state::stack_set_instance_outcomes::regions_one_at_a_time(preferences.as_ref());
+        let mut remaining = deployments;
+        let mut stopped = false;
+        for target_region in ordered {
+            let (here, rest): (Vec<Deployment>, Vec<Deployment>) = remaining
+                .into_iter()
+                .partition(|deployment| deployment.region == target_region);
+            remaining = rest;
+            // The operation was stopped in an earlier Region, so this one is never attempted:
+            // nothing is asked of any owning service for it, and the stack each of its
+            // deployments had been given is no stack CloudFormation created — the deployment
+            // that would have created it did not run.
+            if stopped {
+                for deployment in here {
+                    cancelled_instances.push((
+                        deployment.account,
+                        deployment.region,
+                        deployment.stack_id,
+                    ));
+                }
+                continue;
+            }
+            let acted_on = here.len();
+            let mut failed_here = 0_usize;
+            for deployment in here {
+                let materialised = crate::state::provisioning::reconcile(
+                    ctx,
+                    &deployment.region,
+                    &deployment.provenance,
+                    deployment.declared,
+                    &[],
+                    deployment.refused,
+                    // A stack instance's create removes nothing of its own.
+                    crate::state::provisioning::Policies::Honoured,
+                )
+                .await;
+                let mut store = state.lock();
+                // A template this service could not deploy at all failed the create before
+                // any service was asked for a resource, and that reason is the instance's.
+                let mut failure_reason = deployment.cannot_deploy;
+                if let Some(stack) = store.resolve_mut(&deployment.region, &deployment.stack_id) {
+                    stack.schedule_resource_events(&materialised.transitions);
+                    stack.record_materialised_resources(materialised.resources);
+                    if let Some(failure) = materialised.failure {
+                        let failed_at = ::std::time::SystemTime::now();
+                        // A failure the PRE-DEPLOYMENT VALIDATION stage reached ran before
+                        // anything was asked of any owning service, so no resource of this
+                        // stack has an event that could carry it: the stack's own failed
+                        // event is the one report of it, with the detailed status the model
+                        // gives a validation failure, and the validation's own detail stays
+                        // on the result event `DescribeEvents` reports
+                        // ([`crate::state::StoredStack::fail_transition_on_validation`]). The
+                        // instance's stack rests in that failed status — a stack-set
+                        // deployment rolls no instance back.
+                        if deployment.refused_by_validation {
+                            stack.fail_transition_on_validation(
+                                failed_at,
+                                status::CREATE_FAILED,
+                                failure.clone(),
+                                true,
+                            );
+                        } else {
+                            stack.fail_transition(
+                                failed_at,
+                                status::CREATE_FAILED,
+                                failure.clone(),
+                            );
+                        }
+                        // What the INSTANCE reports is the failure as a stack instance states
+                        // one — the resource of its stack that the deployment could not carry
+                        // through, named ([`crate::state::stack_set_instance_stacks`]) — so a
+                        // failure this walk found and one the clock finds later read alike. A
+                        // deployment with no resource of its own to name keeps this walk's
+                        // own account of it.
+                        failure_reason = Some(
+                            crate::state::stack_set_instance_stacks::failure_reason(stack)
+                                .unwrap_or(failure),
+                        );
+                    }
+                }
+                if let Some(reason) = failure_reason {
+                    failed_here += 1;
+                    failed_instances.push((deployment.account, deployment.region, reason));
                 }
             }
-            if let Some(reason) = failure_reason {
-                failed_instances.push((deployment.account, deployment.region, reason));
+            // "The number of accounts per Region this operation can fail in before
+            // CloudFormation stops the operation in that Region. If the operation is stopped
+            // in a Region, CloudFormation doesn't attempt the operation in any subsequent
+            // Regions": the count is this Region's own, read against the tolerance resolved
+            // for it — the same threshold the operation's conclusion is computed against
+            // ([`crate::state::stack_set_instance_outcomes::tolerated_failures`]), so a
+            // deployment the tolerance absorbed goes on to the Regions after it.
+            if one_region_at_a_time
+                && failed_here
+                    > crate::state::stack_set_instance_outcomes::tolerated_failures(
+                        preferences.as_ref(),
+                        acted_on,
+                    )
+            {
+                stopped = true;
+            }
+        }
+
+        if !cancelled_instances.is_empty() {
+            let mut store = state.lock();
+            // The stack a cancelled deployment had been given is removed again: the
+            // deployment never ran, so nothing was asked of any owning service and no stack
+            // of that Region exists — a record left behind would report a create nothing is
+            // carrying out.
+            let abandoned: ::std::collections::BTreeSet<&str> = cancelled_instances
+                .iter()
+                .map(|(_, _, stack_id)| stack_id.as_str())
+                .collect();
+            store
+                .stacks
+                .retain(|stack| !abandoned.contains(stack.stack_id.as_str()));
+            if let Some(stack_set) = store.resolve_stack_set_mut(&region, &stack_set_id) {
+                for (account, target_region, _) in &cancelled_instances {
+                    if let Some(instance) = stack_set
+                        .instances
+                        .iter_mut()
+                        .find(|held| held.is_in(account, target_region))
+                    {
+                        // "CANCELLED: The operation in the specified account and Region has
+                        // been canceled" — which is what a deployment the stop in an earlier
+                        // Region left unattempted is, and it deploys no stack.
+                        instance.detailed_status = detailed_status::CANCELLED.to_string();
+                        instance.status_reason = None;
+                        instance.stack_id = None;
+                    }
+                }
             }
         }
 

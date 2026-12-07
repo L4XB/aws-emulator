@@ -35,9 +35,7 @@ use crate::stack_lifecycle::{
     acknowledging_iam, call, create_stack, describe_stack, member, resource_event_reason,
     router, wait_for_the_transition, xml_text, xml_texts, ACCOUNT_ID, REGION,
 };
-use service_com_amazonaws_cloudformation_cloudformation::state::{
-    failed_action, resource_failure_summary, resource_status,
-};
+use service_com_amazonaws_cloudformation_cloudformation::state::resource_status;
 
 /// The `X-Amz-Target` prefix CodePipeline's OPERATIONS.md records.
 const CODEPIPELINE_TARGET_PREFIX: &str = "CodePipeline_20150709";
@@ -787,12 +785,12 @@ async fn a_refused_resource_fails_the_deployment() {
         Some("ROLLBACK_COMPLETE"),
         "expected the failed create to be rolled back, got {status:?} ({reason:?})"
     );
+    // A rollback that was carried out reports no stack-level reason: the summary naming the
+    // refused resource is on the events of the create that failed.
     let reason = reason.unwrap_or_default();
-    assert_eq!(
-        reason,
-        resource_failure_summary(failed_action::CREATE, ["Flow"]),
-        "expected the stack reason to be the summary naming the refused resource, got \
-         {reason:?}"
+    assert!(
+        reason.is_empty(),
+        "expected no reason on the rolled-back stack, got {reason:?}"
     );
     // The owning service's own refusal is the failing RESOURCE's diagnosis, reported on
     // that resource's event rather than folded into the stack's summary.
@@ -903,12 +901,12 @@ async fn a_declaration_missing_a_required_property_fails_the_deployment() {
         Some("ROLLBACK_COMPLETE"),
         "expected the failed create to be rolled back, got {status:?} ({reason:?})"
     );
+    // A rollback that was carried out reports no stack-level reason: the summary naming the
+    // resource that failed is on the events of the create that failed.
     let reason = reason.unwrap_or_default();
-    assert_eq!(
-        reason,
-        resource_failure_summary(failed_action::CREATE, ["Role"]),
-        "expected the stack reason to be the summary naming the resource that failed, got \
-         {reason:?}"
+    assert!(
+        reason.is_empty(),
+        "expected no reason on the rolled-back stack, got {reason:?}"
     );
     // WHICH property is missing is the resource's own diagnosis: it is reported on that
     // resource's event.

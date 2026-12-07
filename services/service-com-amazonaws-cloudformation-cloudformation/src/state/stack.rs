@@ -2477,9 +2477,13 @@ impl StoredStack {
             // would put back is held nowhere else.
             self.previous_configuration = None;
         }
-        // The reason the terminal status carries: the one the operation failed with, and
-        // nothing for one that completed.
-        self.status_reason = pending.status_reason.clone();
+        // The reason the terminal status carries: the one the operation failed with, the
+        // deployment MODE's own word about an operation it completed
+        // ([`super::express_completion_reason`]), and nothing for a standard one that
+        // completed.
+        self.status_reason = pending.status_reason.clone().or_else(|| {
+            super::express_completion_reason(self.deploys_in_express_mode(), &self.status)
+        });
         if completing_deletion || self.status == status::ROLLBACK_COMPLETE {
             // "The time the stack was deleted" (`Stack$DeletionTime`): the instant
             // CloudFormation finished disposing of the stack's resources, which a deletion
@@ -4079,6 +4083,16 @@ impl StoredStack {
         }
     }
 
+    /// Whether the operations of this stack run in the EXPRESS deployment mode — the one
+    /// reading of `DeploymentConfig$Mode` on a stack, for everything that mode decides: how
+    /// the failure of the resources a deployment was creating is summarised
+    /// ([`super::create_action`]) and what an operation it completed reports
+    /// ([`super::express_completion_reason`]).
+    pub fn deploys_in_express_mode(&self) -> bool {
+        super::stored_deployment_mode(self.deployment_config.as_ref())
+            == Some(super::DEPLOYMENT_MODE_EXPRESS)
+    }
+
     /// What CloudFormation records on, and propagates to, every resource it provisions for
     /// this stack: the stack's identity and the stack-level `Tags` in force
     /// ([`provisioning::StackProvenance`]).
@@ -4098,8 +4112,7 @@ impl StoredStack {
             capabilities: self.capabilities.clone(),
             // The mode the stack's deployments run in, which is part of how a failure of
             // these resources is reported ([`provisioning::StackProvenance::express`]).
-            express: super::stored_deployment_mode(self.deployment_config.as_ref())
-                == Some(super::DEPLOYMENT_MODE_EXPRESS),
+            express: self.deploys_in_express_mode(),
             // A deployment reverts a resource whose change it failed only where it is one
             // that CHANGES resources the stack already has: the operation deploying such a
             // template is what says so, and how that revert is reported

@@ -394,11 +394,13 @@ async fn a_name_the_owning_service_holds_fails_the_create_before_provisioning() 
              ({described})"
         );
         if collides {
+            // A rollback that was carried out reports no stack-level reason: the validation
+            // summary is on the stack's own failure event, asserted below.
             let settled_reason = xml_text(&described, "StackStatusReason").unwrap_or_default();
-            assert_eq!(
-                settled_reason, reported,
-                "case {case:?}: expected the stack to report the validation summary \
-                 {reported:?}, got {settled_reason:?}"
+            assert!(
+                settled_reason.is_empty(),
+                "case {case:?}: expected no reason on the rolled-back stack, got \
+                 {settled_reason:?}"
             );
         }
 

@@ -647,10 +647,13 @@ async fn a_managed_name_is_refused_at_the_stage_the_owning_creates_errors_decide
                 "case {case:?}: expected the stack's failure event to report \
                  {DETAILED_STATUS_VALIDATION_FAILED} and {aggregate:?}, got {event:?}"
             );
+            // ...while the rolled-back stack itself reports no `StackStatusReason`: that
+            // status is one the rollback carried through, so the aggregate sentence is read
+            // off the event above.
             let settled_reason = opt_element(&settled, "StackStatusReason").unwrap_or_default();
-            assert_eq!(
-                settled_reason, aggregate,
-                "case {case:?}: expected the stack to report {aggregate:?}, got \
+            assert!(
+                settled_reason.is_empty(),
+                "case {case:?}: expected no reason on the rolled-back stack, got \
                  {settled_reason:?}"
             );
 

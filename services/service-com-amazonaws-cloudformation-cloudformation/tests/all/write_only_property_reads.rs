@@ -178,10 +178,18 @@ async fn a_read_of_a_write_only_property_can_never_resolve() {
                     Expect::WriteOnly(_) => write_only_attribute(attribute),
                     _ => unsupported_attribute(attribute),
                 };
-                assert_eq!(
-                    reason, expected,
-                    "case {case:?}: expected CloudFormation's own sentence for the read, got \
-                     {reason:?}"
+                // A rollback that was carried out reports no stack-level reason:
+                // CloudFormation's own sentence for the read is on the events of the create
+                // that failed.
+                assert!(
+                    reason.is_empty(),
+                    "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+                );
+                let reported = crate::harness::stack_event_reasons(&router, REGION, row.stack)
+                    .await;
+                assert!(
+                    reported.iter().any(|carried| carried.contains(&expected)),
+                    "case {case:?}: expected an event carrying {expected:?}, got {reported:?}"
                 );
                 // ...and the rollback took the parameter down again, so nothing the failed
                 // deployment created is left in the service that owns it.

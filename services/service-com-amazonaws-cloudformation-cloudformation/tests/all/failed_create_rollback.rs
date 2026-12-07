@@ -271,14 +271,20 @@ async fn a_create_whose_resource_is_refused_is_unwound_as_on_failure_says() {
                     row.case
                 );
                 // The STACK's reason is the summary sentence naming the resource that
-                // failed, and nothing else; IAM's own refusal is reported on that
-                // resource's event instead, where a client reads the per-resource cause.
+                // failed where the stack RESTS in that failure, and nothing at all where
+                // its rollback was carried out: the rolled-back status explains itself, and
+                // the summary is on the event that opened the rollback. IAM's own refusal is
+                // reported on the failed resource's event either way, which is where a client
+                // reads the per-resource cause.
                 let reason = xml_text(&described, "StackStatusReason").unwrap_or_default();
+                let expected_reason = if row.expected == Unwound::RolledBack {
+                    String::new()
+                } else {
+                    resource_failure_summary(failed_action::CREATE, ["ZRole"])
+                };
                 assert_eq!(
-                    reason,
-                    resource_failure_summary(failed_action::CREATE, ["ZRole"]),
-                    "case {:?}: expected the stack reason to be the summary of what failed, \
-                     got {reason:?}",
+                    reason, expected_reason,
+                    "case {:?}: expected the stack reason {expected_reason:?}, got {reason:?}",
                     row.case
                 );
                 let on_the_resource = resource_event_reason(

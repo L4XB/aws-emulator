@@ -39,9 +39,6 @@ use smithy_server_runtime::MultiServiceRouter;
 // The awsQuery form encoder and the XML element readers this crate writes ONCE
 // (`tests/all/query_wire.rs`): "Nothing new should write another one — call this module."
 use super::query_wire::{elements, form_encode, opt_element};
-use service_com_amazonaws_cloudformation_cloudformation::state::{
-    failed_action, resource_failure_summary,
-};
 
 /// How long a test waits for a status the CLOCK owes — the stack's own transition and the
 /// provisioning of the Route 53 Resolver resources it declares — before giving up, and how
@@ -956,13 +953,13 @@ async fn a_rule_through_an_inbound_endpoint_fails_the_stack() {
     );
     let described =
         stack_reporting(&router, case, region, "resolver-refused", "ROLLBACK_COMPLETE").await;
-    // The STACK's reason summarises which resource failed; Route 53 Resolver's own
-    // refusal is reported on that resource's event.
+    // A rollback that was carried out reports no stack-level reason: the summary of which
+    // resource failed is on the events of the create that failed, and Route 53 Resolver's own
+    // refusal is on that resource's event.
     let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
-    assert_eq!(
-        reason,
-        resource_failure_summary(failed_action::CREATE, ["Rule"]),
-        "case {case:?}: expected the stack reason to summarise what failed, got {reason:?}"
+    assert!(
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
     );
     let (_, events) = cloudformation(
         &router,

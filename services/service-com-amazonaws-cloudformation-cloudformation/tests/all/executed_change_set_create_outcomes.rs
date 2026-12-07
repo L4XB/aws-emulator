@@ -391,10 +391,12 @@ async fn an_executed_create_change_set_settles_the_stack_it_left_in_review() {
             row.case
         );
         // The STACK's reason is the summary sentence naming the resources the operation could
-        // not carry through, and nothing for one that completed; the owning service's own
-        // refusal is reported on that resource's event instead.
+        // not carry through, nothing for one that completed, and nothing for one whose
+        // ROLLBACK was carried out — the rolled-back status explains itself, and the failure
+        // it followed is on the events of the operation that failed; the owning service's own
+        // refusal is reported on that resource's event either way.
         let expected_reason = match row.settles_to {
-            Settles::Completed => None,
+            Settles::Completed | Settles::RolledBack => None,
             _ => Some(resource_failure_summary(failed_action::CREATE, ["ZRole"])),
         };
         assert_eq!(

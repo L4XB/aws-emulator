@@ -453,10 +453,16 @@ async fn an_include_whose_object_is_not_a_template_fragment_fails_with_the_servi
                 );
             }
         }
+        // ...and the stack the rollback left reports no reason of its own: a rollback that was
+        // carried out has nothing to explain, so the sentence is read off those events alone.
         assert!(
-            stack_reason.contains(CONTENT_REASON),
-            "case {:?}: expected the stack's reason to carry {CONTENT_REASON:?}, got \
-             {stack_reason:?}",
+            stack_reason.is_empty(),
+            "case {:?}: expected no reason on the rolled-back stack, got {stack_reason:?}",
+            row.case
+        );
+        assert!(
+            reasons.iter().any(|reason| reason.contains(CONTENT_REASON)),
+            "case {:?}: expected an event carrying {CONTENT_REASON:?}, got {reasons:?}",
             row.case
         );
         // The transform fails before anything is provisioned.

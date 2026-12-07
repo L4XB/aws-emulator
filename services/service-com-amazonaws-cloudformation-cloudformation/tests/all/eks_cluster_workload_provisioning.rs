@@ -1060,10 +1060,19 @@ async fn a_stack_fails_when_the_declared_workload_cannot_be_created() {
             stack_event_reasons(&router, REGION, &stack_name).await
         );
         let body = settled_stack(case, &router, REGION, &stack_name).await;
+        // A rollback that was carried out reports no stack-level reason: which resource
+        // failed is on the events of the create that failed, read above.
         assert!(
-            xml_text(&body, "StackStatusReason")
-                .is_some_and(|reason| reason.contains(logical_id)),
-            "case {case:?}: expected the failure to name the declared resource, got {body}"
+            xml_text(&body, "StackStatusReason").is_none(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {body}"
+        );
+        assert!(
+            stack_event_reasons(&router, REGION, &stack_name)
+                .await
+                .iter()
+                .any(|reason| reason.contains(logical_id)),
+            "case {case:?}: expected an event naming the declared resource, got {:?}",
+            stack_event_reasons(&router, REGION, &stack_name).await
         );
 
         // And nothing was left behind for a resource the stack does not record.

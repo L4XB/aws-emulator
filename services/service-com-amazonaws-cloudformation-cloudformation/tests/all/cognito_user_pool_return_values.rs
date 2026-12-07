@@ -406,17 +406,13 @@ async fn an_attribute_the_type_does_not_publish_fails_the_deployment() {
     .to_string();
 
     let response = deploy_failing(&case, &body).await;
-    // The stack reports the read it could not resolve, naming the attribute and the type
-    // whose schema does not declare it — and publishes no outputs at all, the rollback having
-    // taken the pool back down.
+    // The stack ROLLED BACK, so it reports no status reason of its own — the read it could
+    // not resolve is on the events of the operation that failed — and it publishes no
+    // outputs at all, the rollback having taken the pool back down.
     let reason = xml_text(&response, "StackStatusReason").unwrap_or_default();
-    assert_eq!(
-        reason,
-        format!(
-            "Requested attribute {UNPUBLISHED_ATTRIBUTE} does not exist in schema for \
-             {USER_POOL}"
-        ),
-        "case {:?}: expected the unresolvable read's own reason, got {reason:?}",
+    assert!(
+        reason.is_empty(),
+        "case {:?}: expected no reason on the rolled-back stack, got {reason:?}",
         case.case
     );
     let outputs = wire_outputs(&response);

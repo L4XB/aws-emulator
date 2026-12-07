@@ -25,7 +25,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -38,6 +38,43 @@ use super::query_wire::{elements, form_encode, opt_element};
 /// Long enough for the stack's clock-owed span (`STATUS_TRANSITION_DELAY`, 500 ms) to come
 /// due, so the stack reports the template it deployed.
 const PAST_STACK_SPAN: Duration = Duration::from_millis(900);
+
+/// How long a case gives a stack's operation to settle, and how often it looks again: far
+/// longer than the span above, so a loaded host cannot fail a case — the STATUS appearing is
+/// what ends the wait, never the clock.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+/// See [`SETTLE_DEADLINE`].
+const SETTLE_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Poll `DescribeStacks` the way a client's waiter does and answer the body that reported the
+/// status the stack SETTLED on — the first status that is not an operation in flight.
+async fn settled_stack(
+    router: &MultiServiceRouter,
+    region: &str,
+    case: &str,
+    stack: &str,
+) -> String {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) =
+            cloudformation(router, region, "DescribeStacks", &[("StackName", stack)]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with {body}"
+        );
+        if !opt_element(&body, "StackStatus")
+            .unwrap_or_default()
+            .ends_with("_IN_PROGRESS")
+        {
+            return body;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the stack's operation never settled: {body}"
+        );
+        tokio::time::sleep(SETTLE_POLL_INTERVAL).await;
+    }
+}
 
 /// The account id every ARN this emulator mints carries.
 const ACCOUNT: &str = "000000000000";
@@ -714,19 +751,18 @@ async fn a_machine_the_owning_service_refuses_fails_the_stack() {
         status, 200,
         "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
     );
-    tokio::time::sleep(PAST_STACK_SPAN).await;
-
-    let (_, described) =
-        cloudformation(&router, region, "DescribeStacks", &[("StackName", stack_name)]).await;
+    let described = settled_stack(&router, region, case, stack_name).await;
     assert_eq!(
         opt_element(&described, "StackStatus").as_deref(),
         Some("ROLLBACK_COMPLETE"),
         "case {case:?}: expected the failed create to be rolled back, got {described}"
     );
+    // A rollback that was carried out reports no stack-level reason: which resource failed is
+    // on the events of the create that failed.
     let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
     assert!(
-        reason.contains("Machine"),
-        "case {case:?}: expected the failure to name the resource, got {reason:?}"
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
     );
 
     let (status, gone) = sfn(

@@ -51,7 +51,7 @@ use crate::events_rule_fans_out_to_firehose_and_queue_targets::{
     delivered_object, events, keys_under,
 };
 use crate::events_rule_firehose_target_delivery::{identity_policy, send, trust_policy};
-use crate::query_wire::{element, elements, form_encode, outputs_of};
+use crate::query_wire::{element, elements, form_encode, opt_element, outputs_of};
 
 /// How long a stack is given to report itself settled, and how often it is asked. The spans
 /// the services behind a stack choose take the time they take, so the bound is a generous
@@ -396,13 +396,12 @@ async fn a_stack_deployed_rule_delivers_its_events_through_firehose_to_s3() {
                 row.case
             );
             // And the refusal is a DIAGNOSIS the client can act on rather than a silent empty
-            // prefix: the stack names the resource it could not carry through, and that
-            // resource's event carries the owning service's own message, which names the role
-            // the declaration pointed Firehose at.
+            // prefix: the rolled-back stack reports no reason of its own — that status was
+            // carried through — and the failed resource's event carries the owning service's
+            // own message, which names the role the declaration pointed Firehose at.
             assert!(
-                element(&described, "StackStatusReason").contains("Stream"),
-                "case {:?}: expected the stack's reason to name the resource that failed, got \
-                 {described}",
+                opt_element(&described, "StackStatusReason").is_none(),
+                "case {:?}: expected no reason on the rolled-back stack, got {described}",
                 row.case
             );
             let reasons = failure_reasons(&router, row).await;

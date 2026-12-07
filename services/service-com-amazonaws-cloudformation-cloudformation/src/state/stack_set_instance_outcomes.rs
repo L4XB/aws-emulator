@@ -359,6 +359,12 @@ fn reached_by(
 }
 
 /// How many failures one Region of this operation tolerates before the operation is FAILED.
+fn tolerated(operation: &StoredStackSetOperation, acted_on: usize) -> usize {
+    tolerated_failures(operation.preferences.as_ref(), acted_on)
+}
+
+/// How many failures one Region of an operation running under `preferences` tolerates before
+/// that operation is FAILED there.
 ///
 /// `FailureToleranceCount` is "the number of accounts per Region this operation can fail in
 /// before CloudFormation stops the operation in that Region", and
@@ -367,8 +373,16 @@ fn reached_by(
 /// the specified percentage, CloudFormation rounds *down* to the next whole number". An
 /// operation that asked for neither is held to the documented default of both: "by default,
 /// 0 is specified".
-fn tolerated(operation: &StoredStackSetOperation, acted_on: usize) -> usize {
-    let Some(preferences) = operation.preferences.as_ref() else {
+///
+/// The ONE reading of that tolerance: the handler that FANS a deployment out over its target
+/// Regions stops at the same threshold the conclusion is computed against
+/// ([`crate::ops::create_stack_instances`]), so a Region the operation really stopped in and
+/// a Region its conclusion counts as having exceeded the tolerance are the same Region.
+pub fn tolerated_failures(
+    preferences: Option<&super::stack_sets::StoredOperationPreferences>,
+    acted_on: usize,
+) -> usize {
+    let Some(preferences) = preferences else {
         return 0;
     };
     if let Some(count) = preferences.failure_tolerance_count {
@@ -381,4 +395,63 @@ fn tolerated(operation: &StoredStackSetOperation, acted_on: usize) -> usize {
         }
         None => 0,
     }
+}
+
+/// The `RegionConcurrencyType` that deploys the target Regions ALL AT ONCE, from the model's
+/// enum (`[SEQUENTIAL, PARALLEL]`).
+const REGIONS_IN_PARALLEL: &str = "PARALLEL";
+
+/// Whether this operation deploys its target Regions one at a time — so that a Region it
+/// stops in HAS subsequent Regions, which are the ones it then does not attempt
+/// ([`regions_in_order`]).
+///
+/// "RegionConcurrencyType: the concurrency type of deploying StackSets operations in Regions,
+/// could be in parallel or one Region at a time." An operation deploying them in parallel has
+/// started every Region before any of them can fail, so none of them is subsequent to
+/// another and there is nothing left to leave unattempted — which is why only that value
+/// answers false here. Everything else deploys them ONE AT A TIME, the request that states no
+/// concurrency type included: the tolerance is documented in terms of the Regions that come
+/// after the one an operation stops in ("CloudFormation doesn't attempt the operation in any
+/// subsequent Regions"), and a deployment whose Regions ran together would have no such
+/// Region, so that rule and the `RegionOrder` beside it describe an operation performed a
+/// Region at a time. It is also what keeps the two halves of the one rule in step: the
+/// conclusion counts failures PER REGION against the tolerance for every operation
+/// ([`tolerated_failures`]), whether or not the request named a concurrency type.
+pub fn regions_one_at_a_time(
+    preferences: Option<&super::stack_sets::StoredOperationPreferences>,
+) -> bool {
+    preferences.is_none_or(|preferences| {
+        preferences.region_concurrency_type.as_deref() != Some(REGIONS_IN_PARALLEL)
+    })
+}
+
+/// The target Regions of one deployment in the order that deployment performs them in.
+///
+/// "RegionOrder: the order of the Regions where you want to perform the stack operation" — so
+/// the Regions the preferences name come first, in the order they name them, and a target the
+/// order does not name follows in the order the request listed it. A request that stated no
+/// order is performed in the order it listed its Regions.
+///
+/// Which Regions are SUBSEQUENT to a Region the operation stopped in is read off this order,
+/// so the Region that stops a deployment and the Regions that are then left unattempted are
+/// decided in one place.
+pub fn regions_in_order(
+    preferences: Option<&super::stack_sets::StoredOperationPreferences>,
+    requested: &[String],
+) -> Vec<String> {
+    let mut ordered: Vec<String> = Vec::with_capacity(requested.len());
+    for region in preferences
+        .map(|preferences| preferences.region_order.as_slice())
+        .unwrap_or_default()
+    {
+        if requested.contains(region) && !ordered.contains(region) {
+            ordered.push(region.clone());
+        }
+    }
+    for region in requested {
+        if !ordered.contains(region) {
+            ordered.push(region.clone());
+        }
+    }
+    ordered
 }

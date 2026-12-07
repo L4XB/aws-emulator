@@ -8,9 +8,10 @@
 //! — `<failure> Rollback requested by user.` The failure's text is reproduced character for
 //! character and nothing is re-punctuated: a sentence this service composed already ends
 //! itself, so the clause adds no second sentence end to it, and a period inside the failure
-//! that came from a SUBMITTED template stands exactly where the template put it. The stack's
-//! own `StackStatusReason` keeps the failure alone, which is the field a client parses; the
-//! clause lives on the event stream. `CreateStackInput$OnFailure` documents `ROLLBACK` as the
+//! that came from a SUBMITTED template stands exactly where the template put it. The stack the
+//! rollback leaves behind reports NO `StackStatusReason` — that status is one the rollback
+//! carried through — so both the failure and the clause live on the event stream.
+//! `CreateStackInput$OnFailure` documents `ROLLBACK` as the
 //! default, which is why the clause says the rollback was requested.
 //!
 //! The rows span what the rule generalises over — WHICH failure the create reported and where
@@ -161,7 +162,8 @@ struct Row {
     template: String,
     /// Members the `CreateStack` carries beside the name and the body.
     extra: Vec<(String, String)>,
-    /// The `StackStatusReason` the rolled-back stack reports: the failure alone.
+    /// The failure's own sentence, which the rolled-back stack reports NOWHERE: it is on the
+    /// events of the create that failed.
     failure: String,
     /// The `ResourceStatusReason` of the rollback event: the failure and the clause, with
     /// exactly one sentence end between them.
@@ -371,18 +373,22 @@ async fn a_rolled_back_create_words_the_failure_and_the_clause_as_one_sentence_e
             "case {case:?}: the create must fail and roll back, got {reported:?}"
         );
 
-        // The stack's own reason is the failure, with no clause on it: that is the field a
-        // client parses.
+        // The stack's own reason is ABSENT: the rollback was carried out, so that status has
+        // nothing to explain and the failure is read off the event stream below.
         let reason = stack_status_reason(&router, case, row.stack_name).await;
-        assert_eq!(
-            reason, row.failure,
-            "case {case:?}: expected the stack's reason to be {:?}, got {reason:?}",
-            row.failure
+        assert!(
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
         );
 
         // The rollback's own event carries the failure AND the clause, as one sentence
-        // followed by another.
+        // followed by another, and the failure's own sentence is on the stream as well.
         let reasons = event_reasons(&router, case, row.stack_name).await;
+        assert!(
+            reasons.iter().any(|recorded| recorded.contains(&row.failure)),
+            "case {case:?}: expected an event carrying {:?}, got {reasons:?}",
+            row.failure
+        );
         assert!(
             reasons.contains(&row.event_reason),
             "case {case:?}: expected an event carrying {:?}, got {reasons:?}",

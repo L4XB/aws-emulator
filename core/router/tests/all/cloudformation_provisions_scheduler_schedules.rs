@@ -924,22 +924,30 @@ async fn a_declaration_the_owning_service_refuses_fails_the_stack() {
             "case {case:?}: expected the failed create to be rolled back rather than report \
              a resource nothing created, got {described}"
         );
+        // A rollback that was carried out reports no stack-level reason, whichever stage
+        // failed the create: the summary over a pre-deployment validation's errors and the one
+        // naming a refused resource are both on the events of that create.
         let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
-        if group == DEFAULT_GROUP {
-            // The group that name belongs to is one the account already has, so CloudFormation
-            // refused the deployment at its pre-deployment validation: the stack carries the
-            // summary over that stage's errors, and which resource collided with what is the
-            // detail on the validation result `DescribeEvents` reports.
-            assert_eq!(
-                reason, VALIDATION_SUMMARY,
-                "case {case:?}: expected the pre-deployment validation summary, got {reason:?}"
-            );
+        assert!(
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+        );
+        let (_, events) = cloudformation(
+            &router,
+            region,
+            "DescribeStackEvents",
+            &[("StackName", stack_name)],
+        )
+        .await;
+        let expected = if group == DEFAULT_GROUP {
+            VALIDATION_SUMMARY
         } else {
-            assert!(
-                reason.contains(failing),
-                "case {case:?}: expected the failure to name {failing:?}, got {reason:?}"
-            );
-        }
+            failing
+        };
+        assert!(
+            events.contains(expected),
+            "case {case:?}: expected an event carrying {expected:?}, got {events}"
+        );
 
         // Nothing was put in the group the declaration pointed at.
         let (status, listed) = scheduler(

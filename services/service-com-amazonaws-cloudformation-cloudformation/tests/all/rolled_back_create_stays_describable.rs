@@ -239,13 +239,14 @@ async fn a_rolled_back_create_leaves_a_stack_that_keeps_answering_by_name() {
                 "case {case:?}: expected the retained stack to keep reporting \
                  ROLLBACK_COMPLETE on look {look}, got {reported:?} with {described}"
             );
-            // ...carrying WHY the create failed, which is the only channel a client has for
-            // the diagnostic.
+            // ...and a rollback that was carried out reports no reason of its own: WHY the
+            // create failed is on the retained event log, read below, which is the channel a
+            // client reads the diagnostic from.
             let reason = xml_text(&described, "StackStatusReason").unwrap_or_default();
             assert!(
-                !reason.trim().is_empty(),
-                "case {case:?}: expected the rolled-back stack to report why its create \
-                 failed on look {look}, got {described}"
+                reason.trim().is_empty(),
+                "case {case:?}: expected no reason on the rolled-back stack on look {look}, \
+                 got {described}"
             );
         }
 

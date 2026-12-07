@@ -456,11 +456,21 @@ fn assert_rolled_back(case: &str, described: &str, reasons: &[String], clauses: 
         "case {case:?}: expected the failed create to end in one of {ROLLED_BACK:?}, got \
          {reported:?} in {described}"
     );
+    // A failed status the stack RESTS in names the resource that failed; one whose ROLLBACK
+    // was carried out reports no reason at all, that failure being on the create's own events.
     let stack_reason = opt_element(described, "StackStatusReason").unwrap_or_default();
-    assert!(
-        stack_reason.contains(CRAWLER_LOGICAL_ID),
-        "case {case:?}: expected the stack's failure to name the resource, got {stack_reason:?}"
-    );
+    if reported == "ROLLBACK_COMPLETE" {
+        assert!(
+            stack_reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {stack_reason:?}"
+        );
+    } else {
+        assert!(
+            stack_reason.contains(CRAWLER_LOGICAL_ID),
+            "case {case:?}: expected the stack's failure to name the resource, got \
+             {stack_reason:?}"
+        );
+    }
     assert!(
         !reasons.is_empty(),
         "case {case:?}: expected the failure to be recorded on {CRAWLER_LOGICAL_ID}'s own event, \

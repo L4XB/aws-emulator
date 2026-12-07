@@ -221,12 +221,13 @@ async fn a_create_whose_waits_run_out_reports_the_summary_naming_the_resources()
              {reported:?}"
         );
 
-        // The stack's own report names the resources, under the action that did not go
-        // through — the create — with the clause saying the rollback was asked for.
+        // The stack the rollback leaves reports no reason of its own: the resources are named
+        // by the event that OPENED the rollback, under the action that did not go through —
+        // the create — with the clause saying the rollback was asked for.
         let expected = summary("create", row.failed);
         assert!(
-            stack_reason.starts_with(&expected),
-            "case {case:?}: expected the stack to report {expected:?}, got {stack_reason:?}"
+            stack_reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {stack_reason:?}"
         );
         let log = events(&router, case, row.stack).await;
         let opened_the_rollback: Vec<&(String, String, String)> = log

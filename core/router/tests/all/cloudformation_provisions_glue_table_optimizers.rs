@@ -730,10 +730,12 @@ async fn a_table_optimizer_declaration_that_is_refused_fails_the_stack() {
             Some("ROLLBACK_COMPLETE"),
             "case {case:?}: expected the failed create to be rolled back, got {described}"
         );
+        // A rollback that was carried out reports no stack-level reason: which resource failed
+        // is on the events of the create that failed, read just below.
         let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
         assert!(
-            reason.contains(OPTIMIZER_LOGICAL_ID),
-            "case {case:?}: expected the failure to name the resource, got {reason:?}"
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
         );
 
         let (_, events) = cloudformation(

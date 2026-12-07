@@ -43,9 +43,6 @@ use smithy_server_runtime::MultiServiceRouter;
 // a suite that writes its own drifts from the others, so this one calls them.
 use crate::query_wire::{elements, form_encode, opt_element};
 use crate::rds_docdb_neptune_signing_name_routing::authorization;
-use service_com_amazonaws_cloudformation_cloudformation::state::{
-    failed_action, resource_failure_summary,
-};
 
 /// The region every request here is signed for, and so the region the stack belongs to.
 const REGION: &str = "us-west-2";
@@ -958,12 +955,12 @@ async fn a_dashboard_cloudwatch_refuses_fails_the_stack() {
             "case {case:?}: expected the failed create to be rolled back rather than report \
              a dashboard nothing holds, got {body}"
         );
+        // A rollback that was carried out reports no stack-level reason: the summary of which
+        // resources failed is on the events of the create that failed, read just below.
         let reason = opt_element(&body, "StackStatusReason").unwrap_or_default();
-        assert_eq!(
-            reason,
-            resource_failure_summary(failed_action::CREATE, ["Dashboard"]),
-            "case {case:?}: expected the stack reason to be the summary of which resources \
-             failed, got {reason:?}"
+        assert!(
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
         );
         let (_, events) =
             cloudformation(&router, "DescribeStackEvents", &[("StackName", stack_name)]).await;

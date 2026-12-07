@@ -389,8 +389,9 @@ async fn an_s3vectors_name_the_owning_service_refuses_rolls_the_stack_back() {
              with body {body}"
         );
 
-        // The stack SETTLES at the rolled-back terminal status, carrying the failure that
-        // caused the rollback, which names the resource that failed.
+        // The stack SETTLES at the rolled-back terminal status, which the rollback carried
+        // through: it reports no reason of its own, the failure that caused it being on the
+        // events of the create that failed.
         let (reached, described) = settled_status(&router, case, &stack_name).await;
         assert_eq!(
             reached, "ROLLBACK_COMPLETE",
@@ -400,9 +401,8 @@ async fn an_s3vectors_name_the_owning_service_refuses_rolls_the_stack_back() {
         let failed_logical_id = row.failed_logical_id();
         let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
         assert!(
-            reason.contains(failed_logical_id),
-            "case {case:?}: expected the stack's reason to name {failed_logical_id:?}, got \
-             {reason:?}"
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
         );
 
         // The resource itself FAILED, with the owning service's own refusal of the

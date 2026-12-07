@@ -316,10 +316,11 @@ async fn a_failed_update_reports_the_summary_sentence_alone() {
     );
 }
 
-/// A failed create the stack ROLLED BACK reports the same summary sentence, and the ROLLBACK
-/// EVENT is where the clause saying the rollback was asked for goes — the place that
-/// sentence's own separating space leaves. The stack-level field still carries the failed
-/// logical ids and nothing else, and the resource's own diagnosis still stays on its event.
+/// A failed create the stack ROLLED BACK carries the same summary sentence on its ROLLBACK
+/// EVENT, with the clause saying the rollback was asked for in the place that sentence's own
+/// separating space leaves — while the rolled-back stack itself reports no `StackStatusReason`
+/// at all, that status being one the rollback carried through. The resource's own diagnosis
+/// still stays on its event.
 ///
 /// `OnFailure` decides which of the two a caller sees — `DO_NOTHING` keeps the failed state
 /// (the rows above), the documented default rolls the create back — so the rows here are the
@@ -357,19 +358,13 @@ async fn a_rolled_back_create_reports_the_rollback_clause_on_its_event() {
             row.case
         );
         let summary = resource_failure_summary(failed_action::CREATE, [row.logical_id]);
+        // A rollback that was carried out reports no stack-level reason: the summary and the
+        // clause are on the rollback's own event, asserted below.
         let reason = xml_text(&described, "StackStatusReason").unwrap_or_default();
-        assert_eq!(
-            reason, summary,
-            "case {:?}: expected the rolled-back stack's reason to be the summary {summary:?}, \
-             got {reason:?}",
-            row.case
-        );
         assert!(
-            !reason.contains(row.diagnosis),
-            "case {:?}: the stack reason must not carry the resource's diagnosis {:?}, got \
-             {reason:?}",
-            row.case,
-            row.diagnosis
+            reason.is_empty(),
+            "case {:?}: expected no reason on the rolled-back stack, got {reason:?}",
+            row.case
         );
         // The rollback's own event is where the clause goes.
         let events = call(

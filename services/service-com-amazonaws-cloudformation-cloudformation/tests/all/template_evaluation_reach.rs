@@ -58,7 +58,9 @@ struct Reached {
     switch: &'static str,
     template: String,
     settles_in: &'static str,
-    /// The `StackStatusReason` the stack must report, or `None` for a stack that completed.
+    /// The diagnostic the deployment reports: on the stack for a row that RESTS in a failed
+    /// status, and on the failed operation's own events for one whose rollback was carried
+    /// out. `None` for a stack that completed.
     reason: Option<String>,
 }
 
@@ -205,12 +207,27 @@ async fn only_what_a_deployment_reaches_is_evaluated() {
             "case {case:?}: expected the stack to settle {:?}, got {reported:?} {settled}",
             row.settles_in
         );
+        // A rollback that was carried out reports no stack-level reason: a row that rolls
+        // back expects none here, and the diagnostic on the events of the create that failed.
         let reason = xml_text(&settled, "StackStatusReason");
+        let rolled_back = row.settles_in == status::ROLLBACK_COMPLETE;
+        let expected = if rolled_back { None } else { row.reason.clone() };
         assert_eq!(
-            reason, row.reason,
-            "case {case:?}: expected the reason {:?}, got {reason:?}",
-            row.reason
+            reason, expected,
+            "case {case:?}: expected the reason {expected:?}, got {reason:?}"
         );
+        if let (true, Some(diagnostic)) = (rolled_back, row.reason.as_deref()) {
+            let (_, events) = call(
+                &router,
+                "DescribeStackEvents",
+                &[member("StackName", row.stack)],
+            )
+            .await;
+            assert!(
+                events.contains(diagnostic),
+                "case {case:?}: expected an event carrying {diagnostic:?}, got {events}"
+            );
+        }
     }
 }
 

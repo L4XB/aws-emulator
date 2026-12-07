@@ -220,11 +220,27 @@ async fn a_glue_job_the_owning_service_never_created_is_not_reported_as_created(
             "case {case:?}: expected the failed create to be rolled back rather than report a \
              job nothing created, got {body}"
         );
+        // A rollback that was carried out reports no stack-level reason: which job failed is
+        // on the events of the create that failed.
         let reason = xml_text(&body, "StackStatusReason").unwrap_or_default();
         assert!(
-            row.declared_jobs.iter().any(|job| reason.contains(job)),
-            "case {case:?}: expected the reason to name the job that failed (one of {:?}), got \
-             {reason:?}",
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+        );
+        let (status, events) = call(
+            &router,
+            "DescribeStackEvents",
+            &[member("StackName", row.stack_name)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStackEvents, got {status} {events}"
+        );
+        assert!(
+            row.declared_jobs.iter().any(|job| events.contains(job)),
+            "case {case:?}: expected an event naming the job that failed (one of {:?}), got \
+             {events}",
             row.declared_jobs
         );
         let values = xml_texts(&body, "OutputValue");

@@ -306,10 +306,26 @@ async fn a_value_naming_no_resource_rolls_the_stack_back() {
              back, got {reported:?}: {reason:?}",
             row.missing
         );
+        // A rollback that was carried out reports no stack-level reason: the
+        // parameter-validation diagnosis is on the events of the create that failed.
+        assert!(
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+        );
+        let (status, events) = call(
+            &router,
+            "DescribeStackEvents",
+            &[member("StackName", &stack)],
+        )
+        .await;
         assert_eq!(
-            reason,
-            does_not_exist("Named", row.missing),
-            "case {case:?}: expected the parameter-validation diagnosis, got {reason:?}"
+            status, 200,
+            "case {case:?}: DescribeStackEvents answered {status} with {events}"
+        );
+        let diagnosis = does_not_exist("Named", row.missing);
+        assert!(
+            events.contains(&diagnosis),
+            "case {case:?}: expected an event carrying {diagnosis:?}, got {events}"
         );
         // Nothing of the stack was created: the deployment was refused before any owning
         // service was asked, so the stack publishes no resource identifier at all.

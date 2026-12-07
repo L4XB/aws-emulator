@@ -451,11 +451,17 @@ impl StoredStack {
             client_request_token.clone(),
         );
         self.pending = Some(PendingStatus {
-            // The rolled-back stack keeps the reason its create failed for: that is what
-            // the stack is in this status for, and a client reading it afterwards has
-            // nothing else to go on.
             status: status::ROLLBACK_COMPLETE.to_string(),
-            status_reason: Some(reason),
+            // ...and the stack that REACHES that status reports no reason at all: the
+            // status reason is the explanation of the status the stack is IN, and this one
+            // is the rollback having been carried through — work that succeeded, which has
+            // nothing to explain. The failure that forced the rollback is reported where it
+            // belongs: on the event of the resource that failed, and on the transitions that
+            // DID fail (the create's own failed status, and the rollback this opens). A
+            // reason here would make a clean rollback indistinguishable from
+            // [`status::ROLLBACK_FAILED`], which is the one rolled-back status that does have
+            // something to explain.
+            status_reason: None,
             started_at: now,
             due_at: now + STATUS_TRANSITION_DELAY,
             operation_id,

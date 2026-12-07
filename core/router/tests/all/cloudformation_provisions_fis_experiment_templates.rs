@@ -917,10 +917,12 @@ async fn a_declaration_fis_refuses_fails_the_stack() {
         "case {case:?}: expected the failed create to be rolled back rather than publish \
          an id FIS never minted, got {body}"
     );
+    // A rollback that was carried out reports no stack-level reason: which resource failed is
+    // on the events of the create that failed.
     let reason = xml_text(&body, "StackStatusReason").unwrap_or_default();
     assert!(
-        reason.contains("FisTemplate"),
-        "case {case:?}: expected the reason to name the resource that failed, got {reason:?}"
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
     );
     assert!(
         outputs_of(&body).is_empty(),

@@ -622,15 +622,25 @@ async fn a_wait_condition_whose_timeout_runs_out_fails_the_operation() {
             "case {case:?}: expected the create to roll back once the wait ran out, got \
              {settled:?}"
         );
-        // The stack's reason summarises which resource failed it; the counts the wait was
-        // judged on are reported on that resource's own event, exactly as a FAILURE signal's
-        // own case above.
+        // The rolled-back stack reports no reason of its own: which resource failed the
+        // create is on the event that opened the rollback, and the counts the wait was judged
+        // on are on that resource's own event, exactly as a FAILURE signal's own case above.
         let reason = status_reason_of(&router, stack).await;
-        assert_eq!(
-            reason,
-            resource_failure_summary(failed_action::CREATE, ["Wait"]),
-            "case {case:?}: expected the stack to summarise the resource that failed the \
-             create, got {reason:?}"
+        assert!(
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+        );
+        let summary = resource_failure_summary(failed_action::CREATE, ["Wait"]);
+        let (_, events) = call(
+            &router,
+            "DescribeStackEvents",
+            &[member("StackName", stack)],
+        )
+        .await;
+        assert!(
+            events.contains(&summary),
+            "case {case:?}: expected an event summarising the resource that failed the \
+             create, got {events}"
         );
         let on_the_resource =
             resource_event_reason(&router, stack, "Wait", resource_status::CREATE_FAILED).await;

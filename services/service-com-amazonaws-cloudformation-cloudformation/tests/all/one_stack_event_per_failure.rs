@@ -7,9 +7,10 @@
 //! event stream, by the event of the transition that accounts for it — the failed status the
 //! stack rests in, or the rollback that supersedes it, whose reason carries the failure and
 //! the clause saying the rollback was asked for. The terminal status a rollback settles into
-//! reports that the rollback finished and carries no `ResourceStatusReason` of its own, while
-//! the stack's `StackStatusReason` goes on carrying the failure for a client that reads the
-//! stack rather than its events.**
+//! reports that the rollback finished and carries no `ResourceStatusReason` of its own, and a
+//! create whose rollback was carried through reports no `StackStatusReason` either — that
+//! status explains itself — while every failed status a stack RESTS in goes on carrying the
+//! failure for a client that reads the stack rather than its events.**
 //!
 //! Why it matters: `DescribeStackEvents` is the audit trail deployment tooling reads to
 //! report "what went wrong" and to decide whether one root cause or several resources failed.
@@ -328,13 +329,21 @@ async fn one_failure_is_reported_by_exactly_one_stack_level_event() {
             terminal.1
         );
 
-        // ...and a client that reads the STACK rather than its events still reads why it is
-        // in the status it rests in.
+        // ...and a client that reads the STACK rather than its events reads why it is in the
+        // status it RESTS in: a create whose rollback was carried out rests in
+        // `ROLLBACK_COMPLETE`, which explains itself, so that one reports no reason at all.
         let stack_reason = xml_text(&described, "StackStatusReason").unwrap_or_default();
-        assert!(
+        let on_the_stack = row.settles_in != "ROLLBACK_COMPLETE";
+        assert_eq!(
             stack_reason.contains(&row.reason),
-            "case {:?}: expected the stack's own reason to carry {:?}, got {stack_reason:?}",
+            on_the_stack,
+            "case {:?}: expected the stack's own reason to {} {:?}, got {stack_reason:?}",
             row.case,
+            if on_the_stack {
+                "carry"
+            } else {
+                "carry nothing about"
+            },
             row.reason
         );
     }

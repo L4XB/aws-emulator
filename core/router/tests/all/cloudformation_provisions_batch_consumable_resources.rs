@@ -554,10 +554,12 @@ async fn a_consumable_resource_the_owning_service_refuses_fails_the_stack() {
         "case {case:?}: expected the failed create to be rolled back, got {reported:?} in \
          {described}"
     );
+    // A rollback that was carried out reports no stack-level reason: which resource failed is
+    // on the events of the create that failed.
     let reason = xml_text(&described, "StackStatusReason").unwrap_or_default();
     assert!(
-        reason.contains("Refused"),
-        "case {case:?}: expected the failure to name the resource, got {reason:?}"
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
     );
 
     // And nothing the rollback took down is left behind in AWS Batch: the control resource

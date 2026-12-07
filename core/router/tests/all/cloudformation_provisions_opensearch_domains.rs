@@ -44,9 +44,6 @@ use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{elements, form_encode, opt_element, outputs_of};
-use service_com_amazonaws_cloudformation_cloudformation::state::{
-    failed_action, resource_failure_summary,
-};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     ENDPOINTS_KEY_VPC, ENDPOINTS_KEY_VPC_DUALSTACK, IP_ADDRESS_TYPE_DUALSTACK,
 };
@@ -572,12 +569,13 @@ async fn a_domain_the_owning_service_refuses_rolls_the_whole_stack_back() {
             "case {case:?}: a Domain that fails to create must roll the whole stack back, got \
              {described}"
         );
-        // The STACK's reason summarises which resource failed; the service's own refusal is
-        // reported on that resource's own event, with the class that refusal falls in.
+        // A rollback that was carried out reports no stack-level reason: the summary of which
+        // resource failed is on the events of the create that failed, and the service's own
+        // refusal is on that resource's own event with the class that refusal falls in.
         assert_eq!(
             xml_text(&described, "StackStatusReason"),
-            resource_failure_summary(failed_action::CREATE, ["Domain"]),
-            "case {case:?}: expected the stack reason to summarise what failed, got {described}"
+            "",
+            "case {case:?}: expected no reason on the rolled-back stack, got {described}"
         );
         let reasons = resource_reasons(&router, row.stack).await;
         // The refusal the resource reports is the one the owning service answers the same

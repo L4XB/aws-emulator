@@ -93,10 +93,22 @@ async fn a_resource_whose_owning_service_does_not_answer_fails_the_stack() {
         "case {case:?}: expected the failed create to be rolled back rather than report a \
          stream nothing created, got {body}"
     );
+    // A rollback that was carried out reports no stack-level reason: which resource failed is
+    // on the events of the create that failed.
     let reason = xml_text(&body, "StackStatusReason").unwrap_or_default();
     assert!(
-        reason.contains("Stream"),
-        "case {case:?}: expected the reason to name the resource that failed, got {reason:?}"
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+    );
+    let (_, events) = crate::stack_lifecycle::call(
+        &router,
+        "DescribeStackEvents",
+        &[crate::stack_lifecycle::member("StackName", "unreachable-stack")],
+    )
+    .await;
+    assert!(
+        events.contains("Stream"),
+        "case {case:?}: expected an event naming the resource that failed, got {events}"
     );
 }
 

@@ -557,10 +557,7 @@ async fn a_second_detector_in_one_region_fails_the_stack() {
              with body {body}"
         );
     }
-    tokio::time::sleep(PAST_STACK_SPAN).await;
-
-    let (_, first) =
-        cloudformation(&router, region, "DescribeStacks", &[("StackName", "detector-first")]).await;
+    let first = settled_stack(case, &router, region, "detector-first").await;
     assert_eq!(
         opt_element(&first, "StackStatus").as_deref(),
         Some("CREATE_COMPLETE"),
@@ -571,19 +568,19 @@ async fn a_second_detector_in_one_region_fails_the_stack() {
         .cloned()
         .unwrap_or_else(|| panic!("case {case:?}: no DetectorId output in {first}"));
 
-    let (_, second) =
-        cloudformation(&router, region, "DescribeStacks", &[("StackName", "detector-second")])
-            .await;
+    let second = settled_stack(case, &router, region, "detector-second").await;
     assert_eq!(
         opt_element(&second, "StackStatus").as_deref(),
         Some("ROLLBACK_COMPLETE"),
         "case {case:?}: expected the second stack's failed create to be rolled back, got \
          {second}"
     );
+    // A rollback that was carried out reports no stack-level reason: which resource failed is
+    // on the events of the create that failed.
     let reason = opt_element(&second, "StackStatusReason").unwrap_or_default();
     assert!(
-        reason.contains("Detector"),
-        "case {case:?}: expected the failure to name the resource, got {reason:?}"
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
     );
 
     // The detector the first stack created is untouched by the second stack's failure.

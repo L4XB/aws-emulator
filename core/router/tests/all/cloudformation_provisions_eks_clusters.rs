@@ -848,10 +848,11 @@ async fn a_stack_fails_when_the_declared_cluster_cannot_be_created() {
             status, ROLLBACK_COMPLETE,
             "case {case:?}: expected the stack to fail rather than complete, got {body}"
         );
+        // A rollback that was carried out reports no stack-level reason: which resource failed
+        // is on the events of the create that failed.
         assert!(
-            element(&body, "StackStatusReason")
-                .is_some_and(|reason| reason.contains(CLUSTER_ID)),
-            "case {case:?}: expected the failure to name the cluster resource, got {body}"
+            element(&body, "StackStatusReason").is_none(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {body}"
         );
 
         // And nothing was left behind for a cluster the stack does not record.

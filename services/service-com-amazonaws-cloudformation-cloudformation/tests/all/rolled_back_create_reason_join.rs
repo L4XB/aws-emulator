@@ -11,8 +11,9 @@
 //! space keeps exactly that one space.** For the export-name uniqueness refusal the sentence
 //! is `Export with name <ExportName> is already exported by stack <ExportingStackName>.`, whose
 //! only variable parts are the name the submitted template declares and the name of the stack
-//! already publishing it; the stack's own `StackStatusReason` carries that sentence ALONE,
-//! since the clause belongs to the event that reports the rollback.
+//! already publishing it; the stack the rollback leaves behind reports NO `StackStatusReason`
+//! of its own, since a rollback that was carried out has nothing to explain and the whole
+//! joined reason belongs to the event that opened it.
 //!
 //! Why it matters: deployment tooling (and an operator reading the console) classifies a
 //! rollback by matching AWS's exact sentence and pulls the owning stack's name out of it, so a
@@ -165,12 +166,13 @@ async fn a_rolled_back_create_joins_the_failure_and_the_clause_with_one_space() 
             Some(status::ROLLBACK_COMPLETE),
             "case {case:?}: expected the failed create to roll back, got {described}"
         );
-        // The stack's own field carries the failure ALONE: the clause is the rollback event's.
+        // A rollback that was carried out reports no stack-level reason at all: that status
+        // explains itself, and the failure it followed is on the event that OPENED the
+        // rollback, which carries the sentence and the clause.
         let status_reason = xml_text(&described, "StackStatusReason").unwrap_or_default();
-        assert_eq!(
-            status_reason, row.sentence,
-            "case {case:?}: expected the stack to report {:?}, got {status_reason:?}",
-            row.sentence
+        assert!(
+            status_reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {status_reason:?}"
         );
 
         let reasons: Vec<String> = stack_own_events(&router, case, row.stack)

@@ -507,12 +507,12 @@ async fn a_stack_whose_alias_targets_a_missing_key_rolls_back() {
             settled, "ROLLBACK_COMPLETE",
             "case {case:?}: expected the refused alias to roll the stack back, got {body}"
         );
-        // The reason names the resource that failed, so a client knows which declaration
-        // the deployment broke on.
+        // A rollback that was carried out reports no stack-level reason: which declaration the
+        // deployment broke on is on the events of the create that failed.
         let reason = opt_element(&body, "StackStatusReason").unwrap_or_default();
         assert!(
-            reason.contains("Alias"),
-            "case {case:?}: expected the failure to name the alias resource, got {reason:?}"
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
         );
         // Nothing was left behind: KMS holds no alias of that name. (Every client refusal
         // of this service answers HTTP 400 whatever `@httpError` the model puts on the

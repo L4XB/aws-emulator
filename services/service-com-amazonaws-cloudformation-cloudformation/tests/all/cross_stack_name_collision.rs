@@ -31,9 +31,7 @@ use crate::rds_stack_resources::physical_id;
 use crate::stack_lifecycle::{
     acknowledging_iam, describe_stack, resource_event_reason, resource_event_statuses,
 };
-use service_com_amazonaws_cloudformation_cloudformation::state::{
-    failed_action, resource_failure_summary, resource_status, status,
-};
+use service_com_amazonaws_cloudformation_cloudformation::state::{resource_status, status};
 
 /// Another Region, for the row whose name is held only there: a physical name is managed per
 /// Region, so a stack of another Region's holding one says nothing about this Region.
@@ -292,15 +290,15 @@ async fn a_name_another_stack_of_the_region_manages_fails_the_create_in_cloudfor
             // every record it held: nothing was created for it, so nothing is asked of the
             // owning service and the delete completes at once.
             assert_disposed(&router, case, stack).await;
-            // The stack-level reason stays the summary of which logical resource failed; the
-            // collision itself is reported on that resource's event.
+            // A rollback that was carried out reports no stack-level reason at all: the
+            // summary of which logical resource failed belongs to the create that failed and
+            // to the event that opened this rollback, and the collision itself is reported on
+            // that resource's own event.
             let (_, body) = describe_stack(&router, stack).await;
             let reason = xml_text(&body, "StackStatusReason").unwrap_or_default();
-            assert_eq!(
-                reason,
-                resource_failure_summary(failed_action::CREATE, [LOGICAL_ID]),
-                "case {case:?}: expected the stack's reason to be the summary of what failed, \
-                 got {reason:?}"
+            assert!(
+                reason.is_empty(),
+                "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
             );
         }
     }

@@ -243,6 +243,33 @@ pub fn stored_deployment_mode(config: Option<&StoredDeploymentConfig>) -> Option
     config.and_then(|config| config.mode.as_deref())
 }
 
+/// What an operation that ran in [`DEPLOYMENT_MODE_EXPRESS`] reports about its own
+/// COMPLETION, whose text carries no variable part.
+///
+/// The mode is documented as "complete the stack operation when resource configuration is
+/// applied, without waiting for resources to become ready to serve traffic. Resources
+/// continue becoming ready in the background" — so the completion of such an operation says
+/// something a standard one's does not: the operation is over, and the resources it
+/// configured may not be serving yet.
+pub const EXPRESS_OPERATION_COMPLETED: &str = "Stack operation completed using Express Mode. \
+                                               Resources may continue becoming available in \
+                                               the background.";
+
+/// The `StackStatusReason` the deployment MODE puts on the status a stack's operation
+/// settled in, or `None` where the mode has nothing to say about it.
+///
+/// Only a [`DEPLOYMENT_MODE_EXPRESS`] operation has: that mode completes the operation before
+/// the resources are ready, so its completion reports exactly that
+/// ([`EXPRESS_OPERATION_COMPLETED`]) — on every status such an operation COMPLETES in, the
+/// rollback it carried out among them, since a rollback that finished is an operation carried
+/// through. A status the operation FAILED in reports the failure instead: that failure is
+/// what the stack is in that status for, and the mode is named inside the summary of it
+/// ([`super::create_action`]).
+pub fn express_completion_reason(express: bool, settled_in: &str) -> Option<String> {
+    (express && settled_in.ends_with(COMPLETED_SUFFIX))
+        .then(|| EXPRESS_OPERATION_COMPLETED.to_string())
+}
+
 /// Stored deployment configuration as the modelled member, with the documented defaults
 /// filled in.
 ///

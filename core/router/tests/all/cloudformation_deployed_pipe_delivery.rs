@@ -718,11 +718,12 @@ async fn a_stack_whose_pipe_cannot_reach_its_source_is_rolled_back() {
             "case {case:?}: expected the stack whose pipe cannot poll its source to roll \
              back, got {reported:?} in {described}"
         );
+        // A rollback that was carried out reports no stack-level reason: which resource failed
+        // is on the events of the create that failed.
         let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
         assert!(
-            reason.contains("WithheldPipe"),
-            "case {case:?}: expected the stack's reason to name the resource that failed, got \
-             {reason:?}"
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
         );
 
         // The pipe that could not be brought up is not a live pipe: the rollback deleted the

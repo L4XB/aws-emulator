@@ -826,11 +826,12 @@ async fn a_function_whose_execution_role_cannot_be_passed_fails_the_stack() {
                  {status} with body {read}"
             );
         } else {
+            // A rollback that was carried out reports no stack-level reason: which resource
+            // failed is on the events of the create that failed.
             let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
             assert!(
-                reason.contains("Handler"),
-                "case {case:?}: expected the failure to name the resource that failed, got \
-                 {reason:?}"
+                reason.is_empty(),
+                "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
             );
             assert_eq!(
                 status, 404,

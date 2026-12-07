@@ -704,14 +704,19 @@ async fn a_failure_signal_fails_the_operation_that_waits_for_it() {
             row.case, row.expected_status
         );
         let reason = xml_text(&described, "StackStatusReason").unwrap_or_default();
-        // The STACK's reason is the summary of which resource failed the operation; the
-        // signal that failed it is the RESOURCE's own diagnosis, asserted on its event
-        // below.
-        let expected_reason = resource_failure_summary(row.expected_verb, [GATE]);
+        // The STACK's reason is the summary of which resource failed the operation where the
+        // stack RESTS in a failed status, and nothing at all where its rollback was carried
+        // out — that status explains itself, and the summary is on the event that opened the
+        // rollback. The signal that failed the operation is the RESOURCE's own diagnosis,
+        // asserted on its event below.
+        let expected_reason = if row.expected_status == status::ROLLBACK_COMPLETE {
+            String::new()
+        } else {
+            resource_failure_summary(row.expected_verb, [GATE])
+        };
         assert_eq!(
             reason, expected_reason,
-            "case {:?}: expected the reason to summarise the resource that failed, got \
-             {reason:?}",
+            "case {:?}: expected the stack reason {expected_reason:?}, got {reason:?}",
             row.case
         );
         // The event log carries the signal on the resource itself, with the status that

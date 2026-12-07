@@ -970,11 +970,21 @@ async fn a_table_the_owning_service_refuses_fails_the_stack() {
             "case {case:?}: expected the stack not to report a created table, got {reached:?} \
              in {described}"
         );
+        // A rollback that was carried out reports no stack-level reason — which resource
+        // failed is on the events of the create that failed — while a failed status the stack
+        // RESTS in reports it.
         let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
-        assert!(
-            reason.contains(refused),
-            "case {case:?}: expected the failure to name the resource, got {reason:?}"
-        );
+        if reached.starts_with("ROLLBACK") {
+            assert!(
+                reason.is_empty(),
+                "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+            );
+        } else {
+            assert!(
+                reason.contains(refused),
+                "case {case:?}: expected the failure to name the resource, got {reason:?}"
+            );
+        }
 
         // And nothing exists under the place that declaration named.
         let arn = table_bucket_arn(region, &bucket);

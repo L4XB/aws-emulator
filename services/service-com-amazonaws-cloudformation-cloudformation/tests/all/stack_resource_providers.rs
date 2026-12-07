@@ -26,7 +26,9 @@
 
 use serde_json::json;
 
-use crate::stack_lifecycle::{create_stack, describe_stack, wait_for_the_transition, xml_text, xml_texts};
+use crate::stack_lifecycle::{
+    call, create_stack, describe_stack, member, wait_for_the_transition, xml_text, xml_texts,
+};
 
 /// The IAM role every experiment template below declares. Any ARN serves: FIS stores
 /// `roleArn` as it is given, and no row here reaches FIS at all.
@@ -174,11 +176,23 @@ async fn an_experiment_template_fis_never_created_is_not_reported_as_created() {
              an experiment template id FIS never minted, got {body}",
             row.case
         );
+        // A rollback that was carried out reports no stack-level reason: which resource
+        // failed is on the events of the create that failed.
         let reason = xml_text(&body, "StackStatusReason").unwrap_or_default();
         assert!(
-            reason.contains(row.refused),
-            "case {:?}: expected the reason to name the resource that failed ({}), got \
-             {reason:?}",
+            reason.is_empty(),
+            "case {:?}: expected no reason on the rolled-back stack, got {reason:?}",
+            row.case
+        );
+        let (_, events) = call(
+            &router,
+            "DescribeStackEvents",
+            &[member("StackName", row.stack_name)],
+        )
+        .await;
+        assert!(
+            events.contains(row.refused),
+            "case {:?}: expected an event naming the resource that failed ({}), got {events}",
             row.case,
             row.refused
         );

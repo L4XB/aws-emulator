@@ -681,10 +681,22 @@ async fn a_duplicate_authorizer_name_is_refused_by_the_owning_service() {
         "case {case:?}: expected the refused create to be rolled back rather than report an \
          authorizer it did not create, got {body}"
     );
+    // A rollback that was carried out reports no stack-level reason: which resource failed is
+    // on the events of the create that failed.
     let reason = xml_text(&body, "StackStatusReason").unwrap_or_default();
     assert!(
-        reason.contains("Authorizer"),
-        "case {case:?}: expected the reason to name the resource that failed, got {reason:?}"
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+    );
+    let (_, events) = call(
+        &router,
+        "DescribeStackEvents",
+        &[member("StackName", "iot-second")],
+    )
+    .await;
+    assert!(
+        events.contains("Authorizer"),
+        "case {case:?}: expected an event naming the resource that failed, got {events}"
     );
 
     // The authorizer the FIRST stack created is untouched: the refusal left it alone, and the

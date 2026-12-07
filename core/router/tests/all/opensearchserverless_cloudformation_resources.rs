@@ -30,9 +30,6 @@ use serde_json::Value;
 // the body — is the same job this crate's `transfer_user_with_iam_role` suite already
 // publishes, so that one is reused rather than copied.
 use crate::transfer_user_with_iam_role::form_encode;
-use service_com_amazonaws_cloudformation_cloudformation::state::{
-    failed_action, resource_failure_summary,
-};
 
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
 const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
@@ -44,6 +41,13 @@ const REGION: &str = "us-east-1";
 /// (`CREATING -> ACTIVE`, and the purge of a `DELETING` collection, 500 ms each) to fall
 /// due. Nothing sleeps for either inside a handler.
 const SETTLE_WAIT: Duration = Duration::from_millis(900);
+
+/// How long a case gives a stack's operation to settle, and how often it looks again: far
+/// longer than the span above, so a loaded host cannot fail a case — the STATUS appearing is
+/// what ends the wait, never the clock.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+/// See [`SETTLE_DEADLINE`].
+const SETTLE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// A SigV4 `Authorization` header whose credential scope names `signing_name`. The
 /// signature is never checked: this router runs with authentication off.
@@ -81,6 +85,33 @@ fn cloudformation(
     let status = response.status().as_u16();
     let body = String::from_utf8_lossy(response.body()).to_string();
     (status, body)
+}
+
+/// Poll `DescribeStacks` the way a client's waiter does and answer the body that reported the
+/// status the stack SETTLED on — the first status that is not an operation in flight.
+fn settled_stack(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    case: &str,
+    stack: &str,
+) -> String {
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) =
+            cloudformation(router, runtime, "DescribeStacks", &[("StackName", stack)]);
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from DescribeStacks, got {status} with {body}"
+        );
+        if !xml_text(&body, "StackStatus").ends_with("_IN_PROGRESS") {
+            return body;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the stack's operation never settled: {body}"
+        );
+        std::thread::sleep(SETTLE_POLL_INTERVAL);
+    }
 }
 
 /// Drive one OpenSearch Serverless operation over its awsJson1_0 wire, answering the
@@ -614,29 +645,19 @@ fn a_stack_whose_resource_the_owning_service_refuses_fails_instead_of_reporting_
                 "case CreateStack(no encryption policy): expected 200, got {status} with {body}"
             );
 
-            std::thread::sleep(SETTLE_WAIT);
-            let (status, described) = cloudformation(
-                &router,
-                &runtime,
-                "DescribeStacks",
-                &[("StackName", stack_name)],
-            );
-            assert_eq!(
-                status, 200,
-                "case DescribeStacks(no encryption policy): expected 200, got {status} with {described}"
-            );
+            let described = settled_stack(&router, &runtime, "no encryption policy", stack_name);
             assert_eq!(
                 xml_text(&described, "StackStatus"),
                 "ROLLBACK_COMPLETE",
                 "case DescribeStacks(no encryption policy): the failed create must have been rolled back, got {described}"
             );
-            // The STACK's reason summarises which resource failed; the service's own
-            // refusal is reported on that resource's event.
+            // A rollback that was carried out reports no stack-level reason: the summary of
+            // which resource failed is on the events of the create that failed, and the
+            // service's own refusal is on that resource's event.
             let reason = xml_text(&described, "StackStatusReason");
-            assert_eq!(
-                reason,
-                resource_failure_summary(failed_action::CREATE, ["Collection"]),
-                "case DescribeStacks(no encryption policy): the reason must summarise what failed, got {reason:?}"
+            assert!(
+                reason.is_empty(),
+                "case DescribeStacks(no encryption policy): the rolled-back stack must report no reason, got {reason:?}"
             );
             let (_, events) = cloudformation(
                 &router,

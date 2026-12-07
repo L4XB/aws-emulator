@@ -32,9 +32,6 @@ use smithy_server_runtime::MultiServiceRouter;
 // RFC 3986's unreserved characters literal, which is what an AWS SDK sends. It lives in
 // `all/query_wire.rs`, the module every awsQuery suite here reads the wire through.
 use crate::query_wire::form_encode;
-use service_com_amazonaws_cloudformation_cloudformation::state::{
-    failed_action, resource_failure_summary,
-};
 
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
 const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
@@ -550,13 +547,12 @@ fn a_stack_whose_repository_cannot_be_created_fails_and_says_which_one() {
                 "expected the failed create to be rolled back, got {status} {reason:?}"
             );
             let reason = reason.unwrap_or_default();
-            // The stack's own reason is the summary naming the resource that failed; what
-            // the owning service answered is on that resource's event.
-            assert_eq!(
-                reason,
-                resource_failure_summary(failed_action::CREATE, ["Repo"]),
-                "expected the stack reason to summarise which resource failed, got \
-                 {reason:?}"
+            // A rollback that was carried out reports no stack-level reason: the summary
+            // naming the resource that failed is on the events of the create that failed, and
+            // what the owning service answered is on that resource's event.
+            assert!(
+                reason.is_empty(),
+                "expected no reason on the rolled-back stack, got {reason:?}"
             );
             let (_, events) = cloudformation(
                 &router,

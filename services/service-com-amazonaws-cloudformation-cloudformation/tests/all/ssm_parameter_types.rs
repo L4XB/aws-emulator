@@ -214,11 +214,22 @@ async fn an_ssm_typed_parameter_is_deployed_with_the_value_the_store_holds() {
                  {reason:?}"
             );
         } else {
-            assert_eq!(
-                reason,
-                assertion_failure(ASSERT_DESCRIPTION),
-                "case {case:?}: expected the stack to report the rule's own description, got \
-                 {reason:?}"
+            // A rollback that was carried out reports no reason either: the rule's own
+            // description is on the events of the create that failed.
+            assert!(
+                reason.is_empty(),
+                "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+            );
+            let (_, events) = call(
+                &router,
+                "DescribeStackEvents",
+                &[member("StackName", row.stack)],
+            )
+            .await;
+            let expected = assertion_failure(ASSERT_DESCRIPTION);
+            assert!(
+                events.contains(&expected),
+                "case {case:?}: expected an event carrying {expected:?}, got {events}"
             );
         }
 

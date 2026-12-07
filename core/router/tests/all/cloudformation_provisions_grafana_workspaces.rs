@@ -684,11 +684,12 @@ async fn a_property_the_create_cannot_take_leaves_the_stack_failed() {
             "case {case:?}: expected the failed create to be rolled back rather than \
              create a workspace configured differently from its declaration, got {body}"
         );
+        // A rollback that was carried out reports no stack-level reason: which resource failed
+        // is on the events of the create that failed.
         let reason = opt_element(&body, "StackStatusReason").unwrap_or_default();
         assert!(
-            reason.contains("Workspace"),
-            "case {case:?}: expected the reason to name the resource that failed, got \
-             {reason:?}"
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
         );
         assert!(
             outputs_of(&body).is_empty(),

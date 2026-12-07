@@ -389,12 +389,13 @@ async fn an_output_reading_an_attribute_nothing_publishes_rolls_the_stack_back()
         Some(status::ROLLBACK_COMPLETE),
         "case {case:?}: the stack must have rolled back, got {body}"
     );
+    // A rollback that was carried out reports NO stack-level reason: `StackStatusReason`
+    // explains the status the stack is in, and this one is the rollback having succeeded.
+    // The read that could not be resolved is reported on the operation's own events, where
+    // the failure that forced the rollback belongs.
     assert_eq!(
         xml_text(&body, "StackStatusReason").as_deref(),
-        Some(
-            "Requested attribute Status does not exist in schema for \
-             AWS::BedrockAgentCore::CodeInterpreter"
-        ),
-        "case {case:?}: expected the unresolvable read's own reason, got {body}"
+        None,
+        "case {case:?}: expected no reason on the rolled-back stack, got {body}"
     );
 }

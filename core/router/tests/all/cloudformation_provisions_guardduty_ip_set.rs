@@ -31,7 +31,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -45,6 +45,43 @@ use super::query_wire::{elements, form_encode, opt_element};
 /// list's own activation span (`IP_SET_TRANSITION_MILLIS`, 500 ms) to come due, so the stack
 /// reports the template it deployed and GuardDuty reports the list settled.
 const PAST_EVERY_SPAN: Duration = Duration::from_millis(1200);
+
+/// How long a case gives a stack's operation to settle, and how often it looks again: far
+/// longer than the span above, so a loaded host cannot fail a case — the STATUS appearing is
+/// what ends the wait, never the clock.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+/// See [`SETTLE_DEADLINE`].
+const SETTLE_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Poll `DescribeStacks` the way a client's waiter does and answer the body that reported the
+/// status the stack SETTLED on — the first status that is not an operation in flight.
+async fn settled_stack(
+    router: &MultiServiceRouter,
+    region: &str,
+    case: &str,
+    stack: &str,
+) -> String {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) =
+            cloudformation(router, region, "DescribeStacks", &[("StackName", stack)]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with {body}"
+        );
+        if !opt_element(&body, "StackStatus")
+            .unwrap_or_default()
+            .ends_with("_IN_PROGRESS")
+        {
+            return body;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the stack's operation never settled: {body}"
+        );
+        tokio::time::sleep(SETTLE_POLL_INTERVAL).await;
+    }
+}
 
 /// The length and alphabet of a GuardDuty identifier: 32 lowercase hexadecimal characters,
 /// the form that service's own `mint_id` produces for a detector id and for an `IpSetId`
@@ -636,19 +673,18 @@ async fn an_ip_set_for_an_unknown_detector_fails_the_stack() {
         status, 200,
         "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
     );
-    tokio::time::sleep(PAST_EVERY_SPAN).await;
-
-    let (_, described) =
-        cloudformation(&router, region, "DescribeStacks", &[("StackName", stack_name)]).await;
+    let described = settled_stack(&router, region, case, stack_name).await;
     assert_eq!(
         opt_element(&described, "StackStatus").as_deref(),
         Some("ROLLBACK_COMPLETE"),
         "case {case:?}: expected the failed create to be rolled back, got {described}"
     );
+    // A rollback that was carried out reports no stack-level reason: which resource failed is
+    // on the events of the create that failed.
     let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
     assert!(
-        reason.contains(IP_SET_LOGICAL_ID),
-        "case {case:?}: expected the failure to name the resource, got {reason:?}"
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
     );
     // And GuardDuty holds nothing under that detector id: the refusal was the whole of what
     // happened there.

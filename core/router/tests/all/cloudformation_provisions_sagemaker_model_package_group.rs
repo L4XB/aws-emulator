@@ -35,9 +35,6 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::cloudformation_provisions_stack_resources::{outputs_of, xml_text};
 use crate::cloudformation_stack_clock::settle_the_stacks;
 use crate::query_wire::{elements, form_encode};
-use service_com_amazonaws_cloudformation_cloudformation::state::{
-    failed_action, resource_failure_summary,
-};
 
 /// The region every request here is signed for, and so the region the stack's resources
 /// and their ARNs belong to.
@@ -536,14 +533,13 @@ async fn a_group_the_owning_service_refuses_fails_the_stack() {
             Some("ROLLBACK_COMPLETE"),
             "case {case:?}: expected the failed create to be rolled back, got {body}"
         );
-        // The STACK's reason summarises which resource failed; the service's own refusal
-        // is reported on that resource's event.
+        // A rollback that was carried out reports no stack-level reason: the summary of which
+        // resource failed is on the events of the create that failed, and the service's own
+        // refusal is on that resource's event.
         let reason = xml_text(&body, "StackStatusReason").unwrap_or_default();
-        assert_eq!(
-            reason,
-            resource_failure_summary(failed_action::CREATE, ["Registry"]),
-            "case {case:?}: expected the stack reason to summarise what failed, got \
-             {reason:?}"
+        assert!(
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
         );
         let (_, events) =
             cloudformation(&router, "DescribeStackEvents", &[("StackName", &stack_name)]).await;

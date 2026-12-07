@@ -23,9 +23,7 @@
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_cloudformation_cloudformation::state::{
-    failed_action, resource_failure_summary, resource_status, status,
-};
+use service_com_amazonaws_cloudformation_cloudformation::state::{resource_status, status};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::stack_lifecycle::{
@@ -256,12 +254,12 @@ async fn a_managed_policy_iam_refuses_fails_the_resource_and_rolls_the_stack_bac
             "case {:?}: expected the stack to roll back, got {described}",
             row.case
         );
-        // The STACK's reason names which resource failed; IAM's own refusal is reported on
-        // that resource's event.
-        assert_eq!(
-            xml_text(&described, "StackStatusReason").unwrap_or_default(),
-            resource_failure_summary(failed_action::CREATE, [POLICY]),
-            "case {:?}: expected the stack reason to summarise what failed, got {described}",
+        // A rollback that was carried out reports no stack-level reason: which resource
+        // failed is on the events of the create that failed, and IAM's own refusal is on that
+        // resource's own event.
+        assert!(
+            xml_text(&described, "StackStatusReason").is_none(),
+            "case {:?}: expected no reason on the rolled-back stack, got {described}",
             row.case
         );
 

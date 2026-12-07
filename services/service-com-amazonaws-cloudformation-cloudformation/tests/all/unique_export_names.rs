@@ -150,13 +150,18 @@ async fn a_create_publishing_a_name_another_stack_exports_fails_and_unwinds() {
              {settled:?} ({reason:?})",
             row.settles_in
         );
-        // CloudFormation's own diagnostic, naming the export and the stack that holds it.
-        // The stack's `StackStatusReason` carries the failure alone, whichever way the
-        // create unwound.
+        // CloudFormation's own diagnostic, naming the export and the stack that holds it: on
+        // the stack where it RESTS in a failed status, and nowhere on a stack whose rollback
+        // was carried out — that status explains itself.
         let diagnostic = already_exported(row.export_name, HOLDER);
+        let expected = if row.settles_in == status::ROLLBACK_COMPLETE {
+            String::new()
+        } else {
+            diagnostic.clone()
+        };
         assert_eq!(
-            reason, diagnostic,
-            "case {case:?}: expected the failure to report {diagnostic:?}, got {reason:?}"
+            reason, expected,
+            "case {case:?}: expected the stack to report {expected:?}, got {reason:?}"
         );
         // ...and the rolled-back create's own event carries that diagnostic with the
         // rollback clause, which is where a client reads WHY the stack was unwound.

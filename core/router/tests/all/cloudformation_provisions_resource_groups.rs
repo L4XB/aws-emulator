@@ -952,11 +952,24 @@ async fn a_second_stack_declaring_the_same_group_name_leaves_the_original() {
         "the second stack must not report a group it did not create, got {reached:?} in \
          {described}"
     );
+    // A rollback that was carried out reports no stack-level reason: the summary over the
+    // pre-deployment validation's errors is on the events of the create that failed.
     let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
-    assert_eq!(
-        reason, VALIDATION_SUMMARY,
-        "the second stack's failure must carry the pre-deployment validation summary, got \
-         {reason:?} in {described}"
+    assert!(
+        reason.is_empty(),
+        "the rolled-back stack must report no reason, got {reason:?} in {described}"
+    );
+    let (_, events) = cloudformation(
+        &router,
+        region,
+        "DescribeStackEvents",
+        &[("StackName", "rg-dupe-second")],
+    )
+    .await;
+    assert!(
+        events.contains(VALIDATION_SUMMARY),
+        "the second stack's failure must carry the pre-deployment validation summary on its \
+         events, got {events}"
     );
 
     // The original is untouched: still there, still the first stack's description.

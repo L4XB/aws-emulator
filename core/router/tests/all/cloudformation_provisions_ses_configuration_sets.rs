@@ -40,9 +40,6 @@ use bytes::Bytes;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{elements, form_encode, opt_element};
-use service_com_amazonaws_cloudformation_cloudformation::state::{
-    failed_action, resource_failure_summary,
-};
 use service_com_amazonaws_ses_simpleemailservice::state::IDENTITY_VERIFICATION_SPAN;
 
 /// The region every request here is signed for, and so the region the stack's configuration
@@ -538,13 +535,13 @@ async fn a_configuration_set_ses_refuses_to_create_fails_the_stack() {
         "case {case:?}: expected the failed create to be rolled back rather than publish a \
          configuration set name nothing answers to, got {body}"
     );
-    // The STACK's reason summarises which resource failed; the owning service's own
-    // refusal is reported on that resource's event.
+    // A rollback that was carried out reports no stack-level reason: the summary of which
+    // resource failed is on the events of the create that failed, and the owning service's own
+    // refusal is on that resource's event.
     let reason = opt_element(&body, "StackStatusReason").unwrap_or_default();
-    assert_eq!(
-        reason,
-        resource_failure_summary(failed_action::CREATE, ["Bad"]),
-        "case {case:?}: expected the stack reason to summarise what failed, got {reason:?}"
+    assert!(
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
     );
     let (_, events) =
         cloudformation(&router, "DescribeStackEvents", &[("StackName", stack_name)]).await;
@@ -583,13 +580,13 @@ async fn a_property_no_ses_call_takes_fails_the_stack_and_leaves_no_set() {
         "case {case:?}: expected the stack to report the property it could not apply rather \
          than a set created without it, got {body}"
     );
-    // The STACK's reason summarises which resource failed; WHICH property could not be
-    // applied is that resource's own diagnosis, on its event.
+    // A rollback that was carried out reports no stack-level reason: the summary of which
+    // resource failed is on the events of the create that failed, and WHICH property could
+    // not be applied is that resource's own diagnosis, on its event.
     let reason = opt_element(&body, "StackStatusReason").unwrap_or_default();
-    assert_eq!(
-        reason,
-        resource_failure_summary(failed_action::CREATE, ["Paused"]),
-        "case {case:?}: expected the stack reason to summarise what failed, got {reason:?}"
+    assert!(
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
     );
     let (_, events) =
         cloudformation(&router, "DescribeStackEvents", &[("StackName", stack_name)]).await;

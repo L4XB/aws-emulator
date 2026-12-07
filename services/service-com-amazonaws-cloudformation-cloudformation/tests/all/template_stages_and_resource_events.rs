@@ -68,7 +68,9 @@ const CREATE_FAILED: &str = "CREATE_FAILED";
 const UPDATE_FAILED: &str = "UPDATE_FAILED";
 
 /// Assert the stack reports the terminal status an operation this service could not carry
-/// out leaves it in, with a reason that says why.
+/// out leaves it in, with a reason that says why — except for a status whose ROLLBACK was
+/// carried out, which explains itself and carries no reason, the failure being on the events
+/// of the operation that failed.
 async fn assert_failed_with_a_reason(
     router: &MultiServiceRouter,
     case: &str,
@@ -86,9 +88,12 @@ async fn assert_failed_with_a_reason(
         "case {case:?}: an operation this service cannot carry out ends in {status}, got {body}"
     );
     let reason = xml_text(&body, "StackStatusReason").unwrap_or_default();
-    assert!(
-        !reason.is_empty(),
-        "case {case:?}: the failure names what this service could not do, got {body}"
+    assert_eq!(
+        reason.is_empty(),
+        status
+            == service_com_amazonaws_cloudformation_cloudformation::state::status::ROLLBACK_COMPLETE,
+        "case {case:?}: expected a failed status the stack rests in to name what this \
+         service could not do and a rolled-back one to carry nothing, got {body}"
     );
 }
 

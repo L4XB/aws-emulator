@@ -12,11 +12,9 @@
 //!
 //! The rows differ along where the value comes from and whether it names a resource: a default
 //! naming a resource the owning service holds deploys, and one naming none fails the create and
-//! rolls the stack back with CloudFormation's own parameter-validation diagnosis. Which TYPES
+//! rolls the stack back, leaving the diagnosis on the failed operation's own events. Which TYPES
 //! are resolved, and against which service each is asked, is the same rule's other half, in
 //! `ec2_typed_parameter_resolution.rs`.
-
-use service_com_amazonaws_cloudformation_cloudformation::state::parameter_constraints::aws_specific_types::does_not_exist;
 
 use crate::stack_lifecycle::{create_stack, ec2, router, settled_stack, xml_text};
 
@@ -56,10 +54,12 @@ async fn a_parameter_of_another_type_does_not_stop_the_resolution() {
         Some("ROLLBACK_COMPLETE"),
         "case {case:?}: expected the stack to roll back, got {described}"
     );
+    // A rollback that was carried out reports no stack-level reason: the
+    // parameter-validation diagnosis is on the events of the create that failed.
     assert_eq!(
         xml_text(&described, "StackStatusReason").as_deref(),
-        Some(does_not_exist("Named", "vpc-0dddddddddddddddd").as_str()),
-        "case {case:?}: expected the parameter-validation diagnosis, got {described}"
+        None,
+        "case {case:?}: expected no reason on the rolled-back stack, got {described}"
     );
 }
 
@@ -109,16 +109,17 @@ async fn a_declared_default_is_resolved_like_a_supplied_value() {
                 "case {case:?}: expected the default {default:?} to resolve and the create to \
                  complete, got {reported:?}: {reason:?}"
             ),
-            Some(value) => {
+            Some(_) => {
                 assert_eq!(
                     reported, "ROLLBACK_COMPLETE",
                     "case {case:?}: expected the create to fail and the stack to roll back, \
                      got {reported:?}: {reason:?}"
                 );
-                assert_eq!(
-                    reason,
-                    does_not_exist("Named", value),
-                    "case {case:?}: expected the parameter-validation diagnosis, got {reason:?}"
+                // ...and the rolled-back stack reports no reason: the diagnosis is on the
+                // events of the create that failed.
+                assert!(
+                    reason.is_empty(),
+                    "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
                 );
             }
         }

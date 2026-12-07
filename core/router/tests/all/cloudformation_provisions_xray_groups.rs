@@ -677,12 +677,24 @@ async fn an_xray_group_the_owning_service_refuses_fails_the_stack() {
     );
     let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
     // The name was taken before anything was provisioned, so CloudFormation refused the
-    // deployment at its pre-deployment validation: the stack carries the summary over that
-    // stage's errors, and which resource collided with what is the detail on the validation
+    // deployment at its pre-deployment validation — and the rollback that failure owes was
+    // carried out, so the stack reports no reason at all: the summary over that stage's errors
+    // is on the events of the create that failed, with the collision itself on the validation
     // result `DescribeEvents` reports.
-    assert_eq!(
-        reason, VALIDATION_SUMMARY,
-        "case {case:?}: expected the pre-deployment validation summary, got {reason:?}"
+    assert!(
+        reason.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+    );
+    let (_, events) = cloudformation(
+        &router,
+        region,
+        "DescribeStackEvents",
+        &[("StackName", "group-clash")],
+    )
+    .await;
+    assert!(
+        events.contains(VALIDATION_SUMMARY),
+        "case {case:?}: expected an event carrying the validation summary, got {events}"
     );
 
     // The group the client created is still exactly as it was.

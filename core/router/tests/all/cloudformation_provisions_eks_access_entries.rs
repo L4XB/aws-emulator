@@ -27,9 +27,6 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_cloudformation_cloudformation::state::{
-    failed_action, resource_failure_summary,
-};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The region every request here is signed for, and so the region the cluster, its access
@@ -765,14 +762,13 @@ async fn a_declaration_eks_refuses_fails_the_stack_and_leaves_no_entry() {
             "case {case:?}: expected the failed create to be rolled back rather than \
              completed, got {body}"
         );
-        // The STACK's reason summarises which resource failed; Amazon EKS's own refusal,
-        // and the handler class it falls in, are reported on that resource's event.
+        // A rollback that was carried out reports no stack-level reason: the summary of which
+        // resource failed is on the events of the create that failed, and Amazon EKS's own
+        // refusal, with the handler class it falls in, is on that resource's event.
         let reason = element(&body, "StackStatusReason").unwrap_or_default();
-        assert_eq!(
-            reason,
-            resource_failure_summary(failed_action::CREATE, [LOGICAL_ID]),
-            "case {case:?}: expected the stack reason to summarise what failed, got \
-             {reason:?}"
+        assert!(
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
         );
         let events = cloudformation(
             &router,

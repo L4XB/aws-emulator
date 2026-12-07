@@ -8,9 +8,9 @@
 //! service for anything. A reference naming a parameter the store holds NOTHING under
 //! therefore refuses the whole deployment: nothing is created, the operation in flight reports
 //! the diagnostic `Parameters: [` … `] cannot be found.` on the STACK's own event — the
-//! brackets naming every reference it could not resolve as `<store prefix>:<reference key>`,
-//! which is also the stack's `StackStatusReason` — and the create rolls back. Any OTHER misuse
-//! of a reference is reported the same way, in the resolver's own words.
+//! brackets naming every reference it could not resolve as `<store prefix>:<reference key>`
+//! — and the create rolls back to a status that carries no `StackStatusReason` of its own. Any
+//! OTHER misuse of a reference is reported the same way, in the resolver's own words.
 //!
 //! The rows differ along what the rule generalises over: the store prefix the reference is
 //! written with (`ssm`, `ssm-secure`), how many references of one deployment cannot be found
@@ -223,18 +223,22 @@ async fn a_reference_the_store_cannot_answer_is_reported_on_the_stacks_own_event
              {described}"
         );
         // ONE diagnostic and ONE failed event of the stack's own, both carrying what the
-        // deployment could not do, and the stack settles reporting the same thing.
+        // deployment could not do — while the stack the rollback left reports no reason of
+        // its own, that status being one the rollback carried through.
         let ([diagnostic], [recorded]) = (progress.as_slice(), failed.as_slice()) else {
             panic!(
                 "case {case:?}: expected one diagnostic and one failed event of the stack's \
                  own, got {own_events:?}"
             );
         };
+        assert!(
+            reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
+        );
         for fragment in &expected_fragments {
             for (where_it_stands, reported) in [
                 ("the stack's own diagnostic event", *diagnostic),
                 ("the stack's own failed event", *recorded),
-                ("StackStatusReason", reason.as_str()),
             ] {
                 assert!(
                     reported.contains(fragment.as_str()),

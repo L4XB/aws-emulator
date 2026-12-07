@@ -180,10 +180,12 @@ async fn a_create_publishing_an_export_with_no_value_fails_and_publishes_nothing
         );
         let reason = xml_text(&settled, "StackStatusReason");
         if row.blank {
+            // The stack ROLLED BACK, and a rollback that was carried out reports no
+            // stack-level reason: the blank-export diagnostic is on the events of the
+            // operation that failed, not on the status its rollback settled in.
             assert_eq!(
-                reason.as_deref(),
-                Some(blank_export(row.export_name).as_str()),
-                "case {case:?}: expected the blank-export diagnostic, got {reason:?}"
+                reason, None,
+                "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
             );
             // Nothing is published under the name, so it is still free: the failure takes the
             // export with it.

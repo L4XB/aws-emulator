@@ -444,11 +444,12 @@ async fn the_existence_check_reports_the_same_summary_on_the_stack() {
         "case {case:?}: expected the stack to settle {}, got {settled:?} ({described})",
         status::ROLLBACK_COMPLETE
     );
+    // A rollback that was carried out reports no stack-level reason: the validation summary
+    // is on the stack's own failure EVENT, which the next assertion reads.
     let reported = xml_text(&described, "StackStatusReason").unwrap_or_default();
-    assert_eq!(
-        reported,
-        summary(1),
-        "case {case:?}: expected the stack to report the validation summary, got {reported:?}"
+    assert!(
+        reported.is_empty(),
+        "case {case:?}: expected no reason on the rolled-back stack, got {reported:?}"
     );
 
     let (failed, about_the_resource) =

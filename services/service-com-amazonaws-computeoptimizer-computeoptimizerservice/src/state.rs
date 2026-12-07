@@ -14,8 +14,8 @@
 //! after it — stated once for a reader that walks its selection by offset ([`offset_page`],
 //! which [`resume_offset`] says where to start) and once for one that walks it by a boundary
 //! identifier ([`boundary_page`], which [`decode_resource_page_token`] says where to start,
-//! and [`boundary_page_tail`] for a reader whose page reports only some of the items it
-//! reaches).
+//! [`boundary_page_tail`] for a reader whose page reports only some of the items it reaches,
+//! and [`ordered_boundary_page`] for one whose sequence is ORDERED BY that identifier).
 //! The ORGANIZATION's member accounts are NOT recorded here: AWS Organizations records which
 //! accounts an organization holds, so no operation of this API creates one and the roster a
 //! request is answered against is read from that service's store when the request asks for it
@@ -520,8 +520,8 @@ impl MemberAccountEnrollment {
 }
 
 /// The ENROLLMENT this API has written for member accounts of the organization, keyed by
-/// account id, which is also the order a page walks them in — so a page boundary a reader
-/// hands out stays where it was.
+/// account id, which is also the order a page walks them in — so the account id a page
+/// boundary names places that boundary in the sequence whatever the roster does next.
 ///
 /// WHICH accounts the organization holds is NOT this store's: AWS Organizations records an
 /// account's membership of an organization, so no operation of this API creates a member
@@ -1499,36 +1499,40 @@ impl VolumeSample {
 pub const INVALID_NEXT_TOKEN_MESSAGE: &str =
     "The value supplied for parameter nextToken is not valid.";
 
-/// The opaque `nextToken` a recommendation reader hands out: the ARN of the resource the
-/// next page starts at, together with the fingerprint of the walk that minted it
+/// The opaque `nextToken` a reader that pages by a string-keyed BOUNDARY hands out: the key of
+/// the record the next page starts at, together with the fingerprint of the walk that minted it
 /// ([`fingerprint`], which every reader binds its OWN operation name and selection into),
 /// hex-encoded so a client can neither read nor construct one.
-pub fn encode_resource_page_token(selection_fingerprint: &str, resource_arn: &str) -> String {
+///
+/// The key is whatever identifies a record of that reader's sequence: the ARN of the resource a
+/// recommendation is reported for, and the member account id of a row of the organization's
+/// enrollment statuses.
+pub fn encode_resource_page_token(selection_fingerprint: &str, boundary: &str) -> String {
     ::hex::encode(
-        ::serde_json::json!({ "selection": selection_fingerprint, "startAt": resource_arn })
+        ::serde_json::json!({ "selection": selection_fingerprint, "startAt": boundary })
             .to_string(),
     )
 }
 
-/// The resource ARN a `nextToken` names FOR THIS WALK, or `None` for a token this walk
+/// The boundary key a `nextToken` names FOR THIS WALK, or `None` for a token this walk
 /// cannot resume: a token this service never issued, one ANOTHER reader issued, and one this
 /// reader issued for a different selection all read as absent, because the token carries the
 /// fingerprint of the operation and selection it was minted for and only an equal fingerprint
 /// names a boundary of this result set.
 ///
 /// A token this service issued is EXACTLY the value [`encode_resource_page_token`] mints for
-/// the ARN it decodes to ([`canonical_token`]), so a payload respelled or re-encoded by whoever
+/// the key it decodes to ([`canonical_token`]), so a payload respelled or re-encoded by whoever
 /// held it — the hex in upper case, the JSON members re-ordered or padded — names no boundary
 /// either.
 pub fn decode_resource_page_token(selection_fingerprint: &str, token: &str) -> Option<String> {
     let bytes = ::hex::decode(token).ok()?;
     let decoded = ::serde_json::from_slice::<::serde_json::Value>(&bytes).ok()?;
     let selection = decoded.get("selection")?.as_str()?;
-    let resource_arn = decoded.get("startAt")?.as_str()?.to_string();
-    if !canonical_token(token, &encode_resource_page_token(selection, &resource_arn)) {
+    let boundary = decoded.get("startAt")?.as_str()?.to_string();
+    if !canonical_token(token, &encode_resource_page_token(selection, &boundary)) {
         return None;
     }
-    (selection == selection_fingerprint).then_some(resource_arn)
+    (selection == selection_fingerprint).then_some(boundary)
 }
 
 // ===========================================================================
@@ -2701,6 +2705,62 @@ where
         },
     )?;
     Some((page, next_token))
+}
+
+/// One page of a walk whose selected sequence is ORDERED BY its boundary key, and the
+/// `nextToken` that resumes the walk after it.
+///
+/// [`boundary_page`] for a sequence the reader keeps in KEY order: the walk reports the
+/// `page_size` records that follow the key a `nextToken` named — every record of the selection
+/// for a request carrying none — and hands out a token naming the LAST record the page reported,
+/// which it does only when the sequence continues past the page. So the last page of a walk
+/// carries no token, and the next page starts at the record after the one this page ended with.
+///
+/// The key the token names is a record the caller HAS been told about, and the walk resumes
+/// strictly after it, which is what a selection RE-DERIVED on every call needs: the records of
+/// such a sequence appear, disappear and change whether the request selects them between two
+/// pages of one walk, and the key order is what still places a page boundary once the record it
+/// named is no longer among them. Everything up to and including that key was reported already,
+/// so the walk reports no record twice; everything after it is still ahead of the walk, so a
+/// record that joined the selection anywhere after that key — including just after it — is
+/// reported rather than stepped over. A boundary the selection has run past ends the walk with
+/// the records that follow it, which is an empty last page when it holds none: the truthful
+/// answer, since what follows that key is nothing, not something this walk skipped.
+///
+/// Every token this walk minted stays resumable: unlike [`boundary_page`], whose boundary is a
+/// record of a sequence in no order of its key and so names nothing once that record is gone, a
+/// key order places every key, so a page is refused only for a token minted for another
+/// selection ([`decode_resource_page_token`]).
+///
+/// `page_size` is the size a reader resolved with [`page_size`], which is at least one, so a
+/// walk always advances.
+pub fn ordered_boundary_page<T, K>(
+    selected: impl IntoIterator<Item = T>,
+    resume_after: Option<&K>,
+    page_size: usize,
+    boundary: impl Fn(&T) -> &K,
+    mint_token: impl Fn(&K) -> String,
+) -> (Vec<T>, Option<String>)
+where
+    K: Ord + ?Sized,
+{
+    let mut page: Vec<T> = Vec::new();
+    let mut next_token: Option<String> = None;
+    for item in selected {
+        // The record the token named, and everything ahead of it, was reported on an earlier
+        // page.
+        if resume_after.is_some_and(|reported| boundary(&item) <= reported) {
+            continue;
+        }
+        if page.len() >= page_size {
+            // The sequence continues past this page, so the walk resumes after the record this
+            // page ended with.
+            next_token = page.last().map(|last| mint_token(boundary(last)));
+            break;
+        }
+        page.push(item);
+    }
+    (page, next_token)
 }
 
 // ---------------------------------------------------------------------------
@@ -4429,20 +4489,32 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     }
 
     /// Every member account of the organization as `GetEnrollmentStatusesForOrganization`
-    /// reports it at `now`, in account-id order.
+    /// reports it at `now`, in account-id order, each paired with the member ACCOUNT ID it is
+    /// reported for.
     ///
     /// One row per account the organization HOLDS (`membership`, AWS Organizations' own
     /// record), each carrying the enrollment THIS API has written for it
     /// ([`Self::member_enrollment`]).
+    ///
+    /// The account id is handed back beside the row because it is the KEY this sequence is
+    /// ordered by, which is what a page of it resumes at
+    /// ([`ordered_boundary_page`]): the roster is another service's live record and the
+    /// `Status` a row reports is owed by the clock, so the sequence is re-derived on every call
+    /// and only a key can place a page boundary in it.
     pub fn organization_enrollment_statuses(
         &self,
         membership: &OrganizationMembership,
         now: f64,
-    ) -> Vec<AccountEnrollmentStatus> {
+    ) -> Vec<(String, AccountEnrollmentStatus)> {
         membership
             .member_account_ids()
             .iter()
-            .map(|account_id| self.member_enrollment(account_id).to_status(now))
+            .map(|account_id| {
+                (
+                    account_id.clone(),
+                    self.member_enrollment(account_id).to_status(now),
+                )
+            })
             .collect()
     }
 

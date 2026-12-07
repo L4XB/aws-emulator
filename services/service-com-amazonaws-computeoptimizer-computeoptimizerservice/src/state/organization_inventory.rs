@@ -79,8 +79,9 @@ pub struct OrganizationMembership {
     /// records for it.
     standing: OrganizationStanding,
     /// The organization's member accounts other than the account this service answers for, in
-    /// account-id order — which is also the order a page of them walks, so a page boundary a
-    /// reader hands out stays where it was. At most [`MAX_ORGANIZATION_MEMBER_ACCOUNTS`] of
+    /// account-id order — which is also the order a page of them walks, so the account id a
+    /// page boundary names places that boundary in the sequence even once the roster it was
+    /// read from has moved on. At most [`MAX_ORGANIZATION_MEMBER_ACCOUNTS`] of
     /// them.
     member_account_ids: Vec<String>,
 }

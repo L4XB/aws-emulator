@@ -1224,3 +1224,272 @@ async fn including_member_accounts_enrolls_the_accounts_the_organization_holds()
         "expected the account that joined not to be counted as opted in, got {enrollment}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// WHERE a resumed page of this walk starts
+//
+// The sequence this reader pages is RE-DERIVED on every call: its rows are the member accounts
+// AWS Organizations currently holds for the organization, read live out of that service's store,
+// and the `Status` each row reports is the one the CLOCK has made due. So a row can appear,
+// disappear or stop satisfying the request's filter between two pages of one walk, and the only
+// thing that still places a page boundary in such a sequence is the KEY it is ordered by — the
+// member account id. The two tables below change the sequence between two pages of one walk,
+// along the two things that move its rows (the roster, and a `Status` the clock owes), and
+// assert what the resumed page reports against the rule: the member accounts the organization
+// now holds that the request still selects and that sort AFTER the account the previous page
+// stopped at, each exactly once.
+// ---------------------------------------------------------------------------
+
+/// The organization the walks below start over: member accounts whose ids leave a gap on either
+/// side and between them, so an account can join ahead of the sequence, inside it, and past its
+/// end.
+const WALKED_MEMBERS: [&str; 3] = ["200000000002", "200000000004", "200000000006"];
+
+/// The `nextToken` a page handed out, which the walk that continues it must carry.
+fn next_token(case: &str, body: &Value) -> String {
+    body["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: a page of a longer sequence hands out a nextToken, got {body}")
+        })
+        .to_string()
+}
+
+/// Walk what REMAINS of a started walk: resume at `token`, follow each page's own token to the
+/// end, and return the account ids reported, in order. `max_pages` bounds the walk so a token
+/// that never terminates fails the test instead of hanging it.
+async fn walk_from(
+    router: &MultiServiceRouter,
+    case: &str,
+    request: &Value,
+    token: &str,
+    max_pages: usize,
+) -> Vec<String> {
+    let mut reported: Vec<String> = Vec::new();
+    let mut next = Some(token.to_string());
+    for _ in 0..max_pages {
+        let Some(token) = next else {
+            return reported;
+        };
+        let mut page_request = request.clone();
+        page_request["nextToken"] = json!(token);
+        let body = get_org(router, case, page_request).await;
+        reported.extend(reported_ids(&body));
+        next = body["nextToken"].as_str().map(str::to_string);
+    }
+    panic!("case {case:?}: the walk did not finish within {max_pages} pages")
+}
+
+/// One change AWS Organizations makes to the roster between two pages of one walk.
+struct RosterChange {
+    /// What this row is called in an assertion message.
+    case: &'static str,
+    /// The accounts the organization gains before the walk is resumed.
+    joins: &'static [&'static str],
+    /// The accounts it loses before the walk is resumed.
+    leaves: &'static [&'static str],
+}
+
+/// The roster changes the rule generalises over, differing in WHERE in the account-id order the
+/// change falls — ahead of the whole sequence, between the account the first page stopped at and
+/// the next, past the end, at the account already reported and at the one the next page would
+/// report — because that is what moves the positions of the rows a resumed page is read off.
+/// The control row changes nothing.
+fn roster_changes() -> Vec<RosterChange> {
+    vec![
+        RosterChange {
+            case: "the roster is unchanged",
+            joins: &[],
+            leaves: &[],
+        },
+        RosterChange {
+            case: "an account joins ahead of the whole sequence",
+            joins: &["200000000001"],
+            leaves: &[],
+        },
+        RosterChange {
+            case: "an account joins between the account reported and the next",
+            joins: &["200000000003"],
+            leaves: &[],
+        },
+        RosterChange {
+            case: "an account joins past the end of the sequence",
+            joins: &["200000000009"],
+            leaves: &[],
+        },
+        RosterChange {
+            case: "the account the first page reported leaves",
+            joins: &[],
+            leaves: &["200000000002"],
+        },
+        RosterChange {
+            case: "the account the next page would report leaves",
+            joins: &[],
+            leaves: &["200000000004"],
+        },
+        RosterChange {
+            case: "everything after the first page leaves",
+            joins: &[],
+            leaves: &["200000000004", "200000000006"],
+        },
+        RosterChange {
+            case: "one account joins ahead while the one reported leaves",
+            joins: &["200000000001"],
+            leaves: &["200000000002"],
+        },
+    ]
+}
+
+/// A page resumes at the member ACCOUNT the previous page stopped at, so a roster AWS
+/// Organizations changes mid-walk neither repeats an account the walk has reported nor steps
+/// over one it has not.
+#[tokio::test]
+async fn a_resumed_page_continues_after_the_account_the_previous_page_stopped_at() {
+    let walked: Vec<String> = WALKED_MEMBERS.iter().map(|id| (*id).to_string()).collect();
+    let boundary = WALKED_MEMBERS[0];
+
+    for change in roster_changes() {
+        let case = change.case;
+        let (router, engine) = emulator_with_engine();
+        record_organization_accounts(&engine, &walked);
+
+        let request = json!({"maxResults": 1});
+        let first = get_org(&router, case, request.clone()).await;
+        assert_eq!(
+            reported_ids(&first),
+            vec![boundary.to_string()],
+            "case {case:?}: expected the first page to report {boundary}, got {first}"
+        );
+        let token = next_token(case, &first);
+
+        let joins: Vec<String> = change.joins.iter().map(|id| (*id).to_string()).collect();
+        record_organization_accounts(&engine, &joins);
+        for account_id in change.leaves {
+            remove_member_account(&engine, account_id);
+        }
+
+        // The rule's answer, computed from the roster as it NOW stands rather than written out:
+        // the member accounts the organization holds that sort after the account the first page
+        // stopped at, in account-id order.
+        let expected: Vec<String> = roster(&engine)
+            .into_iter()
+            .filter(|held| held.as_str() != ACCOUNT && held.as_str() > boundary)
+            .collect();
+        let rest = walk_from(&router, case, &request, &token, expected.len() + 2).await;
+        assert_eq!(
+            rest, expected,
+            "case {case:?}: expected the resumed walk to report {expected:?}, got {rest:?}"
+        );
+        assert!(
+            !rest.contains(&boundary.to_string()),
+            "case {case:?}: the resumed walk must not report {boundary} a second time, got \
+             {rest:?}"
+        );
+    }
+}
+
+/// How far ahead of the test a member account's enrollment is still reaching it: long enough
+/// that the row reports the transient `Pending` throughout, however fast or loaded the host is.
+/// The instant is DERIVED from the stored record ([`MemberAccountEnrollment::status_at`]), so
+/// nothing here waits for a clock.
+const STILL_REACHING_FOR: f64 = 3_600.0;
+
+/// One member account whose enrollment at `status` is still reaching it at `pending_until`:
+/// what the store holds while a `Pending` row is owed, and — with an instant already past —
+/// what the clock leaves once that enrollment has arrived.
+fn enrolling(account_id: &str, status: &str, pending_until: f64) -> MemberAccountEnrollment {
+    let mut member = recorded(account_id, status);
+    member.pending_until = Some(pending_until);
+    member
+}
+
+/// One row of the table below: the member accounts whose enrollment finishes reaching them
+/// between two pages of one walk, so each stops reporting the transient `Pending` the walk is
+/// filtered on.
+struct Settles {
+    /// What this row is called in an assertion message.
+    case: &'static str,
+    /// The accounts the clock settles before the walk is resumed.
+    settled: &'static [&'static str],
+}
+
+/// The settlings the rule generalises over, differing in WHICH of the selected accounts leave
+/// the selection: the one already reported, the one the next page would report, all of them —
+/// with the control row, where none do.
+fn settlings() -> Vec<Settles> {
+    vec![
+        Settles {
+            case: "no enrollment has arrived yet",
+            settled: &[],
+        },
+        Settles {
+            case: "the enrollment of the account already reported arrives",
+            settled: &["200000000002"],
+        },
+        Settles {
+            case: "the enrollment of the account the next page would report arrives",
+            settled: &["200000000004"],
+        },
+        Settles {
+            case: "every selected account's enrollment arrives",
+            settled: &["200000000002", "200000000004", "200000000006"],
+        },
+    ]
+}
+
+/// A walk filtered on a `Status` the CLOCK owes keeps its own token: a selection that shrinks
+/// under the walker is answered with the rows that follow the page's boundary — none of them,
+/// as an empty last page, once the selection holds none — never with a refusal of a token this
+/// service itself minted.
+#[tokio::test]
+async fn a_walk_filtered_on_a_clock_owed_status_resumes_its_own_token() {
+    let boundary = WALKED_MEMBERS[0];
+
+    for row in settlings() {
+        let case = row.case;
+        let (router, engine) = emulator_with_engine();
+        let members: Vec<MemberAccountEnrollment> = WALKED_MEMBERS
+            .iter()
+            .map(|id| enrolling(id, "Active", now_secs() + STILL_REACHING_FOR))
+            .collect();
+        record(&engine, &members);
+
+        let request = json!({"maxResults": 1, "filters": [{"name": "Status", "values": ["Pending"]}]});
+        let first = get_org(&router, case, request.clone()).await;
+        assert_eq!(
+            reported_ids(&first),
+            vec![boundary.to_string()],
+            "case {case:?}: expected the first page to report {boundary}, got {first}"
+        );
+        assert_eq!(
+            reported_statuses(&first),
+            vec!["Pending".to_string()],
+            "case {case:?}: an enrollment still reaching a member account reports Pending, got \
+             {first}"
+        );
+        let token = next_token(case, &first);
+
+        // What the clock has made due: the enrollment has finished reaching these accounts, so
+        // each now reports the status it asked for and leaves this walk's selection.
+        let settled: Vec<MemberAccountEnrollment> = row
+            .settled
+            .iter()
+            .map(|id| enrolling(id, "Active", now_secs() - 1.0))
+            .collect();
+        record(&engine, &settled);
+
+        // The rule's answer: the member accounts that still report `Pending` and sort after the
+        // account the first page stopped at, which is none at all once every one of them has
+        // settled.
+        let expected: Vec<String> = WALKED_MEMBERS[1..]
+            .iter()
+            .filter(|id| !row.settled.contains(*id))
+            .map(|id| (*id).to_string())
+            .collect();
+        let rest = walk_from(&router, case, &request, &token, WALKED_MEMBERS.len() + 2).await;
+        assert_eq!(
+            rest, expected,
+            "case {case:?}: expected the resumed walk to report {expected:?}, got {rest:?}"
+        );
+    }
+}

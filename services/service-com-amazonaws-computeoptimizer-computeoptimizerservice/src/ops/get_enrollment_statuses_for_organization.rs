@@ -201,12 +201,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]), so no two readers of this service
         // refuse the same token differently.
         let selection_fingerprint = crate::state::fingerprint(&(Self::NAME, &filters));
-        let Some(offset) =
-            crate::state::resume_offset(input.next_token.as_deref(), &selection_fingerprint)
-        else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ));
+        // WHERE a resumed walk starts: after the member ACCOUNT the token names — the last
+        // account the previous page reported — and not at a position in the sequence. The
+        // selection below is re-derived on every call: its rows are the accounts AWS
+        // Organizations currently holds for this organization, read live, and the `Status` each
+        // reports is the one the CLOCK has made due. So the positions of its rows shift whenever
+        // an account joins or leaves the organization, or a member's enrollment finishes
+        // reaching it, between two pages of one walk — and a position would then name a different
+        // account, repeating one the walk already reported or stepping over one it never did,
+        // while a selection that has shrunk past the position would leave the service refusing
+        // the very token it minted. Naming the boundary account itself is what makes a page of
+        // this walk resume at exactly the account after the one it stopped at, which is how this
+        // service's readers over a live inventory — EC2 instances, EBS volumes, Lambda function
+        // versions, Amazon ECS services, Amazon Aurora and RDS databases — resume theirs
+        // ([`crate::state::decode_resource_page_token`]); the account id is the key this
+        // sequence is ORDERED by, so it places a page boundary even once the account it names
+        // has left the organization or the filter no longer selects it
+        // ([`crate::state::ordered_boundary_page`]).
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => {
+                match crate::state::decode_resource_page_token(&selection_fingerprint, token) {
+                    Some(account_id) => Some(account_id),
+                    None => {
+                        return Err(invalid_parameter(
+                            crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                        ))
+                    }
+                }
+            }
         };
 
         // `maxResults` is modelled 0..1000 (the request boundary refuses anything outside
@@ -251,31 +274,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_a_management_account());
         }
         let guard = state.lock();
-        let selected: Vec<AccountEnrollmentStatus> = guard
+        // Each selected row with the member ACCOUNT ID it is reported for, which is also the
+        // BOUNDARY the walk below resumes by: the id comes from the organization's roster
+        // itself, so every item of this sequence carries one, no two items can name the same
+        // boundary, and the sequence is ordered by it.
+        let selected: Vec<(String, AccountEnrollmentStatus)> = guard
             .organization_enrollment_statuses(&membership, now)
             .into_iter()
-            .filter(|row| crate::state::account_enrollment_matches_filters(row, &filters))
+            .filter(|(_, row)| crate::state::account_enrollment_matches_filters(row, &filters))
             .collect();
         drop(guard);
 
-        // One page of the selected sequence. A next token is handed out only when the
-        // sequence continues past this page, and it resumes exactly where this page stopped:
+        // One page of the selected sequence, reporting the member accounts that follow the one
+        // a `nextToken` named — the tail a reader whose sequence is ordered by its boundary key
+        // shares ([`crate::state::ordered_boundary_page`]). A next token is handed out only when
+        // the sequence continues past this page, and it resumes exactly where this page stopped:
         // "This value is null when there are no more pages of account enrollment statuses to
-        // return." A position the selected sequence does not reach names no boundary of THIS
-        // result set, so it is refused rather than answered with an empty final page a caller
-        // would read as "no more account enrollment statuses" — the rule this service's
-        // boundary-paged readers apply to a token naming a record their selection no longer
-        // holds.
-        let Some((page, next_token)) =
-            crate::state::offset_page(selected, offset, page_size, selection_fingerprint)
-        else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ));
-        };
+        // return." An account that joined, left or changed `Status` since the previous page
+        // therefore neither repeats nor hides a row, and the token stays resumable — a walk whose
+        // selection has run past its boundary ends with the rows that follow it, which is an
+        // empty last page when it holds none, rather than a refusal of a token this service
+        // itself minted.
+        let (page, next_token) = crate::state::ordered_boundary_page(
+            selected,
+            resume_after.as_deref(),
+            page_size,
+            |(account_id, _): &(String, AccountEnrollmentStatus)| account_id.as_str(),
+            |account_id| {
+                crate::state::encode_resource_page_token(&selection_fingerprint, account_id)
+            },
+        );
+        let account_enrollment_statuses: Vec<AccountEnrollmentStatus> =
+            page.into_iter().map(|(_, row)| row).collect();
 
         Ok(GetEnrollmentStatusesForOrganizationOutput {
-            account_enrollment_statuses: Some(page),
+            account_enrollment_statuses: Some(account_enrollment_statuses),
             next_token,
         })
     }

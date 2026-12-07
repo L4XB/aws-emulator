@@ -17,21 +17,23 @@
 //! `tests/all/compute_optimizer_boundary_paged_page_tail.rs`). What this suite pins is that
 //! every reader that used to spell the resume check out for itself answers by that one rule.
 //!
-//! A reader whose selection is re-swept from ANOTHER service's live inventory on every call is
-//! not one of them: a position in such a sequence names a different resource as soon as that
-//! inventory changes, so those readers page by the boundary resource instead
-//! (`tests/all/compute_optimizer_live_inventory_page_boundary.rs`).
+//! A reader whose selection is re-swept from ANOTHER service's live state on every call is
+//! not one of them: a position in such a sequence names a different record as soon as that
+//! state changes, so those readers page by the boundary record instead — the recommendation
+//! readers over a live inventory by the boundary RESOURCE
+//! (`tests/all/compute_optimizer_live_inventory_page_boundary.rs`), and
+//! `GetEnrollmentStatusesForOrganization`, whose rows are the organization AWS Organizations
+//! currently holds and whose `Status` the clock makes due, by the boundary member ACCOUNT, in
+//! the account-id order its sequence is kept in (its own crate's
+//! `tests/all/organization_enrollment_statuses.rs`).
 //!
-//! A cross-service suite is what can drive all four at once: the export-job reader reports the
+//! A cross-service suite is what can drive all three at once: the export-job reader reports the
 //! jobs an `Export*Recommendations` created, and a job's destination is a bucket of the one
 //! object store Amazon S3 holds — "Compute Optimizer does not create the S3 bucket for you" —
-//! while the enrollment reader is answered against the organization AWS Organizations records,
-//! so all three services are mounted on ONE engine, exactly as `core/router/src/lib.rs` mounts
-//! them, the destination is created over S3's own wire before any job names it, and the
-//! organization over that service's own wire before the enrollment of its member accounts is
-//! read.
+//! so both services are mounted on ONE engine, exactly as `core/router/src/lib.rs` mounts
+//! them, and the destination is created over S3's own wire before any job names it.
 //!
-//! The rows span what the rule generalises over: the four readers, each walked at the page
+//! The rows span what the rule generalises over: the three readers, each walked at the page
 //! sizes that split its sequence differently (one item at a time, two at a time, and the whole
 //! sequence in one page), and the token forms a reader cannot resume (another reader's token,
 //! and values no walk of this service minted).
@@ -44,7 +46,6 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state as compute_optimizer;
-use service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations;
 
 /// The Region every request below is signed for: the SigV4 credential scope is what routes a
 /// request and names the regional endpoint it addressed.
@@ -78,13 +79,11 @@ struct Reader {
 }
 
 /// Every reader of this service that resolves a `nextToken` into an OFFSET into its selected
-/// sequence: the export-job reader, the organization enrollment reader, and the idle and
-/// license recommendation readers.
+/// sequence: the export-job reader and the idle and license recommendation readers.
 ///
-/// The rows select over four unrelated kinds of record — jobs created at a regional endpoint,
-/// the enrollment of an organization's member accounts, and two analyses of observed
-/// workloads — because the rule is about the token a walk hands out, not about what a reader
-/// reports.
+/// The rows select over three unrelated kinds of record — jobs created at a regional endpoint
+/// and two analyses of observed workloads — because the rule is about the token a walk hands
+/// out, not about what a reader reports.
 fn readers() -> Vec<Reader> {
     vec![
         Reader {
@@ -92,12 +91,6 @@ fn readers() -> Vec<Reader> {
             request: json!({}),
             items: "recommendationExportJobs",
             identity: "jobId",
-        },
-        Reader {
-            operation: "GetEnrollmentStatusesForOrganization",
-            request: json!({}),
-            items: "accountEnrollmentStatuses",
-            identity: "accountId",
         },
         Reader {
             operation: "GetIdleRecommendations",
@@ -323,10 +316,9 @@ async fn read(
     body
 }
 
-/// The emulator every reader above has more than one item to report from: Compute Optimizer,
-/// Amazon S3 and AWS Organizations on ONE engine, with the account enrolled, its analysis due,
-/// an organization created over AWS Organizations' wire holding three member accounts, and
-/// three export jobs created against a bucket of the object store. The idle resource and
+/// The emulator every reader above has more than one item to report from: Compute Optimizer and
+/// Amazon S3 on ONE engine, with the account enrolled, its analysis due, and three export jobs
+/// created against a bucket of the object store. The idle resource and
 /// license analyses are part
 /// of the store's initial value, as the analysis Compute Optimizer performs over an observed
 /// workload is.
@@ -344,22 +336,12 @@ async fn analysed_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>
     router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
         Arc::clone(&engine),
     ));
-    // AWS Organizations: WHICH accounts an organization holds is that service's record, and the
-    // enrollment reader below is answered against it, so the organization is created over that
-    // service's own wire.
-    router.register_service(
-        service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(
-            Arc::clone(&engine),
-        ),
-    );
 
     opt_in(&router).await;
     // The analysis an enrollment starts is the gate every recommendation reader applies, so the
     // fixture moves the stored enrollment instant back instead of waiting for the clock to reach
     // the instant it comes due.
     make_analysis_due(&engine);
-    create_organization(&router).await;
-    record_organization(&engine);
     create_bucket(&router, BUCKET).await;
     create_export_jobs(&router).await;
     (router, engine)
@@ -392,65 +374,6 @@ fn make_analysis_due(engine: &Arc<engine::InMemoryEngine>) {
     store.enrollment.last_updated_timestamp = Some(DateTime::from_secs_f64(
         written - compute_optimizer::ANALYSIS_DELAY.as_secs_f64(),
     ));
-}
-
-/// Create the organization this account manages, over AWS Organizations' own wire: that service
-/// records an account's membership of an organization, and Compute Optimizer's
-/// organization-facing readers are served to the management account of the organization it
-/// records.
-async fn create_organization(router: &MultiServiceRouter) {
-    let (status, body) = call_organizations(router, "CreateOrganization", json!({})).await;
-    assert_eq!(
-        status, 200,
-        "creating the organization: expected 200, got {status}: {body}"
-    );
-}
-
-/// Record member accounts for the caller's organization, the way AWS Organizations would: no
-/// operation of Compute Optimizer creates one, so they go into that service's own roster — an
-/// account record and a hierarchy edge under the root each — and
-/// `GetEnrollmentStatusesForOrganization` reports one row per member account that roster holds.
-fn record_organization(engine: &Arc<engine::InMemoryEngine>) {
-    let state = organizations::service_state(&**engine)
-        .expect("the engine bears the AWS Organizations store");
-    let mut store = state.lock();
-    let organization_id = store
-        .organization
-        .as_ref()
-        .expect("the organization was created over the wire first")
-        .id
-        .clone();
-    let root_id = store
-        .root()
-        .expect("the created organization has one root")
-        .id
-        .clone();
-    for account_id in ["200000000001", "200000000002", "200000000003"] {
-        store.accounts.insert(
-            account_id.to_string(),
-            organizations::AccountRecord {
-                arn: engine::emulator_arn(
-                    organizations::ARN_SERVICE,
-                    organizations::ARN_REGION,
-                    &format!("account/{organization_id}/{account_id}"),
-                ),
-                id: account_id.to_string(),
-                email: format!("{account_id}@example.com"),
-                name: format!("Member account {account_id}"),
-                status: organizations::ACCOUNT_STATUS_ACTIVE.to_string(),
-                joined_method: organizations::ACCOUNT_JOINED_METHOD_CREATED.to_string(),
-                joined_timestamp: DateTime::from(::std::time::SystemTime::now()),
-            },
-        );
-        store
-            .children
-            .entry(root_id.clone())
-            .or_default()
-            .push(organizations::ChildRef {
-                id: account_id.to_string(),
-                child_type: organizations::CHILD_TYPE_ACCOUNT.to_string(),
-            });
-    }
 }
 
 /// Create one export job per resource type, which is what `DescribeRecommendationExportJobs`
@@ -505,30 +428,6 @@ async fn call(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16
         .header("content-type", "application/x-amz-json-1.0")
         .header("x-amz-target", format!("ComputeOptimizerService.{operation}"))
         .header("authorization", credential_scope("compute-optimizer"))
-        .body(Bytes::from(body.to_string()))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    (status, parse(response.body()))
-}
-
-/// Call one AWS Organizations operation (`awsJson1_1`), answering the HTTP status and the
-/// parsed JSON body.
-async fn call_organizations(
-    router: &MultiServiceRouter,
-    operation: &str,
-    body: Value,
-) -> (u16, Value) {
-    let request = ::http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("organizations.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header(
-            "x-amz-target",
-            format!("AWSOrganizationsV20161128.{operation}"),
-        )
-        .header("authorization", credential_scope("organizations"))
         .body(Bytes::from(body.to_string()))
         .expect("a well-formed request");
     let response = router.dispatch(request).await;

@@ -185,11 +185,27 @@ async fn emptied(gateway: &Gateway, collection: &str) -> String {
 /// nowhere.
 ///
 /// Neither how the page came to hold nothing nor WHICH listing it is changes the body: every
-/// collection read of this service reports its page member the one way.
+/// collection read of this service reports its page member the one way. The one answer that
+/// carries no member at all is the listing of a collection that does not exist — the base path
+/// mappings of a custom domain name nothing was ever mapped to ([`unmapped_domain_body`]).
 ///
 /// `pub(crate)` so every suite of this crate that reads an empty page reads the same spelling.
 pub(crate) fn empty_page_body() -> Value {
     json!({ "item": [] })
+}
+
+/// The whole body `GetBasePathMappings` answers for a custom domain name NOTHING was ever
+/// mapped to: the bare object, with no collection member at all.
+///
+/// A base path mapping collection is a collection the domain name RECORD holds, and a record
+/// no mapping has ever been stored on holds none — so there is no page of it to report, and a
+/// client reads "this domain name has never been mapped" off the absent member. Once a mapping
+/// has been stored on the record, the record holds that collection from then on and every read
+/// of it answers [`empty_page_body`] — the emptied collection included.
+///
+/// `pub(crate)` for the reason [`empty_page_body`] is.
+pub(crate) fn unmapped_domain_body() -> Value {
+    json!({})
 }
 
 #[tokio::test]

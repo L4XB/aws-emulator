@@ -318,6 +318,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Reading the record back means what the caller is told is what a later
         // `GetBasePathMapping` will report.
         domain.base_path_mappings.insert(base_path.clone(), entry);
+        // The record now HOLDS a base path mapping collection, and goes on holding it once
+        // the mappings in it are deleted again: this is the first accepted mapping of this
+        // domain name, so what every later read of the collection reports it from
+        // (`crate::state::DomainNameEntry::holds_base_path_mapping_collection`) exists from
+        // here on.
+        domain.holds_base_path_mapping_collection = true;
         let stored = domain
             .base_path_mappings
             .get(&base_path)

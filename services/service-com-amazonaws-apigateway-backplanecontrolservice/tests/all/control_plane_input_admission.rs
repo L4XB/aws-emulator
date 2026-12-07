@@ -435,7 +435,10 @@ async fn a_base_path_is_admitted_only_inside_the_character_class_api_gateway_sta
 
         if !row.admitted {
             assert_bad_request(&answer, INVALID_BASE_PATH, row.case);
-            // Nothing was stored, so the domain name's collection is still empty.
+            // Nothing was stored, so the record holds no base path mapping collection at
+            // all: its listing reports no page member
+            // (`crate::emptied_collection_page_member::unmapped_domain_body`), exactly as it
+            // does for a domain name no create was ever sent against.
             let listed = gateway
                 .call(
                     "GET",
@@ -445,9 +448,9 @@ async fn a_base_path_is_admitted_only_inside_the_character_class_api_gateway_sta
                 .await;
             assert_eq!(
                 listed.body,
-                crate::emptied_collection_page_member::empty_page_body(),
-                "case {}: a refused create must store nothing, so the collection answers \
-                 the page of nothing its listing carries, got {:?}",
+                crate::emptied_collection_page_member::unmapped_domain_body(),
+                "case {}: a refused create must store nothing, so the record still holds no \
+                 mapping collection to report, got {:?}",
                 row.case,
                 listed.body
             );

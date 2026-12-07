@@ -12,12 +12,16 @@
 //! element a row creates is created through its own API.
 //!
 //! The rule, asserted over a TABLE of collections rather than one listing: a refused write
-//! stores nothing, so the listing of the collection it would have joined is a 200 reporting
-//! that collection exactly as every listing of this service reports a page holding no element
-//! ([`crate::emptied_collection_page_member::empty_page_body`], this crate's one reading of
-//! an empty page) — the page member (`item` on the wire) PRESENT and empty. A client therefore
-//! reads "the refusal created nothing" off the very answer that listing makes for a collection
-//! holding nothing.
+//! stores nothing, so the listing of the collection it would have joined is a 200 reporting that
+//! collection exactly as it stood before the refusal. For a collection that EXISTS that is the
+//! body every listing of this service answers a page holding no element with
+//! ([`crate::emptied_collection_page_member::empty_page_body`], this crate's one reading of an
+//! empty page) — the page member (`item` on the wire) PRESENT and empty. For the ONE collection a
+//! refused write would have BROUGHT INTO EXISTENCE — the base path mappings of a custom domain
+//! name nothing has ever been mapped to — it is the body that listing answers for a record
+//! holding no mapping collection ([`crate::emptied_collection_page_member::unmapped_domain_body`],
+//! whose rule `crate::base_path_mapping_empty_page_envelope` owns). Either way a client reads "the
+//! refusal created nothing" off the very answer the listing made before it.
 //!
 //! This is the way a page comes to hold nothing that the sibling suites do not drive: the
 //! collection a REFUSAL left untouched, beside the collection emptied of its last element
@@ -40,7 +44,7 @@ use serde_json::{json, Value};
 use crate::authorizer_lifecycle::lambda_uri;
 use crate::base_path_mapping::deployed_api;
 use crate::domain_name_collection::created_domain;
-use crate::emptied_collection_page_member::empty_page_body;
+use crate::emptied_collection_page_member::{empty_page_body, unmapped_domain_body};
 use crate::rest_api_lifecycle::{
     assert_failure, create_api, page_items, string_member, Gateway,
 };
@@ -99,6 +103,10 @@ struct Row {
     /// Every spelling of the listing read afterwards: the bare collection first, then the
     /// published filters that also select nothing.
     listings: Vec<String>,
+    /// The whole body those listings answer once the write has been refused: the empty page
+    /// of a collection that exists, and the no-collection answer where the refused write
+    /// would have been the first element of one.
+    unchanged: Value,
     /// The same write made WELL FORMED: the URI it is POSTed to, its body and the modelled
     /// success status — `None` for a collection whose element this suite cannot create
     /// without a second service mounted.
@@ -122,6 +130,7 @@ async fn stand_up(gateway: &Gateway, collection: &str) -> Row {
                 })),
                 refusal: (400, BAD_REQUEST),
                 listings: vec![uri.clone()],
+                unchanged: empty_page_body(),
                 accepted: Some((
                     uri,
                     json!({
@@ -147,6 +156,7 @@ async fn stand_up(gateway: &Gateway, collection: &str) -> Row {
                 })),
                 refusal: (404, NOT_FOUND),
                 listings: vec![format!("/restapis/{api}/requestvalidators")],
+                unchanged: empty_page_body(),
                 accepted: Some((
                     format!("/restapis/{api}/requestvalidators"),
                     json!({ "name": "accepted-validator" }),
@@ -166,6 +176,7 @@ async fn stand_up(gateway: &Gateway, collection: &str) -> Row {
                 // The listing read is the slice the accepted write below lands in: the
                 // parts documenting a METHOD, of which this API has none until that write.
                 listings: vec![format!("{uri}?type=METHOD")],
+                unchanged: empty_page_body(),
                 accepted: Some((
                     uri,
                     json!({
@@ -206,6 +217,7 @@ async fn stand_up(gateway: &Gateway, collection: &str) -> Row {
                 })),
                 refusal: (404, NOT_FOUND),
                 listings: vec![uri.clone()],
+                unchanged: empty_page_body(),
                 accepted: Some((
                     uri,
                     json!({ "keyId": key_id, "keyType": "API_KEY" }),
@@ -220,6 +232,7 @@ async fn stand_up(gateway: &Gateway, collection: &str) -> Row {
             payload: Payload::Json(json!({ "name": "refused-link", "targetArns": [] })),
             refusal: (400, BAD_REQUEST),
             listings: vec!["/vpclinks".to_string()],
+            unchanged: empty_page_body(),
             accepted: Some((
                 "/vpclinks".to_string(),
                 json!({ "name": "accepted-link", "targetArns": [target_arn(0)] }),
@@ -240,6 +253,7 @@ async fn stand_up(gateway: &Gateway, collection: &str) -> Row {
                 "/apikeys".to_string(),
                 format!("/apikeys?name={KEY_NAME}"),
             ],
+            unchanged: empty_page_body(),
             accepted: Some((
                 "/apikeys".to_string(),
                 json!({ "name": KEY_NAME }),
@@ -256,6 +270,7 @@ async fn stand_up(gateway: &Gateway, collection: &str) -> Row {
             })),
             refusal: (404, NOT_FOUND),
             listings: vec!["/usageplans".to_string()],
+            unchanged: empty_page_body(),
             accepted: Some((
                 "/usageplans".to_string(),
                 json!({ "name": "accepted-plan" }),
@@ -281,6 +296,7 @@ async fn stand_up(gateway: &Gateway, collection: &str) -> Row {
                 "/domainnameaccessassociations?resourceOwner=SELF".to_string(),
                 "/domainnameaccessassociations?resourceOwner=OTHER_ACCOUNTS".to_string(),
             ],
+            unchanged: empty_page_body(),
             // An association's source must be a VPC endpoint another service holds, so the
             // accepted create of one is the `domain_name_access_associations` suite's,
             // which mounts that service.
@@ -302,6 +318,9 @@ async fn stand_up(gateway: &Gateway, collection: &str) -> Row {
                 })),
                 refusal: (400, BAD_REQUEST),
                 listings: vec![uri.clone()],
+                // Nothing has ever been mapped to this domain name, and the refusal stored
+                // nothing either, so the record still holds no mapping collection to report.
+                unchanged: unmapped_domain_body(),
                 accepted: Some((
                     uri,
                     json!({ "basePath": "v1", "restApiId": api, "stage": stage }),
@@ -353,15 +372,15 @@ async fn a_refused_write_leaves_the_listing_reporting_its_empty_page() {
         let row = stand_up(&gateway, collection).await;
         refuse(&gateway, &row, &format!("{collection} / {}", row.refused)).await;
 
-        // The refusal stored nothing, so the listing answers the whole body it answers for
-        // a page holding no element — and nothing beside the page member, because a page of
+        // The refusal stored nothing, so the listing answers exactly what it answered before
+        // it — and nothing beside the page member where there is one, because a page of
         // nothing carries on at no cursor and echoes no page size.
-        let expected = empty_page_body();
+        let expected = &row.unchanged;
         for listing in &row.listings {
             let case = format!("{collection}({listing}) after {}", row.refused);
             let body = listed(&gateway, listing, &case).await;
             assert_eq!(
-                body, expected,
+                &body, expected,
                 "case {case}: expected {expected:?}, got {body:?}"
             );
         }

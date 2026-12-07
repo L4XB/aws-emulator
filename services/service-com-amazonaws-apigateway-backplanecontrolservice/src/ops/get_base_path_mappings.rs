@@ -5,13 +5,17 @@
 //! The base path mappings of one domain name, oldest first, one `position`/`limit` page at a
 //! time. Reads only.
 //!
-//! A page that holds no element is answered with the collection member PRESENT and EMPTY: a
-//! domain name that carries no mapping — one that never carried one, one whose last mapping was
-//! deleted, and one a refused create left untouched — is answered the empty list, with no cursor
-//! and no page-size echo beside it (nothing follows a page that ended the collection), the way
-//! every other `position`/`limit` collection of this service answers an empty page
-//! ([`crate::state::Page::reported_items`]), so a client asking "is anything mapped to this
-//! domain name?" reads the answer off a list it can count.
+//! What the collection member REPORTS is the mapping collection the addressed record holds
+//! ([`crate::state::DomainNameEntry::holds_base_path_mapping_collection`]): a record a
+//! mapping has been stored on holds that collection from then on, so it is reported — as the
+//! empty list once the mappings in it are deleted again, the way every other
+//! `position`/`limit` collection of this service reports a page of nothing
+//! ([`crate::state::Page::reported_items`]) — while a record NOTHING was ever mapped to holds
+//! no such collection and so is answered without the member at all. A domain name that never
+//! carried a mapping and one a refused create left untouched are therefore answered the bare
+//! 200 body, and a caller that mapped a domain name and cleaned up after itself reads its
+//! empty collection off a list it can count. Neither answer carries a cursor or a page-size
+//! echo: nothing follows a page that ended the collection.
 //!
 //! ## Shape of an operation
 //!
@@ -197,11 +201,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         Ok(Paged::new(
             GetBasePathMappingsOutput {
-                // The page's elements, with the member PRESENT whatever the page holds
-                // (`crate::state::Page::reported_items`): the member IS this collection, so a
-                // domain name that carries no mapping — however it came to carry none — is
-                // answered the empty list rather than an answer missing the member.
-                items: page.reported_items(items),
+                // The page's elements, reported from the collection the RECORD holds: a
+                // record a mapping has been stored on holds its mapping collection from
+                // then on, so the member carries the page — the empty list once the
+                // collection is emptied again
+                // (`crate::state::Page::reported_items`) — while a record nothing was ever
+                // mapped to holds no collection for this answer to carry.
+                items: if domain.holds_base_path_mapping_collection {
+                    page.reported_items(items)
+                } else {
+                    None
+                },
                 position: page.next_position.clone(),
             },
             page.echoed_limit(),

@@ -164,11 +164,15 @@ async fn get_parts(gateway: &Gateway, api: &str, query: &str) -> Answer {
     gateway.call("GET", &uri, None).await
 }
 
-/// The ids `GetDocumentationParts` reports for `query`, asserting the modelled 200.
+/// The ids of the documentation part RECORDS `GetDocumentationParts` reports for `query`,
+/// asserting the modelled 200.
 ///
-/// Every item the listing reports is a part that was CREATED for the API, so each carries
-/// the `id` API Gateway minted for it — asserted here, so a suite that reads a listing by
-/// id never silently skips a row.
+/// Every part that was CREATED for the API carries the `id` API Gateway minted for it, so the
+/// records are exactly the items carrying one — asserted here, so a suite that reads a listing
+/// by id never silently skips a row. An `UNDOCUMENTED` listing also reports the API's entities
+/// that no part documents at all, each as its LOCATION alone and so without an id (see
+/// `crate::undocumented_documentation_part_locations`, which owns that rule); such an entry is
+/// not a record and is left out here rather than read as one.
 pub(crate) async fn listed_ids(
     gateway: &Gateway,
     api: &str,
@@ -183,6 +187,7 @@ pub(crate) async fn listed_ids(
     );
     page_items(&answer.body, case)
         .iter()
+        .filter(|item| item.get("id").is_some())
         .map(|item| string_member(item, "id", case))
         .collect()
 }

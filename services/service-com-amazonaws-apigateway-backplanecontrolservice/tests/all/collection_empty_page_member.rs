@@ -387,11 +387,6 @@ async fn every_paginated_listing_of_this_service_reports_its_page_as_the_listing
             Some(0),
         ),
         (
-            "GetBasePathMappings",
-            format!("/domainnames/{domain_name}/basepathmappings"),
-            Some(0),
-        ),
-        (
             "GetAuthorizers",
             format!("/restapis/{api}/authorizers"),
             Some(0),
@@ -481,6 +476,27 @@ async fn every_paginated_listing_of_this_service_reports_its_page_as_the_listing
             }
         }
     }
+
+    // The one listing of this service whose collection can be ABSENT rather than empty, read
+    // on the same emulator: the base path mappings of the domain name above, which nothing was
+    // ever mapped to. A base path mapping collection is a collection the domain name RECORD
+    // holds, so a record no mapping has ever been stored on has none to report and the answer
+    // carries no page member at all
+    // (`crate::emptied_collection_page_member::unmapped_domain_body`); the record holds that
+    // collection, and reports it as a page, from its first stored mapping on
+    // (`crate::base_path_mapping_empty_page_envelope`).
+    let case = "GetBasePathMappings(a domain name nothing was ever mapped to)";
+    let body = listed(
+        &gateway,
+        &format!("/domainnames/{domain_name}/basepathmappings"),
+        case,
+    )
+    .await;
+    let expected = crate::emptied_collection_page_member::unmapped_domain_body();
+    assert_eq!(
+        body, expected,
+        "case {case}: expected {expected:?}, got {body:?}"
+    );
 }
 
 /// The page sizes a request may ask a collection for: none at all, the smallest, the
@@ -509,6 +525,24 @@ async fn an_empty_page_is_the_same_answer_whatever_the_request_asked_for() {
     let plan_id = string_member(&plan, "id", "CreateUsagePlan");
     let domain_name = "empty-page-queries.example.com";
     crate::domain_name_collection::created_domain(&gateway, domain_name, json!({})).await;
+    // A mapping stored on the record and deleted again, so the record HOLDS its (now empty)
+    // base path mapping collection: that is the state in which this listing reports a page,
+    // and the state the row below reads it in. A record nothing was ever mapped to holds no
+    // such collection and is answered no page member at all, which is its own suite's rule
+    // (`crate::base_path_mapping_empty_page_envelope`).
+    created(
+        &gateway,
+        &format!("/domainnames/{domain_name}/basepathmappings"),
+        json!({ "basePath": "emptied", "restApiId": api }),
+        "CreateBasePathMapping",
+    )
+    .await;
+    deleted(
+        &gateway,
+        &format!("/domainnames/{domain_name}/basepathmappings/emptied"),
+        "DeleteBasePathMapping",
+    )
+    .await;
 
     // The third column is a query that empties the page a second way: a name no element
     // carries, and — for the collection addressed by a composite location rather than a

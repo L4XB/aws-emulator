@@ -6,30 +6,33 @@
 //! multi-service router into the mounted service — so what is asserted is what a client sees,
 //! not what a handler returns.
 //!
-//! The RULE under test: `GetBasePathMappings` carries "the current page of elements from this
-//! collection" wherever the page holds an element, and carries that member as the EMPTY list
-//! where the page holds none — so a custom domain name carrying no mapping is answered
-//! `{"item": []}`, with no `position` to carry on at and no page-size echo, and a client asking
-//! "is anything mapped to this domain name?" reads the answer off a list it can count rather
-//! than off a missing member. Every OTHER `position`/`limit` listing of this service answers an
-//! empty page the same way, so the envelope is the service's
-//! (`crate::emptied_collection_page_member::empty_page_body`, this crate's one reading of the
-//! body an empty page answers).
+//! The RULE under test: the collection member of this listing reports the mapping collection
+//! the addressed RECORD holds. A record a mapping has been stored on holds that collection
+//! from then on, so its page is reported — as the EMPTY list once the mappings in it are
+//! deleted again, with no `position` to carry on at and no page-size echo beside it, which is
+//! the body every `position`/`limit` listing of this service answers an empty page with
+//! (`crate::emptied_collection_page_member::empty_page_body`) — while a record NOTHING was
+//! ever mapped to holds no mapping collection at all and is answered without the member
+//! (`crate::emptied_collection_page_member::unmapped_domain_body`), so a client reads "this
+//! domain name has never been mapped" off the absent member and "everything mapped to it has
+//! been removed" off a list it can count.
 //!
-//! The rows differ along what the rule generalises over rather than repeating one call: HOW
-//! the page came to hold nothing (a record nothing was ever mapped to, one emptied of its only
-//! mapping, one emptied of several, and one a REFUSED create left untouched), which
-//! identifier pair addresses the record (a name alone, and a private record's name with its
-//! `domainNameId`), the spelling of the mappings that were created and deleted again (a plain
-//! base path, one carrying a digit, and the documented `(none)` a request spells by naming
-//! none at all), and the page size the read asks for (none, the smallest a page may be, the
-//! documented default and the published maximum — "The maximum number of returned results per
-//! page. The default value is 25 and the maximum value is 500",
+//! The rows differ along what the rule generalises over rather than repeating one call: whether
+//! the record has ever held a mapping and HOW its page came to hold none (a record nothing was
+//! ever mapped to, one a REFUSED create left untouched, one emptied of its only mapping and one
+//! emptied of several), which identifier pair addresses the record (a name alone, and a private
+//! record's name with its `domainNameId`), the spelling of the mappings that were created and
+//! deleted again (a plain base path, one carrying a digit, and the documented `(none)` a request
+//! spells by naming none at all), and the page size the read asks for (none, the smallest a page
+//! may be, the documented default and the published maximum — "The maximum number of returned
+//! results per page. The default value is 25 and the maximum value is 500",
 //! `smithy_query(query="doc", shape="GetBasePathMappingsRequest", member="limit")`).
 //!
 //! Each row carries its own contrast: one mapping created on the very same record, read back
-//! through the very same listing, is answered the member carrying it — so the empty list is
-//! what the store held rather than an answer this listing always makes.
+//! through the very same listing, is answered the member carrying it — so what the rows above
+//! report is what the store held rather than an answer this listing always makes — and the
+//! record then goes on holding its collection once that mapping is deleted again, so every row
+//! ends on the empty list.
 //!
 //! [`Gateway`], `page_items` and `string_member` are this crate's one wire-test harness;
 //! `created_domain` is the domain-name suite's spelling of that create, and
@@ -43,7 +46,7 @@ use serde_json::{json, Value};
 use crate::base_path_mapping_private_domain::{
     create_mapping, created_private_domain, created_regional_domain, deployed_api, DomainRef,
 };
-use crate::emptied_collection_page_member::{deleted, empty_page_body};
+use crate::emptied_collection_page_member::{deleted, empty_page_body, unmapped_domain_body};
 use crate::rest_api_lifecycle::{create_api, page_items, string_member, Gateway};
 
 /// The page sizes each read asks the collection for: none at all, the smallest a page may be,
@@ -78,6 +81,24 @@ struct Row {
     /// `domainNameId`; a record addressed by its name alone otherwise.
     private: bool,
     emptied: Emptied,
+}
+
+impl Emptied {
+    /// Whether the record HOLDS a mapping collection by the time the row is read: a mapping
+    /// was stored on it, however many were deleted again. A create the service refused stored
+    /// none, so it leaves the record holding no collection, exactly as never calling it does.
+    fn holds_the_collection(self) -> bool {
+        matches!(self, Emptied::DeletedAll(_))
+    }
+
+    /// The whole body the listing answers for a record this row emptied.
+    fn expected_body(self) -> Value {
+        if self.holds_the_collection() {
+            empty_page_body()
+        } else {
+            unmapped_domain_body()
+        }
+    }
 }
 
 /// The rows this suite drives.
@@ -224,20 +245,20 @@ async fn stand_up(gateway: &Gateway, index: usize, row: &Row) -> (DomainRef, Str
 }
 
 #[tokio::test]
-async fn an_empty_page_of_a_domain_name_s_mappings_carries_the_page_member_empty() {
-    let expected = empty_page_body();
+async fn an_empty_page_of_a_domain_name_s_mappings_reports_the_collection_the_record_holds() {
     for (index, row) in ROWS.iter().enumerate() {
         // One emulator per row, so what the listing answers is this row's own doing.
         let gateway = Gateway::new();
         let (domain, api, stage) = stand_up(&gateway, index, row).await;
+        let expected = row.emptied.expected_body();
 
         for size in PAGE_SIZES {
             let case = format!("{} read with {size:?}", row.case);
             let body = listed(&gateway, &domain, size, &case).await;
             assert_eq!(
                 body.get("item"),
-                Some(&json!([])),
-                "case {case}: expected the page member present and empty, got {body:?}"
+                row.emptied.holds_the_collection().then(|| json!([])).as_ref(),
+                "case {case}: expected the page member of {expected:?}, got {body:?}"
             );
             assert!(
                 body.get("position").is_none(),
@@ -282,13 +303,15 @@ async fn an_empty_page_of_a_domain_name_s_mappings_carries_the_page_member_empty
         }
 
         // A read changes nothing a later caller sees: the mapping is deleted again and the
-        // listing is back to the empty list.
+        // listing reports the collection the record now HOLDS, as the empty list — every row
+        // alike, because the record held a mapping by this point whatever it held before.
         deleted(&gateway, &mapping_uri(&domain, "held"), row.case).await;
         let case = format!("{}, emptied again", row.case);
+        let emptied = empty_page_body();
         let body = listed(&gateway, &domain, "", &case).await;
         assert_eq!(
-            body, expected,
-            "case {case}: expected {expected:?}, got {body:?}"
+            body, emptied,
+            "case {case}: expected {emptied:?}, got {body:?}"
         );
     }
 }
@@ -296,19 +319,21 @@ async fn an_empty_page_of_a_domain_name_s_mappings_carries_the_page_member_empty
 #[tokio::test]
 async fn the_sibling_listings_of_the_same_emulator_still_report_their_empty_page_member() {
     // The envelope is the SERVICE's, not one listing's: on one emulator holding a custom
-    // domain name with no mapping, the listings beside it that also hold nothing are read
-    // through the same wire — and each answers the page member present and empty, exactly as
-    // the base path mapping listing does.
+    // domain name nothing was ever mapped to — whose own listing therefore reports no
+    // collection — the listings beside it that hold nothing are read through the same wire,
+    // and each answers the page member present and empty, which is what every collection that
+    // EXISTS and holds no element answers.
     let gateway = Gateway::new();
     let (api, _root) = create_api(&gateway, "sibling-listings-api").await;
     let domain = created_regional_domain(&gateway, "sibling-listings.example.com").await;
 
     let mappings = listed(&gateway, &domain, "", "GetBasePathMappings").await;
-    let empty = empty_page_body();
+    let unmapped = unmapped_domain_body();
     assert_eq!(
-        mappings, empty,
-        "case GetBasePathMappings: expected {empty:?}, got {mappings:?}"
+        mappings, unmapped,
+        "case GetBasePathMappings: expected {unmapped:?}, got {mappings:?}"
     );
+    let empty = empty_page_body();
 
     // Rows: a collection of the ACCOUNT, one of an API's children, and a listing the same
     // custom domain name record is itself reported in.

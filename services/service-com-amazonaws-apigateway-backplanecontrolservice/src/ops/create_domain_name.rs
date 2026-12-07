@@ -679,8 +679,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into_iter()
                 .collect::<::std::collections::BTreeMap<String, String>>(),
             // A domain name a caller has just created carries no base path mappings:
-            // every one is `CreateBasePathMapping`'s own call against this record.
+            // every one is `CreateBasePathMapping`'s own call against this record. Nothing
+            // has been mapped to it, so it holds no mapping collection either — the first
+            // accepted create is what gives the record one.
             base_path_mappings: ::std::collections::BTreeMap::new(),
+            holds_base_path_mapping_collection: false,
             sequence,
         };
 

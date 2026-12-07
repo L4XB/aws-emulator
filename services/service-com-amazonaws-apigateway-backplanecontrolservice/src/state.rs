@@ -1594,6 +1594,12 @@ pub struct DomainNameEntry {
     /// deleted domain name takes its mappings with it instead of leaving orphans a later
     /// create of the same name would inherit.
     pub base_path_mappings: BTreeMap<String, BasePathMappingEntry>,
+    /// Whether this record HOLDS a base path mapping collection at all: set the first time
+    /// a mapping is stored on it and left set when the last one is deleted again, so a
+    /// record a caller emptied holds the (now empty) collection it emptied while a record
+    /// nothing was ever mapped to holds no such collection. What `GetBasePathMappings`
+    /// reports its page member from; see `crate::ops::get_base_path_mappings`.
+    pub holds_base_path_mapping_collection: bool,
     /// This domain name's creation rank, from
     /// [`ComAmazonawsApigatewayBackplanecontrolserviceState::next_sequence`], so a
     /// listing can report creation order rather than key order.

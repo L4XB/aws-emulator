@@ -127,6 +127,13 @@ impl Page {
     /// it unconditionally — `resp["items"]`, a teardown loop over it, a paginator walking it —
     /// reads the empty collection rather than a missing member.
     ///
+    /// WHETHER an answer carries the member at all is the listing's own question, decided by
+    /// whether the collection being reported exists: the base path mappings of a custom domain
+    /// name are a collection the RECORD holds, so a record nothing was ever mapped to is
+    /// answered without the member and every other answer of that listing — the emptied
+    /// collection included — goes through this reading
+    /// (`crate::ops::get_base_path_mappings`).
+    ///
     /// Takes the page by reference, so a call site reads as a property of the page being
     /// answered rather than as a free function over a list.
     pub fn reported_items<Element>(&self, items: Vec<Element>) -> Option<Vec<Element>> {

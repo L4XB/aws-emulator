@@ -6,8 +6,14 @@
 //! order of the ADDRESSES of the entities they document, narrowed by the request's `type`,
 //! `name`, `path` and `locationStatus` filters and cut into a `position`/`limit` page,
 //! with `position` naming the location the collection carries on at and the applied
-//! `limit` echoed beside it. An API entity no part was ever created for is NOT reported:
-//! the collection holds the records that exist, not the entities a caller could document.
+//! `limit` echoed beside it. An API entity no part was ever created for is NOT reported by
+//! the default listing or by the `DOCUMENTED` one: those hold the records that exist, not
+//! the entities a caller could document.
+//!
+//! `locationStatus=UNDOCUMENTED` asks the other question — which of the API's entities carry
+//! no documentation CONTENT — so it reports every entity of the API no part was written for
+//! at all, as the location that addresses it and nothing else, beside the stored parts whose
+//! content map is empty.
 //!
 //! ## Shape of an operation
 //!
@@ -86,7 +92,27 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::DocumentationPartEntry;
+use crate::state::{DocumentationPartEntry, RestApiEntry};
+
+/// The `locationStatus` value that selects the API's documented entities: "`DOCUMENTED` for
+/// retrieving DocumentationPart resources with content"
+/// (`GetDocumentationPartsRequest$locationStatus`).
+const DOCUMENTED: &str = "DOCUMENTED";
+
+/// The `locationStatus` value that selects the API's UNDOCUMENTED entities: "`UNDOCUMENTED`
+/// for DocumentationPart resources without content"
+/// (`GetDocumentationPartsRequest$locationStatus`).
+const UNDOCUMENTED: &str = "UNDOCUMENTED";
+
+/// The entity type of the API itself, and of the API entities documentation is attached to
+/// by NAME, by PATH, and by path and verb — the types of
+/// [`crate::ops::types::DOCUMENTATION_PART_TYPE_VALUES`] this service can enumerate the
+/// API's own entities under.
+const API_ENTITY_TYPE: &str = "API";
+const AUTHORIZER_ENTITY_TYPE: &str = "AUTHORIZER";
+const MODEL_ENTITY_TYPE: &str = "MODEL";
+const RESOURCE_ENTITY_TYPE: &str = "RESOURCE";
+const METHOD_ENTITY_TYPE: &str = "METHOD";
 
 /// The separator between the segments of a location cursor.
 const CURSOR_SEPARATOR: char = ':';
@@ -166,8 +192,9 @@ fn cursor_order(cursor: &str) -> LocationOrder {
 
 /// Whether a stored part counts as `DOCUMENTED` for the request's `locationStatus`
 /// filter: [`crate::ops::create_documentation_part::has_content`], the one reading of a
-/// part's content this crate has.
-use super::create_documentation_part::has_content;
+/// part's content this crate has; the location spelling and the stored-part lookup an
+/// entity's own location is composed and resolved by are that module's too.
+use super::create_documentation_part::{has_content, part_at_location, validated_location};
 
 /// Whether `part` satisfies every filter the request set.
 ///
@@ -178,11 +205,33 @@ use super::create_documentation_part::has_content;
 ///
 /// `locationStatus` is read off the stored part's own content map
 /// ([`has_content`]): a record with content is `DOCUMENTED` and a record an import wrote
-/// without one is `UNDOCUMENTED`. Both are records that EXIST — the filter selects among
-/// the API's parts, it never asks for an entity no part was created for.
+/// without one is `UNDOCUMENTED`. A record without content is one of the API's UNDOCUMENTED
+/// entities too, so it is reported under that status beside the entities no part was written
+/// for at all ([`undocumented_locations`]) — with the `id` and the content map it was stored
+/// with.
 fn matches_filters(part: &DocumentationPartEntry, input: &GetDocumentationPartsInput) -> bool {
-    let location = &part.location;
+    if !location_matches_filters(&part.location, input) {
+        return false;
+    }
     let documented = has_content(&part.properties);
+    match input.location_status.as_deref() {
+        Some(DOCUMENTED) => documented,
+        Some(UNDOCUMENTED) => !documented,
+        // The modelled enum has no third value, and the boundary validator refuses one:
+        // an absent `locationStatus` filters nothing.
+        _ => true,
+    }
+}
+
+/// Whether `location` satisfies the filters the request set OVER THE ENTITY a part
+/// documents: its `type`, its `name` and its `path`.
+///
+/// Read off the location alone, so the one reading narrows a stored part and an undocumented
+/// entity location of the API the same way.
+fn location_matches_filters(
+    location: &DocumentationPartLocation,
+    input: &GetDocumentationPartsInput,
+) -> bool {
     if let Some(entity_type) = &input.r#type {
         if location.r#type != *entity_type {
             return false;
@@ -198,12 +247,99 @@ fn matches_filters(part: &DocumentationPartEntry, input: &GetDocumentationPartsI
             return false;
         }
     }
-    match input.location_status.as_deref() {
-        Some("DOCUMENTED") => documented,
-        Some("UNDOCUMENTED") => !documented,
-        // The modelled enum has no third value, and the boundary validator refuses one:
-        // an absent `locationStatus` filters nothing.
-        _ => true,
+    true
+}
+
+/// Every entity of `api` that documentation attaches to, as the LOCATION that addresses it:
+/// the API itself, each authorizer and each model by name, each resource a caller created
+/// under the root by its path, and each method put on a resource by that path and its verb.
+///
+/// The locations are spelled by [`validated_location`], so an entity's location here is the
+/// very location a `CreateDocumentationPart` for that entity stores — every member the entity
+/// type makes valid, defaulted where the model documents a default — and the two compare
+/// member for member ([`part_at_location`]).
+///
+/// The ROOT resource is not an entity of its own: a freshly created REST API holds its root
+/// resource and its two default models, and the API's undocumented entities are answered as
+/// the API itself and those two models, so the root is documented by the API's own entry
+/// while each resource created below it is addressed by a path of its own.
+fn documentable_locations(api: &RestApiEntry) -> Vec<DocumentationPartLocation> {
+    let mut located: Vec<DocumentationPartLocation> = Vec::new();
+    let mut push = |entity_type: &str,
+                    name: Option<&str>,
+                    path: Option<&str>,
+                    method: Option<&str>| {
+        let location = DocumentationPartLocation {
+            r#type: entity_type.to_string(),
+            path: path.map(str::to_string),
+            method: method.map(str::to_string),
+            status_code: None,
+            name: name.map(str::to_string),
+        };
+        // A location this service composed out of a stored entity satisfies the model's own
+        // rules for the entity type, so the validation only completes it; one that somehow
+        // does not names no documentable entity and is left out rather than reported in a
+        // spelling no create could store.
+        if let Ok(location) = validated_location(&location) {
+            located.push(location);
+        }
+    };
+    push(API_ENTITY_TYPE, None, None, None);
+    for authorizer in api.authorizers.values() {
+        push(AUTHORIZER_ENTITY_TYPE, Some(&authorizer.name), None, None);
+    }
+    for model in api.models.values() {
+        push(MODEL_ENTITY_TYPE, Some(&model.name), None, None);
+    }
+    for resource in api.resources.values() {
+        if resource.parent_id.is_some() {
+            push(RESOURCE_ENTITY_TYPE, None, Some(&resource.path), None);
+        }
+        for method in resource.methods.values() {
+            push(
+                METHOD_ENTITY_TYPE,
+                None,
+                Some(&resource.path),
+                Some(&method.http_method),
+            );
+        }
+    }
+    located
+}
+
+/// The entity locations of `api` the UNDOCUMENTED listing reports: every entity
+/// documentation attaches to ([`documentable_locations`]) that the API holds NO
+/// documentation part for, narrowed by the `type`, `name` and `path` filters the request set.
+///
+/// An entity whose part exists is reported by that part instead — under `DOCUMENTED` when it
+/// carries content and under `UNDOCUMENTED` when it does not — so one entity is never
+/// reported twice, and an entity that was never documented is reported as the location alone
+/// ([`undocumented_location_body`]).
+fn undocumented_locations(
+    api: &RestApiEntry,
+    input: &GetDocumentationPartsInput,
+) -> Vec<DocumentationPartLocation> {
+    documentable_locations(api)
+        .into_iter()
+        .filter(|location| part_at_location(api, location).is_none())
+        .filter(|location| location_matches_filters(location, input))
+        .collect()
+}
+
+/// The `DocumentationPart` body of an entity location the API holds no part for: the
+/// location, and nothing else.
+///
+/// `DocumentationPart$id` is "generated by API Gateway when the DocumentationPart is
+/// created", so an entity no part was created for carries none — and no content map either,
+/// which is what makes it one of the API's UNDOCUMENTED entities. The caller reads the
+/// location it has to create a part at off this answer.
+fn undocumented_location_body(
+    location: DocumentationPartLocation,
+) -> CreateDocumentationPartOutput {
+    CreateDocumentationPartOutput {
+        id: None,
+        location: Some(location),
+        properties: None,
     }
 }
 
@@ -302,10 +438,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })
             .collect();
-        // Nothing is reported beside them: `DocumentationPart$id` is "generated by API
-        // Gateway when the DocumentationPart is created", so an API entity no part was
-        // created for contributes no item — a fresh API's collection is empty, and a
-        // location whose only part was deleted or moved away is listed no more.
+        // `DocumentationPart$id` is "generated by API Gateway when the DocumentationPart is
+        // created", so an API entity no part was created for contributes no item to a
+        // listing of the API's PARTS: the default listing and the `DOCUMENTED` one report
+        // the records that exist, and a location whose only part was deleted or moved away
+        // is listed among them no more.
+        //
+        // The `UNDOCUMENTED` listing is the other question — the API's entities that carry
+        // no documentation content — so it also reports every entity of this API no part
+        // was written for at all ([`undocumented_locations`]), which is what a caller
+        // authoring documentation reads to learn what is left to document.
+        if input.location_status.as_deref() == Some(UNDOCUMENTED) {
+            for location in undocumented_locations(api, &input) {
+                ordered.push((
+                    location_order(&location),
+                    undocumented_location_body(location),
+                ));
+            }
+        }
         ordered.sort_by(|left, right| left.0.cmp(&right.0));
         let cursors: Vec<String> = ordered
             .iter()

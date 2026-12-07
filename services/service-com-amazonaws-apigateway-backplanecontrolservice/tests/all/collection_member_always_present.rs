@@ -4,12 +4,18 @@
 //! collection, so it is always there for a client to read.
 //!
 //! RULE: a collection read of this service answers its collection member PRESENT — a list a
-//! client counts — whatever the collection holds, so a page holding no element is the EMPTY
-//! list rather than an answer missing the member ("The current page of elements from this
+//! client counts — whatever the collection it reports HOLDS, so a page holding no element is the
+//! EMPTY list rather than an answer missing the member ("The current page of elements from this
 //! collection", `smithy_query(query="doc", shape="BasePathMappings", member="items")`, the
 //! sentence every page member of this service carries). A client that reads the member
 //! unconditionally — `resp["items"]`, a teardown loop over it, a paginator walking it — therefore
 //! reads "nothing is listed" rather than failing on a key that is not there.
+//!
+//! The one answer with no member is the listing of a collection that does not exist: a base path
+//! mapping collection is a collection the domain name RECORD holds, so a record nothing was ever
+//! mapped to has none to report, and the member is there from its first stored mapping on —
+//! `crate::base_path_mapping_empty_page_envelope` owns that rule, and the rows here read the
+//! member of this listing on a record that HOLDS its collection.
 //!
 //! Every case drives the real wire path — a `restJson1` HTTP request through the multi-service
 //! router into the mounted service — so what is asserted is what an SDK client sees, not what a
@@ -135,9 +141,9 @@ async fn member_at_every_read(gateway: &Gateway, domain_name: &str, created: &[S
 }
 
 /// RULE: the collection member of a base path mapping listing is there to be read at every count
-/// the collection passes through as a caller fills it and empties it again — the empty list where
-/// the collection holds nothing, which is what a client reading it unconditionally sees after it
-/// has deleted the last mapping.
+/// the collection passes through once the record holds it — the empty list where the collection
+/// holds nothing, which is what a client reading it unconditionally sees after it has deleted the
+/// last mapping.
 #[tokio::test]
 async fn a_collection_read_always_carries_the_collection_member() {
     let gateway = Gateway::new();
@@ -145,8 +151,28 @@ async fn a_collection_read_always_carries_the_collection_member() {
     let domain_name = "member-present.example.com";
     created_domain(&gateway, domain_name, json!({})).await;
 
-    // Count 0, before anything is mapped: the member is there, carrying nothing.
+    // Count 0, with the record HOLDING its collection: one mapping stored on it and deleted
+    // again, which is what gives the record a collection to report at all. (A record nothing
+    // was ever mapped to reports no member, the rule
+    // `crate::base_path_mapping_empty_page_envelope` owns.)
     let mut created: Vec<String> = Vec::new();
+    let opened = create_mapping(
+        &gateway,
+        domain_name,
+        json!({ "basePath": "opened", "restApiId": api, "stage": stage }),
+    )
+    .await;
+    assert_eq!(
+        opened.status, 201,
+        "case CreateBasePathMapping(\"opened\"): expected 201, got {} with {:?}",
+        opened.status, opened.body
+    );
+    deleted(
+        &gateway,
+        &format!("/domainnames/{domain_name}/basepathmappings/opened"),
+        "opened",
+    )
+    .await;
     member_at_every_read(&gateway, domain_name, &created, "a domain name with no mapping").await;
 
     // Up through every count the collection holds, one spelling of a base path at a time.
@@ -207,6 +233,27 @@ async fn every_collection_of_this_service_carries_its_member() {
     let (api, _root) = create_api(&gateway, "every-collection-api").await;
     let domain_name = "every-collection.example.com";
     created_domain(&gateway, domain_name, json!({})).await;
+    // The domain name is given its base path mapping collection the one way a record gets
+    // one — a mapping stored on it — and emptied again, so the row below reads the member of a
+    // collection that EXISTS and holds nothing. A record nothing was ever mapped to holds no
+    // such collection (`crate::base_path_mapping_empty_page_envelope`).
+    let opened = create_mapping(
+        &gateway,
+        domain_name,
+        json!({ "basePath": "opened", "restApiId": api }),
+    )
+    .await;
+    assert_eq!(
+        opened.status, 201,
+        "case CreateBasePathMapping(\"opened\"): expected 201, got {} with {:?}",
+        opened.status, opened.body
+    );
+    deleted(
+        &gateway,
+        &format!("/domainnames/{domain_name}/basepathmappings/opened"),
+        "opened",
+    )
+    .await;
     let plan = gateway
         .call("POST", "/usageplans", Some(json!({ "name": "every-plan" })))
         .await;

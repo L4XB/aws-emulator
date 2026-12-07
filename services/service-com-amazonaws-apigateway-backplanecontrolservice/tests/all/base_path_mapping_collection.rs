@@ -19,9 +19,10 @@
 //!   bound and one past each, crossed with every cursor the sequence holds, and a cursor
 //!   naming no mapping of the collection is the modelled `BadRequestException`;
 //! * a pair that resolves to no stored domain name is that record's missing-resource
-//!   `NotFoundException` rather than an empty page, while a stored record carrying no
+//!   `NotFoundException` rather than an empty page, while a stored record that HAS held a
 //!   mapping reports an EMPTY page — the page member present and empty, the way every listing
-//!   of this service reports a page of nothing;
+//!   of this service reports a page of nothing — and one nothing was ever mapped to reports no
+//!   page member at all, because the collection it would report does not exist;
 //! * the listing is computed from the stored records, so a mapping a later call patches is
 //!   reported as the store then holds it — and a delete of the REST API it names is refused
 //!   while the mapping stands, so the listing never reports a mapping whose API has gone;
@@ -96,14 +97,14 @@ async fn get_base_path_mappings_pages_through_creation_order_on_position_and_lim
     let domain_name = "collection.example.com";
     created_domain(&gateway, domain_name, json!({})).await;
 
-    // A domain name that carries no mapping is answered the page member present and EMPTY, and
-    // nothing beside it, because nothing follows a page that ended the collection
-    // (`crate::emptied_collection_page_member::empty_page_body`).
-    let empty = page_of(&gateway, domain_name, "", "the empty collection").await;
+    // A domain name NOTHING was ever mapped to holds no mapping collection, so its listing
+    // reports no collection member at all
+    // (`crate::emptied_collection_page_member::unmapped_domain_body`).
+    let empty = page_of(&gateway, domain_name, "", "the collection of an unmapped record").await;
     assert_eq!(
         empty,
-        crate::emptied_collection_page_member::empty_page_body(),
-        "case the empty collection: expected the page member present and empty, got {empty:?}"
+        crate::emptied_collection_page_member::unmapped_domain_body(),
+        "case the collection of an unmapped record: expected no page member, got {empty:?}"
     );
 
     // The creates differ along what the rule generalises over: the SPELLING of the base
@@ -502,7 +503,9 @@ async fn the_listing_reports_the_stored_mappings_as_later_calls_leave_them() {
 
 /// RULE: an EMPTY page of this collection is answered with its page member PRESENT and empty —
 /// the empty list — and nothing beside it: no `position` (nothing follows a page that ended the
-/// collection) and no page-size echo, however the page came to hold nothing.
+/// collection) and no page-size echo, however the page came to hold nothing, for as long as the
+/// record HOLDS the collection; a record nothing was ever mapped to holds none and reports no
+/// page member at all.
 ///
 /// The rows differ along what the rule generalises over — how the page came to be empty (a
 /// domain name that never held a mapping, one emptied of its only mapping, one emptied of
@@ -510,7 +513,7 @@ async fn the_listing_reports_the_stored_mappings_as_later_calls_leave_them() {
 /// published maximum) — so no row is the specification. The last block is the contrast: the
 /// member is empty because the page holds nothing, and carries the mapping once there is one.
 #[tokio::test]
-async fn an_empty_page_of_this_collection_is_answered_with_its_page_member_empty() {
+async fn an_empty_page_of_this_collection_is_answered_as_the_record_holds_it() {
     /// The page sizes a request may ask of the collection: none at all, the smallest, and
     /// the published maximum ("The maximum number of returned results per page. The default
     /// value is 25 and the maximum value is 500",
@@ -548,11 +551,17 @@ async fn an_empty_page_of_this_collection_is_answered_with_its_page_member_empty
         for query in PAGE_SIZES {
             let case = format!("{case} read with {query:?}");
             let body = page_of(&gateway, &domain_name, query, &case).await;
+            // The record holds its mapping collection once a mapping has been stored on it,
+            // and reports that collection empty from then on; a record nothing was ever
+            // mapped to holds none to report.
+            let expected = if emptied_from == 0 {
+                crate::emptied_collection_page_member::unmapped_domain_body()
+            } else {
+                crate::emptied_collection_page_member::empty_page_body()
+            };
             assert_eq!(
-                body,
-                crate::emptied_collection_page_member::empty_page_body(),
-                "case {case}: expected the page member present and empty with nothing beside \
-                 it, got {body:?}"
+                body, expected,
+                "case {case}: expected {expected:?}, got {body:?}"
             );
         }
 

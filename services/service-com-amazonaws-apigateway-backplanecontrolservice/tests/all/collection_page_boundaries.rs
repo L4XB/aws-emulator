@@ -17,7 +17,10 @@
 //!   collection included (asserted by `crate::deployment_collection`,
 //!   which owns that collection's own answer)
 //!   (`crate::emptied_collection_page_member::empty_page_body`, the one reading of an empty
-//!   page);
+//!   page); the one answer that carries no member is the listing of a collection that does not
+//!   EXIST — the base path mappings of a domain name nothing was ever mapped to
+//!   (`crate::emptied_collection_page_member::unmapped_domain_body`, whose rule
+//!   `crate::base_path_mapping_empty_page_envelope` owns);
 //! * a limited page of an API's documentation parts holds the parts at the first
 //!   ADDRESSES the request's filters select, and reports the address of the part it
 //!   carries on at as its cursor, so the part a page reports and the cursor beside it
@@ -107,10 +110,9 @@ async fn a_collection_that_holds_no_element_reports_the_empty_page_member() {
             "/domainnameaccessassociations".to_string(),
         ),
         (
-            "GetBasePathMappings",
-            format!("/domainnames/{domain_name}/basepathmappings"),
+            "GetAuthorizers",
+            format!("/restapis/{api}/authorizers"),
         ),
-        ("GetAuthorizers", format!("/restapis/{api}/authorizers")),
         (
             "GetRequestValidators",
             format!("/restapis/{api}/requestvalidators"),
@@ -167,6 +169,23 @@ async fn a_collection_that_holds_no_element_reports_the_empty_page_member() {
             answer.body
         );
     }
+
+    // The listing of a collection that does not EXIST, read on the same emulator: a base path
+    // mapping collection is one the domain name RECORD holds, and nothing was ever mapped to
+    // the record above, so its listing reports no page member at all.
+    let case = "GetBasePathMappings(a domain name nothing was ever mapped to)";
+    let answer = listed(
+        &gateway,
+        &format!("/domainnames/{domain_name}/basepathmappings"),
+        case,
+    )
+    .await;
+    let expected = crate::emptied_collection_page_member::unmapped_domain_body();
+    assert_eq!(
+        answer.body, expected,
+        "case {case}: expected {expected:?}, got {:?}",
+        answer.body
+    );
 }
 
 #[tokio::test]
@@ -191,8 +210,9 @@ async fn a_limited_page_of_documentation_parts_holds_the_parts_its_filters_selec
     ] {
         created_part(&gateway, &api, location, description).await;
     }
-    // The record with an EMPTY content map, which is what `locationStatus=UNDOCUMENTED`
-    // selects out of the parts the API holds.
+    // The record with an EMPTY content map, which is one of the API's UNDOCUMENTED entities:
+    // `locationStatus=UNDOCUMENTED` selects it out of the parts the API holds, beside the
+    // entities of the API no part was written for at all (its two default models here).
     created_part_with(
         &gateway,
         &api,
@@ -273,9 +293,13 @@ async fn a_limited_page_of_documentation_parts_holds_the_parts_its_filters_selec
             vec!["API::::", "METHOD::/pets:GET:"],
             Some("MODEL:Pet:::"),
         ),
+        // The UNDOCUMENTED listing is the API's entities that carry no documentation
+        // content: the stored part whose content map is empty, and the entities of this API
+        // no part documents at all — the two models an API is created with, since the API's
+        // own entity is documented by the part created above.
         (
             "locationStatus=UNDOCUMENTED",
-            vec!["RESOURCE::/owners::"],
+            vec!["MODEL:Empty:::", "MODEL:Error:::", "RESOURCE::/owners::"],
             None,
         ),
         // An entity type no part of this API documents: the listing reports nothing for

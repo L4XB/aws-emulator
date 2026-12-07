@@ -246,23 +246,15 @@ fn cases() -> Vec<Case> {
             message: one(&element_set_clause("logTypes", &log_type_set())),
         },
         // A MAP, whose VALUES are the constrained half: the clause names the map member and
-        // never the key the request chose.
+        // never the key the request chose. The TAGS of the newer delivery and scheduled-query
+        // families are the one class off this rule — their refusals name the entry inside the
+        // request content, which `crate::tag_entry_value_clauses` pins — so the rows here are
+        // a tag map of the older surface and another map of the newer one.
         Case {
             name: "a tag value of a tagging call, past its maximum",
             operation: "TagResource",
             body: json!({"resourceArn": SOME_ARN, "tags": {"owner": "v".repeat(257)}}),
             code: INVALID_PARAMETER,
-            message: one(&map_value_set_clause("tags", &tag_value_set())),
-        },
-        Case {
-            name: "a tag value of a delivery create, outside its class",
-            operation: "CreateDelivery",
-            body: json!({
-                "deliverySourceName": "a-source",
-                "deliveryDestinationArn": SOME_ARN,
-                "tags": {"owner": "not a tag value!"},
-            }),
-            code: VALIDATION,
             message: one(&map_value_set_clause("tags", &tag_value_set())),
         },
         Case {

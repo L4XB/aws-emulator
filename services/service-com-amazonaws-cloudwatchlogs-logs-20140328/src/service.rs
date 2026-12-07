@@ -116,6 +116,11 @@
 //!   at, carrying every requirement the element (or value) shape declares rather than the one
 //!   that element missed — nested inside `Member must satisfy constraint: [ … ]` for a list
 //!   and `Map value must satisfy constraint: [ … ]` for a map ([`element_constraints`]);
+//! * with ONE class of exception, which is a property of the operation rather than of the
+//!   violation: the TAGS of a create of the newer delivery and scheduled-query families are
+//!   the entries of a tag set carried in the request's content, and a value of one of them is
+//!   stated AT THAT ENTRY — `content.<the map member>.<the entry's position>.member.value`,
+//!   quoting the value and naming the one constraint it broke ([`tag_entries`]);
 //! * the clauses of one refusal are stated in ASCENDING order of the member path each names,
 //!   rather than in the order the validating walk reached the violations, which is the input
 //!   shape's own member order;
@@ -268,6 +273,10 @@ pub(crate) mod element_constraint_clauses;
 /// operation carrying the map applies them ([`element_constraints::outside_map_key_constraints`]
 /// words the refusal).
 pub(crate) mod map_key_constraints;
+
+/// WHERE a constraint broken by one of the TAGS a create of the newer families carries is
+/// stated: at the ENTRY, inside the request's content, quoting the value it rejected.
+pub(crate) mod tag_entries;
 
 /// The CLASS this service PUBLISHES for a SCALAR member whose live validator holds its value
 /// to an expression the model does not declare: the expression a clause states for it, and the
@@ -638,6 +647,21 @@ tokio::task_local! {
     /// authentication refusal, which the framework words), and both leave the framework's
     /// wording in place.
     static SERVED_REFUSAL_WORDING: RefusalWording;
+
+    /// The TAG ENTRIES the request being served carried ([`tag_entries`]), set by
+    /// [`OperationScopedRefusal::run`] around that operation's whole run for the operations
+    /// whose refusals state a tag value AT THE ENTRY, and read back by
+    /// [`EmulatedService::override_refusal`], which the framework hands no request.
+    ///
+    /// Empty for every other operation, and for a request whose body no codec could read: the
+    /// clause then states a map value the way every other operation states one
+    /// ([`element_constraints`]).
+    static SERVED_TAG_ENTRIES: tag_entries::TagEntries;
+}
+
+/// The tag entries the request this task is serving carried, if one is being served.
+fn served_tag_entries() -> Option<tag_entries::TagEntries> {
+    SERVED_TAG_ENTRIES.try_with(Clone::clone).ok()
 }
 
 /// How the operation this task is serving words a refusal, if one is being served.
@@ -668,7 +692,8 @@ fn served_refusal_message(wording: &RefusalWording, violations: &[Violation]) ->
     if wording.words_query_id_bound && violations.iter().any(is_query_id_length_breach) {
         return Some(query_id_length_message());
     }
-    let stated = StatedClauses::of(wording.input_schema);
+    let entries = served_tag_entries().unwrap_or_default();
+    let stated = StatedClauses::of(wording.input_schema).reading_tag_entries(&entries);
     match wording.stated_member_name {
         Some((member, stated_as)) => {
             constraint_envelope_stating(&restated_at(violations, member, stated_as), &stated)
@@ -947,8 +972,17 @@ impl ErasedOperation for OperationScopedRefusal {
             let Some((operation, op)) = routed else {
                 return svc.definition().routing_error_response(req);
             };
+            // The TAG ENTRIES such a refusal would state, read off the request for the
+            // operations that state one at the entry ([`tag_entries`]) and empty for every
+            // other: the refusal seam is handed no request, so what a clause of that class
+            // needs from it travels with the task like the wording does.
+            let entries =
+                tag_entries::submitted_tag_entries(operation, svc.definition().protocol(), req);
             SERVED_REFUSAL_WORDING
-                .scope(refusal_wording(operation), op.run(svc, req, ctx))
+                .scope(
+                    refusal_wording(operation),
+                    SERVED_TAG_ENTRIES.scope(entries, op.run(svc, req, ctx)),
+                )
                 .await
         })
     }
@@ -1421,6 +1455,19 @@ fn constraint_clause(violation: &Violation, stated: &StatedClauses<'_>) -> Optio
     // service states it at the MAP MEMBER with the value shape's whole set
     // ([`element_constraints::map_of_entry`]).
     if let Some(map) = element_constraints::map_of_entry(stated.input_schema, &violation.path) {
+        // Unless the map carries the request's TAGS and the operation being served is one of
+        // the newer families, which state such a value at the ENTRY it broke at, inside the
+        // request's content, with the value the request submitted there ([`tag_entries`], which
+        // owns that form and the operations it belongs to). The entries are only in hand for
+        // those operations, and only for a body the codec could read; anything else falls
+        // through to the clause below.
+        if let Some(entries) = stated.tag_entries.filter(|_| tag_entries::is_tag_map(map)) {
+            if let Some(clause) = requirement_at(&violation.path, &violation.kind).and_then(
+                |requirement| tag_entries::entry_clause(entries, map, &violation.path, &requirement),
+            ) {
+                return Some(clause);
+            }
+        }
         if let Some(requirement) =
             element_constraints::map_value_set_requirement_at(stated.input_schema, map)
         {
@@ -1535,6 +1582,10 @@ pub(crate) struct StatedClauses<'s> {
     /// operations whose recorded refusals quote the value opt in
     /// ([`StatedClauses::quoting_submitted_values`]).
     quotes_submitted_values: bool,
+    /// The TAG ENTRIES the request submitted, for the operations whose refusals state a tag
+    /// value at the ENTRY ([`tag_entries`]). `None`, and the empty set, leave a map value's
+    /// clause stated at the map member.
+    tag_entries: Option<&'s tag_entries::TagEntries>,
 }
 
 impl<'s> StatedClauses<'s> {
@@ -1545,6 +1596,7 @@ impl<'s> StatedClauses<'s> {
             input_schema,
             submitted: None,
             quotes_submitted_values: false,
+            tag_entries: None,
         }
     }
 
@@ -1560,6 +1612,14 @@ impl<'s> StatedClauses<'s> {
     pub(crate) fn quoting_submitted_values(self) -> Self {
         Self {
             quotes_submitted_values: true,
+            ..self
+        }
+    }
+
+    /// The same clauses, with the tag entries the request submitted in hand.
+    pub(crate) fn reading_tag_entries(self, entries: &'s tag_entries::TagEntries) -> Self {
+        Self {
+            tag_entries: Some(entries),
             ..self
         }
     }

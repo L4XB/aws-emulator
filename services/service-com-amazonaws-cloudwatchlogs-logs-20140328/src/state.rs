@@ -2073,12 +2073,15 @@ pub use vended_log_templates::{
 ///
 /// One service sends the log types of EVERY row the catalogue holds for it — a service has one
 /// row per kind of resource, and a log type one of its resources sends is one that service
-/// sends — without repeating a type two of its rows share, and listed in the order the `logType`
-/// member's own catalogue names them ([`VENDED_LOG_TYPES`], read as one list across every
-/// sender). That order is the member's rather than the order
-/// [`CONFIGURATION_TEMPLATE_SOURCES`] publishes this service's rows in, because this list is
-/// what a refusal states as the options a sending service supports, which is a statement about
-/// the member's catalogue.
+/// sends — without repeating a type two of its rows share, plus the types it sends that no row
+/// publishes a delivery template for ([`UNTEMPLATED_SENDER_LOG_TYPES`]).
+///
+/// The list is ASCENDING, which is the order a refusal states these options in
+/// ([`unsupported_log_type_message`]): the recorded refusal of a put naming a type an event-bus
+/// sender does not send lists that sender's four types in ascending order, which is neither the
+/// order [`CONFIGURATION_TEMPLATE_SOURCES`] publishes its rows in nor the order the `logType`
+/// member's own catalogue names them in. So the order is a property of the LISTING rather than
+/// of either catalogue, and no row's position can move it.
 pub fn delivery_source_log_types(resource_arn: &str) -> Option<Vec<&'static str>> {
     let service = delivery_source_service(resource_arn)?;
     let mut published: Vec<&'static str> = Vec::new();
@@ -2092,13 +2095,41 @@ pub fn delivery_source_log_types(resource_arn: &str) -> Option<Vec<&'static str>
             }
         }
     }
-    published.sort_by_key(|log_type| {
-        VENDED_LOG_TYPES
-            .iter()
-            .position(|named| named == log_type)
-            .unwrap_or(VENDED_LOG_TYPES.len())
-    });
+    for log_type in untemplated_sender_log_types(service) {
+        if !published.contains(log_type) {
+            published.push(log_type);
+        }
+    }
+    published.sort_unstable();
     (!published.is_empty()).then_some(published)
+}
+
+/// The log types a sending service's resources send that the vended-log catalogue publishes no
+/// delivery template for, keyed by the service namespace of the resource's ARN.
+///
+/// The two halves of what a sender publishes are not the same list: a delivery TEMPLATE says
+/// what a delivery of one log type carries and where it may be delivered
+/// ([`CONFIGURATION_TEMPLATE_SOURCES`]), while the set a `logType` is judged against is what the
+/// sending service's resources emit at all. A type the sender emits and this catalogue holds no
+/// template row for belongs in the second list and not the first, so it is named here rather
+/// than as a row nothing is published for.
+///
+/// `events` sends the TRACE-level logs of its event buses beside the informational and error
+/// ones (`TRACE_LOGS`): the `logType` member's documentation is a SNAPSHOT — the same reason
+/// four of this model's enums accept a set the snapshot does not declare
+/// (`crate::service::PUBLISHED_ENUM_SETS`) — and the recorded refusal of a put naming an
+/// unsupported type for an event bus lists that type among the options the sender supports.
+///
+/// Sorted by service, and each entry's types sorted, like the catalogue's own rows.
+pub const UNTEMPLATED_SENDER_LOG_TYPES: &[(&str, &[&str])] = &[("events", &["TRACE_LOGS"])];
+
+/// The log types [`UNTEMPLATED_SENDER_LOG_TYPES`] names for `service`, and none for a service
+/// it does not name.
+fn untemplated_sender_log_types(service: &str) -> &'static [&'static str] {
+    UNTEMPLATED_SENDER_LOG_TYPES
+        .iter()
+        .find(|(sender, _log_types)| *sender == service)
+        .map_or(&[], |(_sender, log_types)| *log_types)
 }
 
 /// Every log type the vended-log catalogue names, ACROSS every sending service: the log
@@ -2172,10 +2203,11 @@ pub const VENDED_LOG_TYPES: &[&str] = &[
 /// Whether `log_type` names a log source this delivery plane knows at all — one some service
 /// sends, whether or not it is the service of the resource a put names.
 ///
-/// Both catalogues this service publishes answer it: the per-service lists of
-/// [`VENDED_LOG_TYPES`], and the configuration-template rows
+/// Every catalogue this service publishes answers it: the per-service lists of
+/// [`VENDED_LOG_TYPES`], the configuration-template rows
 /// ([`CONFIGURATION_TEMPLATE_SOURCES`]), which carry a type for a sender the `logType` member's
-/// prose does not name.
+/// prose does not name, and the types a sender sends that no row publishes a template for
+/// ([`UNTEMPLATED_SENDER_LOG_TYPES`]).
 pub fn is_vended_log_type(log_type: &str) -> bool {
     VENDED_LOG_TYPES.contains(&log_type)
         || CONFIGURATION_TEMPLATE_SOURCES.iter().any(|source| {
@@ -2184,6 +2216,9 @@ pub fn is_vended_log_type(log_type: &str) -> bool {
                 .iter()
                 .any(|entry| entry.log_type == log_type)
         })
+        || UNTEMPLATED_SENDER_LOG_TYPES
+            .iter()
+            .any(|(_sender, log_types)| log_types.contains(&log_type))
 }
 
 /// The refusal a put naming a log source whose logs the named resource's service does not send
@@ -2208,7 +2243,8 @@ pub const LOG_TYPE_SERVICE_NOT_ALLOWED_MESSAGE: &str =
 ///   service is the part that is not;
 /// * a type no service sends is no log source at all, so the refusal states that the provided
 ///   log type is not valid and then the options that ARE, which is its one variable part: the
-///   log types the named resource's service sends, in the order the catalogue lists them.
+///   log types the named resource's service sends, ascending
+///   ([`delivery_source_log_types`]).
 pub fn unsupported_log_type_message(resource_arn: &str, log_type: &str) -> Option<String> {
     let supported = delivery_source_log_types(resource_arn)?;
     if supported.contains(&log_type) {

@@ -34,6 +34,24 @@
 
 use super::*;
 
+/// The whole `Message` a compose is refused with when the application it names
+/// is not one this account holds: `Application could not be found`.
+///
+/// A composition acts INSIDE an application — "the name of the application to
+/// which the specified source bundles belong" — so the application is what the
+/// call resolves first, and a request that resolves none has supplied no
+/// application for it to act in. That is why the code is the query family's
+/// generic absent-parameter code ([`crate::scaffolded::MISSING_PARAMETER`])
+/// rather than the `InvalidParameterValue` an operation addressing a resource
+/// INSIDE an application answers ([`missing_application_message`]): the compose
+/// states the parameter as missing, not the application as unusable.
+///
+/// FIXED text of that refusal: it names neither the value the request supplied
+/// nor anything of this account's state, so the name a caller got wrong is the
+/// one it already holds and the applications that do exist are read with
+/// `DescribeApplications` rather than parsed out of an error.
+pub const COMPOSE_MISSING_APPLICATION_MESSAGE: &str = "Application could not be found";
+
 /// The member of the manifest that names the environment it describes.
 const MANIFEST_ENVIRONMENT_NAME: &str = "EnvironmentName";
 

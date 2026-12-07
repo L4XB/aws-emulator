@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Where the idempotency-token parameter being MISSING ends and its value being NOT VALID
-//! begins, read where a client reads it: off the `rpcv2Cbor` wire.
+//! Which values the idempotency-token member may carry, and what a value outside them earns,
+//! read where a client reads it: off the `rpcv2Cbor` wire.
 //!
-//! The rule under test: **a call of this service that is idempotent on a token REQUIRES a
-//! usable value in that member, and the request's own value decides which refusal it earns. A
-//! request that states no value the member could carry — the member omitted, or stated with a
-//! value of zero length, which its `@length` starting at one cannot carry — states the
-//! parameter with nothing in it, and that parameter is MISSING: `400` `InvalidInputException`
-//! whose whole `Message` is `ClientToken is required`. A value that DOES carry characters is
-//! held to the member's own constraints instead: inside them the call is served, outside them
-//! the value is NOT VALID and keeps AWS's constraint envelope naming the member, quoting the
-//! value and stating the requirement it broke. Either refusal is decided from the request
-//! alone, so a create that earns one mints nothing.**
+//! The rule under test: **the idempotency token a call of this service is idempotent on is an
+//! OPTIONAL member, and the request's own value is held to that member's declared constraints
+//! and to nothing else. A request that states the member not at all is a legal call — one that
+//! is simply idempotent on nothing — and is served. A request that STATES the member is served
+//! while the value sits inside every constraint the member declares, and refused `400`
+//! `InvalidInputException` outside them, in AWS's constraint envelope naming the member,
+//! quoting the value as submitted and stating each requirement it broke. That refusal is
+//! decided from the request alone, so a create that earns it mints nothing.**
 //!
 //! The member's constraints are the source of every row:
 //! `smithy_query(query="shape", shape="ClientToken")` — `@idempotencyToken`, `@length` 1..64,
@@ -28,8 +26,8 @@
 //!   plus one past each, so no row sits only where the recorded case sat;
 //! * more than one call that takes the member — the create of an event bus and the create of a
 //!   subscriber ON a bus — so the boundary is keyed to the member and not to one operation
-//!   (`crate::an_idempotency_token_is_required` spans the stating-no-value half over every
-//!   call that takes it, the rotation of a webhook credential included);
+//!   (`crate::a_call_omitting_the_idempotency_token_is_served` spans the omitted half over
+//!   every call that takes it, the rotation of a webhook credential included);
 //! * and what each answer left behind: the resource of a served row is readable afterwards,
 //!   the resource of a refused row was never minted.
 //!
@@ -47,10 +45,10 @@ use eventsv2::ops::create_subscriber::CreateSubscriber;
 use crate::modelled_input_refusal::{
     assert_refused, bus_names, clause, constraint_envelope, create_bus, create_subscriber, encoded,
     must_match, rendered, subscriber_names, Wire, CLIENT_TOKEN_MAX, CLIENT_TOKEN_PATTERN,
-    CLIENT_TOKEN_REQUIRED, INVALID_INPUT_EXCEPTION,
+    INVALID_INPUT_EXCEPTION,
 };
 
-/// The status both refusals are served on: `InvalidInputException`'s own `@httpError(400)`.
+/// The status a refusal is served on: `InvalidInputException`'s own `@httpError(400)`.
 const INVALID_INPUT_STATUS: u16 = 400;
 
 /// The dotted member path a constraint clause about the token names it by.
@@ -62,12 +60,11 @@ const CLIENT_TOKEN_MIN: usize = 1;
 /// What one row expects of the answer.
 #[derive(Debug, Clone)]
 enum Answer {
-    /// The call is served: the value sits inside every constraint the member declares.
+    /// The call is served: the member is omitted, or its value sits inside every constraint
+    /// the member declares.
     Served,
-    /// The parameter is MISSING: the one wording of that refusal, naming the member.
-    Missing,
-    /// The value is NOT VALID: AWS's constraint envelope over this one clause.
-    NotValid(String),
+    /// The value is NOT VALID: AWS's constraint envelope over the clauses it broke.
+    NotValid(Vec<String>),
 }
 
 /// One row: how the request states the token, the value it states, and the answer that value
@@ -87,16 +84,26 @@ fn rows() -> Vec<Row> {
     let grammar = must_match(CLIENT_TOKEN_PATTERN);
     vec![
         Row {
-            // The member stated not at all: no value for the parameter the call is idempotent
-            // ON, which is that parameter MISSING — the same refusal as stating it empty.
+            // The member stated not at all: the model tags it `@idempotencyToken` rather than
+            // `@required` and documents that the SDK fills it in, so the call is idempotent on
+            // nothing and is served.
             case: "the member omitted",
             token: None,
-            answer: Answer::Missing,
+            answer: Answer::Served,
         },
         Row {
+            // A stated value of zero length breaks BOTH constraints the member declares, so
+            // the envelope states a clause for each.
             case: "a value one character short of the length minimum",
             token: Some(String::new()),
-            answer: Answer::Missing,
+            answer: Answer::NotValid(vec![
+                clause(
+                    "",
+                    CLIENT_TOKEN_PATH,
+                    &format!("Member must have length greater than or equal to {CLIENT_TOKEN_MIN}"),
+                ),
+                clause("", CLIENT_TOKEN_PATH, &grammar),
+            ]),
         },
         Row {
             case: "a value of exactly the length minimum",
@@ -111,11 +118,11 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a value one character past the length maximum",
             token: Some(past_longest.clone()),
-            answer: Answer::NotValid(clause(
+            answer: Answer::NotValid(vec![clause(
                 &past_longest,
                 CLIENT_TOKEN_PATH,
                 &format!("Member must have length less than or equal to {CLIENT_TOKEN_MAX}"),
-            )),
+            )]),
         },
         Row {
             // The two ends of the grammar's character range: `!` is U+0021 and `~` is
@@ -128,13 +135,13 @@ fn rows() -> Vec<Row> {
             // U+0020, one below the range's lower end.
             case: "a character one below the grammar's range",
             token: Some(" ".to_string()),
-            answer: Answer::NotValid(clause(" ", CLIENT_TOKEN_PATH, &grammar)),
+            answer: Answer::NotValid(vec![clause(" ", CLIENT_TOKEN_PATH, &grammar)]),
         },
         Row {
             // U+007F, one above the range's upper end.
             case: "a character one above the grammar's range",
             token: Some("\u{7f}".to_string()),
-            answer: Answer::NotValid(clause("\u{7f}", CLIENT_TOKEN_PATH, &grammar)),
+            answer: Answer::NotValid(vec![clause("\u{7f}", CLIENT_TOKEN_PATH, &grammar)]),
         },
     ]
 }
@@ -152,31 +159,20 @@ fn assert_answer(case: &str, status: u16, body: &[u8], answer: &Answer) -> bool 
             assert_eq!(
                 status,
                 200,
-                "case {case:?}: a value inside every constraint the member declares must be \
-                 served, got {status} with {:?}",
+                "case {case:?}: a request stating no value in the member, or a value inside \
+                 every constraint the member declares, must be served, got {status} with {:?}",
                 rendered(body)
             );
             true
         }
-        Answer::Missing => {
+        Answer::NotValid(clauses) => {
             assert_refused(
                 case,
                 status,
                 body,
                 INVALID_INPUT_STATUS,
                 INVALID_INPUT_EXCEPTION,
-                Some(CLIENT_TOKEN_REQUIRED),
-            );
-            false
-        }
-        Answer::NotValid(clause) => {
-            assert_refused(
-                case,
-                status,
-                body,
-                INVALID_INPUT_STATUS,
-                INVALID_INPUT_EXCEPTION,
-                Some(&constraint_envelope(std::slice::from_ref(clause))),
+                Some(&constraint_envelope(clauses)),
             );
             false
         }
@@ -190,7 +186,7 @@ fn assert_answer(case: &str, status: u16, body: &[u8], answer: &Answer) -> bool 
 /// Every row of the catalogue against `CreateEventBus`, and what each answer left in the
 /// store: a served row's bus is listed afterwards, a refused row's bus was never minted.
 #[tokio::test]
-async fn the_value_decides_which_refusal_a_bus_create_earns() {
+async fn the_value_decides_whether_a_bus_create_is_served() {
     let wire = Wire::new();
     let mut served: Vec<String> = Vec::new();
     let mut refused: Vec<String> = Vec::new();
@@ -239,7 +235,7 @@ async fn the_value_decides_which_refusal_a_bus_create_earns() {
 /// than to one operation — and the subscribers a refused row named are not on the bus
 /// afterwards.
 #[tokio::test]
-async fn the_value_decides_which_refusal_a_subscriber_create_earns() {
+async fn the_value_decides_whether_a_subscriber_create_is_served() {
     let wire = Wire::new();
     let bus = wire
         .active_bus("the bus the rows create onto", "token-boundary-host-bus")

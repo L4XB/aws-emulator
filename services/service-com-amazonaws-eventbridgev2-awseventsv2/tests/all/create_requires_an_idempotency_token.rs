@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Moved: what this service's creates do with `ClientToken` is pinned by
-//! `crate::an_idempotency_token_is_required`, which is where the rule lives, beside
-//! `crate::idempotency_token_value_boundary` for the values that member may carry and
-//! `crate::a_create_states_its_client_token_or_writes_nothing` for what a create refused for it
-//! leaves behind.
+//! `crate::a_call_omitting_the_idempotency_token_is_served`, which is where the rule lives,
+//! beside `crate::idempotency_token_value_boundary` for the values that member may carry.
 //!
-//! A call that takes the member is idempotent ON it and REQUIRES a usable value in it: a
-//! request that states none — the member omitted, or stated with a value of zero length — is
-//! the MISSING parameter the recorded wire refuses, answered before the resource the request
-//! goes on to name. A value that does carry characters is held to the member's own constraints
-//! instead. The suite that pins both readings spans every call that takes the token: the three
-//! creates and the rotation of a webhook credential.
+//! The member is OPTIONAL on every call that takes it — the model tags it `@idempotencyToken`
+//! rather than `@required` and its own documentation says "The SDK generates one automatically
+//! when the field is omitted" — so a request that omits it is SERVED as a call idempotent on
+//! nothing, and only a value the member cannot carry is refused, in the constraint envelope
+//! the member's own `@length` and `@pattern` put it in. The suite that pins both readings
+//! spans every call that takes the token: the three creates and the rotation of a webhook
+//! credential.

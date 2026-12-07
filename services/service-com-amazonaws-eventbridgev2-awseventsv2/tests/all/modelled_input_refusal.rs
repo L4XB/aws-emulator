@@ -444,9 +444,11 @@ pub(crate) fn unminted_arn(region: &str, name: &str, bus_id: &str) -> String {
 }
 
 /// A `CreateEventBusInput` naming `name`, with `client_token` as the caller supplied it:
-/// `None` is the request that OMITS the token and `Some("")` the one that states it with
-/// nothing in it, both of which state no value for the parameter the create is idempotent on
-/// and are refused for it (`crate::an_idempotency_token_is_required`).
+/// `None` is the request that OMITS the token, which the model leaves optional and the
+/// service serves as a create idempotent on nothing
+/// (`crate::a_call_omitting_the_idempotency_token_is_served`), and `Some("")` the one that
+/// states it with a value its `@length` 1..64 cannot carry, refused in the constraint
+/// envelope (`crate::idempotency_token_value_boundary`).
 pub(crate) fn create_bus(name: &str, client_token: Option<&str>) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),
@@ -552,12 +554,6 @@ pub(crate) fn create_subscriber(
 
 /// A page size inside `MaxResults`' modelled `@range` that holds everything a case creates.
 pub(crate) const WHOLE_PAGE: i32 = 50;
-
-/// The whole `Message` of the refusal of a request that STATES the idempotency-token member
-/// with nothing in it: the fixed text of the missing-parameter class, whose one variable part
-/// is the member name the model declares
-/// (`smithy_query(query="shape", shape="CreateSubscriberRequest")`).
-pub(crate) const CLIENT_TOKEN_REQUIRED: &str = "ClientToken is required";
 
 /// The names of every event bus this emulator holds.
 pub(crate) async fn bus_names(wire: &Wire, case: &str) -> Vec<String> {

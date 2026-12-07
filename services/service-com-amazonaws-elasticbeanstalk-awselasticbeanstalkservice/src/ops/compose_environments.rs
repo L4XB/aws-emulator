@@ -2,14 +2,21 @@
 
 //! @op ComposeEnvironments
 //! Implemented: the GROUPED-ENVIRONMENT COMPOSE the service once performed for this
-//! operation is WITHDRAWN, so the call is a successful NO-OP. Whether the caller may
-//! make it at all is IAM's decision, taken first
-//! (`crate::service::authorization`); after that the call composes nothing and
-//! answers an `EnvironmentDescriptionsMessage` whose environment list is EMPTY, with
-//! no page left for a continuation token to name.
-//! Nothing of this service's state is read or written by it: no environment is
-//! created or updated, no application version is resolved, no CNAME prefix is
-//! reserved and no event is recorded, so a read taken straight afterwards reports
+//! operation is WITHDRAWN, so a served call is a successful NO-OP. Whether the caller
+//! may make it at all is IAM's decision, taken first
+//! (`crate::service::authorization`); after that the one thing the call still
+//! resolves is the APPLICATION it acts inside, since there is no
+//! application-less compose: a request whose `ApplicationName` names no
+//! application this account holds — or that names none at all — is refused
+//! `400` `MissingParameter` with
+//! `crate::state::COMPOSE_MISSING_APPLICATION_MESSAGE`, before anything else of
+//! the request is looked at. A call naming an application that IS there
+//! composes nothing and answers an `EnvironmentDescriptionsMessage` whose
+//! environment list is EMPTY, with no page left for a continuation token to name.
+//! Nothing of this service's state is WRITTEN by it (beyond the status changes
+//! the clock already made due): no environment is created or updated, no
+//! application version is resolved, no CNAME prefix is reserved and no event is
+//! recorded, so a read taken straight afterwards reports
 //! exactly the environments it reported before the call. A client therefore has
 //! nothing to wait on here and launches each component of its application with
 //! `CreateEnvironment`, which is the only launch this service performs.
@@ -181,11 +188,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The composition itself is WITHDRAWN: the call is served, performs no
-        // composition and leaves this service's state untouched. So nothing of
-        // the store is read or written here — the request's version labels
-        // resolve to no source bundle, no environment is created or updated,
-        // no name or CNAME prefix is taken and no event is recorded — and the
-        // answer carries no environment.
+        // composition and leaves this service's state untouched. What it still
+        // does is RESOLVE the application it acts inside — "the name of the
+        // application to which the specified source bundles belong" — because
+        // there is no application-less compose: a request that names no
+        // application of this account has supplied none for the call to act in
+        // and is refused for the parameter, before anything else of the request
+        // is looked at.
+        let application_named = {
+            let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+                ComposeEnvironmentsError::internal_failure(
+                    "the Elastic Beanstalk store is unavailable",
+                )
+            })?;
+            let mut store = state.lock();
+            // An application whose deletion the clock has already made due is
+            // gone whether or not anybody called, so it is settled before the
+            // name is resolved.
+            store.materialize_due_transitions();
+            input
+                .application_name
+                .as_deref()
+                .is_some_and(|name| store.applications.contains_key(name))
+        };
+        if !application_named {
+            return Err(ComposeEnvironmentsError::missing_parameter(
+                crate::state::COMPOSE_MISSING_APPLICATION_MESSAGE,
+            ));
+        }
+
+        // Past the application, there is no composition left: the request's
+        // version labels resolve to no source bundle, no environment is created
+        // or updated, no name or CNAME prefix is taken and no event is
+        // recorded — and the answer carries no environment.
         Ok(ComposeEnvironmentsOutput {
             // "Returns an EnvironmentDescription list": the list of the
             // environments this call composed, which is EMPTY because it

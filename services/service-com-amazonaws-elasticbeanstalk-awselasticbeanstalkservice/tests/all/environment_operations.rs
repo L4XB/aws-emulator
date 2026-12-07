@@ -809,9 +809,12 @@ async fn describe_instances_health_reports_the_instances_an_environment_has() {
 // ---------------------------------------------------------------------------
 
 /// RULE: the grouped-environment compose this operation once performed is no
-/// longer served, so every request the model admits is ACCEPTED as a no-op: HTTP
-/// 200 carrying an empty environment list, whatever its version labels name, and
-/// the account's environments are exactly what they were before the call.
+/// longer served, so every request the model admits that names an application of
+/// this account is ACCEPTED as a no-op: HTTP 200 carrying an empty environment
+/// list, whatever its version labels name, and the account's environments are
+/// exactly what they were before the call. The one thing the call still resolves
+/// is that application: a request naming none of this account's is refused for
+/// the parameter, which `crate::composed_application_lookup` owns.
 #[tokio::test]
 async fn compose_environments_is_served_and_composes_nothing() {
     let emulator = Emulator::new();
@@ -821,8 +824,7 @@ async fn compose_environments_is_served_and_composes_nothing() {
     // The rows span what a composition used to be decided by: how many version
     // labels the request carries and whether it carries any, whether a label
     // names a version of the application it names, of another application or of
-    // none, whether the request names a group, and whether the application it
-    // names exists at all.
+    // none, and whether the request names a group.
     let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
         ("no version labels", vec![("ApplicationName", "compose-app")]),
         (
@@ -853,13 +855,6 @@ async fn compose_environments_is_served_and_composes_nothing() {
                 ("ApplicationName", "compose-app"),
                 ("VersionLabels.member.1", "v1"),
                 ("VersionLabels.member.2", "v2"),
-            ],
-        ),
-        (
-            "an application nothing exists under",
-            vec![
-                ("ApplicationName", "no-such-app"),
-                ("VersionLabels.member.1", "v1"),
             ],
         ),
     ];

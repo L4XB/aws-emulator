@@ -277,6 +277,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::caller_cognito_identity`). Read before the store is taken, like
         // every other fact of the request.
         let cognito_identity = crate::state::caller_cognito_identity(&*self.engine, ctx, now);
+
+        // "The payload limit is 256KB. For larger payloads, for up to 1MB, use Invoke."
+        // `RequestTooLargeException` is not among this operation's modelled errors, and
+        // the invocation payload ceiling is a published Lambda quota, so the request
+        // that would exceed it is refused with the modelled "request would exceed a
+        // service quota".
+        if input.invoke_args.len() > MAX_INVOKE_ASYNC_PAYLOAD_BYTES {
+            return Err(InvokeAsyncErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    r#type: None,
+                    message: Some(format!(
+                        "InvokeArgs must be smaller than {MAX_INVOKE_ASYNC_PAYLOAD_BYTES} \
+                         bytes for InvokeAsync; use Invoke for a larger payload"
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // "The JSON that you want to provide to your Lambda function as input": a body
+        // that is not JSON is refused with the modelled 400 carrying the parse diagnostic
+        // (`crate::state::invocation_payload`), and an empty one is the no-event
+        // invocation, exactly as `Invoke` treats its own payload.
+        //
+        // The content of the request is judged BEFORE the function it names is resolved,
+        // as it is on `Invoke`: the event is read off this request alone, so a body that
+        // carries no JSON is the request's own defect however the name it carries resolves.
+        if let Some(message) = crate::state::unparseable_payload_message(&input.invoke_args) {
+            return Err(InvokeAsyncErrorModeled::InvalidRequestContentException(
+                InvalidRequestContentException {
+                    r#type: None,
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // `InvokeAsync` carries no `Qualifier` parameter of its own, so the only
@@ -313,37 +350,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // still being provisioned is queued like any other, and the function is sent it
         // once it is invocable (`crate::state::FunctionRecord::queue_async_invocation`).
 
-        // "The payload limit is 256KB. For larger payloads, for up to 1MB, use Invoke."
-        // `RequestTooLargeException` is not among this operation's modelled errors, and
-        // the invocation payload ceiling is a published Lambda quota, so the request
-        // that would exceed it is refused with the modelled "request would exceed a
-        // service quota".
-        if input.invoke_args.len() > MAX_INVOKE_ASYNC_PAYLOAD_BYTES {
-            return Err(InvokeAsyncErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    r#type: None,
-                    message: Some(format!(
-                        "InvokeArgs must be smaller than {MAX_INVOKE_ASYNC_PAYLOAD_BYTES} \
-                         bytes for InvokeAsync; use Invoke for a larger payload"
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // "The JSON that you want to provide to your Lambda function as input": a body
-        // that is not JSON is refused with the modelled 400 carrying the parse diagnostic
-        // (`crate::state::invocation_payload`), and an empty one is the no-event
-        // invocation, exactly as `Invoke` treats its own payload.
-        if let Some(message) = crate::state::unparseable_payload_message(&input.invoke_args) {
-            return Err(InvokeAsyncErrorModeled::InvalidRequestContentException(
-                InvalidRequestContentException {
-                    r#type: None,
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
+        // The payload ceiling and whether the body is JSON at all were both judged above,
+        // off the request alone and before the function was resolved.
 
         // Queueing the event is the whole of what this call promises, and it is what is
         // persisted: "A success response (202 Accepted) indicates that the request is

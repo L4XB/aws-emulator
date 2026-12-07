@@ -372,6 +372,35 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
         // every other fact of the request.
         let cognito_identity = crate::state::caller_cognito_identity(&*self.engine, ctx, now);
 
+        let payload = input.payload.as_deref().unwrap_or_default();
+        // "Up to 3,583 bytes of base64-encoded data about the invoking client to pass to
+        // the function in the context object": the handler is given the DECODED document, a
+        // value carrying no such document — one that is not base64, or whose base64 is no
+        // JSON object — is refused rather than passed on as itself, and a value past the
+        // quota is refused because this route DELIVERS it: every invocation it serves is
+        // synchronous (`crate::state::invocation_client_context`).
+        let client_context = crate::state::invocation_client_context(
+            input.client_context.as_deref(),
+            CLIENT_CONTEXT_IS_DELIVERED,
+        )
+        .map_err(invalid_request_content)?;
+        // The PAYLOAD half is held to the synchronous cap before this handler is reached, on
+        // the request's own body and in the envelope and error code AWS answers that refusal
+        // in (`crate::service::request_quota::refusing_streamed_payload`), so there is no
+        // second check here.
+        // "The JSON that you want to provide to your Lambda function as input": a body
+        // that is not JSON is refused with the modelled 400 carrying the parse diagnostic
+        // (`crate::state::invocation_payload`), and an absent or empty one is the
+        // documented no-event invocation.
+        //
+        // Both halves of the request's CONTENT are judged before the function it names is
+        // resolved, as they are on `Invoke`: they are read off this request alone, so a body
+        // that carries no JSON is the request's own defect however the name it carries
+        // resolves.
+        if let Some(message) = crate::state::unparseable_payload_message(payload) {
+            return Err(invalid_request_content(message));
+        }
+
         // The store guard lives in THIS block and no longer: everything the run needs is
         // copied out of the record here, and the run below happens with no guard held.
         let (mut invocation, function_name, metered, kms_key_arn, stopped, qualifier) = {
@@ -407,29 +436,8 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
             )));
         }
 
-        let payload = input.payload.as_deref().unwrap_or_default();
-        // "Up to 3,583 bytes of base64-encoded data about the invoking client to pass to
-        // the function in the context object": the handler is given the DECODED document, a
-        // value carrying no such document — one that is not base64, or whose base64 is no
-        // JSON object — is refused rather than passed on as itself, and a value past the
-        // quota is refused because this route DELIVERS it: every invocation it serves is
-        // synchronous (`crate::state::invocation_client_context`).
-        let client_context = crate::state::invocation_client_context(
-            input.client_context.as_deref(),
-            CLIENT_CONTEXT_IS_DELIVERED,
-        )
-        .map_err(invalid_request_content)?;
-        // The PAYLOAD half is held to the synchronous cap before this handler is reached, on
-        // the request's own body and in the envelope and error code AWS answers that refusal
-        // in (`crate::service::request_quota::refusing_streamed_payload`), so there is no
-        // second check here.
-        // "The JSON that you want to provide to your Lambda function as input": a body
-        // that is not JSON is refused with the modelled 400 carrying the parse diagnostic
-        // (`crate::state::invocation_payload`), and an absent or empty one is the
-        // documented no-event invocation.
-        if let Some(message) = crate::state::unparseable_payload_message(payload) {
-            return Err(invalid_request_content(message));
-        }
+        // The request's own content — the `ClientContext` and whether the payload is JSON
+        // at all — was judged above, before this resolution.
 
         // The ARN the handler is told it was invoked through: the one the CALL addressed,
         // carrying exactly the qualifier the call named ($LATEST included) and unqualified

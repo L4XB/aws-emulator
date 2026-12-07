@@ -464,6 +464,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             ))
         })?;
+        // "The JSON that you want to provide to your Lambda function as input": a body that
+        // is not JSON is refused with the modelled 400 carrying the parse diagnostic
+        // (`crate::state::invocation_payload`), and an absent or empty one is the documented
+        // no-event invocation.
+        //
+        // The content of the request is judged BEFORE the function it names is resolved,
+        // exactly as the `ClientContext` above is: the payload is read off this request alone
+        // and no state decides whether it is JSON, so a body that carries none is the
+        // request's own defect however the name it carries resolves. Resolving first would
+        // answer a malformed body with the refusal for a missing resource, and a caller
+        // branching on the error code would go looking for a deployment instead of fixing
+        // its event.
+        let payload = input.payload.clone().unwrap_or_default();
+        if let Some(message) = crate::state::unparseable_payload_message(&payload) {
+            return Err(InvokeErrorModeled::InvalidRequestContentException(
+                InvalidRequestContentException {
+                    r#type: None,
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // WHO this invocation is made by, as the runtime reports it to the handler in
         // `context.identity`: the Amazon Cognito identity the CALLER's credential was vended
         // to, resolved off the credential this request was signed with
@@ -575,27 +597,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let payload = input.payload.clone().unwrap_or_default();
-
         // The payload QUOTA — "the maximum payload size is 6 MB for synchronous
         // invocations and 1 MB for asynchronous invocations" — is checked on the request's
         // own body before it is read as an input at all, and answered in the envelope AWS
         // answers it in (`crate::service::request_quota`), so there is no second check
-        // here.
-
-        // "The JSON that you want to provide to your Lambda function as input": a body
-        // that is not JSON is refused with the modelled 400 carrying the parse diagnostic
-        // (`crate::state::invocation_payload`), and an absent or empty one is the
-        // documented no-event invocation.
-        if let Some(message) = crate::state::unparseable_payload_message(&payload) {
-            return Err(InvokeErrorModeled::InvalidRequestContentException(
-                InvalidRequestContentException {
-                    r#type: None,
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
+        // here; whether the body is JSON at all was judged above, off the request alone.
 
         // `ExecutedVersion` is "the version of the function that executed. When you invoke
         // a function with an alias, this indicates which version the alias resolved to" —

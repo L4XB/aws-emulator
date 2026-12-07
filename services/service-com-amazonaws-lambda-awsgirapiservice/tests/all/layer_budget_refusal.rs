@@ -7,8 +7,12 @@
 //! function's code and layers when they're extracted") is measured over the whole execution
 //! environment — the function's own package together with every layer mounted into it — so a
 //! write that would leave that sum ABOVE the budget is refused with
-//! `InvalidParameterValueException` (client, 400) naming the budget in bytes, and nothing of
-//! the function changes; a sum at or under the budget is accepted. It binds both writes that
+//! `InvalidParameterValueException` (client, 400) and nothing of the function changes; a sum
+//! at or under the budget is accepted. WHICH sentence states the refusal is which half
+//! overran: layers that overrun the budget on their own are refused for the budget they
+//! consumed, while layers that fit and a package that pushes the sum past the budget are
+//! refused for the COMBINED measurement, which names the size the environment expands to. It
+//! binds both writes that
 //! attach layers to a function: `CreateFunction` (`POST /2015-03-31/functions`) and
 //! `UpdateFunctionConfiguration` (`PUT /2015-03-31/functions/{FunctionName}/configuration`),
 //! which model `CreateFunctionRequest$Layers` / `UpdateFunctionConfigurationRequest$Layers`
@@ -16,10 +20,11 @@
 //!
 //! The rows span what the rule generalises over: how the sum is made up (one layer, two
 //! layers each of which fits on its own, a layer list the function's own package pushes
-//! over), and where the sum falls against the budget — well under it, exactly on it, one byte
-//! past it, and a good way past it. The published bound is a row of its own in both
-//! directions, because the sentence refuses a sum that is MORE than the budget rather than
-//! one that reaches it.
+//! over), WHICH half overruns the budget — the layers alone, or only the two together, which
+//! is what the two sentences tell apart — and where the sum falls against the budget: well
+//! under it, exactly on it, one byte past it by each of the two routes, and a good way past
+//! it. The published bound is a row of its own in both directions, because the sentence
+//! refuses a sum that is MORE than the budget rather than one that reaches it.
 //!
 //! Every archive is written in memory from entries of zeros, so an archive that expands to a
 //! quarter of a gigabyte is a few hundred kilobytes on the wire. The expanded sizes are read
@@ -50,10 +55,35 @@ const HALF_THE_BUDGET: i64 = CODE_SIZE_UNZIPPED_LIMIT / 2;
 /// budget that a row carrying it is about the layers and not about the package.
 const SMALL: i64 = 4 * 1024;
 
-/// The sentence a function whose layers overrun the budget is refused with, built from the
-/// published quota the service enforces rather than from a recorded run.
-fn over_the_budget_message() -> String {
+/// The sentence a function whose LAYERS alone overrun the budget is refused with: the
+/// published quota the service enforces, and nothing else — the mounted layers have taken
+/// the whole budget, so there is no room left to report.
+fn layers_over_the_budget_message() -> String {
     format!("Layers consume more than the available size of {CODE_SIZE_UNZIPPED_LIMIT} bytes")
+}
+
+/// The sentence a function whose package and layers TOGETHER overrun the budget is refused
+/// with: the published quota, and the size the environment measured to.
+///
+/// `actual` is the sum the row builds — the package the function carries plus every layer it
+/// attaches — so each row states the figure its own environment expands to rather than one
+/// taken from a recorded run.
+fn combined_over_the_budget_message(actual: i64) -> String {
+    format!(
+        "Function code combined with layers exceeds the maximum allowed size of \
+         {CODE_SIZE_UNZIPPED_LIMIT} bytes. The actual size is {actual} bytes."
+    )
+}
+
+/// Which of the two sentences a row whose environment overruns the budget is refused with:
+/// the layers-only one when the mounted layers overrun it on their own, and the combined one
+/// — which names the measured sum — when they fit and the package pushes the sum past it.
+fn expected_message(mounted: i64, actual: i64) -> String {
+    if mounted > CODE_SIZE_UNZIPPED_LIMIT {
+        layers_over_the_budget_message()
+    } else {
+        combined_over_the_budget_message(actual)
+    }
 }
 
 /// The body of an answer, for a failure message.
@@ -172,8 +202,16 @@ async fn attached_layers(router: &MultiServiceRouter, case: &str, name: &str) ->
         .unwrap_or_default()
 }
 
-/// Assert `answered` is the refusal a layer list past the budget gets.
-fn assert_over_the_budget(case: &str, operation: &str, answered: &Answer) {
+/// Assert `answered` is the refusal the environment a row builds gets: the layers-only
+/// sentence when the mounted layers `mounted` overrun the budget alone, and the combined one
+/// naming the sum `actual` otherwise.
+fn assert_over_the_budget(
+    case: &str,
+    operation: &str,
+    answered: &Answer,
+    mounted: i64,
+    actual: i64,
+) {
     assert_eq!(
         (answered.status, answered.error_code()),
         (400, INVALID_PARAMETER.to_string()),
@@ -181,7 +219,7 @@ fn assert_over_the_budget(case: &str, operation: &str, answered: &Answer) {
         answered.status,
         body_text(answered)
     );
-    let expected = over_the_budget_message();
+    let expected = expected_message(mounted, actual);
     let reported = message_of(answered);
     assert_eq!(
         reported, expected,
@@ -204,9 +242,28 @@ struct Row {
     accepted: bool,
 }
 
+/// How many bytes the LAYERS one row attaches expand to, which is the half the layers-only
+/// refusal is about.
+///
+/// Each archive is written to declare exactly the size it is asked for
+/// ([`archive_expanding_to`]), so the sum is the one the service measures off the stored
+/// archives.
+fn mounted_bytes(layers: &[usize], sizes: &[i64]) -> i64 {
+    layers.iter().fold(0, |sum, index| sum + sizes[*index])
+}
+
+/// How many bytes the environment one row builds expands to: the package it carries plus
+/// every layer it attaches, which is the sum the combined refusal reports.
+fn expands_to(package_expands_to: i64, layers: &[usize], sizes: &[i64]) -> i64 {
+    package_expands_to + mounted_bytes(layers, sizes)
+}
+
 /// RULE: a write that would leave a function's package and layers expanding to more than the
-/// published budget is refused with the sentence naming that budget, on both operations that
-/// attach layers, and changes nothing; a sum at or under the budget is accepted.
+/// published budget is refused, on both operations that attach layers, and changes nothing; a
+/// sum at or under the budget is accepted. WHICH sentence it is refused with is which half
+/// overran: the layers-only one when the mounted layers overrun the budget on their own, and
+/// the combined one — naming the size the environment measured to — when they fit and the
+/// package pushes the sum past it.
 #[tokio::test]
 async fn a_layer_list_past_the_unzipped_budget_is_refused_naming_the_budget() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -222,6 +279,9 @@ async fn a_layer_list_past_the_unzipped_budget_is_refused_naming_the_budget() {
         publish_layer(&router, "budget-one-byte", &archive_expanding_to(1)).await,
         publish_layer(&router, "budget-small", &archive_expanding_to(SMALL)).await,
     ];
+    // What each of those layers expands to, in the same order, which is what the refusal's
+    // actual-size clause sums.
+    let layer_sizes = [HALF_THE_BUDGET, HALF_THE_BUDGET, 1, SMALL];
 
     let rows = vec![
         Row {
@@ -243,6 +303,16 @@ async fn a_layer_list_past_the_unzipped_budget_is_refused_naming_the_budget() {
             name: "budget-one-byte-past",
             package_expands_to: 0,
             layers: vec![0, 1, 2],
+            accepted: false,
+        },
+        // The same total one byte past the budget, reached the OTHER way: the layers fit and
+        // the package is what pushes the sum past it, which is the combined reading. The pair
+        // is what tells the two sentences apart, since neither total nor status differs.
+        Row {
+            case: "layers that fit and a package one byte past the budget together",
+            name: "budget-package-and-layers",
+            package_expands_to: HALF_THE_BUDGET,
+            layers: vec![0, 2],
             accepted: false,
         },
         Row {
@@ -272,6 +342,10 @@ async fn a_layer_list_past_the_unzipped_budget_is_refused_naming_the_budget() {
         // The layer every row's function starts out with, which is what a refused update has
         // to leave attached.
         let starting = vec![published[3].clone()];
+        // The size the environment the row would have built expands to, and the size its
+        // layers alone take — which is what decides which of the two sentences refuses it.
+        let mounted = mounted_bytes(&row.layers, &layer_sizes);
+        let actual = expands_to(row.package_expands_to, &row.layers, &layer_sizes);
 
         // CreateFunction with the row's own list: the whole environment is judged before
         // anything is stored, so a refused create leaves no function at all.
@@ -291,7 +365,7 @@ async fn a_layer_list_past_the_unzipped_budget_is_refused_naming_the_budget() {
                  {attached:?}"
             );
         } else {
-            assert_over_the_budget(case, "CreateFunction", &created);
+            assert_over_the_budget(case, "CreateFunction", &created, mounted, actual);
             let read = read_configuration(&router, row.name).await;
             assert_eq!(
                 read.status,
@@ -329,7 +403,13 @@ async fn a_layer_list_past_the_unzipped_budget_is_refused_naming_the_budget() {
                 body_text(&updated)
             );
         } else {
-            assert_over_the_budget(case, "UpdateFunctionConfiguration", &updated);
+            assert_over_the_budget(
+                case,
+                "UpdateFunctionConfiguration",
+                &updated,
+                mounted,
+                actual,
+            );
         }
         let expected = if row.accepted { &attaching } else { &starting };
         let attached = attached_layers(&router, case, &updating).await;

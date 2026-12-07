@@ -253,38 +253,70 @@ pub fn too_many_layers_message() -> String {
 /// and see how much of that limit is left". So the sum is what is judged, and either half
 /// alone being under the ceiling is not enough.
 ///
-/// The sentence names the BUDGET the environment is measured against and nothing else: the
-/// size it measured to is this account's own figure, not a member of the request, and the
-/// refusal reports no computed total. The sum itself is measured off the archives this
-/// emulator holds ([`unzipped_bytes`] and the stored layer versions' own measurements), so
-/// nothing of the request is echoed back either.
+/// WHICH of the two halves overran it is what the refusal states, because they are two
+/// different things for a caller to fix:
+///
+/// * a layer list that overruns the budget ON ITS OWN leaves no room for any package at all,
+///   so the refusal is about the layers and names the budget they consumed
+///   ([`layers_over_budget_message`]);
+/// * a layer list that fits, which the function's own package then pushes past the budget, is
+///   the COMBINED measurement, so the refusal names the budget and the size the environment
+///   measured to ([`combined_over_budget_message`]) — the figure that says how much of the
+///   package or of the layers has to go.
 ///
 /// The budget is the one this account holds for an unzipped deployment package
 /// ([`CODE_SIZE_UNZIPPED_LIMIT`], the figure `GetAccountSettings` reports as
-/// `AccountLimit$CodeSizeUnzipped`), which is why it is the only variable part of the text.
+/// `AccountLimit$CodeSizeUnzipped`), and every measurement is made off the archives this
+/// emulator holds ([`unzipped_bytes`] and the stored layer versions' own measurements) rather
+/// than off a member of the request, so nothing of the request is echoed back.
 ///
-/// Recorded behaviour: a `CreateFunction` or `UpdateFunctionConfiguration` whose package and
-/// layers together expand past that budget is answered `400 InvalidParameterValueException`
-/// with `message` of exactly this form.
+/// Recorded behaviour, for both readings: a `CreateFunction` or `UpdateFunctionConfiguration`
+/// whose environment expands past that budget is answered
+/// `400 InvalidParameterValueException` with `message` of the form its half states.
 #[must_use]
 pub fn combined_unzipped_refusal(
     code_zip_bytes: Option<&[u8]>,
     layers: &[FunctionLayer],
 ) -> Option<String> {
-    let total = layers.iter().fold(unzipped_bytes(code_zip_bytes), |sum, layer| {
+    let mounted = layers.iter().fold(0_i64, |sum, layer| {
         sum.saturating_add(layer.uncompressed_code_size)
     });
-    (total > CODE_SIZE_UNZIPPED_LIMIT).then(layers_over_budget_message)
+    if mounted > CODE_SIZE_UNZIPPED_LIMIT {
+        return Some(layers_over_budget_message());
+    }
+    let total = mounted.saturating_add(unzipped_bytes(code_zip_bytes));
+    (total > CODE_SIZE_UNZIPPED_LIMIT).then(|| combined_over_budget_message(total))
 }
 
-/// The sentence a function whose layers overrun the unzipped deployment budget is refused
-/// with: the budget in bytes, and nothing of the request or of the measurement.
+/// The sentence a function whose LAYERS alone overrun the unzipped deployment budget is
+/// refused with: the budget in bytes, and nothing of the request or of the measurement.
+///
+/// Nothing else is named because nothing else is at fault: the mounted layers have taken the
+/// whole budget, so the size they measured to adds nothing a caller can act on beyond the
+/// budget they consumed.
 ///
 /// Shared by every write that attaches layers to a function, so one wording states the
 /// budget whichever operation the list arrived on ([`combined_unzipped_refusal`]).
 #[must_use]
 pub(crate) fn layers_over_budget_message() -> String {
     format!("Layers consume more than the available size of {CODE_SIZE_UNZIPPED_LIMIT} bytes")
+}
+
+/// The sentence a function whose package and layers TOGETHER overrun the unzipped deployment
+/// budget is refused with: the budget in bytes, and the size the environment measured to.
+///
+/// `actual` is that measured sum — the function's own package together with every layer it
+/// mounts — so the refusal states how far past the budget the environment stands, which is
+/// what a caller trims against when the layers themselves fit.
+///
+/// Shared by every write that attaches layers to a function, like the layers-only reading
+/// beside it ([`combined_unzipped_refusal`]).
+#[must_use]
+pub(crate) fn combined_over_budget_message(actual: i64) -> String {
+    format!(
+        "Function code combined with layers exceeds the maximum allowed size of \
+         {CODE_SIZE_UNZIPPED_LIMIT} bytes. The actual size is {actual} bytes."
+    )
 }
 
 /// The refusal a function's `Layers` gets for an entry naming a layer version of another

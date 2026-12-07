@@ -3,12 +3,15 @@
 //! A service's DEPLOYMENT HISTORY across repeated rollouts, driven end to end over the
 //! shared wire harness in [`crate::ecs_wire`].
 //!
-//! The rule under test: **every rollout the ECS service scheduler STARTS for a service is
-//! recorded as a service deployment of its own** — the create's, one of another workload
-//! configuration, and one forced onto the configuration already deployed — so a client
-//! walking `ListServiceDeployments` sees one record per rollout, newest first, each with its
-//! own ARN and its own `createdAt`, the newest being the one the service reports as current;
-//! a call that starts NO rollout (a scale of the count alone) adds none.
+//! The rule under test: **every rollout the ECS service scheduler STARTS for a service that
+//! WANTS TASKS is recorded as a service deployment of its own** — the create's, one of another
+//! workload configuration, and one forced onto the configuration already deployed — so a
+//! client walking `ListServiceDeployments` sees one record per rollout, newest first, each
+//! with its own ARN and its own `createdAt`, the newest being the one the service reports as
+//! current; a call that starts NO rollout (a scale of the count alone) adds none. Every
+//! service here wants tasks, which is what a forced redeployment has to roll; WHICH rollouts
+//! are recorded at all — a release always, a forced redeployment only where there are tasks
+//! for it to roll — is the rule in [`crate::rollout_history_records_releases`].
 //!
 //! The docs the rule is read off:
 //!
@@ -122,7 +125,7 @@ fn created_at(deployment: &Value, case: &str) -> f64 {
 }
 
 #[tokio::test]
-async fn every_rollout_the_scheduler_starts_is_recorded_as_a_service_deployment_of_its_own() {
+async fn every_rollout_of_a_service_that_wants_tasks_is_recorded_as_a_deployment_of_its_own() {
     let router = service();
     let case = "setup";
     cluster_with_capacity(&router, CLUSTER, case).await;

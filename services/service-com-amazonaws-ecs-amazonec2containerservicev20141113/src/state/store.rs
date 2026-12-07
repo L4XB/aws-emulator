@@ -6,6 +6,7 @@
 
 use super::*;
 mod service_deployment_rollback;
+mod started_rollouts;
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Materialise every lifecycle transition the clock has already made due, as of
@@ -1237,6 +1238,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Only the ECS scheduler's own rollout is a service deployment: the other deployment
     /// controllers' tasks come from a task set ([`ServiceRecord::places_tasks`]), so there
     /// is no rollout of a service revision to record and this answers `None`.
+    ///
+    /// WHICH rollouts are recorded here is the rule in [`started_rollouts`]: the rollout of a
+    /// release always is, while one that only re-rolls the service's tasks onto the
+    /// configuration already deployed is announced without a record of its own
+    /// ([`Self::announce_started_rollout`]).
     pub fn start_service_deployment(
         &mut self,
         key: &(String, String),
@@ -1281,14 +1287,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // ([`super::deployment_events`]). Queued where the rollout was started, so it is
         // queued exactly once however this door was reached — a create, an update that
         // releases a revision, or the redeployment a rollback performs — and dated by the
-        // instant the rollout itself carries as its `createdAt`.
-        self.record_deployment_state_change(
-            &service_arn,
-            &deployment_id,
-            ROLLOUT_IN_PROGRESS,
-            &rollout_state_reason(&deployment_id, false),
-            SystemTime::try_from(at).unwrap_or(now),
-        );
+        // instant the rollout itself carries as its `createdAt`. The ONE announcement of a
+        // started rollout, so a rollout this records and one that only re-rolls the service's
+        // tasks are announced alike ([`Self::announce_started_rollout`]).
+        self.announce_started_rollout(key, at, now);
         self.service_deployments.insert(
             arn.clone(),
             ServiceDeploymentRecord {
@@ -1759,11 +1761,17 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// this service has one — `Service$currentServiceDeployment` names it, and the
     /// rollout it records is the one the service's `Deployment` reports.
     ///
-    /// Usually that is the deployment whose own id the service is on. The exception is a
-    /// service a ROLLBACK is putting an earlier revision back onto: the redeployment that
-    /// puts it back is part of the rolled-back deployment rather than a release of its own
-    /// ([`super::service_deployment_rollback`]), so the service's current deployment is the
-    /// one being rolled back, which is the service deployment that rollback is recorded on.
+    /// Usually that is the deployment whose own id the service is on. Two rollouts of a
+    /// service have no record of their own, and for both of them the deployment the service
+    /// is CURRENTLY on is the release that captured the revision it runs:
+    ///
+    /// * the redeployment a ROLLBACK performs, which is part of the rolled-back deployment
+    ///   rather than a release of its own ([`super::service_deployment_rollback`]), so the
+    ///   service's current deployment is the one being rolled back;
+    /// * a rollout that only re-rolls the service's tasks onto the configuration already
+    ///   deployed ([`started_rollouts`]), which records nothing, so the service stays on the
+    ///   service deployment of the release it is still running — its LATEST, since a release
+    ///   is what moves it off one.
     pub fn current_service_deployment(
         &self,
         service: &ServiceRecord,
@@ -1780,6 +1788,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         && deployment.rollback_deployment_id.as_deref()
                             == Some(service.deployment_id.as_str())
                 })
+            })
+            .or_else(|| {
+                self.service_deployments
+                    .values()
+                    .filter(|deployment| deployment.service_arn == service.arn)
+                    .max_by_key(|deployment| deployment.order_key())
             })
     }
 

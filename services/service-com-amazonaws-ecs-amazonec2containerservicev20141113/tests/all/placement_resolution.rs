@@ -136,7 +136,7 @@ async fn a_placement_is_refused_unless_amazon_vpc_holds_every_subnet_it_names() 
     // holds, the POSITION of the one it does not, and the form of the id that resolves to
     // nothing (the 17-digit and the 8-digit forms a subnet id takes, and a value of neither
     // length).
-    let rows: [(&str, Vec<&str>, Option<&str>); 7] = [
+    let rows: [(&str, Vec<&str>, Option<&str>); 8] = [
         ("one subnet the account holds", vec![AWSVPC_SUBNET], None),
         (
             "two subnets the account holds",
@@ -167,6 +167,26 @@ async fn a_placement_is_refused_unless_amazon_vpc_holds_every_subnet_it_names() 
             "one the account holds none of beside a held subnet",
             vec!["subnet-0888888888888888b", AWSVPC_SUBNET],
             Some("subnet-0888888888888888b"),
+        ),
+        (
+            // A LONG list whose held subnets come first: the one the lookup fails on is the
+            // first id the account holds no subnet for, wherever in the list that is, and not
+            // the first id the list names. The eight held ids are ones the harness puts in
+            // the account's Amazon VPC records ([`crate::ecs_wire::seed_awsvpc_subnets`]).
+            "eight held subnets, then two the account holds none of",
+            vec![
+                "subnet-00000000000000001",
+                "subnet-00000000000000002",
+                "subnet-00000000000000003",
+                "subnet-00000000000000004",
+                "subnet-00000000000000005",
+                "subnet-00000000000000006",
+                "subnet-00000000000000007",
+                "subnet-00000000000000008",
+                "subnet-0fedcba987654321c",
+                "subnet-0fedcba987654321d",
+            ],
+            Some("subnet-0fedcba987654321c"),
         ),
     ];
 

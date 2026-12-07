@@ -1375,6 +1375,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .desired_count
             .is_some_and(|count| count != snapshot.desired_count);
         let restarts_rollout = scheduler_owned && (redeploy || count_changed);
+        // Whether the rollout this update starts is one Amazon ECS records as a SERVICE
+        // DEPLOYMENT of the service's own history. A RELEASE always is: the revision it
+        // captured is "a record of the workload configuration Amazon ECS is attempting to
+        // deploy", and the deployment is how that release is rolled out, whatever the
+        // service's task count. A forced redeployment releases nothing and exists to re-roll
+        // the service's TASKS onto the configuration already deployed ("you can update a
+        // service's tasks to use a newer Docker image with the same image/tag combination"),
+        // so it is recorded only where the service has tasks for it to roll — the count the
+        // service WANTS the scheduler to keep running after this update
+        // (`Service$desiredCount`), which is the one this request states or the one the
+        // service already held. A service that wants none has nothing for such a rollout to
+        // deploy, so its history goes on reporting exactly the releases it had.
+        let wanted_task_count = input.desired_count.unwrap_or(snapshot.desired_count);
+        let records_service_deployment = releases_revision || wanted_task_count > 0;
 
         let updated_at = crate::state::now();
         let service = guard
@@ -1525,21 +1539,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // EVERY rollout the scheduler starts is a SERVICE DEPLOYMENT of its own: "A service
-        // deployment happens when you release a software update for the service", and
-        // `forceNewDeployment` is how a caller releases a software update that the service
-        // definition does not describe — "you can update a service's tasks to use a newer
-        // Docker image with the same image/tag combination (my_image:latest) or to roll
-        // Fargate tasks onto a newer platform version". So the record written here is the
-        // rollout this update started, whether it moved the service onto another workload
-        // configuration or re-rolled the one it already runs, and it supersedes the rollout
-        // it replaces. What a forced redeployment does NOT do is capture a new service
-        // revision: the revision is "a record of the workload configuration Amazon ECS is
-        // attempting to deploy", and that configuration is unchanged, so the rollout targets
-        // the revision the release before it recorded. The call that only scales the service
-        // starts no rollout at all and so records nothing.
+        // The rollout this update started, written to the service's deployment history where
+        // Amazon ECS records one for it. What a forced redeployment does NOT do is capture a
+        // new service revision: the revision is "a record of the workload configuration
+        // Amazon ECS is attempting to deploy", and that configuration is unchanged, so the
+        // rollout targets the revision the release before it recorded — and where there are no
+        // tasks for it to roll, nothing of it is recorded at all
+        // (`records_service_deployment` above). A rollout that IS recorded supersedes the
+        // rollout it replaces; one that is not leaves the record of the release the service is
+        // still running open, and is announced on the account's event bus like any other
+        // rollout the scheduler starts
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::announce_started_rollout`]).
+        // The call that only scales the service starts no rollout at all, so it neither
+        // announces nor records.
         if redeploy {
-            guard.start_service_deployment(&key, &region, updated_at, now);
+            if records_service_deployment {
+                guard.start_service_deployment(&key, &region, updated_at, now);
+            } else {
+                guard.announce_started_rollout(&key, updated_at, now);
+            }
         }
 
         let stored = guard

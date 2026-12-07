@@ -174,17 +174,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // This listing is the replicas of the CA the request names, so its cursors are
+        // stamped with both ([`crate::state::listing_of_certificate_authority`]).
+        let listing = crate::state::listing_of_certificate_authority(
+            crate::state::LISTING_CERTIFICATE_AUTHORITY_REPLICAS,
+            &arn,
+        );
+
         // A cursor is one of THIS listing's own tokens or it is not a cursor at all: a
-        // token this service did not issue for this listing — another listing's cursor
-        // among them — is refused, never read as "start again from the beginning", which
-        // would silently serve the first page to a caller that asked to resume.
+        // token this service did not issue for this listing — another listing's cursor and
+        // another CA's replica cursor among them — is refused, never read as "start again
+        // from the beginning", which would silently serve the first page to a caller that
+        // asked to resume.
         let resume_after = match input.next_token.as_deref() {
             Some(token) => Some(
-                crate::state::decode_page_token(
-                    crate::state::LISTING_CERTIFICATE_AUTHORITY_REPLICAS,
-                    token,
-                )
-                .ok_or_else(invalid_next_token)?,
+                crate::state::decode_page_token(&listing, token).ok_or_else(invalid_next_token)?,
             ),
             None => None,
         };
@@ -249,12 +253,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             page[..emitted]
                 .last()
                 .and_then(|replica| replica.region.as_deref())
-                .map(|region| {
-                    crate::state::encode_page_token(
-                        crate::state::LISTING_CERTIFICATE_AUTHORITY_REPLICAS,
-                        region,
-                    )
-                })
+                .map(|region| crate::state::encode_page_token(&listing, region))
         } else {
             None
         };

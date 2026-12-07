@@ -2598,7 +2598,11 @@ pub(crate) fn replica_regions(replicas: &[Value], case: &str) -> Vec<String> {
 
 /// A replica settles into the status of the ACTIVE CA it copies, so a listing that reports
 /// every replica as `ACTIVE` is what the clock owes this primary.
-async fn replicas_once_settled(emulator: &Emulator, case: &str, arn: &str) -> Vec<Value> {
+pub(crate) async fn replicas_once_settled(
+    emulator: &Emulator,
+    case: &str,
+    arn: &str,
+) -> Vec<Value> {
     let answer = poll_until(
         emulator,
         case,
@@ -3382,7 +3386,7 @@ async fn once_created(emulator: &Emulator, case: &str, arn: &str) {
 }
 
 /// Create a service-affiliated CA under `code` and return its ARN.
-async fn service_affiliated_ca(emulator: &Emulator, case: &str, code: &str) -> String {
+pub(crate) async fn service_affiliated_ca(emulator: &Emulator, case: &str, code: &str) -> String {
     let created = emulator
         .ok(
             case,

@@ -583,6 +583,20 @@ pub const LISTING_CERTIFICATE_AUTHORITY_REPLICAS: &str = "certificate-authority-
 /// The listing `ListCertificateAuthorityAssociations` pages over, as its cursors name it.
 pub const LISTING_CERTIFICATE_AUTHORITY_ASSOCIATIONS: &str = "certificate-authority-associations";
 
+/// The listing `ListPermissions` pages over, as its cursors name it.
+pub const LISTING_PERMISSIONS: &str = "permissions";
+
+/// The listing a paginated operation that reports the items of ONE private CA pages over:
+/// `listing` narrowed to the CA whose items the page carries.
+///
+/// Such a listing is the pair (operation, CA), not the operation alone, so a cursor it
+/// mints names both. That is what lets [`decode_page_token`] refuse a cursor the same
+/// operation minted over another CA's items, instead of cutting this CA's page at a key
+/// that came from somewhere else.
+pub fn listing_of_certificate_authority(listing: &str, certificate_authority_arn: &str) -> String {
+    format!("{listing}@{certificate_authority_arn}")
+}
+
 /// What Amazon Web Services Private CA answers for a `NextToken` it did not issue for
 /// the listing being paged: its own two-sentence refusal, whose only variable part is
 /// `listing_operation` — the operation that mints the tokens of the listing the caller

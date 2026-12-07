@@ -173,17 +173,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // This listing is the associations of the CA the request names, so its cursors are
+        // stamped with both ([`crate::state::listing_of_certificate_authority`]).
+        let listing = crate::state::listing_of_certificate_authority(
+            crate::state::LISTING_CERTIFICATE_AUTHORITY_ASSOCIATIONS,
+            &arn,
+        );
+
         // A cursor is one of THIS listing's own tokens or it is not a cursor at all: a
-        // token this service did not issue for this listing — another listing's cursor
-        // among them — is refused, never read as "start again from the beginning", which
-        // would silently serve a page to a caller that asked to resume elsewhere.
+        // token this service did not issue for this listing — another listing's cursor and
+        // another CA's association cursor among them — is refused, never read as "start
+        // again from the beginning", which would silently serve a page to a caller that
+        // asked to resume elsewhere.
         let resume_after = match input.next_token.as_deref() {
             Some(token) => Some(
-                crate::state::decode_page_token(
-                    crate::state::LISTING_CERTIFICATE_AUTHORITY_ASSOCIATIONS,
-                    token,
-                )
-                .ok_or_else(invalid_next_token)?,
+                crate::state::decode_page_token(&listing, token).ok_or_else(invalid_next_token)?,
             ),
             None => None,
         };
@@ -241,10 +245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // page emitted.
         let next_token = if emitted < page.len() {
             page[..emitted].last().map(|association| {
-                crate::state::encode_page_token(
-                    crate::state::LISTING_CERTIFICATE_AUTHORITY_ASSOCIATIONS,
-                    &association.associated_resource_arn,
-                )
+                crate::state::encode_page_token(&listing, &association.associated_resource_arn)
             })
         } else {
             None

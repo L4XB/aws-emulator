@@ -16,7 +16,9 @@
 //! * a pagination token a listing did not issue is refused with the service's own
 //!   sentence for that class, whose only variable part is the operation that mints the
 //!   listing's tokens — not the error shape's API-reference description, and never the
-//!   rejected token echoed back;
+//!   rejected token echoed back; a listing that pages over the items of one private CA is
+//!   the pair (operation, CA), so a cursor the same operation minted over another CA's
+//!   items is one of those tokens too;
 //! * a CRL configuration that both omits the CRL Distribution Point extension and names
 //!   the alias that extension would publish is refused by the request-validation stage
 //!   with ONE sentence of its own, whichever call carried the configuration and whatever
@@ -36,7 +38,8 @@ use service_com_amazonaws_acmpca_acmprivateca::state::{
 
 use crate::delete_certificate_authority::force_status;
 use crate::private_ca_lifecycle::{
-    active_ca, root_ca_request, string, wait_for_the_clock, Emulator, ACCOUNT,
+    active_ca, replicas_once_settled, root_ca_request, service_affiliated_ca, string,
+    wait_for_the_clock, Emulator, ACCOUNT, REGION,
 };
 use crate::resource_policy::error_message;
 
@@ -453,8 +456,10 @@ async fn a_next_token_a_listing_never_minted_is_refused_with_the_services_own_se
         )
         .await;
 
-    // The members each listing needs beside `NextToken`.
-    let listings: [(&str, Value); 3] = [
+    // The members each listing needs beside `NextToken`. Every paginated listing of this
+    // service is a row: a token is judged against the listing it is handed to, whichever
+    // listing that is.
+    let listings: [(&str, Value); 5] = [
         ("ListCertificateAuthorities", json!({})),
         (
             "ListTags",
@@ -462,6 +467,14 @@ async fn a_next_token_a_listing_never_minted_is_refused_with_the_services_own_se
         ),
         (
             "ListPermissions",
+            json!({"CertificateAuthorityArn": arn.clone()}),
+        ),
+        (
+            "ListCertificateAuthorityReplicas",
+            json!({"CertificateAuthorityArn": arn.clone()}),
+        ),
+        (
+            "ListCertificateAuthorityAssociations",
             json!({"CertificateAuthorityArn": arn.clone()}),
         ),
     ];
@@ -500,12 +513,308 @@ async fn a_next_token_a_listing_never_minted_is_refused_with_the_services_own_se
                 !message.contains(token.as_str()),
                 "case {case:?}: the rejected token must not be echoed, got {message:?}"
             );
-            for member in ["CertificateAuthorities", "Tags", "Permissions", "NextToken"] {
+            for member in [
+                "CertificateAuthorities",
+                "Tags",
+                "Permissions",
+                "Replicas",
+                "Associations",
+                "NextToken",
+            ] {
                 assert!(
                     answer.get(member).is_none(),
                     "case {case:?}: a refusal must report no page, got {answer:?}"
                 );
             }
         }
+    }
+}
+
+/// One paginated listing of this service that reports the items of a SINGLE private CA.
+struct CaListing {
+    /// The operation one page is asked for with.
+    operation: &'static str,
+    /// The member a page carries its items in.
+    items_member: &'static str,
+    /// The member each item is identified by, which is also the key the listing is cut and
+    /// resumed on.
+    key_member: &'static str,
+    /// The CA whose listing mints the cursor under test.
+    minted_over: String,
+    /// A second CA holding items of the same kind, whose listing that cursor must not
+    /// resume.
+    other: String,
+}
+
+/// The keys `page` reports, in the order it reports them.
+fn page_keys(page: &Value, listing: &CaListing, case: &str) -> Vec<String> {
+    page.get(listing.items_member)
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a {} list, got {page:?}",
+                listing.items_member
+            )
+        })
+        .iter()
+        .map(|item| string(item, listing.key_member, case))
+        .collect()
+}
+
+/// The first page of ONE item of `listing` over `arn`: the cursor it mints, and the key of
+/// the item it reported.
+async fn first_page_of_one(
+    emulator: &Emulator,
+    listing: &CaListing,
+    arn: &str,
+) -> (String, String) {
+    let case = format!("{} over one CA", listing.operation);
+    let page = emulator
+        .ok(
+            &case,
+            listing.operation,
+            &json!({"CertificateAuthorityArn": arn, "MaxResults": 1}),
+        )
+        .await;
+    let keys = page_keys(&page, listing, &case);
+    let key = keys
+        .first()
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: expected one item on the page, got {page:?}"));
+    (string(&page, "NextToken", &case), key)
+}
+
+/// A `NextToken` of a listing that reports the items of ONE private CA resumes exactly that
+/// listing — the operation AND the CA whose items it pages over — and nothing else.
+///
+/// The table crosses every paginated listing of this service that pages over a single CA's
+/// items with the ways a token fails to be one of ITS cursors while still being well-formed
+/// hex of non-empty text: the same operation's cursor minted over another CA's items, in
+/// both directions, a cursor stamped with another listing, and the bare resume key carrying
+/// no stamp at all. Each is refused with the service's own sentence, and the listing's own
+/// cursor still resumes it where its first page stopped.
+#[tokio::test]
+async fn a_next_token_resumes_only_the_listing_of_the_ca_it_was_minted_over() {
+    let emulator = Emulator::new();
+    let case = "cursor-scope";
+
+    // Two CAs holding items of every kind such a listing pages over, and two
+    // service-affiliated CAs holding associated resources. The items of the two CAs of a
+    // pair INTERLEAVE in the listing's own order, so a cursor minted over one lands inside
+    // the other's set: a listing that read it as a cursor would answer a page cut at it
+    // rather than an empty one.
+    let (first_ca, _) = active_ca(&emulator, "cursor-scope-first").await;
+    let (second_ca, _) = active_ca(&emulator, "cursor-scope-second").await;
+
+    for (label, arn, regions) in [
+        ("first", &first_ca, ["ap-southeast-1", "us-east-2"]),
+        ("second", &second_ca, ["eu-central-1", "us-west-2"]),
+    ] {
+        let replicas: Vec<Value> = regions
+            .iter()
+            .map(|region| {
+                json!({
+                    "ReplicaRegion": region,
+                    "IdempotencyToken": format!("cursor-scope-{label}-{region}"),
+                })
+            })
+            .collect();
+        emulator
+            .ok(
+                case,
+                "BatchCreateCertificateAuthorityReplica",
+                &json!({"CertificateAuthorityArn": arn, "Replicas": replicas}),
+            )
+            .await;
+    }
+    replicas_once_settled(&emulator, case, &first_ca).await;
+    replicas_once_settled(&emulator, case, &second_ca).await;
+
+    for (arn, accounts) in [
+        (&first_ca, ["000000000001", "000000000003"]),
+        (&second_ca, ["000000000002", "000000000004"]),
+    ] {
+        for source_account in accounts {
+            emulator
+                .ok(
+                    case,
+                    "CreatePermission",
+                    &json!({
+                        "CertificateAuthorityArn": arn,
+                        "Principal": "acm.amazonaws.com",
+                        "SourceAccount": source_account,
+                        "Actions": ["IssueCertificate", "GetCertificate", "ListPermissions"],
+                    }),
+                )
+                .await;
+        }
+    }
+
+    for (arn, keys) in [
+        (&first_ca, ["alpha", "charlie"]),
+        (&second_ca, ["bravo", "delta"]),
+    ] {
+        let tags: Vec<Value> = keys
+            .iter()
+            .map(|key| json!({"Key": key, "Value": key}))
+            .collect();
+        emulator
+            .ok(
+                case,
+                "TagCertificateAuthority",
+                &json!({"CertificateAuthorityArn": arn, "Tags": tags}),
+            )
+            .await;
+    }
+
+    let first_affiliated =
+        service_affiliated_ca(&emulator, "cursor-scope-affiliated-first", "ACM").await;
+    let second_affiliated =
+        service_affiliated_ca(&emulator, "cursor-scope-affiliated-second", "ACM").await;
+    for (arn, names) in [
+        (&first_affiliated, ["alpha", "charlie"]),
+        (&second_affiliated, ["bravo", "delta"]),
+    ] {
+        for name in names {
+            emulator
+                .ok(
+                    case,
+                    "CreateCertificateAuthorityAssociation",
+                    &json!({
+                        "CertificateAuthorityArn": arn,
+                        "AssociatedResourceArn":
+                            format!("arn:aws:es:{REGION}:{ACCOUNT}:domain/{name}"),
+                    }),
+                )
+                .await;
+        }
+    }
+
+    // Every paginated listing of this service that pages over the items of ONE CA.
+    let listings = [
+        CaListing {
+            operation: "ListCertificateAuthorityAssociations",
+            items_member: "Associations",
+            key_member: "AssociatedResourceArn",
+            minted_over: first_affiliated.clone(),
+            other: second_affiliated.clone(),
+        },
+        CaListing {
+            operation: "ListCertificateAuthorityReplicas",
+            items_member: "Replicas",
+            key_member: "Region",
+            minted_over: first_ca.clone(),
+            other: second_ca.clone(),
+        },
+        CaListing {
+            operation: "ListPermissions",
+            items_member: "Permissions",
+            key_member: "SourceAccount",
+            minted_over: first_ca.clone(),
+            other: second_ca.clone(),
+        },
+        CaListing {
+            operation: "ListTags",
+            items_member: "Tags",
+            key_member: "Key",
+            minted_over: first_ca.clone(),
+            other: second_ca.clone(),
+        },
+    ];
+    // Every member a page of any of these listings carries, so a refusal is checked to
+    // report none of them.
+    let reported_members = ["Associations", "Replicas", "Permissions", "Tags", "NextToken"];
+
+    for listing in &listings {
+        let expected = invalid_next_token_message(listing.operation);
+        let (minted_here, first_key) =
+            first_page_of_one(&emulator, listing, &listing.minted_over).await;
+        let (minted_elsewhere, _) = first_page_of_one(&emulator, listing, &listing.other).await;
+
+        // The rows differ along HOW the token fails to be a cursor of the listing it is
+        // handed to, with the CA it is handed to beside each one.
+        let rows: [(&str, String, &str); 4] = [
+            (
+                "a cursor of this listing of another CA",
+                minted_elsewhere.clone(),
+                listing.minted_over.as_str(),
+            ),
+            (
+                "this CA's own cursor handed to another CA's listing",
+                minted_here.clone(),
+                listing.other.as_str(),
+            ),
+            (
+                "a cursor stamped with another listing",
+                encode_page_token("another-listing", &listing.minted_over),
+                listing.minted_over.as_str(),
+            ),
+            (
+                "the bare resume key, carrying no stamp",
+                hex::encode(&first_key),
+                listing.minted_over.as_str(),
+            ),
+        ];
+
+        for (token_case, token, arn) in rows {
+            let case = format!("{} with {token_case}", listing.operation);
+            let answer = emulator
+                .refused(
+                    &case,
+                    listing.operation,
+                    &json!({"CertificateAuthorityArn": arn, "NextToken": token}),
+                    "InvalidNextTokenException",
+                )
+                .await;
+            let message = error_message(&answer, &case);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+            assert!(
+                !message.contains(token.as_str()),
+                "case {case:?}: the rejected token must not be echoed, got {message:?}"
+            );
+            for member in reported_members {
+                assert!(
+                    answer.get(member).is_none(),
+                    "case {case:?}: a refusal must report no page, got {answer:?}"
+                );
+            }
+        }
+
+        // Its OWN cursor over its OWN CA is a cursor: it resumes the listing past the item
+        // the first page reported, and the two pages together are the whole listing.
+        let case = format!("{} resumed on its own cursor", listing.operation);
+        let resumed = emulator
+            .ok(
+                &case,
+                listing.operation,
+                &json!({
+                    "CertificateAuthorityArn": listing.minted_over,
+                    "NextToken": minted_here,
+                }),
+            )
+            .await;
+        let tail = page_keys(&resumed, listing, &case);
+        assert!(
+            !tail.is_empty() && tail.iter().all(|key| key.as_str() > first_key.as_str()),
+            "case {case:?}: a cursor must resume the listing past {first_key:?}, got {tail:?}"
+        );
+        let whole = emulator
+            .ok(
+                &case,
+                listing.operation,
+                &json!({"CertificateAuthorityArn": listing.minted_over}),
+            )
+            .await;
+        let every = page_keys(&whole, listing, &case);
+        let mut walked = vec![first_key.clone()];
+        walked.extend(tail.clone());
+        assert_eq!(
+            walked, every,
+            "case {case:?}: the first page and its continuation must be the whole listing \
+             {every:?}, got {walked:?}"
+        );
     }
 }

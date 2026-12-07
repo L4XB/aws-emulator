@@ -191,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resume_after = input
             .next_token
             .as_deref()
-            .map(decode_next_token)
+            .map(|token| decode_next_token(token, &arn))
             .transpose()?;
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -254,7 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let next_token = if emitted < page.len() {
             page[..emitted]
                 .last()
-                .map(|permission| encode_next_token(permission))
+                .map(|permission| encode_next_token(permission, &arn))
         } else {
             None
         };
@@ -278,27 +278,36 @@ const CURSOR_SEPARATOR: char = '\u{1f}';
 
 /// The opaque `NextToken` for the last grant a page emitted.
 ///
-/// Hex-encoded so the token is opaque to the caller and satisfies the member's length
-/// bound whatever the principal contains.
-fn encode_next_token(permission: &crate::state::PermissionRecord) -> String {
+/// Built with the crate's own cursor codec ([`crate::state::encode_page_token`]), stamped
+/// with the listing it resumes: the grants of the CA named by `arn`. The pair travels as
+/// the cursor's resume key, hex-encoded so the token is opaque to the caller and satisfies
+/// the member's length bound whatever the principal contains.
+fn encode_next_token(permission: &crate::state::PermissionRecord, arn: &str) -> String {
     let (principal, source_account) = permission.key();
-    ::hex::encode(format!("{principal}{CURSOR_SEPARATOR}{source_account}"))
+    crate::state::encode_page_token(
+        &crate::state::listing_of_certificate_authority(crate::state::LISTING_PERMISSIONS, arn),
+        &format!("{principal}{CURSOR_SEPARATOR}{source_account}"),
+    )
 }
 
-/// The [`Cursor`] inside a `NextToken`, or `InvalidNextTokenException` when the token did
-/// not come from [`encode_next_token`].
+/// The [`Cursor`] inside a `NextToken`, or `InvalidNextTokenException` when the token is
+/// not one [`encode_next_token`] issued for the grants of the CA named by `arn` — another
+/// listing's cursor, and this listing's cursor over another CA's grants, among them.
 ///
 /// Every step is fallible on purpose: the token is caller-supplied, so no value read out
 /// of it may panic the handler.
-fn decode_next_token(token: &str) -> Result<Cursor, ListPermissionsError> {
+fn decode_next_token(token: &str, arn: &str) -> Result<Cursor, ListPermissionsError> {
     let invalid = || {
         ListPermissionsErrorModeled::InvalidNextTokenException(InvalidNextTokenException {
             message: Some(crate::state::invalid_next_token_message("ListPermissions")),
         })
     };
-    let bytes = ::hex::decode(token).map_err(|_| invalid())?;
-    let decoded = String::from_utf8(bytes).map_err(|_| invalid())?;
-    let (principal, source_account) = decoded.split_once(CURSOR_SEPARATOR).ok_or_else(invalid)?;
+    let cursor = crate::state::decode_page_token(
+        &crate::state::listing_of_certificate_authority(crate::state::LISTING_PERMISSIONS, arn),
+        token,
+    )
+    .ok_or_else(invalid)?;
+    let (principal, source_account) = cursor.split_once(CURSOR_SEPARATOR).ok_or_else(invalid)?;
     // A token this service issued always decodes to a grant's identifying pair: a
     // principal is non-empty (`^[^*]+$`) and an account id is twelve digits
     // (`AccountId`, len 12..12, `^[0-9]+$`), so a forged-but-well-encoded token is

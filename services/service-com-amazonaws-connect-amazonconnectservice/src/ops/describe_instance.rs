@@ -134,12 +134,17 @@ impl<Eng> DescribeInstance<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for DescribeInstance<Eng>
 {
-    type Input = DescribeInstanceInput;
+    type Input = crate::service::types_local::BoundaryDescribeInstanceInput;
     type Output = DescribeInstanceOutput;
     type Error = DescribeInstanceError;
 
     const NAME: &'static str = "DescribeInstance";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_INSTANCE_INPUT_SCHEMA;
+    /// The input schema of the request as the BOUNDARY reads it: the modelled shape with
+    /// `InstanceId`'s modelled `@length` withheld from the constraint walk, so the label
+    /// reaches the handler below, which is the layer that words this plane's refusals.
+    /// See `crate::service::types_local::instance_read_boundary`.
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        crate::service::types_local::BOUNDARY_DESCRIBE_INSTANCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_INSTANCE_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
@@ -149,6 +154,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The modelled input every rule below speaks: the boundary shape differs from it
+        // in one member's constraint traits alone.
+        let input = input.into_modelled();
+
         // The path label is checked BEFORE any state is resolved, by the one rule every
         // operation addressing an instance applies
         // (`crate::state::instance_label_refusal`): a label carrying no identifier at
@@ -157,8 +166,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // 400) whatever the store holds. Resolving first would report a 404 for a request
         // that was never valid, which reclassifies a client fault as a missing resource.
         // The constraints come off the request boundary for this (`skip_validation` in
-        // `super::types::describe_instance_types`) so the refusal is this service's own
-        // modelled error rather than the framework's.
+        // `crate::service::types_local::instance_read_boundary`, a hand-written module a
+        // model update does not rewrite) so the refusal is this service's own modelled
+        // error rather than the framework's.
         if let Some(refusal) = crate::state::instance_label_refusal(&input.instance_id) {
             return Err(DescribeInstanceErrorModeled::InvalidRequestException(refusal).into());
         }

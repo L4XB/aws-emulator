@@ -31,8 +31,11 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The region these cases sign for.
 const REGION: &str = "us-east-1";
 
-/// The published bounds of `DataLakeDatasetMaxResults` (`@range(min: 0, max: 20)`).
-const MAX_RESULTS_MIN: i64 = 0;
+/// The published bounds of a page of this listing: `DataLakeDatasetMaxResults` is modelled
+/// `@range(min: 0, max: 20)`, but the page size this service publishes for every listing
+/// starts at ONE — a listing asked for fewer is refused rather than answered a page holding
+/// nothing (`src/service/validation.rs`, and the recorded refusal it states).
+const MAX_RESULTS_MIN: i64 = 1;
 const MAX_RESULTS_MAX: i64 = 20;
 
 /// The `@default` the model gives `maxResults`, applied when a request omits it.
@@ -495,7 +498,9 @@ async fn max_results_is_served_at_its_bounds_and_refused_outside_them() {
             .await;
     }
 
-    // Rows: both published bounds of `DataLakeDatasetMaxResults`, and one past each.
+    // Rows: both published bounds of a page of this listing, and one past each. The
+    // minimum is the page size the SERVICE publishes, which the modelled `@range` of
+    // `DataLakeDatasetMaxResults` understates as zero.
     let rows: Vec<(&str, i64, u16)> = vec![
         ("one below the minimum", MAX_RESULTS_MIN - 1, 400),
         ("the minimum", MAX_RESULTS_MIN, 200),
@@ -529,14 +534,15 @@ async fn max_results_is_served_at_its_bounds_and_refused_outside_them() {
             expected,
             "case {case:?}: expected {expected} datasets on the page, got {listed:?}"
         );
-        if expected == 0 {
-            // A page that holds nothing carries no token: a token a client cannot advance
-            // with would make it page forever.
-            assert!(
-                next_token(&body).is_none(),
-                "case {case:?}: a page holding nothing must carry no nextToken: {body}"
-            );
-        }
+        // Every page a served page size cuts holds at least one dataset, so a page the
+        // store has more datasets behind carries a token the client can advance with — and
+        // the smallest served page is a page of one dataset, never a false empty page.
+        assert_eq!(
+            next_token(&body).is_some(),
+            expected < SEEDED,
+            "case {case:?}: a page the store has more datasets behind must carry a nextToken \
+             and a page that exhausts them must not: {body}"
+        );
     }
 }
 

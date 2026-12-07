@@ -54,28 +54,68 @@ use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 /// because `override_refusal` replaces code and message TOGETHER.
 pub(crate) const VALIDATION_EXCEPTION: &str = "ValidationException";
 
+/// The member path every listing of this service asks for a page size at.
+pub(crate) const MAX_RESULTS: &str = "maxResults";
+
+/// The page size every listing of this service PUBLISHES, which is what one page of any of
+/// them holds and the bound a refusal quotes.
+///
+/// Every page-size shape of this service carries `@range(max: 20)`, and the ones whose
+/// `@range` states a minimum at all state ONE (`DataIntegrationEventMaxResults`,
+/// `DataLakeNamespaceMaxResults`, `DataIntegrationFlowExecutionMaxResults`), while the rest
+/// state zero (`InstanceMaxResults`, `DataLakeDatasetMaxResults`,
+/// `DataIntegrationFlowMaxResults`); the recorded refusal of a listing asking for fewer than
+/// one names ONE as the minimum even for a member of the second group. So the published
+/// minimum page size is one for EVERY listing of this service, whatever its own shape's
+/// `@range` understates it as — stated here once, for every listing to ask ([`page_size`]),
+/// rather than re-derived per operation.
+pub(crate) const PUBLISHED_MIN_MAX_RESULTS: i32 = 1;
+pub(crate) const PUBLISHED_MAX_MAX_RESULTS: i32 = 20;
+
 /// The member paths whose PUBLISHED minimum value differs from the one their model shape
 /// declares, with the published one — so a refusal states the bound the SERVICE enforces
 /// rather than the bound the model understates.
 ///
-/// One row: a listing's `maxResults`. Every page-size shape of this service carries
-/// `@range(max: 20)`, and the ones whose `@range` states a minimum at all state ONE
-/// (`DataIntegrationEventMaxResults`, `DataLakeNamespaceMaxResults`,
-/// `DataIntegrationFlowExecutionMaxResults`), while the rest state zero
-/// (`InstanceMaxResults`, `DataLakeDatasetMaxResults`, `DataIntegrationFlowMaxResults`);
-/// the recorded refusal of a listing asking for fewer than one names ONE as the minimum
-/// even for a member of the second group. So the published minimum page size is one for
-/// every listing of this service, stated here once — beside the handler that refuses a
-/// value the understated bound lets through
-/// ([`crate::ops::list_instances::MIN_MAX_RESULTS`]) — rather than per operation.
-const PUBLISHED_MINIMUM_VALUES: &[(&str, &str)] = &[("maxResults", "1")];
+/// One row: a listing's `maxResults` ([`PUBLISHED_MIN_MAX_RESULTS`]).
+const PUBLISHED_MINIMUM_VALUES: &[(&str, i32)] = &[(MAX_RESULTS, PUBLISHED_MIN_MAX_RESULTS)];
 
 /// The minimum `path` publishes, when that is not the one the model declares.
-fn published_minimum(path: &str) -> Option<&'static str> {
+fn published_minimum(path: &str) -> Option<i32> {
     PUBLISHED_MINIMUM_VALUES
         .iter()
         .find(|(member, _)| *member == path)
         .map(|(_, minimum)| *minimum)
+}
+
+/// The page size a listing asked for, or the message the request is refused with: this
+/// service's own constraint wording for a `maxResults` outside the bounds it PUBLISHES for
+/// every listing ([`PUBLISHED_MIN_MAX_RESULTS`]).
+///
+/// Asked by every listing of this service, so a page size below the published minimum — one
+/// whose own shape's `@range` lets through the boundary walk — is a refusal rather than a
+/// page holding nothing, which would tell a client the store is empty and hand it no token to
+/// continue with.
+pub(crate) fn page_size(max_results: i32) -> Result<usize, String> {
+    if max_results < PUBLISHED_MIN_MAX_RESULTS {
+        return Err(one_violation_message(
+            MAX_RESULTS,
+            ViolationKind::MinValue(PUBLISHED_MIN_MAX_RESULTS.to_string()),
+        ));
+    }
+    if max_results > PUBLISHED_MAX_MAX_RESULTS {
+        return Err(one_violation_message(
+            MAX_RESULTS,
+            ViolationKind::MaxValue(PUBLISHED_MAX_MAX_RESULTS.to_string()),
+        ));
+    }
+    // Inside the published range the conversion cannot fail; one that somehow did is
+    // answered as the same refusal rather than read as a page of nothing.
+    usize::try_from(max_results).map_err(|_| {
+        one_violation_message(
+            MAX_RESULTS,
+            ViolationKind::MinValue(PUBLISHED_MIN_MAX_RESULTS.to_string()),
+        )
+    })
 }
 
 /// The requirement a violation at `path` states, worded as this service words it. `None`
@@ -90,7 +130,8 @@ fn requirement(path: &str, kind: &ViolationKind) -> Option<String> {
             format!("Member must have length less than or equal to {max}")
         }
         ViolationKind::MinValue(min) => {
-            let min = published_minimum(path).unwrap_or(min);
+            let published = published_minimum(path).map(|minimum| minimum.to_string());
+            let min = published.as_deref().unwrap_or(min);
             format!("Member must have value greater than or equal to {min}")
         }
         ViolationKind::MaxValue(max) => {

@@ -9,10 +9,11 @@
 //! token meaningful across calls. Nothing here changes a stored dataset, so repeated reads
 //! answer identically.
 //!
-//! `maxResults` is modelled `@range(0..20)`, so a request may ask for a page of nothing: such
-//! a page is answered empty and WITHOUT a token, which ends the listing — a token a client
-//! cannot advance with would make it page forever. A client that wants the datasets asks for
-//! a page that can hold one.
+//! `maxResults` is modelled `@range(0..20)`, but the page size this service PUBLISHES for
+//! every listing starts at one ([`crate::service::validation::page_size`]): a request asking
+//! for fewer is refused as the modelled `ValidationException` rather than answered a page
+//! holding nothing, which would report an empty namespace and hand the client no token to
+//! continue with.
 //!
 //! ## Shape of an operation
 //!
@@ -177,21 +178,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `maxResults` carries `@range(0..20)` and `@default(10)`, both applied before this
-        // handler runs, so the value is already in range here. Stating the bound where it is
-        // relied on keeps a value outside it — which this listing could only read as a page
-        // of nothing — out of the paging loop: it is refused as the modelled
-        // `ValidationException` instead.
-        let page_size = usize::try_from(input.max_results)
-            .ok()
-            .filter(|size| (MIN_PAGE_SIZE..=MAX_PAGE_SIZE).contains(size))
-            .ok_or_else(|| {
+        // How large a page this listing serves, held to the bounds the SERVICE publishes for
+        // every listing's `maxResults` and not to the ones this operation's own page-size
+        // shape declares, whose minimum understates the published one as zero
+        // ([`crate::service::validation::page_size`]). A request asking for fewer than the
+        // published minimum is refused with this service's own constraint wording rather
+        // than answered a page holding nothing, which would tell a client the namespace is
+        // empty and hand it no token to continue with.
+        let page_size =
+            crate::service::validation::page_size(input.max_results).map_err(|message| {
                 ListDataLakeDatasetsError::from(
                     ListDataLakeDatasetsErrorModeled::ValidationException(ValidationException {
-                        message: Some(format!(
-                            "maxResults must be between {MIN_PAGE_SIZE} and {MAX_PAGE_SIZE}, got {}",
-                            input.max_results
-                        )),
+                        message: Some(message),
                     }),
                 )
             })?;
@@ -282,16 +280,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             if datasets.len() >= page_size {
                 // One more dataset remains than fits: the token names it, so the next page
-                // resumes exactly where this one stopped. A page that holds nothing gets NO
-                // token — a token that cannot advance would make a client paging in a loop
-                // spin forever.
-                if page_size > 0 {
-                    next_token = Some(encode_page_token(
-                        &input.instance_id,
-                        &input.namespace,
-                        &record.name,
-                    ));
-                }
+                // resumes exactly where this one stopped. Every page this listing serves
+                // holds at least one dataset, so the token a client is handed always
+                // advances.
+                next_token = Some(encode_page_token(
+                    &input.instance_id,
+                    &input.namespace,
+                    &record.name,
+                ));
                 break;
             }
             datasets.push(record.to_wire());
@@ -303,11 +299,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// The published bounds of `DataLakeDatasetMaxResults` (`@range(min: 0, max: 20)`), which is
-/// what one page of this listing holds.
-const MIN_PAGE_SIZE: usize = 0;
-const MAX_PAGE_SIZE: usize = 20;
 
 /// The published bounds of `DataLakeDatasetName` (`@length(min: 1, max: 75)`), which is what
 /// a resume key this listing pages on is a value of.

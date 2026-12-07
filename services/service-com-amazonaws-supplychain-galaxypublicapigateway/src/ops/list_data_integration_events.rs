@@ -168,23 +168,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // `maxResults` carries `@range(1..20)` and `@default(10)`, both applied before
-        // this handler runs, so the value is already in range here. Stating the bound
-        // where it is relied on keeps a page size of zero (which would hand a client a
-        // token that cannot advance) out of the paging loop: it is refused as the
-        // modelled `ValidationException` instead.
-        let page_size = usize::try_from(input.max_results)
-            .ok()
-            .filter(|size| (MIN_PAGE_SIZE..=MAX_PAGE_SIZE).contains(size))
-            .ok_or_else(|| {
+        // How large a page this listing serves, held to the bounds the SERVICE publishes for
+        // every listing's `maxResults` ([`crate::service::validation::page_size`]), which for
+        // this operation's page-size shape are the modelled ones. A value outside them is
+        // refused with this service's own constraint wording rather than read as a page of
+        // nothing.
+        let page_size =
+            crate::service::validation::page_size(input.max_results).map_err(|message| {
                 ListDataIntegrationEventsError::from(
                     ListDataIntegrationEventsErrorModeled::ValidationException(
                         ValidationException {
-                            message: Some(format!(
-                                "maxResults must be between {MIN_PAGE_SIZE} and {MAX_PAGE_SIZE}, \
-                                 got {}",
-                                input.max_results
-                            )),
+                            message: Some(message),
                         },
                     ),
                 )
@@ -267,11 +261,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(ListDataIntegrationEventsOutput { events, next_token })
     }
 }
-
-/// The published bounds of `DataIntegrationEventMaxResults` (`@range(min: 1, max: 20)`),
-/// which is what one page of this listing holds.
-const MIN_PAGE_SIZE: usize = 1;
-const MAX_PAGE_SIZE: usize = 20;
 
 /// The stamp every token this operation issues carries: this service, the token format
 /// version, and the list it is a boundary for.

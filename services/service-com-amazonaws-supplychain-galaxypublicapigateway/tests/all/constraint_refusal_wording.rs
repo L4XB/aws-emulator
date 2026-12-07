@@ -56,12 +56,13 @@ const MAX_RESULTS_MAX: i64 = 20;
 const DATA_MAX_LENGTH: usize = 1_048_576;
 const EVENT_GROUP_ID_MIN_LENGTH: usize = 1;
 
-/// The smallest `maxResults` `ListInstances` serves a page for.
+/// The smallest `maxResults` any listing of this service serves a page for.
 ///
 /// RECORDED behaviour, not modelled: the model's `@range` lower bound on
-/// `InstanceMaxResults` is [`MAX_RESULTS_MIN`], but the service refuses a listing asking
-/// for fewer than this — its published minimum page size — with the same constraint
-/// wording as a bound the model does express.
+/// `InstanceMaxResults`, `DataLakeDatasetMaxResults` and `DataIntegrationFlowMaxResults` is
+/// [`MAX_RESULTS_MIN`] — the other three page-size shapes of this service declare one — but
+/// the service refuses a listing asking for fewer than this, its published minimum page size,
+/// with the same constraint wording as a bound the model does express.
 const PUBLISHED_MIN_MAX_RESULTS: i64 = 1;
 
 /// The `@pattern` of the modelled `UUID` shape every `instanceId` and `executionId`
@@ -1073,35 +1074,120 @@ const UNISSUED_TOKEN_SENTENCE: &str = "nextToken is not a pagination token this 
 /// (`smithy_query(query="operation", operation="ListInstances,ListDataLakeNamespaces,ListDataLakeDatasets,ListDataIntegrationFlows,ListDataIntegrationFlowExecutions,ListDataIntegrationEvents", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`).
 /// `ListTagsForResource` is NOT among them: it models no `nextToken` and pages over nothing.
 fn paginated_listings(instance_id: &str, token: &str) -> Vec<(&'static str, String)> {
+    paginated_listings_with_query(instance_id, &format!("nextToken={token}"))
+}
+
+/// EVERY paginated listing of this service, addressed at `instance_id` and asked for a page
+/// of `max_results` through the `maxResults` `@httpQuery` each of them binds.
+fn paginated_listings_at_page_size(
+    instance_id: &str,
+    max_results: i64,
+) -> Vec<(&'static str, String)> {
+    paginated_listings_with_query(instance_id, &format!("maxResults={max_results}"))
+}
+
+/// EVERY paginated listing of this service, addressed at `instance_id` with `query` as its
+/// query string — the one table of listing URIs, so a rule about all of them is driven over
+/// the same list whatever it asks each listing for.
+fn paginated_listings_with_query(instance_id: &str, query: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("ListInstances", format!("/api/instance?nextToken={token}")),
+        ("ListInstances", format!("/api/instance?{query}")),
         (
             "ListDataLakeNamespaces",
-            format!("/api/datalake/instance/{instance_id}/namespaces?nextToken={token}"),
+            format!("/api/datalake/instance/{instance_id}/namespaces?{query}"),
         ),
         (
             "ListDataLakeDatasets",
             format!(
                 "/api/datalake/instance/{instance_id}/namespaces/{NAMESPACE_NAME}/datasets\
-                 ?nextToken={token}"
+                 ?{query}"
             ),
         ),
         (
             "ListDataIntegrationFlows",
-            format!("{}?nextToken={token}", list_flows_path(instance_id)),
+            format!("{}?{query}", list_flows_path(instance_id)),
         ),
         (
             "ListDataIntegrationFlowExecutions",
             format!(
                 "/api-data/data-integration/instance/{instance_id}/data-integration-flows\
-                 /{FLOW_NAME}/executions?nextToken={token}"
+                 /{FLOW_NAME}/executions?{query}"
             ),
         ),
         (
             "ListDataIntegrationEvents",
-            format!("{}?nextToken={token}", send_event_path(instance_id)),
+            format!("{}?{query}", send_event_path(instance_id)),
         ),
     ]
+}
+
+/// RULE: the page size this service publishes for a listing starts at
+/// [`PUBLISHED_MIN_MAX_RESULTS`], so a listing asked for fewer is refused
+/// `ValidationException` (HTTP 400) stating that member and the published minimum — the same
+/// refusal on every paginated listing, never a page holding nothing, which would report an
+/// empty store and hand the client no token to continue with.
+///
+/// The rows span EVERY paginated listing of this service
+/// ([`paginated_listings_with_query`]) — including the three whose own page-size shape
+/// understates the minimum as zero and so lets the value past the boundary walk — crossed
+/// with every page size below the published minimum a client can put in the query string.
+#[tokio::test]
+async fn every_paginated_listing_refuses_a_page_size_below_the_published_minimum() {
+    let emulator = Emulator::new();
+    let instance_id = given_pageable_instance(&emulator).await;
+    let expected = one_error(&clause(
+        "maxResults",
+        &format!("Member must have value greater than or equal to {PUBLISHED_MIN_MAX_RESULTS}"),
+    ));
+
+    // Rows: the page of none the understating shapes admit, and a page size below even that.
+    for (form, max_results) in [
+        ("a page of none", MAX_RESULTS_MIN),
+        ("a page of fewer than none", MAX_RESULTS_MIN - 1),
+    ] {
+        for (listing, path) in paginated_listings_at_page_size(&instance_id, max_results) {
+            let case = format!("{listing} asked for {form}");
+            let (status, error_type, body) = emulator.send_detailed("GET", &path, None).await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: expected 400 ValidationException, got {status} with {body}"
+            );
+            // The header a restJson1 client resolves the error SHAPE from must name it too.
+            assert!(
+                error_type.contains("ValidationException"),
+                "case {case:?}: expected an x-amzn-errortype naming ValidationException, got \
+                 {error_type:?}"
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the published-minimum wording, got {message:?}"
+            );
+        }
+    }
+}
+
+/// RULE, the other side of the one above: the published minimum IS a page size every listing
+/// serves, so the refusal is about the bound and not about the member being read at all.
+#[tokio::test]
+async fn every_paginated_listing_serves_a_page_inside_the_published_bounds() {
+    let emulator = Emulator::new();
+    let instance_id = given_pageable_instance(&emulator).await;
+
+    for (page_size, max_results) in [
+        ("the published minimum", PUBLISHED_MIN_MAX_RESULTS),
+        ("the published maximum", MAX_RESULTS_MAX),
+    ] {
+        for (listing, path) in paginated_listings_at_page_size(&instance_id, max_results) {
+            let case = format!("{listing} asked for {page_size}");
+            let (status, body) = emulator.send("GET", &path, None).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status} with {body}"
+            );
+        }
+    }
 }
 
 /// The ways a value a caller sends fails to be a `nextToken` any of these listings issued,

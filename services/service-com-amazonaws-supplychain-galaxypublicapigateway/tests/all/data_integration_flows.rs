@@ -2606,8 +2606,11 @@ async fn an_update_declaring_a_type_without_its_configuration_is_refused() {
 // validation failure, and the listing changes nothing a later caller sees.
 // --------------------------------------------------------------------------------------
 
-/// The published bounds of `DataIntegrationFlowMaxResults` (`@range(min: 0, max: 20)`).
-const FLOW_MAX_RESULTS_MIN: i64 = 0;
+/// The published bounds of a page of this listing: `DataIntegrationFlowMaxResults` is
+/// modelled `@range(min: 0, max: 20)`, but the page size this service publishes for every
+/// listing starts at ONE — a listing asked for fewer is refused rather than answered a page
+/// holding nothing (`src/service/validation.rs`, and the recorded refusal it states).
+const FLOW_MAX_RESULTS_MIN: i64 = 1;
 const FLOW_MAX_RESULTS_MAX: i64 = 20;
 
 /// The `@default` the model gives `maxResults`, applied when a request omits it.
@@ -2964,7 +2967,9 @@ async fn flow_listing_max_results_is_served_at_its_bounds_and_refused_outside_th
         );
     }
 
-    // Rows: both published bounds of `DataIntegrationFlowMaxResults`, and one past each.
+    // Rows: both published bounds of a page of this listing, and one past each. The minimum
+    // is the page size the SERVICE publishes, which the modelled `@range` of
+    // `DataIntegrationFlowMaxResults` understates as zero.
     let rows: Vec<(&str, i64, u16)> = vec![
         ("one below the minimum", FLOW_MAX_RESULTS_MIN - 1, 400),
         ("the minimum", FLOW_MAX_RESULTS_MIN, 200),
@@ -2996,14 +3001,15 @@ async fn flow_listing_max_results_is_served_at_its_bounds_and_refused_outside_th
             expected,
             "case {row_case:?}: expected {expected} flows on the page, got {listed:?}"
         );
-        if expected == 0 {
-            // A page that holds nothing carries no token: a token a client cannot advance
-            // with would make it page forever.
-            assert!(
-                listing_next_token(&body).is_none(),
-                "case {row_case:?}: a page holding nothing must carry no nextToken: {body}"
-            );
-        }
+        // Every page a served page size cuts holds at least one flow, so a page the instance
+        // has more flows behind carries a token the client can advance with — and the
+        // smallest served page is a page of one flow, never a false empty page.
+        assert_eq!(
+            listing_next_token(&body).is_some(),
+            expected < SEEDED,
+            "case {row_case:?}: a page the instance has more flows behind must carry a \
+             nextToken and a page that exhausts them must not: {body}"
+        );
     }
 }
 
@@ -3129,19 +3135,20 @@ async fn a_flow_listing_for_an_unknown_instance_is_an_authorization_failure() {
     let emulator = Emulator::new();
 
     // Rows differ along what else the request carries, so the authorization step is shown
-    // to run before the page size and the token are read at all: an `instanceId` of the
-    // modelled `UUID` shape that names no instance, with no query, with the largest page
-    // the model publishes, and with a token. (A page size OUTSIDE the modelled range is
-    // refused by the modelled constraint before any handler runs, so it is not a row here.)
+    // to run before the token is read at all: an `instanceId` of the modelled `UUID` shape
+    // that names no instance, with no query, with the largest page this service publishes,
+    // with the smallest, and with a token. (A page size OUTSIDE the published range is
+    // refused as an input constraint before the instance is looked up, so it is not a row
+    // here.)
     let unknown_instance = "00000000-0000-4000-8000-000000000000";
     let rows: Vec<(&str, String)> = vec![
         ("no query at all", String::new()),
         (
-            "the largest modelled page",
+            "the largest published page",
             format!("maxResults={FLOW_MAX_RESULTS_MAX}"),
         ),
         (
-            "the smallest modelled page",
+            "the smallest published page",
             format!("maxResults={FLOW_MAX_RESULTS_MIN}"),
         ),
         (

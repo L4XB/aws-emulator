@@ -39,7 +39,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::query_wire::{block_of, element, elements, form_encode};
 
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
-const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
+pub(crate) const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
 
 /// The Region every request below is signed for.
 const REGION: &str = "us-east-1";
@@ -76,7 +76,7 @@ const RUNNING: &str = "running";
 const ONLINE: &str = "Online";
 
 /// The invocation status a script that ran to success ends in.
-const SUCCESS_STATUS: &str = "Success";
+pub(crate) const SUCCESS_STATUS: &str = "Success";
 
 /// The statuses an invocation has reached its end in
 /// (`smithy_query(query="shape",shape="CommandInvocationStatus")`).
@@ -91,10 +91,11 @@ const CLOUDWATCH_SIGNING_NAME: &str = "monitoring";
 
 /// The package the CloudWatch agent is installed as, and the directory it installs under —
 /// where its control program sits, which is what the documented procedure invokes.
-const AGENT_PACKAGE: &str = "amazon-cloudwatch-agent";
+pub(crate) const AGENT_PACKAGE: &str = "amazon-cloudwatch-agent";
 
 /// See [`AGENT_PACKAGE`].
-const AGENT_CONTROL: &str = "/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl";
+pub(crate) const AGENT_CONTROL: &str =
+    "/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl";
 
 /// How often each configuration below has the agent take a measurement, in seconds — short, so
 /// a case reads a collection the agent took rather than waiting out a minute of wall clock.
@@ -199,7 +200,7 @@ fn form_call<'a>(
 }
 
 /// One ec2Query action of Amazon EC2 that must be served, as its XML body.
-fn ec2_ok(
+pub(crate) fn ec2_ok(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     case: &str,
@@ -299,7 +300,7 @@ fn trust_policy(principal: &str) -> String {
 /// Build the instance profile the instances below run as, the way a client building one for the
 /// agent does: the managed-node policy, so the node registers and takes commands, and the
 /// agent's own server policy.
-fn create_profile(
+pub(crate) fn create_profile(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     profile: &str,
@@ -339,7 +340,7 @@ fn create_profile(
 }
 
 /// The image id the public Systems Manager parameter resolves to.
-fn image_id(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtime) -> String {
+pub(crate) fn image_id(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtime) -> String {
     let answered = ssm_ok(
         router,
         runtime,
@@ -380,7 +381,7 @@ fn launch(
 /// Look again until Amazon EC2 reports `instance_id` running — the condition a client's
 /// `instance_running` waiter waits for — and then until Systems Manager reports it as a managed
 /// node whose agent is responding.
-fn when_managed(
+pub(crate) fn when_managed(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     case: &str,
@@ -434,7 +435,7 @@ fn when_managed(
 /// Send `commands` to the guest of `instance_id` as one shell script, and look again until the
 /// invocation has reached a terminal status — answering the whole `GetCommandInvocation`
 /// report, which is what a client reads the script's two streams and its exit code out of.
-fn ran_in_guest(
+pub(crate) fn ran_in_guest(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     case: &str,
@@ -481,7 +482,7 @@ fn ran_in_guest(
 }
 
 /// What the script wrote on standard output, as `GetCommandInvocation` reports it.
-fn written(report: &Value) -> String {
+pub(crate) fn written(report: &Value) -> String {
     report["StandardOutputContent"]
         .as_str()
         .unwrap_or_default()
@@ -490,7 +491,7 @@ fn written(report: &Value) -> String {
 
 /// The value the marker `marker` carries in what a script wrote: the rest of the line that
 /// starts with it, which is how a client reads a fact back out of a guest.
-fn marker(output: &str, marker: &str) -> Option<String> {
+pub(crate) fn marker(output: &str, marker: &str) -> Option<String> {
     output
         .lines()
         .find_map(|line| line.strip_prefix(&format!("{marker} ")))
@@ -607,25 +608,25 @@ fn now_secs() -> f64 {
 /// carries, what they sum to and the largest of them — the three statistics a client reads a
 /// counter and a gauge with.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Series {
+pub(crate) struct Series {
     /// How many observations the window holds.
     samples: f64,
     /// What they sum to.
     sum: f64,
     /// The largest of them, for a series that holds any.
-    maximum: Option<f64>,
+    pub(crate) maximum: Option<f64>,
 }
 
 impl Series {
     /// Whether the series holds no observation at all.
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.samples == 0.0 && self.maximum.is_none()
     }
 }
 
 /// Read one series exactly as a client reads one: `GetMetricStatistics` over a window the whole
 /// suite falls in, dimensioned on the instance the agent runs on.
-fn series(
+pub(crate) fn series(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     case: &str,
@@ -667,7 +668,7 @@ fn series(
 }
 
 /// Look again until the series `metric` holds an observation, answering what it holds.
-fn when_published(
+pub(crate) fn when_published(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     case: &str,

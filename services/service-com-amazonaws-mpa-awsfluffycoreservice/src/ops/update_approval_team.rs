@@ -38,8 +38,11 @@
 //!   (N) earns `ValidationException` (400) — the same unsatisfiable combination
 //!   `CreateApprovalTeam` refuses, checked against the approver set the update produces.
 //!   `Approvers` naming one identity twice is refused the same way.
-//! * An approver whose `PrimaryIdentitySourceArn` is not an identity source's ARN
-//!   ([`crate::state::malformed_approver_identity_source`]) earns the malformed-ARN
+//! * An approver whose `PrimaryIdentitySourceArn` addresses no identity source of this
+//!   service ([`crate::state::malformed_approver_identity_source`], the predicate
+//!   [`crate::state::addresses_identity_source`] every identity-source-valued member is
+//!   judged by: the resource kind's ARN grammar AND the id namespace this service mints
+//!   identity-source ids in) earns the malformed-ARN
 //!   refusal this service states once ([`crate::state::invalid_arn`],
 //!   `ValidationException` 400): the member carries no ARN `@pattern`, so this is where
 //!   that class is refused, and no approver is ever stored — or reported — with an
@@ -260,9 +263,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(requested) = input.approvers.as_ref() {
             // `PrimaryIdentitySourceArn` is documented to carry the identity source's ARN
             // and the model gives it no pattern, so the boundary validator passes a value
-            // that addresses no identity source: this service's own ARN rule refuses it
-            // here, before the approver set is rebuilt, so the stored approver's identity
-            // source is always one this service could have minted.
+            // that addresses no identity source: this service's own rule for every member
+            // that carries an identity source's ARN refuses it here, before the approver
+            // set is rebuilt, so the stored approver's identity source is always one this
+            // service could have minted.
             if let Some(malformed) = crate::state::malformed_approver_identity_source(
                 requested
                     .iter()

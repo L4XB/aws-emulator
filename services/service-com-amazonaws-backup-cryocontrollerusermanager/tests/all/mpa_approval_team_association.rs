@@ -176,8 +176,11 @@ impl Emulator {
             "ApprovalStrategy": { "MofN": { "MinApprovalsRequired": 1 } },
             "Approvers": [{
                 "PrimaryIdentityId": "identity-0001",
+                // The approval service accepts an identity-source reference only when it
+                // addresses an identity source of that service: the resource kind's ARN
+                // grammar with an id in the namespace that service mints ids in.
                 "PrimaryIdentitySourceArn":
-                    format!("arn:aws:mpa:{REGION}:{ACCOUNT}:identity-source/ssoins-0001"),
+                    format!("arn:aws:mpa:{REGION}:{ACCOUNT}:identity-source/ids-000000000001"),
             }],
             "Policies": [{ "PolicyArn": format!("{policy}/$DEFAULT") }],
         });

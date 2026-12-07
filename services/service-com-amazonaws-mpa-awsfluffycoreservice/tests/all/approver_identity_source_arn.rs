@@ -14,18 +14,25 @@
 //!   addresses no identity source at all, so it is the malformed-ARN class this service
 //!   answers with one sentence ([`state::INVALID_ARN_MESSAGE`], `ValidationException`,
 //!   400), and nothing is written: no team is created and the team a refused update
-//!   addressed keeps its version and its approvers;
+//!   addressed keeps its version and its approvers. WHICH values those are is the whole
+//!   question [`state::addresses_identity_source`] answers — the resource kind's ARN
+//!   grammar AND the id namespace this service mints identity-source ids in — and it is
+//!   the predicate EVERY member that carries an identity source's ARN is judged by, so
+//!   the refusal table is run through the operations ADDRESSED BY one as well, which must
+//!   agree that such a value names no identity source;
 //! * a value that IS one is recorded and reported back, member for member, by
 //!   `GetApprovalTeam` — off the team itself when the change is applied where it was
 //!   asked for, and off `PendingUpdate` while the team's approvers are being asked to
-//!   approve it.
+//!   approve it — and is one those same identity-source reads resolve in the
+//!   identity-source namespace rather than refuse.
 //!
 //! The tables below span the class each rule generalises over rather than one request: for
 //! the refusals, which part of the grammar
 //! `arn:<partition>:mpa:<region>:<account>:identity-source/<id>` the value misses, which
-//! service namespace and which resource kind it names, the length of the value and where
-//! in the approver list it sits; for the accepted values, the partition, the region, the
-//! form of the resource id, and the length of the ARN up to the member's published bound.
+//! service namespace and which resource kind it names, how the resource id leaves the
+//! minted id namespace, the length of the value and where in the approver list it sits;
+//! for the accepted values, the partition, the region, the form of the resource id inside
+//! that namespace, and the length of the ARN up to the member's published bound.
 //! Where a row names a published bound or grammar, a comment names the modelled member it
 //! comes from.
 //!
@@ -40,7 +47,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_mpa_awsfluffycoreservice::state;
 
 use crate::approval_team_lifecycle::{error_code, text, Harness, REGION};
-use crate::identity_source_deletion::create_source;
+use crate::identity_source_deletion::{create_source, delete_source};
+use crate::identity_source_detail::get_source;
 use crate::pending_team_update::postpone_approval;
 
 /// Slack over a clock-owed span before the transition it owes is expected to have been
@@ -187,9 +195,71 @@ fn malformed_sources() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The accepted table: values that ARE ARNs of an identity source of this service. Rows
-/// differ along the partition, the region, the form of the resource id and the length of
-/// the ARN.
+/// The second half of the refusal table: identity-source ARNs of the caller's own account
+/// INSIDE the resource kind's ARN grammar and OUTSIDE the id namespace this service mints
+/// identity-source ids in (`state::IDENTITY_SOURCE_ID_PREFIX` followed by a non-empty
+/// alphanumeric body, from `state::is_identity_source_id`), so each addresses no identity
+/// source whatever this store holds.
+///
+/// Rows differ along HOW the id leaves that namespace — another service's id form, the
+/// prefix in the wrong case, the prefix with an empty body, a bare word, a UUID, a dotted
+/// name, a body with a second separator, an underscore, the prefix not at the start — and
+/// along the length of the value, up to the member's published bound.
+fn ids_outside_the_minted_namespace() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            // The IAM Identity Center instance id form: this service mints no id like it,
+            // and the instance a source is associated with is not the source.
+            "another service's id form",
+            source_arn("aws", REGION, "ssoins-0001"),
+        ),
+        (
+            "the minted prefix in upper case",
+            source_arn("aws", REGION, "IDS-000000000001"),
+        ),
+        (
+            "the minted prefix with an empty body",
+            source_arn("aws", REGION, state::IDENTITY_SOURCE_ID_PREFIX),
+        ),
+        ("a bare word", source_arn("aws", REGION, "bogus")),
+        (
+            "a bare UUID",
+            source_arn("aws", REGION, "0f5e0119-ab78-418e-b630-3b421ab2fd6f"),
+        ),
+        (
+            "a dotted name",
+            source_arn("aws", REGION, "identity.source.1"),
+        ),
+        (
+            // A minted id is ONE token: a body carrying a second separator is not one.
+            "the minted prefix with a second separator in its body",
+            source_arn("aws", REGION, "ids-0000-0001"),
+        ),
+        (
+            // `[a-zA-Z0-9._-]+` is the resource-id class the ARN grammar admits, which is
+            // wider than the alphanumeric body a minted id carries after its prefix.
+            "the minted prefix spelled with an underscore",
+            source_arn("aws", REGION, "ids_000000000001"),
+        ),
+        (
+            "the minted prefix not at the start of the id",
+            source_arn("aws", REGION, "x-ids-000000000001"),
+        ),
+        (
+            // `@length(max: 1000)`: the longest value a conforming request can carry, as
+            // an identity-source ARN whose id is outside the namespace.
+            "an ARN at the member's maximum whose id is outside the namespace",
+            {
+                let base = source_arn("aws", REGION, "bogus");
+                format!("{base}{}", "0".repeat(1000 - base.len()))
+            },
+        ),
+    ]
+}
+
+/// The accepted table: values that ADDRESS an identity source of this service. Rows differ
+/// along the partition, the region, the form of the resource id inside the minted id
+/// namespace and the length of the ARN.
 fn well_formed_sources() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -210,19 +280,16 @@ fn well_formed_sources() -> Vec<(&'static str, String)> {
             source_arn("aws", "eu-west-1", "ids-000000000004"),
         ),
         (
-            "an id in the IAM Identity Center instance form",
-            source_arn("aws", REGION, "ssoins-0001"),
-        ),
-        (
-            // `[a-zA-Z0-9._-]+` is the whole resource-id class.
-            "an id spanning the resource-id character class",
-            source_arn("aws", REGION, "Ids.000_000-1"),
+            // `state::is_identity_source_id` admits any non-empty alphanumeric body after
+            // the minted prefix, letters of either case included.
+            "an id whose body spans the minted namespace's characters",
+            source_arn("aws", REGION, "ids-a1B2c3"),
         ),
         (
             // `@length(max: 1000)`: an ARN padded in its id to the member's maximum.
             "an ARN at the member's maximum length",
             {
-                let base = source_arn("aws", REGION, "ids-");
+                let base = source_arn("aws", REGION, state::IDENTITY_SOURCE_ID_PREFIX);
                 format!("{base}{}", "0".repeat(1000 - base.len()))
             },
         ),
@@ -423,6 +490,198 @@ async fn an_update_records_and_reports_a_well_formed_approver_identity_source() 
             vec![created_with.clone()],
             "case {case:?}: the team's live approvers changed before the team approved the \
              change: {read:?}"
+        );
+    }
+}
+
+/// An approver whose `PrimaryIdentitySourceArn` is an identity-source ARN carrying an id
+/// outside the namespace this service mints identity-source ids in is refused on BOTH write
+/// paths with the one malformed-ARN sentence, nothing is written, and the two operations
+/// ADDRESSED BY that very same ARN agree that it addresses no identity source: no team may
+/// carry as an approver's identity source a reference the identity-source reads say names
+/// no identity source.
+#[tokio::test]
+async fn an_approver_identity_source_outside_the_minted_id_namespace_is_refused() {
+    // Creating a team is restricted to the organization's management account, so the
+    // table runs as it; that gate is tested in `authorization_gate.rs`.
+    let harness = Harness::new();
+    let good = create_source(&harness, 1, 0).await;
+
+    // The team a refused update addresses, created once: every update below is refused, so
+    // its version and its approvers must be the ones it was created with at the end.
+    let (status, created) = harness
+        .create(&create_body(
+            "namespace-baseline",
+            vec![approver_member(0, &good)],
+        ))
+        .await;
+    assert_eq!(
+        status, 200,
+        "creating the baseline team returned {status} with {created:?}"
+    );
+    let team_arn = text(&created, "Arn");
+    let baseline_version = text(&created, "VersionId");
+
+    for (row, (case, outside)) in ids_outside_the_minted_namespace().into_iter().enumerate() {
+        // Where in the list the offending approver sits alternates, so the rule is not
+        // read off the first entry alone.
+        let approvers = if row.is_multiple_of(2) {
+            vec![approver_member(0, &outside), approver_member(1, &good)]
+        } else {
+            vec![approver_member(0, &good), approver_member(1, &outside)]
+        };
+
+        let name = format!("namespace-refused-{row:02}");
+        let (status, body) = harness.create(&create_body(&name, approvers.clone())).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400 from the create, got {status} with {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected error code ValidationException from the create, got \
+             {body:?}"
+        );
+        assert_eq!(
+            text(&body, "Message"),
+            state::INVALID_ARN_MESSAGE,
+            "case {case:?}: expected the malformed-ARN message from the create, got {body:?}"
+        );
+        // A refused create stores nothing, so the ARN the team would have carried resolves
+        // to no team at all.
+        let (status, absent) = harness.get(&state::team_arn(REGION, &name)).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: the refused create stored a team, got {status} with {absent:?}"
+        );
+
+        let (status, body) = harness
+            .update(&team_arn, &json!({ "Approvers": approvers }))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400 from the update, got {status} with {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected error code ValidationException from the update, got \
+             {body:?}"
+        );
+        assert_eq!(
+            text(&body, "Message"),
+            state::INVALID_ARN_MESSAGE,
+            "case {case:?}: expected the malformed-ARN message from the update, got {body:?}"
+        );
+
+        let (status, read) = harness.get(&team_arn).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: reading the team back returned {status} with {read:?}"
+        );
+        assert_eq!(
+            text(&read, "VersionId"),
+            baseline_version,
+            "case {case:?}: the refused update moved the team's version: {read:?}"
+        );
+        assert_eq!(
+            reported_sources(&read, None),
+            vec![good.clone()],
+            "case {case:?}: the refused update changed the team's approvers: {read:?}"
+        );
+        assert!(
+            read.get("PendingUpdate").is_none_or(Value::is_null),
+            "case {case:?}: the refused update left a change waiting on the team: {read:?}"
+        );
+
+        // The same value through the members ADDRESSED BY an identity source's ARN: both
+        // refuse it as naming no identity source, with the sentence that names the member
+        // they take.
+        for (operation, (status, body)) in [
+            ("GetIdentitySource", get_source(&harness, &outside).await),
+            (
+                "DeleteIdentitySource",
+                delete_source(&harness, &outside).await,
+            ),
+        ] {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400 from {operation}, got {status} with \
+                 {body:?}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case:?}: expected error code ValidationException from {operation}, \
+                 got {body:?}"
+            );
+            assert_eq!(
+                text(&body, "Message"),
+                state::INVALID_IDENTITY_SOURCE_ARN_MESSAGE,
+                "case {case:?}: expected the invalid-IdentitySourceArn message from \
+                 {operation}, got {body:?}"
+            );
+        }
+    }
+}
+
+/// A value the write paths ACCEPT as an approver's identity source is one the
+/// identity-source reads resolve in the identity-source namespace instead of refusing: the
+/// ARN a create minted reads back as that source (200), and an id of the same namespace
+/// nothing was created under is the resource-lookup answer (404) — never the refusal that
+/// says the value addresses no identity source.
+#[tokio::test]
+async fn an_accepted_approver_identity_source_is_one_the_identity_source_reads_resolve() {
+    let harness = Harness::new();
+    let minted = create_source(&harness, 1, 0).await;
+
+    // The ARN this service really minted, then every accepted row: an id in the minted
+    // namespace that no create reached resolves to no record, which is a LOOKUP answer. A
+    // row that happens to spell the ARN this store already holds resolves to that record,
+    // so the expected answer is read off the store rather than written out per row.
+    let mut rows = vec![("the ARN a create minted".to_string(), minted.clone())];
+    rows.extend(
+        well_formed_sources()
+            .into_iter()
+            .map(|(case, arn)| (case.to_string(), arn)),
+    );
+
+    for (row, (case, source)) in rows.into_iter().enumerate() {
+        let expected_lookup = if source == minted { 200_u16 } else { 404_u16 };
+        let name = format!("namespace-accepted-{row:02}");
+        let (status, created) = harness
+            .create(&create_body(&name, vec![approver_member(0, &source)]))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from the create, got {status} with {created:?}"
+        );
+        let team_arn = text(&created, "Arn");
+
+        let (status, read) = harness.get(&team_arn).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: reading the team back returned {status} with {read:?}"
+        );
+        assert_eq!(
+            reported_sources(&read, None),
+            vec![source.clone()],
+            "case {case:?}: the team does not report the identity source it was created \
+             with: {read:?}"
+        );
+
+        let (status, body) = get_source(&harness, &source).await;
+        assert_eq!(
+            status, expected_lookup,
+            "case {case:?}: expected HTTP {expected_lookup} from GetIdentitySource, got \
+             {status} with {body:?}"
+        );
+        assert_ne!(
+            text(&body, "Message"),
+            state::INVALID_IDENTITY_SOURCE_ARN_MESSAGE,
+            "case {case:?}: GetIdentitySource says the value the create accepted addresses \
+             no identity source: {body:?}"
         );
     }
 }

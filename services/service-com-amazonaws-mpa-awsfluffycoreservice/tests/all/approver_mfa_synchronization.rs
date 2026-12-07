@@ -30,12 +30,14 @@ use crate::approval_team_lifecycle::{error_code, text, Harness, REGION};
 /// `UpdateApprovalTeam`, so this is the largest team either call accepts.
 const MAX_APPROVERS: usize = 20;
 
-/// One approver: `(PrimaryIdentityId, PrimaryIdentitySourceArn)`.
+/// One approver: `(PrimaryIdentityId, PrimaryIdentitySourceArn)`. The source ARN addresses
+/// an identity source of this service — the identity-source ARN grammar carrying an id in
+/// the namespace this service mints (`state::addresses_identity_source`).
 fn identity(n: usize) -> (String, String) {
     (
         format!("identity-{n:04}"),
         format!(
-            "arn:aws:mpa:{REGION}:{}:identity-source/ssoins-{n:04}",
+            "arn:aws:mpa:{REGION}:{}:identity-source/ids-{n:012}",
             engine::emulator_account_id()
         ),
     )

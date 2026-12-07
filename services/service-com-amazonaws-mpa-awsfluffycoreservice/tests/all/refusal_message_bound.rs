@@ -88,28 +88,20 @@ fn absent_policy_reference(total: usize) -> String {
     reference
 }
 
-/// An identity-source ARN `total` characters long. `PrimaryIdentitySourceArn` is a plain
-/// string with `@length(max: 1000)` and no pattern, so a conforming value is this ARN
-/// padded in its resource segment.
-fn identity_source_arn(total: usize) -> String {
-    let base = format!(
-        "arn:aws:mpa:{REGION}:{}:identity-source/ssoins-",
-        engine::emulator_account_id()
-    );
-    assert!(
-        total > base.len(),
-        "an identity source ARN cannot be {total} characters long"
-    );
-    format!("{base}{}", "0".repeat(total - base.len()))
-}
-
 /// An identity-source ARN `total` characters long that ADDRESSES an identity source of
-/// this service, which is what `DeleteIdentitySource` screens its `IdentitySourceArn` for
-/// (`state::screen_identity_source_arn`): the identity-source ARN grammar, with a resource
-/// id in this service's own form — the `state::IDENTITY_SOURCE_ID_PREFIX` prefix and then
+/// this service — what every member carrying such an ARN is screened for
+/// (`state::addresses_identity_source`, applied by `state::screen_identity_source_arn` on
+/// `DeleteIdentitySource$IdentitySourceArn` and by
+/// `state::malformed_approver_identity_source` on an approver's
+/// `PrimaryIdentitySourceArn`): the identity-source ARN grammar, with a resource id in
+/// this service's own form — the `state::IDENTITY_SOURCE_ID_PREFIX` prefix and then
 /// alphanumerics (`state::is_identity_source_id`), which is what a longer minted id looks
 /// like.
-fn addressable_identity_source_arn(total: usize) -> String {
+///
+/// Both members are `@length`-bounded well past a minted id, so a row that needs a long
+/// value pads the id: `PrimaryIdentitySourceArn` is `@length(max: 1000)` and
+/// `IdentitySourceArn` runs to the same bound.
+fn identity_source_arn(total: usize) -> String {
     let base = format!(
         "arn:aws:mpa:{REGION}:{}:identity-source/{}",
         engine::emulator_account_id(),
@@ -117,7 +109,7 @@ fn addressable_identity_source_arn(total: usize) -> String {
     );
     assert!(
         total > base.len(),
-        "an addressable identity source ARN cannot be {total} characters long"
+        "an identity source ARN cannot be {total} characters long"
     );
     format!("{base}{}", "0".repeat(total - base.len()))
 }
@@ -295,8 +287,8 @@ impl Probe {
                 rekey_identity_source(harness, &minted, source);
                 // The reference that makes it in use: an approver of a stored team
                 // authenticating through it. `PrimaryIdentitySourceArn` is screened for
-                // the identity-source ARN grammar only, so it carries the key as it
-                // stands.
+                // the same thing the key itself satisfies — an ARN addressing an identity
+                // source of this service — so it carries the key as it stands.
                 let (status, created) = harness
                     .create(&create_body(
                         TEAM_NAME,
@@ -427,26 +419,22 @@ fn cases() -> Vec<(String, Probe)> {
         ),
         (
             "an in-use identity source ARN of ordinary length".to_string(),
-            Probe::IdentitySourceInUse(addressable_identity_source_arn(70)),
+            Probe::IdentitySourceInUse(identity_source_arn(70)),
         ),
         (
             "an in-use identity source ARN whose message lands on the bound".to_string(),
-            Probe::IdentitySourceInUse(addressable_identity_source_arn(
-                in_use_around_the_bound,
-            )),
+            Probe::IdentitySourceInUse(identity_source_arn(in_use_around_the_bound)),
         ),
         (
             "an in-use identity source ARN one character past the bound".to_string(),
-            Probe::IdentitySourceInUse(addressable_identity_source_arn(
-                in_use_around_the_bound + 1,
-            )),
+            Probe::IdentitySourceInUse(identity_source_arn(in_use_around_the_bound + 1)),
         ),
         (
             // `DeleteIdentitySourceRequest$IdentitySourceArn` is `@length(max: 1000)` —
             // the longest value a conforming request can address a source with at all,
             // and the whole bound of the message it goes into.
             "an in-use identity source ARN at IdentitySourceArn's maximum".to_string(),
-            Probe::IdentitySourceInUse(addressable_identity_source_arn(1000)),
+            Probe::IdentitySourceInUse(identity_source_arn(1000)),
         ),
     ]
 }

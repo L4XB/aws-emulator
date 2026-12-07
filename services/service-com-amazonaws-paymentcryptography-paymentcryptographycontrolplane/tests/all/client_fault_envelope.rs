@@ -203,8 +203,11 @@ async fn mpa_approval_team(router: &MultiServiceRouter, name: &str) -> String {
         "ApprovalStrategy": {"MofN": {"MinApprovalsRequired": 1}},
         "Approvers": [{
             "PrimaryIdentityId": "identity-0001",
+            // The approval service accepts an identity-source reference only when it
+            // addresses an identity source of that service: the resource kind's ARN
+            // grammar with an id in the namespace that service mints ids in.
             "PrimaryIdentitySourceArn":
-                format!("arn:aws:mpa:{REGION}:{}:identity-source/ssoins-0001", account()),
+                format!("arn:aws:mpa:{REGION}:{}:identity-source/ids-000000000001", account()),
         }],
         // The one policy a fresh MPA store's published catalog holds.
         "Policies": [{

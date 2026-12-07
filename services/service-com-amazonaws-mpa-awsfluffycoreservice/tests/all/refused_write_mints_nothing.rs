@@ -40,12 +40,15 @@ fn kept_approver(n: usize) -> Value {
 }
 
 /// An approver no team in these tables carries, so a change that names it ADDS it — and
-/// an added approver is the one an `ApproverId` is minted for.
+/// an added approver is the one an `ApproverId` is minted for. Its identity source is an
+/// ARN addressing an identity source of this service (`state::addresses_identity_source`:
+/// the minted id namespace, whose body is alphanumeric) in a range [`kept_approver`] does
+/// not use.
 fn added_approver(n: usize) -> Value {
     json!({
         "PrimaryIdentityId": format!("identity-added-{n:04}"),
         "PrimaryIdentitySourceArn": format!(
-            "arn:aws:mpa:{REGION}:{}:identity-source/ids-added-{n:04}",
+            "arn:aws:mpa:{REGION}:{}:identity-source/ids-9{n:011}",
             engine::emulator_account_id()
         ),
     })

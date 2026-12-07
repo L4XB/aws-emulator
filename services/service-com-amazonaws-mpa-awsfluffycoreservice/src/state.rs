@@ -261,8 +261,9 @@
 //! * [`repeated_identity`] — the one message either write path that takes an approver
 //!   list refuses a repeated identity with.
 //! * [`malformed_approver_identity_source`] — the malformed-ARN refusal either write path
-//!   that takes an approver list answers a `PrimaryIdentitySourceArn` that is not an
-//!   identity source's ARN with.
+//!   that takes an approver list answers a `PrimaryIdentitySourceArn` that addresses no
+//!   identity source of this service with ([`addresses_identity_source`], the same
+//!   predicate the two operations addressed by such an ARN apply).
 //!
 //! Whatever the sentence, a refusal is a modelled response shape: every `Message` this
 //! service declares is `@length(max: 1000)` while the members a refusal quotes back run
@@ -2615,11 +2616,12 @@ pub fn identity_source_arn(region: &str, seq: u64) -> String {
 /// `IdentitySourceArn` takes, with no claim about the form of its resource id.
 ///
 /// A value that is not one names no identity source whatever this store holds, so a member
-/// that should carry one is refused rather than resolved: `PrimaryIdentitySourceArn`, which
-/// REFERENCES the identity source an approver authenticates through, with the service-wide
-/// malformed-ARN sentence ([`malformed_approver_identity_source`]). The two operations
-/// ADDRESSED BY an identity source's ARN screen the id as well
-/// ([`addresses_identity_source`]).
+/// that should carry one is refused rather than resolved. The grammar alone is never the
+/// whole screen of such a member, because it makes no claim about the resource id: every
+/// member that carries an identity source's ARN — the two ADDRESSED BY one and
+/// `PrimaryIdentitySourceArn`, which REFERENCES the identity source an approver
+/// authenticates through — is judged by [`addresses_identity_source`], which adds this
+/// service's own id namespace to it.
 #[must_use]
 pub fn is_identity_source_arn(arn: &str) -> bool {
     is_service_resource_arn(arn, IDENTITY_SOURCE_RESOURCE)
@@ -2644,12 +2646,19 @@ pub fn is_identity_source_id(id: &str) -> bool {
 /// this service ([`is_identity_source_arn`]) whose resource id is an identity-source id of
 /// this service ([`is_identity_source_id`]).
 ///
-/// The screen both operations that take an `IdentitySourceArn` in their URI label apply,
-/// so `GetIdentitySource` and `DeleteIdentitySource` cannot disagree about which values
-/// name an identity source at all. A value this answers `false` for is refused with
-/// [`invalid_identity_source_arn`] (400) before any lookup — but the account boundary is
-/// decided in between: see [`screen_identity_source_arn`], which is the order both
-/// operations read the member in.
+/// The screen EVERY member that carries an identity source's ARN applies, so no two of
+/// them can disagree about which values name an identity source at all: the two operations
+/// that take an `IdentitySourceArn` in their URI label (`GetIdentitySource` and
+/// `DeleteIdentitySource`) and the member that REFERENCES the identity source an approver
+/// authenticates through ([`malformed_approver_identity_source`], the screen both write
+/// paths that take an approver list apply).
+///
+/// A value this answers `false` for is refused before any lookup — with
+/// [`invalid_identity_source_arn`] (400) where the member ADDRESSES the identity source,
+/// which names the member it rejected, and with the service-wide malformed-ARN sentence
+/// ([`invalid_arn`], 400) where it merely references one. On the addressed members the
+/// account boundary is decided in between: see [`screen_identity_source_arn`], which is
+/// the order both of those operations read the member in.
 #[must_use]
 pub fn addresses_identity_source(arn: &str) -> bool {
     is_identity_source_arn(arn) && arn_resource_id(arn).is_some_and(is_identity_source_id)
@@ -4243,9 +4252,9 @@ where
     None
 }
 
-/// The refusal an `Approvers` list earns when an approver's `PrimaryIdentitySourceArn` is
-/// not the ARN of an identity source ([`is_identity_source_arn`]), or `None` when every
-/// entry of the list names one.
+/// The refusal an `Approvers` list earns when an approver's `PrimaryIdentitySourceArn`
+/// addresses no identity source of this service ([`addresses_identity_source`]), or `None`
+/// when every entry of the list addresses one.
 ///
 /// The member is documented to carry the Amazon Resource Name of the identity source an
 /// approver authenticates through, and the model gives it no ARN `@pattern`
@@ -4255,10 +4264,23 @@ where
 /// would otherwise keep — and later report, from `GetApprovalTeam` and `GetSession` — an
 /// identity source reference that resolves to nothing and that
 /// [`ComAmazonawsMpaAwsfluffycoreserviceState::team_arn_using_identity_source`] can never
-/// match. It is therefore refused with the one sentence this service answers the
-/// malformed-ARN class with ([`invalid_arn`], 400), which names neither the member nor the
-/// grammar. Both write paths that take an approver list raise this one refusal, so neither
-/// can word it differently.
+/// match.
+///
+/// Which values those are is the WHOLE question the predicate every identity-source-valued
+/// member of this service is judged by answers ([`addresses_identity_source`]): the ARN
+/// grammar of the resource kind ([`is_identity_source_arn`]) AND the id namespace this
+/// service mints identity-source ids in ([`is_identity_source_id`]) — an identity-source
+/// id comes from this service alone, so an otherwise well-formed identity-source ARN
+/// carrying an id outside that namespace is one no identity source could ever exist under.
+/// Screening the grammar alone would store exactly the reference this refusal exists to
+/// keep out: one `GetIdentitySource` and `DeleteIdentitySource` refuse as naming no
+/// identity source.
+///
+/// It is refused with the one sentence this service answers the malformed-ARN class with
+/// ([`invalid_arn`], 400), which names neither the member nor the grammar — this member
+/// REFERENCES an identity source rather than addressing one, so it is not refused with the
+/// sentence that names the addressed member. Both write paths that take an approver list
+/// raise this one refusal, so neither can word it differently.
 #[must_use]
 pub fn malformed_approver_identity_source<'a, I>(source_arns: I) -> Option<ValidationException>
 where
@@ -4266,7 +4288,7 @@ where
 {
     source_arns
         .into_iter()
-        .any(|arn| !is_identity_source_arn(arn))
+        .any(|arn| !addresses_identity_source(arn))
         .then(invalid_arn)
 }
 

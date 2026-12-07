@@ -54,11 +54,17 @@ fn policy_arn(n: usize) -> String {
 const ATTACHABLE_POLICIES: usize = 10;
 
 /// An approver: `(PrimaryIdentityId, PrimaryIdentitySourceArn)`. `IdentityId` is
-/// `length(1..100)` with no pattern; `PrimaryIdentitySourceArn` is a plain string.
+/// `length(1..100)` with no pattern; `PrimaryIdentitySourceArn` is a plain string whose
+/// value must address an identity source of this service — the ARN grammar of that
+/// resource kind carrying an id in the namespace this service mints them in
+/// (`state::IDENTITY_SOURCE_ID_PREFIX`, `state::addresses_identity_source`).
 fn approver(n: usize) -> (String, String) {
     (
         format!("identity-{n:04}"),
-        format!("arn:aws:mpa:{REGION}:{}:identity-source/ssoins-{n:04}", engine::emulator_account_id()),
+        format!(
+            "arn:aws:mpa:{REGION}:{}:identity-source/ids-{n:012}",
+            engine::emulator_account_id()
+        ),
     )
 }
 

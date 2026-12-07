@@ -44,7 +44,7 @@ pub(crate) fn create_body(name: &str) -> Value {
         "Approvers": [{
             "PrimaryIdentityId": "identity-0001",
             "PrimaryIdentitySourceArn": format!(
-                "arn:aws:mpa:{REGION}:{}:identity-source/ssoins-0001",
+                "arn:aws:mpa:{REGION}:{}:identity-source/ids-000000000001",
                 engine::emulator_account_id()
             ),
         }],

@@ -62,12 +62,14 @@ const MANAGEMENT_ACCOUNT_ONLY: &str =
 const CONFORMING_NAME: &str = "gate-order-team";
 
 /// One approver, satisfying `ApprovalTeamRequestApprover` (`PrimaryIdentityId` is
-/// `@length(1..100)`, `PrimaryIdentitySourceArn` `@length(max: 1000)`).
+/// `@length(1..100)`, `PrimaryIdentitySourceArn` `@length(max: 1000)`, and its value must
+/// address an identity source of this service — `state::addresses_identity_source`, the
+/// identity-source ARN grammar carrying an id in the namespace this service mints).
 fn approver(n: usize) -> Value {
     json!({
         "PrimaryIdentityId": format!("identity-{n:04}"),
         "PrimaryIdentitySourceArn": format!(
-            "arn:aws:mpa:{REGION}:{}:identity-source/ssoins-{n:04}",
+            "arn:aws:mpa:{REGION}:{}:identity-source/ids-{n:012}",
             engine::emulator_account_id()
         ),
     })

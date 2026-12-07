@@ -1658,13 +1658,13 @@ mod telemetry_query;
 pub use telemetry_query::{
     decode_telemetry_query_row_page_token, encode_telemetry_query_row_page_token,
     mint_telemetry_query_id, session_not_found_message, table_not_found_message,
-    time_range_not_bounded_message, AdmittedQuery, RunCancellation, RunPermit,
-    StoredTelemetryQuery, TelemetryScan, DEFAULT_DATASTORE, DEFAULT_RESULT_ROWS_PER_PAGE,
-    INVALID_SQL, INVALID_SQL_VALIDATION, MAX_RUN_WAIT, QUERY_MUST_BE_A_SELECT_QUERY,
-    QUERY_MUST_BE_ONE_STATEMENT, QUERY_MUST_NAME_A_DATASTORE, QUERY_STATUS_COMPLETE,
-    QUERY_STATUS_FAILED, REQUEST_THROTTLED_MESSAGE, SESSION_TERMINATED_MESSAGE,
-    TELEMETRY_DATASTORES, TELEMETRY_INSTANT_FIELD, TELEMETRY_QUERY_NOT_FOUND_MESSAGE,
-    TELEMETRY_QUERY_RESOURCE_TYPE, TELEMETRY_QUERY_RETAINED,
+    time_range_not_bounded_message, view_bind_failure_message, AdmittedQuery, RunCancellation,
+    RunPermit, StoredTelemetryQuery, TelemetryScan, DEFAULT_DATASTORE,
+    DEFAULT_RESULT_ROWS_PER_PAGE, INVALID_SQL, INVALID_SQL_VALIDATION, MAX_RUN_WAIT,
+    QUERY_MUST_BE_A_SELECT_QUERY, QUERY_MUST_BE_ONE_STATEMENT, QUERY_MUST_NAME_A_DATASTORE,
+    QUERY_STATUS_COMPLETE, QUERY_STATUS_FAILED, REQUEST_THROTTLED_MESSAGE,
+    SESSION_TERMINATED_MESSAGE, TELEMETRY_DATASTORES, TELEMETRY_INSTANT_FIELD,
+    TELEMETRY_QUERY_NOT_FOUND_MESSAGE, TELEMETRY_QUERY_RESOURCE_TYPE, TELEMETRY_QUERY_RETAINED,
 };
 
 /// The telemetry records a datastore of this account holds, and the ingest path a record

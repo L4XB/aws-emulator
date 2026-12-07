@@ -57,7 +57,8 @@ fn a_query_reads_the_datastore_through_whatever_the_account_holds() {
     // over that view, a dotted view name, a quoted one, a join and a sub-query of
     // several, a common table expression naming its own source, and each way a reading
     // reaches no datastore — no FROM clause at all, a name nothing holds, and a view the
-    // store holds whose own definition reads none.
+    // store holds whose own definition reads none, which is refused for the view that did
+    // not bind rather than for the submission.
     for (case, query_string, expected) in [
         (
             "the account's datastore",
@@ -117,7 +118,7 @@ fn a_query_reads_the_datastore_through_whatever_the_account_holds() {
         (
             "a view whose definition reads no datastore",
             format!("SELECT * FROM view.no_datastore {WINDOW}"),
-            Some(QUERY_MUST_NAME_A_DATASTORE.to_string()),
+            Some(view_bind_failure_message("view.no_datastore")),
         ),
         (
             "a query with no FROM clause at all",
@@ -269,7 +270,7 @@ fn redefining_a_view_changes_what_a_query_over_it_reads() {
         (
             "redefined to read no datastore",
             "SELECT 1 AS one",
-            Some(QUERY_MUST_NAME_A_DATASTORE.to_string()),
+            Some(view_bind_failure_message("view.errors")),
         ),
         (
             "redefined over a name nothing holds",

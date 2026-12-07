@@ -78,9 +78,9 @@ use omni::ops::types::{
 use omni::ops::update_view::{UpdateView, UpdateViewError};
 use omni::state::{
     session_not_found_message, table_not_found_message, time_range_not_bounded_message,
-    DEFAULT_DATASTORE, INVALID_SQL, QUERY_MUST_BE_A_SELECT_QUERY, QUERY_MUST_BE_ONE_STATEMENT,
-    QUERY_MUST_NAME_A_DATASTORE, QUERY_STATUS_COMPLETE, SESSION_TERMINATED_MESSAGE,
-    TELEMETRY_QUERY_NOT_FOUND_MESSAGE,
+    view_bind_failure_message, DEFAULT_DATASTORE, INVALID_SQL, QUERY_MUST_BE_A_SELECT_QUERY,
+    QUERY_MUST_BE_ONE_STATEMENT, QUERY_MUST_NAME_A_DATASTORE, QUERY_STATUS_COMPLETE,
+    SESSION_TERMINATED_MESSAGE, TELEMETRY_QUERY_NOT_FOUND_MESSAGE,
 };
 
 use super::validation_message_wording::error_envelope;
@@ -261,7 +261,7 @@ impl Omni {
             .await
     }
 
-    async fn update_view_definition(
+    pub(crate) async fn update_view_definition(
         &self,
         name: &str,
         definition: &str,
@@ -662,7 +662,7 @@ async fn a_view_is_a_queryable_table_only_while_the_account_defines_it_as_one() 
         (
             "redefined to read no datastore at all",
             "SELECT 1 AS one".to_string(),
-            Some(QUERY_MUST_NAME_A_DATASTORE.to_string()),
+            Some(view_bind_failure_message(name)),
         ),
         (
             "redefined over the datastore again",

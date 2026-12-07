@@ -31,6 +31,13 @@
 //! redefining a view changes what a query over it reads, and why deleting one leaves its
 //! name resolving to nothing.
 //!
+//! Each name is refused for its OWN fault, so a client is told which relation of the query
+//! it has to fix: a name nothing of this account answers to is a table the planner has no
+//! table for ([`table_not_found_message`]), a view that resolved but whose definition reads
+//! no telemetry is a view that failed to BIND ([`view_bind_failure_message`]), and a query
+//! that names nowhere to read from in the first place is the refusal of the SUBMISSION
+//! ([`QUERY_MUST_NAME_A_DATASTORE`]).
+//!
 //! ## What a scan is held to
 //!
 //! A datastore holds the account's telemetry as it arrives, so a scan is held to the WINDOW
@@ -163,15 +170,54 @@ pub const QUERY_MUST_BE_ONE_STATEMENT: &str =
 /// place among the runs this process evaluates at once is answered with.
 pub const REQUEST_THROTTLED_MESSAGE: &str = "Rate exceeded";
 
-/// The whole text a refusal of a query that reads no datastore carries.
+/// The whole text a refusal of a SUBMITTED query that itself names no datastore carries.
 ///
 /// Recorded behavior, verbatim: wholly FIXED text, naming the clause that has to carry a
-/// datastore and withholding everything of the query that did not. It is the refusal of
-/// every query whose reading names no datastore — one with no `FROM` clause at all, and one
-/// whose `FROM` names only views that read none either, since a view is the query it is
-/// defined by and reading it reads whatever that definition reads.
+/// datastore and withholding everything of the query that did not. It is the refusal of a
+/// query whose own `FROM` clauses name nowhere to read telemetry from — one with no `FROM`
+/// clause at all, and one whose only sources are names it defined for itself. A query that
+/// DOES name a relation gets a refusal of that relation instead: a name nothing answers to
+/// is reported as a table the planner has no table for ([`table_not_found_message`]), and a
+/// view whose own definition reads no datastore is reported as a view that failed to BIND
+/// ([`view_bind_failure_message`]).
 pub const QUERY_MUST_NAME_A_DATASTORE: &str =
     "Invalid SQL: validation error: At least one datastore is required in FROM clause";
+
+/// What is wrong with a reading that reaches no datastore, as a refusal states it: the
+/// clause of [`QUERY_MUST_NAME_A_DATASTORE`] that says what the fault IS, without the
+/// opening that refusal of a submitted query carries.
+///
+/// A view's definition is not what the caller submitted, so what the bind frame around it
+/// quotes is the fault rather than the refusal of a submission
+/// ([`view_bind_failure_message`]) — one rule, worded once, read by both.
+fn datastore_required_clause() -> &'static str {
+    QUERY_MUST_NAME_A_DATASTORE
+        .strip_prefix(INVALID_SQL)
+        .unwrap_or(QUERY_MUST_NAME_A_DATASTORE)
+}
+
+/// The whole text a refusal of a query whose `FROM` clause names a view that could not be
+/// BOUND carries, for the view `named` as that clause named it.
+///
+/// A view is the query it is defined by, and a definition is admitted for being one SQL
+/// query without resolving what it reads (`CreateView`), so whether a stored view is a
+/// relation a query can read is decided when a query NAMES it: the planner binds the view by
+/// reading its body as a query of telemetry, and a body that reads no datastore fails that
+/// reading.
+///
+/// Recorded behavior: the planner's own bind frame — that planning failed, which view it
+/// failed to bind, in backticks, and then the view BODY's own fault under the frame that
+/// says the body is what was read. The one variable part is the view name; everything else
+/// is fixed text. It is a different fault from a submitted query that names no datastore
+/// itself ([`QUERY_MUST_NAME_A_DATASTORE`]), which is why it is worded differently and names
+/// the relation at fault.
+pub fn view_bind_failure_message(named: &str) -> String {
+    format!(
+        "Error during planning: Failed to bind view `{named}`: Error during planning: view \
+         body parse failed: {}",
+        datastore_required_clause()
+    )
+}
 
 /// The longest window one scan may read, as the refusal of a scan that does not bound its
 /// own window states it ([`time_range_not_bounded_message`]).
@@ -517,30 +563,24 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
             read_views: Vec::new(),
         };
 
-        // What the query READS: every name its `FROM` clauses carry.
-        let named_tables = read_tables(&statement);
-
-        // A query of telemetry reads telemetry, so it has to name where to read it from: a
-        // query with no `FROM` clause names nothing, and neither does one whose only sources
-        // are names it defined for itself.
-        if named_tables.is_empty() {
-            return Err(QUERY_MUST_NAME_A_DATASTORE.to_string());
-        }
-
         // ONE reading of the whole statement answers everything the rest of the rules are
-        // about: the name it stopped on, which datastore it reaches, and whether anything it
-        // reads through bounds the window it scans.
+        // about: the name it stopped on, which datastore it reaches, whether a view it names
+        // failed to bind, and whether anything it reads through bounds the window it scans.
         let reach = reading
             .reading_of(&statement, 0, &mut HashSet::new())
             // A name that nothing of this account answers to — at any depth, so a name
             // inside a view as well as the view itself — is where the reading stopped.
             .map_err(|missing| table_not_found_message(&missing))?;
 
-        // Every name resolved, but a view is the query it is defined by, so one that reads
-        // only views whose definitions read no datastore reaches no telemetry. That is the
-        // same rule as naming nowhere to read from, so it is the same refusal.
-        let Some(datastore) = reach.datastore else {
-            return Err(QUERY_MUST_NAME_A_DATASTORE.to_string());
+        let datastore = match (reach.unbindable_view, reach.datastore) {
+            // A name of the query's `FROM` resolved to a view the planner could not BIND:
+            // the view is the query its definition is, and that definition reads no
+            // telemetry, so the refusal is of THAT relation and names it.
+            (Some(view), _) => return Err(view_bind_failure_message(&view)),
+            // The query names nowhere to read telemetry from at all: no `FROM` clause, or
+            // only names it defined for itself.
+            (None, None) => return Err(QUERY_MUST_NAME_A_DATASTORE.to_string()),
+            (None, Some(datastore)) => datastore,
         };
 
         // The window the reading scans, over the statement AND the definitions it reads
@@ -568,6 +608,15 @@ struct Reach {
     /// The first of the account's datastores the reading reaches, which is the table a
     /// refusal of what that reading would have scanned names; `None` when it reaches none.
     datastore: Option<String>,
+    /// The first name of THIS statement's `FROM` clauses that resolved to a view the planner
+    /// could not bind — a view whose definition reads no datastore — as that clause named
+    /// it; `None` when every view it names binds.
+    ///
+    /// It is a fact about the statement that NAMED the view rather than about the whole
+    /// descent, so a reading records the views its own clauses name and not the ones a view
+    /// it read through names: the refusal says which relation of the statement it is about
+    /// ([`view_bind_failure_message`]).
+    unbindable_view: Option<String>,
     /// Whether anything the reading passes through bounds the window it scans.
     bounds_a_window: bool,
 }
@@ -619,9 +668,11 @@ impl Reading<'_> {
     /// A datastore answers to its own name. A view answers through its definition, so both
     /// what the reading reaches and the name it stops on may come from INSIDE a view rather
     /// than from the view itself — which is what makes a redefinition change what a query
-    /// over that view reads. `on_path` carries the views the current descent is inside, so a
-    /// cycle two views define between them stops the reading while two names reading one
-    /// third view each read it.
+    /// over that view reads. A view whose definition reads no datastore is a view the planner
+    /// cannot BIND, and the name this statement called it by is recorded on the reach, since
+    /// that is the relation a refusal of it is about. `on_path` carries the views the current
+    /// descent is inside, so a cycle two views define between them stops the reading while
+    /// two names reading one third view each read it.
     fn reading_of(
         &mut self,
         statement: &Statement,
@@ -630,6 +681,7 @@ impl Reading<'_> {
     ) -> Result<Reach, String> {
         let mut reach = Reach {
             datastore: None,
+            unbindable_view: None,
             bounds_a_window: bounds_a_range(statement),
         };
         for named in read_tables(statement) {
@@ -660,6 +712,12 @@ impl Reading<'_> {
             };
             on_path.remove(&named);
             let inside = read?;
+            // The view resolved, and reading its definition reached no telemetry: it is a
+            // view that does not bind, under the name THIS statement named it by — the first
+            // such name, so a statement naming several reports the one it named first.
+            if inside.datastore.is_none() && reach.unbindable_view.is_none() {
+                reach.unbindable_view = Some(named.clone());
+            }
             if reach.datastore.is_none() {
                 reach.datastore = inside.datastore;
             }
@@ -667,7 +725,6 @@ impl Reading<'_> {
         }
         Ok(reach)
     }
-
 }
 
 /// Whether `named` is one of the account's telemetry datastores.

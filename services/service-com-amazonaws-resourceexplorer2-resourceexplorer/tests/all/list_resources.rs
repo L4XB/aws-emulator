@@ -1739,9 +1739,10 @@ async fn the_supported_resource_types_cover_every_type_a_query_can_report() {
 /// `AWS::CertificateManager::Certificate`, `airflow` -> `AWS::MWAA::Environment`), one whose
 /// identifier carries a path segment (`amplify:apps/branches`), one whose type name is
 /// camel-cased (`states:stateMachine`), one type covering SEVERAL CloudFormation types
-/// (`datasync:location`), the sub-resource types whose identifier is the resource's whole
-/// ARN path (`apigateway:restapis/resources/methods`,
-/// `appconfig:application/configurationprofile`, `appconfig:application/environment`,
+/// (`datasync:location`), one covering TWO (`backup:backup-vault`), one CloudFormation models
+/// no resource for at all (`apprunner:connection`), the sub-resource types whose identifier is
+/// the resource's whole ARN path (`apigateway:restapis/resources/methods`,
+/// `appconfig:application/environment`,
 /// `appmesh:mesh/virtualGateway/gatewayRoute`, `appmesh:mesh/virtualRouter/route`) and flat
 /// types of those same services (`apigateway:vpclinks`, `appconfig:extensionassociation`,
 /// both `app-integrations` types). The invariants are then asserted over EVERY row, and the
@@ -1804,11 +1805,17 @@ async fn the_published_catalogue_is_resource_explorers_fixed_service_metadata() 
             "apigateway",
             vec!["AWS::ApiGateway::Method"],
         ),
+        // One supported type, EVERY CloudFormation identifier registered for it — and a type
+        // CloudFormation models no resource for carries none at all.
         (
-            "appconfig:application/configurationprofile",
-            "appconfig",
-            vec!["AWS::AppConfig::ConfigurationProfile"],
+            "backup:backup-vault",
+            "backup",
+            vec![
+                "AWS::Backup::LogicallyAirGappedBackupVault",
+                "AWS::Backup::BackupVault",
+            ],
         ),
+        ("apprunner:connection", "apprunner", vec![]),
         (
             "appconfig:application/environment",
             "appconfig",
@@ -1926,6 +1933,206 @@ async fn the_published_catalogue_is_resource_explorers_fixed_service_metadata() 
         json!(published),
         "case {case:?}: expected the same published catalogue, got {}",
         answer.body
+    );
+}
+
+/// RULE: the published catalogue is the SET of resource types Resource Explorer indexes —
+/// each identifier it publishes appearing exactly once, carrying its own `Service` (the
+/// identifier's first segment) and EVERY CloudFormation identifier registered for that type —
+/// and carrying no identifier the service does not index, whatever CloudFormation models.
+/// Membership, not any one position, is the contract: the ascending `ResourceType` order then
+/// decides where each row lands, so a row's index follows from which rows exist.
+///
+/// The rows span what that generalises over rather than one service: a namespace contributing
+/// a single row (`backup-gateway`), two namespaces one of which is the other's prefix, where
+/// `-` sorting before `:` publishes the longer one first (`backup-gateway` before `backup`,
+/// `bedrock-agentcore` before `bedrock`), a type whose own segment carries a `-`
+/// (`appstream:app-block`) beside one that does not (`appstream:application`), a type
+/// CloudFormation models no resource for (`apprunner:connection`), types mapping to ONE
+/// CloudFormation identifier and to SEVERAL (`backup:backup-vault`, and `ds:directory`, which
+/// no issue named), and — the other direction of membership — identifiers the reference does
+/// not publish even though CloudFormation models the resource and the PARENT row is published
+/// (`apigateway:restapis/models`, `appconfig:application/configurationprofile`), beside an
+/// identifier of no resource type at all. The last block pages the whole catalogue through
+/// `MaxResults` to show every row, including the rows no first page reaches, is reachable
+/// exactly once.
+#[tokio::test]
+async fn the_published_catalogue_is_the_set_of_types_the_service_indexes() {
+    let emulator = Emulator::new();
+    let case = "the whole catalogue";
+    let answer = emulator
+        .explorer(REGION, "ListSupportedResourceTypes", json!({}))
+        .await;
+    let published = answer.ok(case)["ResourceTypes"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a ResourceTypes list, got {}",
+                answer.body
+            )
+        })
+        .clone();
+    let identifiers: Vec<&str> = published
+        .iter()
+        .map(|entry| {
+            entry["ResourceType"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a catalogue entry carries a ResourceType, got {entry}"))
+        })
+        .collect();
+
+    // (the published identifier, every CloudFormation identifier registered for that type)
+    let rows: Vec<(&str, Vec<&str>)> = vec![
+        (
+            "backup-gateway:hypervisor",
+            vec!["AWS::BackupGateway::Hypervisor"],
+        ),
+        (
+            "bedrock-agentcore:runtime",
+            vec!["AWS::BedrockAgentCore::Runtime"],
+        ),
+        ("bedrock:agent", vec!["AWS::Bedrock::Agent"]),
+        ("appstream:app-block", vec!["AWS::AppStream::AppBlock"]),
+        ("appstream:application", vec!["AWS::AppStream::Application"]),
+        ("apprunner:connection", vec![]),
+        (
+            "backup:backup-vault",
+            vec![
+                "AWS::Backup::LogicallyAirGappedBackupVault",
+                "AWS::Backup::BackupVault",
+            ],
+        ),
+        (
+            "ds:directory",
+            vec![
+                "AWS::DirectoryService::MicrosoftAD",
+                "AWS::DirectoryService::SimpleAD",
+            ],
+        ),
+    ];
+    for (resource_type, cfn_resource_types) in rows {
+        let case = resource_type;
+        let carried: Vec<&Value> = published
+            .iter()
+            .filter(|entry| entry["ResourceType"] == json!(resource_type))
+            .collect();
+        assert_eq!(
+            carried.len(),
+            1,
+            "case {case:?}: expected this supported type to be published exactly once, got \
+             {} rows for it in a catalogue of {} entries",
+            carried.len(),
+            published.len()
+        );
+        let entry = carried[0];
+        let (service, _) = resource_type
+            .split_once(':')
+            .unwrap_or_else(|| panic!("case {case:?}: a ResourceType is <service>:<type>"));
+        assert_eq!(
+            entry["Service"],
+            json!(service),
+            "case {case:?}: expected Service to be the identifier's first segment, got {entry}"
+        );
+        assert_eq!(
+            entry["CFNResourceTypes"],
+            json!(cfn_resource_types),
+            "case {case:?}: expected every CloudFormation identifier registered for this type, \
+             got {entry}"
+        );
+    }
+
+    // The other direction of the same rule: an identifier the reference does not publish is
+    // not in the answer, so a client reading the catalogue gets no false positive.
+    for absent in [
+        "apigateway:restapis/models",
+        "appconfig:application/configurationprofile",
+        "ec2:not-a-resource-type",
+    ] {
+        let case = absent;
+        assert!(
+            !identifiers.contains(&absent),
+            "case {case:?}: expected no row for an identifier the reference does not publish, \
+             got one at index {:?}",
+            identifiers
+                .iter()
+                .position(|identifier| *identifier == absent)
+        );
+    }
+
+    // Each pair's order follows from the identifiers alone, so the published order stays
+    // ascending whatever rows exist between them.
+    for (earlier, later) in [
+        ("backup-gateway:hypervisor", "backup:backup-plan"),
+        ("bedrock-agentcore:runtime", "bedrock:agent"),
+        ("appstream:app-block", "appstream:application"),
+        ("apprunner:autoscalingconfiguration", "apprunner:connection"),
+    ] {
+        let case = format!("{earlier} before {later}");
+        let at = |identifier: &str| {
+            identifiers
+                .iter()
+                .position(|published| *published == identifier)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected {identifier:?} to be published")
+                })
+        };
+        let (earlier_at, later_at) = (at(earlier), at(later));
+        assert!(
+            earlier_at < later_at,
+            "case {case:?}: expected the ascending ResourceType order, got {earlier_at} then \
+             {later_at}"
+        );
+    }
+
+    // Paging the catalogue carries every row once, in the same order: the rows added here
+    // sit well past the first page, and pagination walks the published set itself.
+    let page_size = 64;
+    let mut paged: Vec<String> = Vec::new();
+    let mut next_token: Option<String> = None;
+    for page in 0..=published.len() {
+        let case = format!("page {page}");
+        let mut request = json!({ "MaxResults": page_size });
+        if let Some(token) = &next_token {
+            request["NextToken"] = json!(token);
+        }
+        let answer = emulator
+            .explorer(REGION, "ListSupportedResourceTypes", request)
+            .await;
+        let body = answer.ok(&case).clone();
+        let rows = body["ResourceTypes"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a ResourceTypes list, got {body}"))
+            .clone();
+        for entry in &rows {
+            paged.push(
+                entry["ResourceType"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: a catalogue entry carries a ResourceType, got {entry}")
+                    })
+                    .to_string(),
+            );
+        }
+        next_token = body["NextToken"].as_str().map(str::to_string);
+        if next_token.is_none() {
+            break;
+        }
+    }
+    let case = "paging the whole catalogue";
+    assert!(
+        next_token.is_none(),
+        "case {case:?}: expected the pages to run out, got {next_token:?} after {} rows",
+        paged.len()
+    );
+    assert_eq!(
+        paged,
+        identifiers
+            .iter()
+            .map(|identifier| (*identifier).to_string())
+            .collect::<Vec<String>>(),
+        "case {case:?}: expected the pages to carry the published catalogue once and in order, \
+         got {} rows",
+        paged.len()
     );
 }
 
@@ -2465,7 +2672,8 @@ async fn a_failures_detail_text_is_reported_in_the_message_member() {
 /// parent/child pair the child is published, the PARENT is still published, and the ascending
 /// order puts the child after it. They span the depths and shapes the rule covers rather than
 /// one service: two children one segment under the same top-level type
-/// (`appconfig:application/configurationprofile`, `appconfig:application/environment`), a
+/// (`amplify:apps/branches`, `amplify:apps/domains`), a single child one segment down
+/// (`appconfig:application/environment`), a
 /// child two segments down (`apigateway:restapis/resources/methods`), two children whose
 /// parents are themselves children (`appmesh:mesh/virtualGateway/gatewayRoute`,
 /// `appmesh:mesh/virtualRouter/route`), a child three segments down of a service no issue
@@ -2497,11 +2705,8 @@ async fn a_supported_child_resource_type_is_published_beside_its_parent() {
             "apigateway:restapis/resources",
             "apigateway:restapis/resources/methods",
         ),
-        (
-            "appconfig:application",
-            "appconfig:application/configurationprofile",
-        ),
         ("appconfig:application", "appconfig:application/environment"),
+        ("amplify:apps", "amplify:apps/domains"),
         (
             "appmesh:mesh/virtualGateway",
             "appmesh:mesh/virtualGateway/gatewayRoute",

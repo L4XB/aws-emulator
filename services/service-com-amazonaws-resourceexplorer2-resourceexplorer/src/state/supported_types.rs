@@ -31,6 +31,14 @@
 //! two entries with their own `CFNResourceTypes`: a client that enumerates the catalogue to
 //! validate a resource-type filter has to find the child there as well as the parent.
 //!
+//! Membership is the published SET and nothing else: a row belongs here exactly when the
+//! service publishes that identifier, so a type it does not index carries no row even when
+//! CloudFormation models the resource and the parent IS published (`AWS::ApiGateway::Model`
+//! under `apigateway:restapis`, `AWS::AppConfig::ConfigurationProfile` under
+//! `appconfig:application`), and a published type carries EVERY CloudFormation identifier
+//! registered for it rather than only the most obvious one (`backup:backup-vault` covers
+//! the logically air-gapped vault as well as the plain one).
+//!
 //! Source: Resource Explorer's published "Supported resource types" reference, which
 //! lists the `<service>:<type>` identifier and the CloudFormation type of every type the
 //! service indexes. [`CATALOGUE`] is held in ascending `ResourceType` order, which is the
@@ -112,7 +120,6 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "apigateway:restapis/deployments",
         &["AWS::ApiGateway::Deployment"],
     ),
-    entry("apigateway:restapis/models", &["AWS::ApiGateway::Model"]),
     entry(
         "apigateway:restapis/resources",
         &["AWS::ApiGateway::Resource"],
@@ -134,12 +141,8 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         &["AWS::AppIntegrations::EventIntegration"],
     ),
     entry("appconfig:application", &["AWS::AppConfig::Application"]),
-    // A configuration profile and an environment both live under the application that owns
-    // them, so each identifier carries that whole path.
-    entry(
-        "appconfig:application/configurationprofile",
-        &["AWS::AppConfig::ConfigurationProfile"],
-    ),
+    // An environment lives under the application that owns it, so its identifier carries
+    // that whole path.
     entry(
         "appconfig:application/environment",
         &["AWS::AppConfig::Environment"],
@@ -177,12 +180,17 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "apprunner:autoscalingconfiguration",
         &["AWS::AppRunner::AutoScalingConfiguration"],
     ),
+    // A connection to a source-code provider is indexed, and CloudFormation models no
+    // resource for one.
+    entry("apprunner:connection", &[]),
     entry(
         "apprunner:observabilityconfiguration",
         &["AWS::AppRunner::ObservabilityConfiguration"],
     ),
     entry("apprunner:service", &["AWS::AppRunner::Service"]),
     entry("apprunner:vpcconnector", &["AWS::AppRunner::VpcConnector"]),
+    entry("appstream:app-block", &["AWS::AppStream::AppBlock"]),
+    entry("appstream:application", &["AWS::AppStream::Application"]),
     entry("appstream:fleet", &["AWS::AppStream::Fleet"]),
     entry("appstream:image-builder", &["AWS::AppStream::ImageBuilder"]),
     entry("appstream:stack", &["AWS::AppStream::Stack"]),
@@ -204,8 +212,22 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "autoscaling:launchConfiguration",
         &["AWS::AutoScaling::LaunchConfiguration"],
     ),
+    // `backup-gateway` is its own service namespace, and `-` sorts before `:`, so its rows
+    // are published ahead of every `backup:` row.
+    entry(
+        "backup-gateway:hypervisor",
+        &["AWS::BackupGateway::Hypervisor"],
+    ),
     entry("backup:backup-plan", &["AWS::Backup::BackupPlan"]),
-    entry("backup:backup-vault", &["AWS::Backup::BackupVault"]),
+    // One supported type, every CloudFormation type registered for a backup vault: a
+    // logically air-gapped vault is a vault of the same Resource Explorer type.
+    entry(
+        "backup:backup-vault",
+        &[
+            "AWS::Backup::LogicallyAirGappedBackupVault",
+            "AWS::Backup::BackupVault",
+        ],
+    ),
     entry("backup:framework", &["AWS::Backup::Framework"]),
     entry("backup:report-plan", &["AWS::Backup::ReportPlan"]),
     entry(
@@ -215,6 +237,11 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry("batch:job-definition", &["AWS::Batch::JobDefinition"]),
     entry("batch:job-queue", &["AWS::Batch::JobQueue"]),
     entry("batch:scheduling-policy", &["AWS::Batch::SchedulingPolicy"]),
+    entry(
+        "bedrock-agentcore:runtime",
+        &["AWS::BedrockAgentCore::Runtime"],
+    ),
+    entry("bedrock:agent", &["AWS::Bedrock::Agent"]),
     entry("budgets:budget", &["AWS::Budgets::Budget"]),
     entry("cassandra:keyspace", &["AWS::Cassandra::Keyspace"]),
     entry("cassandra:table", &["AWS::Cassandra::Table"]),

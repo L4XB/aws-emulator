@@ -529,11 +529,15 @@ const PAGE_WALK_CAP: usize = 16;
 /// reported — in the order it reported them — beside the number of pages the
 /// walk took.
 ///
+/// Shared with `secret_filter_text_search`, the other suite that asserts which
+/// secrets a filter selects, so the two agree on what walking a selection to its
+/// end means.
+///
 /// A page is asked for with `MaxResults` when `page_size` is given, and as the
 /// whole remainder when it is not. The walk follows `NextToken` until a page
 /// carries none, which is what makes an outstanding token on the final page, or
 /// a token that never clears, a failure rather than a hang.
-async fn walked(
+pub async fn walked(
     router: &MultiServiceRouter,
     filters: &Value,
     page_size: Option<usize>,

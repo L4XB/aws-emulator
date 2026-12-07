@@ -146,11 +146,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The code authenticates to ONE domain, so the domain it is asked for has to be a
         // domain the account holds: an unknown id and a deleted one are the same answer.
-        let Some(domain) = store
-            .domains
-            .get(&input.domain_id)
-            .map(|stored| crate::state::announced_domain(&stored.domain))
-        else {
+        let Some(domain) = store.domains.get(&input.domain_id).map(|stored| {
+            crate::state::announced_domain(
+                &crate::state::announced_endpoint_base(ctx),
+                &stored.domain,
+            )
+        }) else {
             audit(ctx, &input.domain_id, "refused_unknown_domain");
             return Err(
                 CreateOneTimeDeepLinkCodeErrorModeled::ResourceNotFoundException(

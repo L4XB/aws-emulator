@@ -8,26 +8,71 @@
 //! (`smithy_query(query="shape",shape="Domain")`) — i.e. each identity is one DNS label
 //! already.
 //!
-//! The RULE this suite asserts: each of those members is an `https` URL whose LEFTMOST HOST
-//! LABEL is the identity it belongs to — the domain's id for `domainEndpointUrl`, the domain's
-//! name for each `customEndpointUrls` entry — over ONE host suffix shared by both members,
-//! with no identity in the path. A domain carrying a name publishes exactly one custom
-//! endpoint. It follows that a rename moves only the name-labelled address: the id-labelled
-//! `domainEndpointUrl`, `domainArn` and `createdAt` are unchanged, and the renamed domain's
-//! custom endpoint carries the new name over the suffix the id endpoint uses.
+//! The RULE this suite asserts, for an emulator reached at a NAME — the address that takes an
+//! identity as a label in front of it: each of those members is an `https` URL whose LEFTMOST
+//! HOST LABEL is the identity it belongs to — the domain's id for `domainEndpointUrl`, the
+//! domain's name for each `customEndpointUrls` entry — over ONE host suffix shared by both
+//! members, the name the request reached, with no identity in the path. A domain carrying a
+//! name publishes exactly one custom endpoint. It follows that a rename moves only the
+//! name-labelled address: the id-labelled `domainEndpointUrl`, `domainArn` and `createdAt` are
+//! unchanged, and the renamed domain's custom endpoint carries the new name over the suffix the
+//! id endpoint uses. (An emulator reached at an address literal admits no label in front of it
+//! and carries each identity in its own local path instead, which
+//! `crate::domain_endpoint_owned_address` covers.)
 //!
-//! The rows of each table differ along what the rule generalises over: the address this
-//! emulator was reached at (an IPv4 address with a port, a loopback name, a bracketed IPv6
-//! literal, an address with no port, a named host, no host at all), the name shapes a domain
-//! carries (the shortest the model admits, a multi-segment hyphenated name, one of the
-//! longest it admits) and which of the two members is read. Every assertion names its case
-//! and the actual value.
+//! The rows of each table differ along what the rule generalises over: the name this emulator
+//! was reached at (the loopback name on the bound port, on another port, with no port at all,
+//! and the base an emulator served on no port reports to a caller that reached no address of
+//! its own), the name shapes a domain carries (the shortest the model admits, a multi-segment
+//! hyphenated name, one of the longest it admits) and which of the two members is read. Every
+//! assertion names its case and the actual value.
 
-use crate::domain_endpoint_addressing::{reached_addresses, signed_parts, Omni, MODELLED_TARGET, REGION};
+use crate::domain_endpoint_addressing::{
+    scheme_and_authority, signed_parts, Omni, MODELLED_TARGET, REGION, UNSERVED_BASE,
+};
 
 use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
 
 use omni::ops::types::Domain;
+
+/// The address this suite's rows reach this emulator at, which here is always a NAME, with the
+/// authority an identity label then sits on.
+///
+/// A host that names some SERVICE is not an address of this emulator's — the front door's own
+/// host reader takes the first label of any name but a loopback one
+/// (`emulator_server::service_from_host`) — so the names a client reaches this emulator at are
+/// the loopback name, and the base an emulator served on no port reports for a caller that
+/// reached no address of its own.
+///
+/// Rows: (case, the `Host` header the request carried, the request target, the authority).
+fn reached_names() -> Vec<(&'static str, Option<&'static str>, &'static str, String)> {
+    vec![
+        (
+            "the loopback name on the bound port",
+            Some("localhost:9297"),
+            MODELLED_TARGET,
+            "localhost:9297".to_string(),
+        ),
+        (
+            "the loopback name on another port",
+            Some("localhost:19297"),
+            MODELLED_TARGET,
+            "localhost:19297".to_string(),
+        ),
+        (
+            "the loopback name with no port",
+            Some("localhost"),
+            MODELLED_TARGET,
+            "localhost".to_string(),
+        ),
+        (
+            "a caller that reached no address of this emulator's own",
+            None,
+            MODELLED_TARGET,
+            scheme_and_authority("the served base", UNSERVED_BASE).1,
+        ),
+    ]
+}
 
 /// How this suite READS an announced endpoint URL — the same reading a client dialling it
 /// does, taken off the URL as written rather than through a parser that normalises the
@@ -153,7 +198,7 @@ async fn an_announced_endpoint_carries_its_identity_as_the_leftmost_host_label()
         "omni-first-domain".to_string(),
         longest_name,
     ];
-    for (index, (case, host, uri, suffix)) in reached_addresses().into_iter().enumerate() {
+    for (index, (case, host, uri, authority)) in reached_names().into_iter().enumerate() {
         let name = names[index % names.len()].clone();
         // One emulator per row: an account holds at most one domain.
         let omni = Omni::new();
@@ -162,14 +207,13 @@ async fn an_announced_endpoint_carries_its_identity_as_the_leftmost_host_label()
         let case = format!("{case} as {name:?}");
         assert_identity_is_the_leftmost_host_label(&format!("{case} (CreateDomain)"), &created);
 
-        // The suffix is the one zone this service publishes its domain endpoints in, the same
-        // for every address this emulator was reached at, so the label sits on the address
-        // this emulator answers the domain at.
+        // The suffix the label sits on is the name the request reached this emulator at, so
+        // the label sits on the address this emulator answers the domain at.
         let endpoint = announced_endpoint(&case, &created.domain_endpoint_url);
         let (_label, announced_suffix) = endpoint.label_and_suffix();
         assert_eq!(
-            announced_suffix, suffix,
-            "case {case:?}: expected the suffix {suffix:?}, got {announced_suffix:?} in {:?}",
+            announced_suffix, authority,
+            "case {case:?}: expected the suffix {authority:?}, got {announced_suffix:?} in {:?}",
             created.domain_endpoint_url
         );
 
@@ -196,7 +240,7 @@ async fn an_announced_endpoint_carries_its_identity_as_the_leftmost_host_label()
 #[tokio::test]
 async fn a_rename_moves_only_the_name_derived_endpoint() {
     let omni = Omni::new();
-    let parts = signed_parts(Some("127.0.0.1:9297"), MODELLED_TARGET);
+    let parts = signed_parts(Some("localhost:9297"), MODELLED_TARGET);
     let created = omni.create_domain(&parts, "omni-rename-first").await;
     assert_identity_is_the_leftmost_host_label("the created domain", &created);
 
@@ -279,7 +323,7 @@ async fn a_rename_moves_only_the_name_derived_endpoint() {
 #[tokio::test]
 async fn an_announced_endpoint_is_served_from_the_stored_domain() {
     let omni = Omni::new();
-    let parts = signed_parts(Some("127.0.0.1:9297"), MODELLED_TARGET);
+    let parts = signed_parts(Some("localhost:9297"), MODELLED_TARGET);
     let created = omni.create_domain(&parts, "omni-host-served").await;
     let first_custom = the_custom_endpoint("the created domain", &created);
 

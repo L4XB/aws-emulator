@@ -5,17 +5,18 @@
 //! `Domain.customEndpointUrls` entry ("Additional endpoint URLs derived from the domain
 //! name").
 //!
-//! The RULE this suite asserts: each member is an `https` URL whose LEFTMOST HOST LABEL is
-//! the identity it belongs to — the domain's id for `domainEndpointUrl`, the domain's name
-//! for each `customEndpointUrls` entry — over the ONE zone this service publishes its domain
-//! endpoints in, with no port and no path. It follows that
+//! The RULE this suite asserts: both members are announced on THE ADDRESS THE REQUEST REACHED
+//! THIS EMULATOR AT, carrying the identity they belong to — the domain's id for
+//! `domainEndpointUrl`, the domain's name for each `customEndpointUrls` entry — as the
+//! LEFTMOST HOST LABEL of that address where it is a NAME, and in the reserved local path of
+//! that address where it is an ADDRESS, which admits no label in front of it. It follows that
 //!
-//! * the announced address does NOT follow the request: every request that reads one domain,
-//!   whatever address it reached this emulator at and however it carried that address, is
-//!   answered the same two URLs;
+//! * the announced address FOLLOWS the request: a caller reached at one address of this
+//!   emulator is handed that address, and never a name this service invented;
 //! * every operation that reports a domain (the create, the read, the patch) announces one
-//!   set of addresses, and a read leaves the record alone;
-//! * the published address is one this emulator SERVES: a fetch of it renders the stored
+//!   pair of addresses per address this emulator answers on, and a read leaves the record
+//!   alone;
+//! * the announced address is one this emulator SERVES: a fetch of it renders the stored
 //!   domain, and an address of the same shape naming a domain this emulator does not hold
 //!   renders no domain.
 //!
@@ -47,12 +48,24 @@ use omni::ops::update_domain::UpdateDomain;
 /// The region the suite signs for.
 pub(crate) const REGION: &str = "us-west-2";
 
-/// The ONE zone this service's domain endpoints are published in — the suffix every announced
-/// endpoint's identity label sits on, for every domain and every request.
+/// The base URL this emulator announces an address of its own at when a request reached it at
+/// no address of its own at all — a caller that addressed one of AWS's own hosts, or an
+/// in-process call — on an emulator served on no port, which is how this suite's harness
+/// stands it up. `smithy_server_runtime::UNSERVED_URL_BASE` is that base: a name RFC 6761
+/// reserves so that nothing resolves it, which is the truth about such a deployment.
+pub(crate) const UNSERVED_BASE: &str = "https://emulator.invalid";
+
+/// The reserved path a domain's endpoint is addressed BY ID at, on an address this emulator is
+/// reached at that admits no label in front of it: the namespace segment this tree reserves
+/// for a data plane, this service's own plane and the addressing that says an id follows.
 ///
-/// The model fixes no hostname, so this is the service's published endpoint identity, written
-/// out here rather than read off the code under test.
-pub(crate) const DOMAIN_ENDPOINT_ZONE: &str = "cloudwatch-omni.global.app.aws";
+/// Written out here rather than read off the code under test, so the suite states the
+/// addressing it expects.
+pub(crate) const DOMAIN_BY_ID_PATH: &str = "/_aws/cloudwatch-omni/domain";
+
+/// The same path for a domain addressed BY NAME, which is what `customEndpointUrls` is
+/// "derived from the domain name" means on such an address.
+pub(crate) const DOMAIN_BY_NAME_PATH: &str = "/_aws/cloudwatch-omni/domain-name";
 
 /// The request parts a row drives its calls with: a SigV4 credential scope naming this
 /// service and the Region the handlers record, the request target `uri`, and the `Host`
@@ -292,76 +305,128 @@ impl Omni {
     }
 }
 
-/// The addresses a request reaches this emulator at, every one of which is answered the SAME
-/// announced suffix: the zone this service publishes its domain endpoints in
-/// ([`DOMAIN_ENDPOINT_ZONE`]). The rows exist to prove that independence — an IP literal with
-/// a port, the loopback name on another port, a bracketed IPv6 literal, an address with no
-/// port, a second address of the interface, an absolute-form target carrying no header, one of
-/// AWS's own hosts (which is what an in-process call of another service addresses), any other
-/// named host, and no host at all.
+/// The addresses a request reaches this emulator at, each paired with the BASE its answer must
+/// announce the domain on: the address the request itself carried, where it carried one of
+/// this emulator's own, and the base an emulator served on no port reports for a caller that
+/// reached no address of its own ([`UNSERVED_BASE`]).
 ///
-/// Rows: (case, the `Host` header the request carried, the request target, the suffix).
+/// The rows span what the rule generalises over: an IP literal with a port, a loopback name on
+/// another port, a bracketed IPv6 literal, an address with no port, a second address of the
+/// interface, an absolute-form target carrying no header, one of AWS's own hosts (which is what
+/// an in-process call of another service addresses), any other named host, and no host at all.
+///
+/// A host that names a SERVICE is not an address of this emulator's — the front door's own host
+/// reader takes the first label of any name but a loopback one
+/// (`emulator_server::service_from_host`) — so those rows are announced the served base.
+///
+/// Rows: (case, the `Host` header the request carried, the request target, the announced base).
 pub(crate) fn reached_addresses() -> Vec<(&'static str, Option<&'static str>, &'static str, String)>
 {
-    let published = DOMAIN_ENDPOINT_ZONE.to_string();
     vec![
         (
             "an IPv4 literal with a port",
             Some("127.0.0.1:9297"),
             MODELLED_TARGET,
-            published.clone(),
+            "https://127.0.0.1:9297".to_string(),
         ),
         (
             "the loopback name on another port",
             Some("localhost:19297"),
             MODELLED_TARGET,
-            published.clone(),
+            "https://localhost:19297".to_string(),
         ),
         (
             "a bracketed IPv6 literal",
             Some("[::1]:443"),
             MODELLED_TARGET,
-            published.clone(),
+            "https://[::1]:443".to_string(),
         ),
         (
             "an address with no port",
             Some("127.0.0.1"),
             MODELLED_TARGET,
-            published.clone(),
+            "https://127.0.0.1".to_string(),
         ),
         (
             "another loopback address of the interface",
             Some("127.0.0.2:19297"),
             MODELLED_TARGET,
-            published.clone(),
+            "https://127.0.0.2:19297".to_string(),
         ),
         (
             "an absolute-form target and no header",
             None,
             "https://192.0.2.10:8443/service/CloudWatchOmniFrontend/operation/Unused",
-            published.clone(),
+            "https://192.0.2.10:8443".to_string(),
         ),
         (
             "a caller that addressed one of AWS's own hosts",
             Some("cloudwatch-omni.us-west-2.amazonaws.com"),
             MODELLED_TARGET,
-            published.clone(),
+            UNSERVED_BASE.to_string(),
         ),
         (
             "a caller that addressed some other named host",
             Some("omni.endpoint.example.test:8443"),
             MODELLED_TARGET,
-            published.clone(),
+            UNSERVED_BASE.to_string(),
         ),
-        ("no host at all", None, MODELLED_TARGET, published),
+        (
+            "no host at all",
+            None,
+            MODELLED_TARGET,
+            UNSERVED_BASE.to_string(),
+        ),
     ]
 }
 
-/// Assert that `domain` announces both endpoint members over `suffix` — the one zone this
-/// service publishes its domain endpoints in — with the domain's id as the leftmost label of
-/// one and its name as the leftmost label of the other, and no port or path on either.
-pub(crate) fn assert_announced_on(case: &str, domain: &Domain, suffix: &str) {
-    let expected_id_endpoint = format!("https://{}.{suffix}", domain.domain_id);
+/// The scheme and the `host[:port]` of `base`, as a client dialling it reads them.
+pub(crate) fn scheme_and_authority(case: &str, base: &str) -> (String, String) {
+    let (scheme, authority) = base
+        .split_once("://")
+        .unwrap_or_else(|| panic!("case {case:?}: {base:?} carries no scheme"));
+    (scheme.to_string(), authority.to_string())
+}
+
+/// Whether `authority` names an ADDRESS rather than a name — the authority a label cannot be
+/// prefixed to, since no resolver answers `<label>.<address>`.
+pub(crate) fn authority_is_an_address(authority: &str) -> bool {
+    let without_userinfo = authority.rsplit('@').next().unwrap_or(authority);
+    // A bracketed IPv6 literal carries its own colons inside the brackets, so its host is what
+    // sits between them; any other authority is split on the port separator.
+    let host = match without_userinfo.split_once(']') {
+        Some((bracketed, _port)) => bracketed.trim_start_matches('['),
+        None => without_userinfo
+            .split(':')
+            .next()
+            .unwrap_or(without_userinfo),
+    };
+    host.is_empty() || host.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// The address `identity` must be announced at, on an emulator reached at `base`, spelled out
+/// by this suite rather than read off the code under test: the identity as the leftmost host
+/// label of that base where it is a NAME, and the reserved local path of `addressing_path` on
+/// that base where it is an ADDRESS.
+pub(crate) fn expected_endpoint(
+    case: &str,
+    base: &str,
+    addressing_path: &str,
+    identity: &str,
+) -> String {
+    let (scheme, authority) = scheme_and_authority(case, base);
+    match authority_is_an_address(&authority) {
+        true => format!("{scheme}://{authority}{addressing_path}/{identity}"),
+        false => format!("{scheme}://{identity}.{authority}"),
+    }
+}
+
+/// Assert that `domain` announces both endpoint members on `base` — the address the request
+/// reached this emulator at — each carrying the identity it belongs to, and that both sit on
+/// that one address.
+pub(crate) fn assert_announced_on(case: &str, domain: &Domain, base: &str) {
+    let expected_id_endpoint =
+        expected_endpoint(case, base, DOMAIN_BY_ID_PATH, &domain.domain_id);
     assert_eq!(
         domain.domain_endpoint_url, expected_id_endpoint,
         "case {case:?}: expected domainEndpointUrl {expected_id_endpoint:?}, got {:?}",
@@ -371,68 +436,79 @@ pub(crate) fn assert_announced_on(case: &str, domain: &Domain, suffix: &str) {
         .name
         .clone()
         .unwrap_or_else(|| panic!("case {case:?}: the created domain reports its name"));
-    let expected_custom = vec![format!("https://{name}.{suffix}")];
+    let expected_custom = vec![expected_endpoint(case, base, DOMAIN_BY_NAME_PATH, &name)];
     let custom = domain.custom_endpoint_urls.clone().unwrap_or_default();
     assert_eq!(
         custom, expected_custom,
         "case {case:?}: expected customEndpointUrls {expected_custom:?}, got {custom:?}"
     );
+    let (_scheme, authority) = scheme_and_authority(case, base);
     for url in std::iter::once(&domain.domain_endpoint_url).chain(custom.iter()) {
-        let dialled = url
-            .strip_prefix("https://")
-            .unwrap_or_else(|| panic!("case {case:?}: {url:?} is not an https URL"));
         assert!(
-            !dialled.contains(':') && !dialled.contains('/'),
-            "case {case:?}: an announced URL carries no port and no path, got {url:?}"
+            url.contains(&authority),
+            "case {case:?}: an announced URL sits on the address this emulator was reached at \
+             ({base:?}), got {url:?}"
         );
     }
 }
 
-/// RULE: both endpoint members carry their own identity as the leftmost host label over the
-/// one zone this service publishes its domain endpoints in, whatever address the request
-/// reached this emulator at and whichever form it carried that address in.
+/// RULE: both endpoint members are announced on the address the request reached this emulator
+/// at, each carrying the identity it belongs to, whichever shape that address has and
+/// whichever form the request carried it in.
 #[tokio::test]
-async fn every_operation_announces_the_published_zone_whatever_address_the_request_reached() {
+async fn every_operation_announces_the_address_the_request_reached() {
     // Rows differ along the form the host arrived in and the address shape it named — see
     // [`reached_addresses`].
-    for (case, host, uri, suffix) in reached_addresses() {
+    for (case, host, uri, base) in reached_addresses() {
         // One emulator per row: an account holds at most one domain, so each row creates its
         // own.
         let omni = Omni::new();
         let parts = signed_parts(host, uri);
         let created = omni.create_domain(&parts, "omni-announced").await;
-        assert_announced_on(&format!("{case} (CreateDomain)"), &created, &suffix);
+        assert_announced_on(&format!("{case} (CreateDomain)"), &created, &base);
 
         let fetched = omni.get_domain(&parts, &created.domain_id).await;
-        assert_announced_on(&format!("{case} (GetDomain)"), &fetched, &suffix);
+        assert_announced_on(&format!("{case} (GetDomain)"), &fetched, &base);
 
         let renamed = omni
             .rename_domain(&parts, &created.domain_id, "omni-announced-renamed")
             .await;
-        assert_announced_on(&format!("{case} (UpdateDomain)"), &renamed, &suffix);
+        assert_announced_on(&format!("{case} (UpdateDomain)"), &renamed, &base);
     }
 }
 
-/// RULE: the announced address does not follow the request, so two readers reached at two
-/// addresses are handed the same two URLs — and the read writes nothing, so the record is
-/// unchanged when the first caller comes back.
+/// RULE: the announced address follows the REQUEST, so a reader reached at one address of this
+/// emulator is handed that address — and the read writes nothing, so the record each reader
+/// sees is the same domain.
 #[tokio::test]
-async fn every_reader_is_announced_the_same_addresses_and_the_read_leaves_the_record_alone() {
+async fn every_reader_is_announced_its_own_address_and_the_read_leaves_the_record_alone() {
     let omni = Omni::new();
     let first = signed_parts(Some("127.0.0.1:9297"), MODELLED_TARGET);
     let second = signed_parts(Some("localhost:19297"), MODELLED_TARGET);
     let created = omni.create_domain(&first, "omni-two-addresses").await;
-    assert_announced_on("the create's own address", &created, DOMAIN_ENDPOINT_ZONE);
+    assert_announced_on(
+        "the create's own address",
+        &created,
+        "https://127.0.0.1:9297",
+    );
 
     // Rows differ along the address the reader was reached at, in both orders, so neither
     // read can be answered from a value the other one left behind.
-    for (case, parts) in [
-        ("the other address", &second),
-        ("the create's address again", &first),
-        ("the other address once more", &second),
+    for (case, parts, base) in [
+        ("the other address", &second, "https://localhost:19297"),
+        (
+            "the create's address again",
+            &first,
+            "https://127.0.0.1:9297",
+        ),
+        (
+            "the other address once more",
+            &second,
+            "https://localhost:19297",
+        ),
     ] {
         let fetched = omni.get_domain(parts, &created.domain_id).await;
-        assert_announced_on(case, &fetched, DOMAIN_ENDPOINT_ZONE);
+        assert_announced_on(case, &fetched, base);
         assert_eq!(
             (
                 fetched.domain_id.as_str(),
@@ -451,10 +527,10 @@ async fn every_reader_is_announced_the_same_addresses_and_the_read_leaves_the_re
     }
 }
 
-/// RULE: the response announces the published zone over the wire too, whatever host the
-/// request stated — the whole point being that a client can open what it was handed.
+/// RULE: the response announces the address the request reached over the wire too — the whole
+/// point being that a client can open what it was handed.
 #[tokio::test]
-async fn the_wire_response_announces_the_published_zone_whatever_host_the_request_carried() {
+async fn the_wire_response_announces_the_host_the_request_carried() {
     let omni = Omni::new();
     let parts = signed_parts(Some("127.0.0.1:9297"), MODELLED_TARGET);
     let created = omni.create_domain(&parts, "omni-wire-endpoints").await;
@@ -463,7 +539,7 @@ async fn the_wire_response_announces_the_published_zone_whatever_host_the_reques
     // name on another port, and a bracketed IPv6 literal.
     for host in ["127.0.0.1:9297", "localhost:19297", "[::1]:443"] {
         let domain = omni.get_domain_over_the_wire(host, &created.domain_id).await;
-        assert_announced_on(host, &domain, DOMAIN_ENDPOINT_ZONE);
+        assert_announced_on(host, &domain, &format!("https://{host}"));
     }
 }
 

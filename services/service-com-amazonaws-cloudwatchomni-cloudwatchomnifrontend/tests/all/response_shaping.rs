@@ -884,19 +884,23 @@ async fn a_resources_own_aggregate_members_are_reported_empty_rather_than_omitte
         );
 
         // The endpoint URLs a domain publishes are addresses this emulator answers: each
-        // carries its own identity as the leftmost host label — the id for one, the name for
-        // the other — over the one zone this service publishes its domain endpoints in, and
-        // neither carries a region.
-        let published_zone = crate::domain_endpoint_addressing::DOMAIN_ENDPOINT_ZONE;
+        // announces its own identity — the id for one, the name for the other — on the address
+        // the request reached this emulator at, which for a request carrying no address of its
+        // own is the base an emulator served on no port reports, and neither carries a region.
+        let (_scheme, announced_authority) =
+            crate::domain_endpoint_addressing::scheme_and_authority(
+                case,
+                crate::domain_endpoint_addressing::UNSERVED_BASE,
+            );
         assert_eq!(
             fetched.domain_endpoint_url,
-            format!("https://{}.{published_zone}", fetched.domain_id),
+            format!("https://{}.{announced_authority}", fetched.domain_id),
             "case {case:?}: domainEndpointUrl is {:?}",
             fetched.domain_endpoint_url
         );
         assert_eq!(
             fetched.custom_endpoint_urls.as_deref(),
-            Some([format!("https://{name}.{published_zone}")].as_slice()),
+            Some([format!("https://{name}.{announced_authority}")].as_slice()),
             "case {case:?}: customEndpointUrls are {:?}",
             fetched.custom_endpoint_urls
         );

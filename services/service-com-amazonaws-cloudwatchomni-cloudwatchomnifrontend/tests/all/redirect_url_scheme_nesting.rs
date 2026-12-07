@@ -265,7 +265,7 @@ async fn a_redirect_is_refused_whatever_scheme_wraps_it_and_however_deeply() {
 /// answered for any nesting depth without the stack growing with it.
 #[test]
 fn a_wrapped_url_has_a_tuple_origin_only_one_level_deep() {
-    let endpoint = "https://d-omni.cloudwatch-omni.global.app.aws";
+    let endpoint = "https://d-omni.localhost:9297";
     let callback = format!("{endpoint}{CALLBACK_PATH}");
     let endpoint_origin = ::url::Url::parse(endpoint)
         .expect("a domain endpoint parses")

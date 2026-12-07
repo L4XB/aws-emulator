@@ -2021,8 +2021,8 @@ const OTHER_IDC_INSTANCE_ARN: &str = "arn:aws:sso:::instance/ssoins-fedcba098765
 /// `Domain.customEndpointUrls` is "Additional endpoint URLs derived from the domain
 /// name", against `domainEndpointUrl`'s "The HTTPS endpoint URL for accessing the
 /// domain", which [`create_domain_persists_a_record_get_domain_returns_it_verbatim`]
-/// already pins to the domain's ID. Each is an `https` URL carrying that identity as its
-/// LEFTMOST HOST LABEL over the one zone this service publishes its domain endpoints in.
+/// already pins to the domain's ID. Each is an `https` URL announcing that identity on the
+/// address the request reached this emulator at.
 fn custom_endpoint_url(name: &str) -> String {
     announced_endpoint_url(name)
 }
@@ -2032,13 +2032,16 @@ fn domain_endpoint_url(domain_id: &str) -> String {
     announced_endpoint_url(domain_id)
 }
 
-/// The URL the endpoint of `identity` is announced as: the identity as the leftmost label of
-/// the host, over the published zone, with no port and no path.
+/// The URL the endpoint of `identity` is announced as for a request of this suite's harness:
+/// its requests carry no address of this emulator's own, so the answer is announced on the
+/// base an emulator served on no port reports — a NAME nothing resolves, which is the truth
+/// about such a deployment — and the identity is the leftmost label of it.
 fn announced_endpoint_url(identity: &str) -> String {
-    format!(
-        "https://{identity}.{}",
-        crate::domain_endpoint_addressing::DOMAIN_ENDPOINT_ZONE
-    )
+    let (_scheme, authority) = crate::domain_endpoint_addressing::scheme_and_authority(
+        "an announced endpoint",
+        crate::domain_endpoint_addressing::UNSERVED_BASE,
+    );
+    format!("https://{identity}.{authority}")
 }
 
 /// The members of a domain that `UpdateDomain`'s input cannot name, rendered for

@@ -31,8 +31,11 @@ use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
 use omni::ops::types::Domain;
 
 /// The address this suite's requests reach the emulator at, and so the authority its domains
-/// are announced over.
-const REACHED_ADDRESS: &str = "127.0.0.1:9297";
+/// are announced on: a loopback NAME, because this suite drives the HOST addressing and a name
+/// is the address that takes an identity as its leftmost label. (An address literal admits no
+/// label, and such an endpoint carries its identity in the local path instead —
+/// `crate::domain_endpoint_owned_address` covers that half.)
+const REACHED_ADDRESS: &str = "localhost:9297";
 
 /// The `host[:port]` an announced endpoint URL is dialled at — everything between the scheme
 /// and the path, as written.

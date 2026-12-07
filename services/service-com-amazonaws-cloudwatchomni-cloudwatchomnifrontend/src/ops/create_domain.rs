@@ -172,6 +172,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx);
+        // The address this emulator is reached at, which is where this domain's two endpoint
+        // members are announced: read once, before the store is taken, so the create and its
+        // idempotent replay announce it the same way.
+        let announced_base = crate::state::announced_endpoint_base(ctx);
         let mut store = state.lock();
 
         // @idempotencyToken: a replay returns the record the token already created
@@ -190,9 +194,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             // Announced through the one projection every answer that carries a domain goes
             // through, so the replayed create states the addresses this emulator serves that
-            // domain at — the same two the first create handed out.
+            // domain at for the caller that replayed it.
             return Ok(CreateDomainOutput {
-                domain: crate::state::announced_domain(&existing.domain),
+                domain: crate::state::announced_domain(&announced_base, &existing.domain),
             });
         }
 
@@ -218,10 +222,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             domain_arn: crate::state::domain_arn(&region, &domain_id),
             name: Some(input.name.clone()),
             identity_providers: input.identity_providers.clone(),
-            domain_endpoint_url: crate::state::domain_endpoint_url(&domain_id),
-            custom_endpoint_urls: Some(crate::state::custom_endpoint_urls(Some(
-                input.name.as_str(),
-            ))),
+            domain_endpoint_url: crate::state::domain_endpoint_url(&announced_base, &domain_id),
+            custom_endpoint_urls: Some(crate::state::custom_endpoint_urls(
+                &announced_base,
+                Some(input.name.as_str()),
+            )),
             identity_center_application_arn: crate::state::identity_center_application_arn(
                 &input.identity_providers,
                 input.identity_provider_configuration.as_ref(),

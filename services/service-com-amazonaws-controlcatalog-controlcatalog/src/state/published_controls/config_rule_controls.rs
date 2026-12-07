@@ -217,9 +217,11 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "kms-cmk-not-scheduled-for-deletion",
-        name: "Checks if AWS KMS keys (KMS keys) are not scheduled for deletion in AWS Key \
+        // The implementing rule's own published text, which names the key by the one name
+        // the service publishes for it rather than glossing it with a second parenthetical.
+        name: "Checks if AWS KMS keys are not scheduled for deletion in AWS Key \
                Management Service (AWS KMS)",
-        description: "Checks if AWS KMS keys (KMS keys) are not scheduled for deletion in \
+        description: "Checks if AWS KMS keys are not scheduled for deletion in \
                       AWS Key Management Service (AWS KMS). The rule is NON_COMPLIANT if \
                       KMS keys are scheduled for deletion.",
         behavior: DETECTIVE,
@@ -227,7 +229,9 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("KMS_CMK_NOT_SCHEDULED_FOR_DELETION"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the first of its detective controls over
+        // AWS Key Management Service.
+        designators: &["CONFIG.KMS.DT.1"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -339,18 +343,22 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     // --- public and network exposure ---------------------------------------
     ControlSeed {
         slug: "s3-bucket-acl-prohibited",
-        name: "Checks if Amazon Simple Storage Service (Amazon S3) buckets allow user \
+        // The implementing rule's own published text, which capitalises the resource the
+        // way the rule's own title does and states its criterion over buckets in general.
+        name: "Checks if Amazon Simple Storage Service (Amazon S3) Buckets allow user \
                permissions through access control lists (ACLs)",
-        description: "Checks if Amazon Simple Storage Service (Amazon S3) buckets allow \
+        description: "Checks if Amazon Simple Storage Service (Amazon S3) Buckets allow \
                       user permissions through access control lists (ACLs). The rule is \
-                      NON_COMPLIANT if ACLs are configured for user access in an Amazon \
-                      S3 bucket.",
+                      NON_COMPLIANT if ACLs are configured for user access in Amazon S3 \
+                      Buckets.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("S3_BUCKET_ACL_PROHIBITED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the sixteenth of its detective controls
+        // over Amazon S3.
+        designators: &["CONFIG.S3.DT.16"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -361,16 +369,19 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "subnet-auto-assign-public-ip-disabled",
-        name: "Checks if Amazon Virtual Private Cloud (Amazon VPC) subnets are assigned a \
-               public IP address",
-        description: "Checks if Amazon Virtual Private Cloud (Amazon VPC) subnets are \
-                      assigned a public IP address. The rule is NON_COMPLIANT if Amazon \
-                      VPC has subnets that are assigned a public IP address.",
+        // Control Tower publishes this control, so the catalog publishes Control Tower's
+        // own control name and description for it, which state the condition the control
+        // detects and both the compliant and the non-compliant outcome.
+        name: "Detect whether any Amazon VPC subnets are assigned a public IP address",
+        description: "Detects whether any Amazon VPC subnets are assigned a public IP \
+                      address. The rule is COMPLIANT if Amazon VPC subnets do not have a \
+                      public IP address assigned. The rule is NON_COMPLIANT if Amazon VPC \
+                      has subnets that are assigned a public IP address.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("SUBNET_AUTO_ASSIGN_PUBLIC_IP_DISABLED"),
-        control_tower_identifier: None,
+        control_tower_identifier: Some("AWS-GR_SUBNET_AUTO_ASSIGN_PUBLIC_IP_DISABLED"),
         designators: NO_DESIGNATORS,
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
@@ -384,15 +395,19 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         slug: "internet-gateway-authorized-vpc-only",
         name: "Checks if internet gateways are attached to an authorized virtual private \
                cloud (Amazon VPC)",
+        // The implementing rule's own published text, whose criterion names the rule
+        // parameter listing the gateways' authorized virtual private clouds.
         description: "Checks if internet gateways are attached to an authorized virtual \
                       private cloud (Amazon VPC). The rule is NON_COMPLIANT if internet \
-                      gateways are attached to an unauthorized VPC.",
+                      gateways are attached to a VPC not listed in AuthorizedVpcIds.",
         behavior: DETECTIVE,
         severity: HIGH,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("INTERNET_GATEWAY_AUTHORIZED_VPC_ONLY"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the seventeenth of its detective controls
+        // over Amazon EC2.
+        designators: &["CONFIG.EC2.DT.17"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -480,7 +495,9 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("RDS_LOGGING_ENABLED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the twenty-seventh of its detective
+        // controls over Amazon RDS.
+        designators: &["CONFIG.RDS.DT.27"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -631,16 +648,19 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "rds-multi-az-support",
-        name: "Checks if high availability is enabled for your RDS DB instances",
-        description: "Checks if high availability is enabled for your RDS DB instances. \
-                      The rule is NON_COMPLIANT if the DB instance is not configured with \
-                      multiple Availability Zones.",
+        // The implementing rule's own published text, which states what the rule checks
+        // and adds no compliance clause of its own.
+        name: "Checks whether high availability is enabled for your RDS DB instances",
+        description: "Checks whether high availability is enabled for your RDS DB \
+                      instances.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("RDS_MULTI_AZ_SUPPORT"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the thirty-third of its detective controls
+        // over Amazon RDS.
+        designators: &["CONFIG.RDS.DT.33"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -675,17 +695,20 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "secretsmanager-secret-unused",
-        name: "Checks if AWS Secrets Manager secrets have been accessed within a specified \
-               number of days",
-        description: "Checks if AWS Secrets Manager secrets have been accessed within a \
-                      specified number of days. The rule is NON_COMPLIANT if a secret has \
-                      not been accessed in 'unusedForDays' number of days.",
+        // The implementing rule's own published text, which states the window the rule
+        // judges a secret's last access against.
+        name: "Checks if AWS Secrets Manager secrets have been accessed within 90 days",
+        description: "Checks if AWS Secrets Manager secrets have been accessed within 90 \
+                      days. The rule is NON_COMPLIANT if a secret has not been accessed \
+                      in 90 days.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("SECRETSMANAGER_SECRET_UNUSED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the third of its detective controls over
+        // Secrets Manager.
+        designators: &["CONFIG.SECRETSMANAGER.DT.3"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -834,5 +857,45 @@ pub(super) const PUBLISHED_CONFIG_RULE_CATALOG_RECORDS: &[PublishedCatalogRecord
         slug: "secretsmanager-using-cmk",
         identifier: "cvyb00yl82opa9octif63s9b1",
         release_time: Some(1_594_771_200),
+    },
+    PublishedCatalogRecord {
+        slug: "internet-gateway-authorized-vpc-only",
+        identifier: "1d908j9c0qtyr5vq7mora1ht2",
+        release_time: Some(1_558_310_400),
+    },
+    PublishedCatalogRecord {
+        slug: "kms-cmk-not-scheduled-for-deletion",
+        identifier: "4kbh6euysu0ufxhdzh76kq6rd",
+        release_time: Some(1_559_174_400),
+    },
+    // Released with the controls over CloudWatch log-group retention, CloudFront default
+    // root objects and Application Load Balancer web ACLs above, which carry the same
+    // instant: one release, one instant.
+    PublishedCatalogRecord {
+        slug: "rds-logging-enabled",
+        identifier: "3a7k1z5o943itc77t9ekmnykr",
+        release_time: Some(1_594_166_400),
+    },
+    PublishedCatalogRecord {
+        slug: "rds-multi-az-support",
+        identifier: "uoq8qmmfrrflt27ud1nb5cc7",
+        release_time: Some(1_474_416_000),
+    },
+    PublishedCatalogRecord {
+        slug: "s3-bucket-acl-prohibited",
+        identifier: "b8a1se57djwbr7y1vmk45gs4e",
+        release_time: Some(1_637_193_600),
+    },
+    // Released with the control over certificate transparency logging above, which carries
+    // the same instant: one release, one instant.
+    PublishedCatalogRecord {
+        slug: "secretsmanager-secret-unused",
+        identifier: "cyhjhc3mpovjzguuvlzsneso3",
+        release_time: Some(1_779_840_000),
+    },
+    PublishedCatalogRecord {
+        slug: "subnet-auto-assign-public-ip-disabled",
+        identifier: "50z1ot237wl8u1lv5ufau6qqo",
+        release_time: Some(1_638_230_400),
     },
 ];

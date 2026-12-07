@@ -92,8 +92,17 @@ pub(crate) fn catalog_arn(kind: &str, identifier: &str) -> String {
     format!("arn:aws:controlcatalog:::{kind}/{identifier}")
 }
 
-/// POST one list request and require the modeled 200.
-async fn list_page(router: &MultiServiceRouter, uri: &str, body: &str, case: &str) -> Value {
+/// POST one request to the mounted service and require the modeled 200.
+///
+/// `pub(crate)`: the ONE signed POST this target makes against the Control Catalog, so a
+/// sibling suite reading a single entry back goes through the same front door as the
+/// paginated walk below rather than building a second request of its own.
+pub(crate) async fn post_ok(
+    router: &MultiServiceRouter,
+    uri: &str,
+    body: &str,
+    case: &str,
+) -> Value {
     let request = http::Request::builder()
         .method("POST")
         .uri(format!("http://localhost{uri}"))
@@ -159,7 +168,7 @@ pub(crate) async fn listed_by_arn(
         } else {
             format!("{path}?{}", query.join("&"))
         };
-        let page = list_page(router, &uri, body, case).await;
+        let page = post_ok(router, &uri, body, case).await;
         let items = page
             .get(items_key)
             .and_then(Value::as_array)

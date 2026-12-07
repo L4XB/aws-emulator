@@ -39,3 +39,56 @@ Actual (emulator): the two stacks deploy and both SetAlarmState calls are accept
 4. cloudwatch.SetAlarmState(AlarmName=<control stack's alarm>, StateValue='ALARM', StateReason='positive control').
 5. sqs.ReceiveMessage(QueueUrl=<control stack's queue>, MaxNumberOfMessages=10, WaitTimeSeconds=5) in a loop: expect one SNS envelope whose Message has AlarmName=<control alarm> and NewStateValue='ALARM'. Observed: nothing arrives, on either queue.
 6. Then poll the restricted stack's queue for an absence window: expect it to stay empty (this half can only be graded once step 5 delivers).
+
+## Resolution
+
+* Cause 1 — "a `SetAlarmState('ALARM')` on a deployed alarm delivers no `AlarmActions`
+  notification" — is DECLINED: every leg the report describes is served, and the step the report
+  says never happens does happen. Driven through the whole assembled service set over the same
+  four wires a client uses — the control estate (the topic's own default policy) and the twin
+  whose declared `AWS::SNS::TopicPolicy` action list omits `SNS:Publish`, standing side by side in
+  one account, the twin forced first — the control queue holds exactly one message whose `Body` is
+  the SNS envelope (`Type` = `Notification`, `TopicArn` = the stack's topic) and whose `Message`
+  parses to a document with `AlarmName` = the control stack's alarm and `NewStateValue` = `ALARM`,
+  while the twin's queue holds nothing and the twin alarm's own history records the refused
+  publish. The same was measured on the emulator a client STARTS by the fixer of
+  `issues/things-that-now-work/20261124T033148Z-cloudwatch-sns-the-cfn-alarm-restricted-topic-policy.md`:
+  each stack reaches `CREATE_COMPLETE` under 0.75 s, `SetAlarmState` answers in tens of
+  milliseconds and the notification is on the control queue 3.5 ms after the force — 1.49 s for
+  the whole scenario up to the absence window.
+* What the check is cut off by is its OWN absence window, which it holds on the restricted queue
+  for at least as long as the control took and in practice for tens of seconds, on top of two
+  deploys, inside a 60 s per-check cap. That is harness wall-clock time no emulator change can
+  shorten, which is why the cut lands in `_poll_for_notification`, the helper BOTH of the check's
+  polls go through, rather than at an assertion. The same reason is already recorded for this
+  trace id in
+  `issues/things-that-now-work/20261124T033148Z-cloudwatch-sns-the-cfn-alarm-restricted-topic-policy.md`,
+  `issues/things-that-now-work/20261114T170523Z-cloudwatch-sns-a-cfn-deployed-alarm-s-sns.md`,
+  `issues/things-that-now-work/20261114T083920Z-cloudwatch-sns-a-cfn-deployed-aws-sns-topicpolicy.md`
+  and `issues/things-that-now-work/20261029T182452Z-cloudwatch-sns-alarm-actions-cfn-alarms-are-never.md`.
+  The open issue `20261126T150900Z-cloudwatch-sns-the-cfn-deployed-alarm-sns-sqs.md` carries the
+  same trace id and the same cause; it is left where it is rather than closed from here, because
+  moving another issue's report is not this change's to make.
+* What this change adds are the two axes of that chain no test pinned. Both deploy the estate the
+  report describes — a queue, the topic it is subscribed to, the queue policy that lets SNS write
+  to it (its grant scoped to the publishing topic with `aws:SourceArn`), an alarm whose
+  `AlarmActions` is that topic, and, per row, the declared topic policy — through
+  CloudFormation's own wire:
+  * `core/router/tests/all/cloudwatch_cfn_generated_alarm_notification_envelope.rs` spans the
+    estate's IDENTIFICATION (a template spelling the queue's, the topic's and the ALARM's names
+    out, against one leaving all three to CloudFormation, where the alarm is driven by the
+    physical id `DescribeStackResources` reports for it) and asserts the whole envelope the
+    subscriber routes on — `Type`, `TopicArn`, `MessageId` — before the document inside it.
+  * `core/router/tests/all/cloudwatch_cfn_unnamed_alarm_notification_grant.rs` spans the GRANT the
+    declared document makes over a generated-name estate: no document at all, a least-privilege
+    action list that omits the publish, that same list with the publish added, and an action
+    wildcard — so between the two least-privilege rows the action set is the only difference
+    there is.
+* No handler changed, because each already implements the rule: the dispatch and the topic-policy
+  reading
+  (`services/service-com-amazonaws-cloudwatch-graniteserviceversion20100801/src/state/alarm_actions.rs`
+  and `.../state/alarm_actions/sns_topic_authorization.rs`), the force itself
+  (`.../src/ops/set_alarm_state.rs`), the notification envelope
+  (`services/service-com-amazonaws-sns-amazonsimplenotificationservice/src/ops/publish.rs`) and
+  the `AWS::SNS::*` / `AWS::SQS::*` / `AWS::CloudWatch::Alarm` providers
+  (`services/service-com-amazonaws-cloudformation-cloudformation/src/state/provisioner/cloudwatch_alarms.rs`).

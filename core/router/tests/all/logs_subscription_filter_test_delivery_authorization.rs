@@ -26,7 +26,8 @@
 //! to it, the stream's own resource policy), how its `Action` and `Resource` elements cover the
 //! call (the exact action, a wildcard action on every resource, the sibling batch action, the
 //! other vendor's action, another stream's ARN), whether an explicit deny stands beside the
-//! grant, WHOSE role governs the write (the filter's own, and the one a `PutDestination` logical
+//! grant, whether any document is in force on the governing role at all, WHOSE role governs the
+//! write (the filter's own, and the one a `PutDestination` logical
 //! destination carries), and the case nothing is known about at all — a role this account's IAM
 //! holds nothing under, which grounds no refusal.
 //!
@@ -519,7 +520,9 @@ fn rows() -> Vec<Row> {
             governs: Governs::TheFiltersOwnRole,
             served: true,
         },
-        // The recorded case: the role is assumable by CloudWatch Logs and allowed nothing.
+        // A role carrying NO identity policy at all: nothing in force judged the delivery, so the
+        // refusal states the stream to check rather than an authorization answer
+        // ([`refusal_message`]).
         Row {
             case: "a role carrying no identity policy at all",
             name: "no-policy",
@@ -618,7 +621,7 @@ fn rows() -> Vec<Row> {
             served: true,
         },
         Row {
-            case: "a Firehose destination whose role allows nothing",
+            case: "a Firehose destination whose role carries no document at all",
             name: "firehose-no-policy",
             vendor: Vendor::Firehose,
             held: true,
@@ -651,7 +654,7 @@ fn rows() -> Vec<Row> {
             served: true,
         },
         Row {
-            case: "a logical destination whose own role allows nothing",
+            case: "a logical destination whose own role carries no document at all",
             name: "logical-allows-nothing",
             vendor: Vendor::Kinesis,
             held: true,

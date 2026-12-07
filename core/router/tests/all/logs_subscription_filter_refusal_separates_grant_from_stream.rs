@@ -12,9 +12,9 @@
 //! so `arn:aws:sts::<account>:assumed-role/<role name>/<session>` of the configuration's own
 //! role), the action that service authorizes the write under, the destination resource the request
 //! named, and which document withheld it. The stream-state wording — the answer a RETRY resolves —
-//! is reserved for a configuration whose write nothing judged: a role this service cannot assume at
-//! all, and a role carrying no permissions document for either side to decide the write with, both
-//! leaving the destination's service with nothing to answer. Either refusal stores no
+//! is reserved for a configuration whose write NOTHING judged: a role this service cannot assume
+//! at all leaving the destination's service with nothing to answer, and a role carrying no
+//! permissions document for either side to decide the write with. Either refusal stores no
 //! filter and writes no record. A configuration the write IS allowed for is stored, reported back,
 //! and the record reaches the stream.
 //!

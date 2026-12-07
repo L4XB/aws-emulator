@@ -374,13 +374,20 @@ enum Withheld {
 }
 
 impl Withheld {
-    /// The reason clause the authorization answer closes with.
-    fn clause(self, action: &str) -> String {
-        match self {
+    /// The whole refusal this answer earns for a destination of kind `kind`: the delivery this
+    /// service could not make, then the authorization answer of the service owning the destination
+    /// — the session the write was to be made as, the action that service authorizes it under, the
+    /// destination resource, and the clause naming the rule that withheld it.
+    fn message(self, kind: &str, session: &str, action: &str, destination: &str) -> String {
+        let clause = match self {
             Self::Default => format!("because no identity-based policy allows the {action} action"),
             Self::RoleDeny => "with an explicit deny in an identity-based policy".to_string(),
             Self::DestinationDeny => "with an explicit deny in a resource-based policy".to_string(),
-        }
+        };
+        format!(
+            "Could not deliver test message to specified {kind} stream. User: {session} is not \
+             authorized to perform: {action} on resource: {destination} {clause}"
+        )
     }
 }
 
@@ -551,12 +558,11 @@ async fn a_withheld_test_delivery_is_refused_with_the_authorization_answer() {
             .await;
 
         let action = row.vendor.write_action();
-        let expected = format!(
-            "Could not deliver test message to specified {} stream. User: {} is not authorized to \
-             perform: {action} on resource: {destination} {}",
+        let expected = row.withheld.message(
             row.vendor.kind(),
-            session_arn(row.name),
-            row.withheld.clause(action),
+            &session_arn(row.name),
+            action,
+            &destination,
         );
         assert_eq!(
             status, 400,

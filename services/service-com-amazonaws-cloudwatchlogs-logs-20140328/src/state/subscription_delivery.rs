@@ -690,9 +690,9 @@ struct WithheldWrite {
     reason: Option<String>,
 }
 
-/// The write of one test record to `destination_arn` that is withheld from `role_arn`, and `None`
-/// where it is not withheld — which is also every case nothing was learned about, the cases the
-/// two readings above refuse nothing for.
+/// What the documents in force answered about the write of one test record to `destination_arn`
+/// under `role_arn`, and `None` where they leave the write to the role — which is also every case
+/// nothing was learned about, the cases the two readings above refuse nothing for.
 async fn withheld_write(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -894,9 +894,9 @@ pub async fn missing_destination_resource_message(
     }
 }
 
-/// AWS's refusal for a configuration whose TEST MESSAGE could not be delivered because the STREAM
-/// ITSELF is not usable: the delivery sentence above closed by the stream state to check — fixed
-/// text whose one variable part is the KIND of stream the configuration names
+/// AWS's refusal for a configuration whose TEST MESSAGE could not be delivered and that no
+/// authorization answer stands behind: the delivery sentence above closed by the stream state to
+/// check — fixed text whose one variable part is the KIND of stream the configuration names
 /// ([`destination_type`]), and nothing of the request's own values.
 ///
 /// This is the wording of every case NO service answered anything about the write: a stream that

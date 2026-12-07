@@ -4112,12 +4112,11 @@ pub fn metadata_table_encryption_refusal(
 /// rather than its schema ([`MALFORMED_XML_CODE`], which is what a document that does not
 /// validate earns).
 ///
-/// The sentence is therefore this family's own: S3 answers every semantic refusal of an S3
-/// Metadata configuration payload [`INVALID_REQUEST_CODE`] under the TERSE sentence
-/// ([`TERSE_INVALID_REQUEST_MESSAGE`]), which states that the request as given is not one it
-/// can carry out and nothing of the request itself — recorded behaviour for these same
-/// payloads, which `tests/all/xml_payload_semantic_refusals.rs` holds this service to for a
-/// `ConfigurationState` outside the set its own enum publishes.
+/// The sentence names the combination S3 refuses and the member to drop to get the disable the
+/// request asked for ([`metadata_table_disable_with_encryption_message`], where that wording
+/// lives), with the `table` the update was about as its only variable part — this condition has
+/// a published sentence of its own, so it is not answered with the TERSE sentence
+/// ([`TERSE_INVALID_REQUEST_MESSAGE`]) a payload value outside its own enum earns.
 ///
 /// ONE place for the rule, so the two updates that carry the pair — the annotation table's and
 /// the inventory table's, the only `*TableConfigurationUpdates` shapes with both members
@@ -4126,9 +4125,10 @@ pub fn metadata_table_encryption_refusal(
 pub fn metadata_table_encryption_beside_a_disable_refusal(
     configuration_state: &str,
     encryption: Option<&crate::ops::types::MetadataTableEncryptionConfiguration>,
-) -> Option<&'static str> {
+    table: &str,
+) -> Option<String> {
     (encryption.is_some() && configuration_state != METADATA_CONFIGURATION_STATE_ENABLED)
-        .then_some(TERSE_INVALID_REQUEST_MESSAGE)
+        .then(|| metadata_table_disable_with_encryption_message(table))
 }
 
 /// The `InvalidRequest` message the journal table record expiration settings `expiration`

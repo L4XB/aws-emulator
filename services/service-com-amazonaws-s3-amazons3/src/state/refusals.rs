@@ -1999,6 +1999,38 @@ pub const METADATA_TABLE_ENCRYPTION_KEY_REQUIRED_MESSAGE: &str =
     "When sseAlgorithm is set to \"aws:kms\", you must specify a value for KmsKeyArn. Either \
      set sseAlgorithm to \"AES256\", or specify the KmsKeyArn value, and then try again.";
 
+/// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for an update that DISABLES one of an
+/// S3 Metadata configuration's tables while also carrying an encryption configuration for it.
+///
+/// An update of such a table "to enable or disable the [table], or to update its associated IAM
+/// role" (`UpdateBucketMetadataAnnotationTableConfiguration`'s own documentation) cannot change
+/// the encryption of a table it is taking away, so S3 states the combination it refuses and the
+/// member to drop to get the disable it was asked for. The sentence's only variable part is
+/// which table of the configuration the request was about — `table` is that table's own name
+/// ([`crate::state::METADATA_ANNOTATION_TABLE_NAME`] and the other two), the way every other
+/// place in this service names one — and the rest is fixed text carrying nothing of the request.
+///
+/// The two shapes that carry both members name the annotation and the inventory table
+/// (`smithy_query(query="shape",shape="AnnotationTableConfigurationUpdates,InventoryTableConfigurationUpdates")`),
+/// so the article in front of the table's name is "an" for either; the assertion below keeps the
+/// sentence correct for the names it is formatted over.
+pub fn metadata_table_disable_with_encryption_message(table: &str) -> String {
+    format!(
+        "When you're disabling an {table} table, you can't change its encryption \
+         configuration. To disable the {table} table, remove the encryption configuration from \
+         the request, and then try again."
+    )
+}
+
+// The sentence writes the article "an" in front of the table's name, so it is only correct for
+// the names it is formatted over — the two tables whose updates carry an encryption
+// configuration at all.
+const _: () = assert!(
+    METADATA_ANNOTATION_TABLE_NAME.as_bytes()[0] == b'a'
+        && METADATA_INVENTORY_TABLE_NAME.as_bytes()[0] == b'i',
+    "the disable-with-encryption sentence's article is only right for a vowel-initial table name"
+);
+
 /// The code S3 answers a BATCH delete one of whose `Object` entries names no key at all:
 /// `UserKeyMustBeSpecified`, HTTP 400 ([`INVALID_ARGUMENT_STATUS`], the status every refusal
 /// of a value the request carried is rendered at).

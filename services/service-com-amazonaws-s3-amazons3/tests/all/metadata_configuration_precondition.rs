@@ -61,6 +61,21 @@ const INVALID_REQUEST_STATUS: u16 = 400;
 /// as given, is not one S3 can carry out.
 const TERSE_INVALID_REQUEST_MESSAGE: &str = "Request invalid";
 
+/// The sentence it carries for an update that takes the ANNOTATION table away while also
+/// carrying an encryption configuration for it: fixed text naming the combination refused and
+/// the member to drop, about the table of the configuration the request was about.
+const ANNOTATION_DISABLE_WITH_ENCRYPTION_MESSAGE: &str =
+    "When you're disabling an annotation table, you can't change its encryption configuration. \
+     To disable the annotation table, remove the encryption configuration from the request, and \
+     then try again.";
+
+/// See [`ANNOTATION_DISABLE_WITH_ENCRYPTION_MESSAGE`] — the same sentence about the INVENTORY
+/// table, the other table of a configuration whose update carries that container.
+const INVENTORY_DISABLE_WITH_ENCRYPTION_MESSAGE: &str =
+    "When you're disabling an inventory table, you can't change its encryption configuration. \
+     To disable the inventory table, remove the encryption configuration from the request, and \
+     then try again.";
+
 /// The sentence it carries for a metadata table whose encryption names the KMS algorithm with
 /// no key ARN beside it: fixed text naming the member to set and the two values
 /// `TableSseAlgorithm` publishes.
@@ -173,7 +188,10 @@ fn handler_rule_rows() -> Vec<Row> {
             case: "the annotation table, an encryption configuration beside a disable",
             subresource: "metadataAnnotationTable",
             payload: annotation_updates("DISABLED", Some(encryption_of("AES256", None)), None),
-            once_configured: Some((INVALID_REQUEST_CODE, TERSE_INVALID_REQUEST_MESSAGE)),
+            once_configured: Some((
+                INVALID_REQUEST_CODE,
+                ANNOTATION_DISABLE_WITH_ENCRYPTION_MESSAGE,
+            )),
         },
         Row {
             case: "the annotation table, the KMS algorithm with no key ARN beside it",
@@ -185,7 +203,10 @@ fn handler_rule_rows() -> Vec<Row> {
             case: "the inventory table, an encryption configuration beside a disable",
             subresource: "metadataInventoryTable",
             payload: inventory_updates("DISABLED", Some(encryption_of("AES256", None))),
-            once_configured: Some((INVALID_REQUEST_CODE, TERSE_INVALID_REQUEST_MESSAGE)),
+            once_configured: Some((
+                INVALID_REQUEST_CODE,
+                INVENTORY_DISABLE_WITH_ENCRYPTION_MESSAGE,
+            )),
         },
         Row {
             case: "the journal table, a retention below the published floor",

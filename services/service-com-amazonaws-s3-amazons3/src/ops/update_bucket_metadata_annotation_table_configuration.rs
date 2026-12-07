@@ -287,6 +287,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) = crate::state::metadata_table_encryption_beside_a_disable_refusal(
             &updates.configuration_state,
             updates.encryption_configuration.as_ref(),
+            crate::state::METADATA_ANNOTATION_TABLE_NAME,
         ) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::INVALID_REQUEST_CODE,

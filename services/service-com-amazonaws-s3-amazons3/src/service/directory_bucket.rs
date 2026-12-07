@@ -207,13 +207,14 @@ pub const COPYING_SOURCE_OBJECT_TAGS: &str = "copying source objects with Object
 /// (Not Implemented)" (`CopyObjectRequest$AnnotationDirective`) — the rule, the copy's remedy
 /// and the status.
 ///
-/// The sentence is the one recorded for the COPY of annotations into such a bucket: FIXED text
-/// naming the plane and the bucket KIND, rather than the [`unsupported_message`] family that
-/// names a feature of the addressed bucket. It is ONE sentence for the whole rule — the copy
-/// and the annotation operations ask the same bucket for the same plane and are told the same
-/// thing — rather than one recorded sentence per call.
+/// Recorded behaviour: FIXED text phrased about the CAPABILITY of the bucket the call
+/// addressed, naming neither that bucket, nor the key, nor the annotation — what a caller has
+/// to change is the bucket it asks. It is ONE sentence for the whole rule — the copy and the
+/// annotation operations ask the same bucket for the same plane and are told the same thing —
+/// rather than one sentence per call, and it is not the [`unsupported_message`] family's, which
+/// words a FEATURE of the addressed bucket into a sentence of its own.
 pub const ANNOTATIONS_UNSUPPORTED_MESSAGE: &str =
-    "Annotations are not supported for S3 directory buckets.";
+    "This bucket does not support Object Annotation.";
 
 /// The one bucket-configuration document a DIRECTORY bucket's endpoint parses.
 ///

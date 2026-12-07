@@ -113,8 +113,9 @@ const PRECONDITION_FAILED_MESSAGE: &str = "At least one of the pre-conditions yo
 
 /// The refusal every call asking a DIRECTORY bucket for annotations earns.
 const NOT_IMPLEMENTED_CODE: &str = "NotImplemented";
-/// See [`NOT_IMPLEMENTED_CODE`].
-const ANNOTATIONS_UNSUPPORTED_MESSAGE: &str = "Annotations are not supported for S3 directory buckets.";
+/// See [`NOT_IMPLEMENTED_CODE`] — the sentence that refusal publishes: the capability of the
+/// bucket the call addressed, with nothing of the request in it.
+const ANNOTATIONS_UNSUPPORTED_MESSAGE: &str = "This bucket does not support Object Annotation.";
 
 /// The sentence a self-copy that would change nothing about the object earns.
 const SELF_COPY_MESSAGE: &str = "This copy request is illegal because it is trying to copy an \

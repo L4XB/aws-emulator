@@ -297,6 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .inventory_table_configuration
                 .encryption_configuration
                 .as_ref(),
+            crate::state::METADATA_INVENTORY_TABLE_NAME,
         ) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::INVALID_REQUEST_CODE,

@@ -260,10 +260,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The provider is stored and reported WITHOUT the scheme: `GetOpenIDConnectProvider`
-        // answers the host-and-path form that "corresponds to the iss claim in the
-        // provider's OpenID Connect ID tokens" (`$Url`) and that the ARN is built from, so
-        // a client matching a token's issuer against the provider compares like for like.
+        // The provider is stored and reported WITHOUT the scheme AND WITHOUT any other
+        // change: `GetOpenIDConnectProvider` answers the host-and-path form that
+        // "corresponds to the iss claim in the provider's OpenID Connect ID tokens"
+        // (`$Url`) and that the ARN is built from, so a client matching a token's issuer
+        // against the provider compares like for like. The host, the port it does or does
+        // not carry and the path are the REGISTERED issuer's, never this emulator's own
+        // endpoint.
         let url = host_and_path.to_string();
 
         // "You cannot register more than 100 client IDs with a single IAM OIDC provider"
@@ -396,25 +399,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.open_id_connect_providers.insert(
             arn.clone(),
             crate::state::OpenIdConnectProviderRecord {
+                // The registered issuer, scheme removed and nothing else rewritten: it is
+                // what a read of the provider reports
+                // (`crate::state::OpenIdConnectProviderRecord::reported_url`), so no part
+                // of the address this create was served at reaches the stored value.
                 url,
-                // The address of THIS emulator this create was served at, settled here and
-                // kept with the provider: a read of the provider announces its issuer on
-                // that address whenever the registered issuer is one of AWS's own hosts,
-                // since the service hosting such an issuer is emulated here and publishes
-                // it at this emulator's endpoint
-                // (`crate::state::OpenIdConnectProviderRecord::reported_url`). `None` on an
-                // emulator with no address of its own to announce — an in-process call with
-                // no socket behind it — where there is no endpoint to publish and the
-                // issuer is reported as registered.
-                announced_authority:
-                    ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
-                        ctx.parts(),
-                    )
-                    .or_else(|| {
-                        ::service_common::data_plane_addressing::served_endpoint_authority(
-                            ctx.endpoint().as_str(),
-                        )
-                    }),
                 client_id_list,
                 thumbprint_list,
                 create_date: crate::state::now(),

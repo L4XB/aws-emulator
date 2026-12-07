@@ -4,26 +4,24 @@
 //! REGISTERED and does not move under the address a later read is served at, end to end over
 //! the awsQuery wire.
 //!
-//! RULE: a provider's reported URL is the registered issuer, scheme removed, announced on the
-//! address this emulator was reached at WHEN THE PROVIDER WAS CREATED for an issuer under one
-//! of AWS's own endpoint zones — a service this emulator emulates hosts such an issuer and
-//! publishes it at this emulator's endpoint — and the registered host-and-path itself for an
-//! issuer nothing here hosts. Either way the value belongs to the provider rather than to the
-//! call that reports it: a client that configured a trust relationship against the announced
-//! issuer must still find that issuer after this emulator has been restarted on another port,
-//! so a read served elsewhere reports what the create settled. The ARN is derived from the
-//! registered text alone, so it never names a serving address.
+//! RULE: a provider's reported URL is the registered issuer with its scheme removed and
+//! nothing else rewritten, so it belongs to the provider rather than to the call that reports
+//! it or the one that registered it: neither the create's nor the read's serving address
+//! reaches any part of the value. A client that configured a trust relationship against the
+//! registered issuer must still find that issuer after this emulator has been restarted on
+//! another port. The ARN is derived from the registered text alone, so it never names a
+//! serving address either.
 //!
 //! `tests/all/open_id_connect_published_url.rs` spans the HOSTS an issuer is registered
 //! under, at one fixed serving address. This suite spans the other axis the rule generalises
 //! over: the serving address itself — at create time and, independently, at read time — so a
-//! read that derived any part of the `Url` from its OWN request is caught whatever that
-//! request's authority happens to be. The rows therefore differ along the serving host and
-//! port (two ports on one host, two hosts on one port, and a base carrying no port at all),
-//! along whether the create and the read are served at the SAME address, and along the
-//! issuer's own form (host alone, one path segment, nested segments, an issuer carrying a
-//! port, an issuer AWS hosts, and an issuer whose authority is the very address the emulator
-//! answers on).
+//! create or a read that derived any part of the `Url` from its OWN request is caught
+//! whatever that request's authority happens to be. The rows therefore differ along the
+//! serving host and port (two ports on one host, two hosts on one port, and a base carrying
+//! no port at all), along whether the create and the read are served at the SAME address, and
+//! along the issuer's own form (host alone, one path segment, nested segments, an issuer
+//! carrying a port, an issuer AWS hosts, and an issuer whose authority is the very address the
+//! emulator answers on).
 //!
 //! The awsQuery harness is `tests/all/user_lifecycle.rs`'s, the served router the one
 //! `tests/all/open_id_connect_published_url.rs` owns, and the ARN derivation the one
@@ -45,38 +43,10 @@ fn authority_of(base: &str) -> &str {
     after_scheme.split('/').next().unwrap_or(after_scheme)
 }
 
-/// Whether the registered issuer `registered` is hosted under one of AWS's own endpoint
-/// zones, which is what decides whether a read announces it on this emulator's own address.
-///
-/// The zones are the shared list
-/// (`service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`), read here through
-/// the host of the registered issuer.
-fn aws_hosted(registered: &str) -> bool {
-    let host = issuer_of(registered)
-        .split('/')
-        .next()
-        .unwrap_or_default()
-        .split(':')
-        .next()
-        .unwrap_or_default();
-    [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"]
-        .iter()
-        .any(|zone| host.ends_with(zone))
-}
-
-/// What a read must report for the provider registered as `registered` by a create served at
-/// `created_at`: the registered host-and-path, on the authority of that create's own endpoint
-/// when the issuer is one AWS hosts.
-fn expected_url(registered: &str, created_at: &str) -> String {
-    let stored = issuer_of(registered);
-    if !aws_hosted(registered) {
-        return stored.to_string();
-    }
-    let authority = authority_of(created_at);
-    match stored.split_once('/') {
-        Some((_host, path)) => format!("{authority}/{path}"),
-        None => authority.to_string(),
-    }
+/// What a read must report for the provider registered as `registered`: the registered
+/// host-and-path, whichever address served the create or the read.
+fn expected_url(registered: &str) -> String {
+    issuer_of(registered).to_string()
 }
 
 /// The addresses this emulator is served at across the suite: a loopback address with the
@@ -134,7 +104,7 @@ async fn the_reported_url_is_the_one_the_create_settled() {
                 "case {case:?} created at {created_at:?}: expected the ARN of the registered \
                  issuer {expected_arn:?}, got {arn:?}"
             );
-            let settled = expected_url(registered, created_at);
+            let settled = expected_url(registered);
 
             for read_at in SERVED_BASES {
                 // The address this emulator answers on MOVES under the stored record — a

@@ -214,13 +214,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         Ok(GetOpenIDConnectProviderOutput {
             // "The URL that the IAM OIDC provider resource object is associated with"
-            // (`$Url`): the issuer the create REGISTERED, scheme-stripped, announced on the
-            // address this emulator is reached at when that issuer is one of AWS's own
-            // hosts — the service hosting such an issuer is emulated here and serves its
-            // discovery document and key set at this emulator's endpoint, and the URL a
-            // read reports is the address a relying party fetches them from. The path and
-            // every other character are the registered ones, so the value still names the
-            // same provider (`crate::state::OpenIdConnectProviderRecord::reported_url`).
+            // (`$Url`): the issuer the create REGISTERED, with its scheme stripped and
+            // nothing else rewritten, so the host, the port it does or does not carry and
+            // the path are the registered issuer's rather than those of the endpoint
+            // serving this read
+            // (`crate::state::OpenIdConnectProviderRecord::reported_url`).
             url: Some(provider.reported_url()),
             client_id_list: Some(provider.client_id_list.clone()),
             thumbprint_list: Some(provider.thumbprint_list.clone()),

@@ -3,22 +3,19 @@
 //! The `Url` a read of an IAM OIDC provider REPORTS, end to end over the awsQuery wire.
 //!
 //! RULE: a provider's reported URL is the registered issuer with its `https://` scheme
-//! removed — "the URL of the identity provider … should correspond to the iss claim in the
-//! provider's OpenID Connect ID tokens" (`CreateOpenIDConnectProvider$Url`) — announced on
-//! the address THIS emulator is reached at whenever the registered issuer sits under one of
-//! AWS's own endpoint zones. Such an issuer belongs to a service this emulator emulates, and
-//! that service publishes the issuer at this emulator's endpoint with the path AWS gives it
-//! kept as it is, so the announced authority is the one the provider's discovery document and
-//! key set are served on — which is what a relying party does with the value: it fetches
-//! `<Url>/.well-known/openid-configuration`. Every other registered issuer names an identity
-//! provider OUTSIDE the emulated partition, which nothing here hosts, and is reported exactly
-//! as registered. The path, the port and every other character after the authority are the
-//! registered ones either way.
+//! removed and nothing else rewritten — "the URL of the identity provider … should correspond
+//! to the iss claim in the provider's OpenID Connect ID tokens"
+//! (`CreateOpenIDConnectProvider$Url`), and "the URL that the IAM OIDC provider resource
+//! object is associated with" (`GetOpenIDConnectProvider$Url`) is that registered URL. So the
+//! authority of the reported value — its host, and the port it does or does not carry — is
+//! the registered issuer's, whichever host that is and whichever address of this emulator
+//! served the create or the read: a relying party compares the value with the `iss` claim of
+//! the tokens it validates and builds the provider's condition keys and trust policies from
+//! it, and all of those name the issuer the caller registered.
 //!
 //! The URL is also the provider's identity: its ARN is derived from the registered text, and
 //! "you cannot register the same provider multiple times in a single Amazon Web Services
-//! account", so the ARN names the registered issuer whatever the read announces, and the
-//! second create for one issuer collides on the text the request carried.
+//! account", so the second create for one issuer collides on the text the request carried.
 //!
 //! The suite is a TABLE whose rows differ along what the rule generalises over: whether the
 //! host is one AWS itself publishes an endpoint at, which service's endpoint it is, which AWS
@@ -26,8 +23,8 @@
 //! path or a port at all, and whether the host is a third-party one.
 //!
 //! The awsQuery harness is `tests/all/user_lifecycle.rs`'s, driven here against a router
-//! SERVED at an address — which is what the production router is, and what gives the
-//! announced authority a host to name.
+//! SERVED at an address — which is what the production router is, and what gives a read an
+//! endpoint authority it could wrongly report in place of the issuer's.
 
 use std::sync::Arc;
 
@@ -39,8 +36,8 @@ use crate::user_lifecycle::{account_id, call, element};
 /// form a client on this machine can reach.
 const SERVED_BASE: &str = "https://127.0.0.1:9297";
 
-/// Its `host:port` — the authority a read announces an AWS-hosted issuer on, and the one no
-/// third-party issuer may acquire.
+/// Its `host:port` — the authority of the endpoint serving every call here, which no
+/// registered issuer below carries and which therefore may appear in no reported `Url`.
 const SERVED_AUTHORITY: &str = "127.0.0.1:9297";
 
 /// A router serving only this service over one shared engine, SERVED at `base` — the state
@@ -61,79 +58,69 @@ pub(crate) fn served_router(base: &str) -> MultiServiceRouter {
     router
 }
 
-/// One row: the issuer URL the create registers, the `Url` every read must report, and the
-/// resource portion of the ARN the create derives.
+/// One row: the issuer URL the create registers and the host-and-path every read of the
+/// provider must report, which is also what its ARN names.
 struct Reported {
     case: &'static str,
     /// The `Url` the create carries, scheme included, as a caller supplies one.
     registered: &'static str,
-    /// What a read must report, with no scheme, for a provider created and read at
-    /// [`SERVED_BASE`].
-    reported: &'static str,
-    /// The registered host-and-path, which the provider's ARN names whatever the read
-    /// announces.
+    /// The registered host-and-path: what a read must report, and what the provider's ARN
+    /// names.
     identity: &'static str,
 }
 
-/// Rows spanning the hosts an issuer is registered under. The AWS endpoint zones are the
-/// shared list (`service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`), which
-/// carries `api.aws` and `amazonaws.com.cn` beside `amazonaws.com`.
+/// Rows spanning the hosts an issuer is registered under, including hosts under AWS's own
+/// endpoint zones (the shared list
+/// `service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES` carries `api.aws` and
+/// `amazonaws.com.cn` beside `amazonaws.com`), whose authority is reported as registered like
+/// any other.
 const REPORTED: &[Reported] = &[
     Reported {
         case: "a user-pool issuer of a service this emulator also emulates",
         registered: "https://cognito-idp.us-west-2.amazonaws.com/us-west-2_A1b2C3d4E",
-        reported: "127.0.0.1:9297/us-west-2_A1b2C3d4E",
         identity: "cognito-idp.us-west-2.amazonaws.com/us-west-2_A1b2C3d4E",
     },
     Reported {
         case: "an issuer of another AWS service, with several path segments",
         registered: "https://oidc.eks.eu-west-1.amazonaws.com/id/7A1B2C3D4E5F",
-        reported: "127.0.0.1:9297/id/7A1B2C3D4E5F",
         identity: "oidc.eks.eu-west-1.amazonaws.com/id/7A1B2C3D4E5F",
     },
     Reported {
         case: "an AWS-hosted issuer carrying no path at all",
         registered: "https://oidc.eks.us-east-1.amazonaws.com",
-        reported: "127.0.0.1:9297",
         identity: "oidc.eks.us-east-1.amazonaws.com",
     },
     Reported {
         case: "an AWS-hosted issuer in the dual-stack endpoint zone",
         registered: "https://oidc.eks.us-east-2.api.aws/id/9F8E7D6C5B4A",
-        reported: "127.0.0.1:9297/id/9F8E7D6C5B4A",
         identity: "oidc.eks.us-east-2.api.aws/id/9F8E7D6C5B4A",
     },
     Reported {
         case: "an AWS-hosted issuer in the China partition's endpoint zone",
         registered: "https://cognito-idp.cn-north-1.amazonaws.com.cn/cn-north-1_A1b2C3d4E",
-        reported: "127.0.0.1:9297/cn-north-1_A1b2C3d4E",
         identity: "cognito-idp.cn-north-1.amazonaws.com.cn/cn-north-1_A1b2C3d4E",
     },
     Reported {
         case: "a third-party issuer",
         registered: "https://server.example.com/oidc",
-        reported: "server.example.com/oidc",
         identity: "server.example.com/oidc",
     },
     Reported {
         case: "a third-party host that merely ends in an AWS zone's label",
         registered: "https://amazonaws.com.example.net/oidc",
-        reported: "amazonaws.com.example.net/oidc",
         identity: "amazonaws.com.example.net/oidc",
     },
     Reported {
         case: "an issuer whose host carries a port",
         registered: "https://server.example.com:8443/oidc",
-        reported: "server.example.com:8443/oidc",
         identity: "server.example.com:8443/oidc",
     },
 ];
 
-/// RULE: the `Url` a read reports is the registered host-and-path on the authority this
-/// emulator answers on for an issuer AWS hosts, and the registered host-and-path itself for
-/// any other — while the provider's ARN names the registered issuer in both cases.
+/// RULE: the `Url` a read reports is the registered host-and-path, whichever host the issuer
+/// sits on — and the provider's ARN names that same registered text.
 #[tokio::test]
-async fn a_read_reports_the_issuer_on_an_address_that_serves_it() {
+async fn a_read_reports_the_registered_issuer() {
     for row in REPORTED {
         // One account per row, so the provider a read reports is this row's.
         let router = served_router(SERVED_BASE);
@@ -198,27 +185,19 @@ async fn a_read_reports_the_issuer_on_an_address_that_serves_it() {
             );
             let url = element(&body, "Url");
             assert_eq!(
-                url, row.reported,
+                url, row.identity,
                 "case {:?}: expected read {attempt} to report {:?}, got {url:?}",
-                row.case, row.reported
+                row.case, row.identity
             );
-            // An issuer this emulator does not host keeps its own authority, so it never
-            // acquires this emulator's address.
-            if row.reported == row.identity {
-                assert!(
-                    !url.contains(SERVED_AUTHORITY),
-                    "case {:?}: expected read {attempt} to carry none of this emulator's own \
-                     address {SERVED_AUTHORITY:?}, got {url:?}",
-                    row.case
-                );
-            } else {
-                assert!(
-                    url.starts_with(SERVED_AUTHORITY),
-                    "case {:?}: expected read {attempt} to announce the issuer on \
-                     {SERVED_AUTHORITY:?}, got {url:?}",
-                    row.case
-                );
-            }
+            // No registered issuer here is addressed at this emulator's own endpoint, so a
+            // reported URL carrying that endpoint's authority is one derived from the call
+            // rather than from the registration.
+            assert!(
+                !url.contains(SERVED_AUTHORITY),
+                "case {:?}: expected read {attempt} to carry none of this emulator's own \
+                 address {SERVED_AUTHORITY:?}, got {url:?}",
+                row.case
+            );
         }
     }
 }

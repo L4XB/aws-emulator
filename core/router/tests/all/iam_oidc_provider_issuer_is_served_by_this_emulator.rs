@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The issuer an IAM OIDC provider PUBLISHES is an address this emulator answers OIDC
-//! discovery on — driven through the whole assembled router.
+//! An IAM OIDC provider reports the issuer it was REGISTERED with, and a provider registered
+//! from the issuer this emulator announces for a user pool therefore reports an address this
+//! emulator answers OIDC discovery on — driven through the whole assembled router.
 //!
 //! Two services and one engine, so this is a router suite: the identity provider is a user
 //! pool of the Amazon Cognito user pools service (signing name `cognito-idp`), which serves
 //! the issuer's well-known documents, and the registration is IAM's
 //! (`CreateOpenIDConnectProvider` / `GetOpenIDConnectProvider`).
 //!
-//! The RULE the rows assert, one level above the recorded case (a provider registered from a
-//! user pool's AWS-documented issuer URL, read back announcing a real-AWS host nothing in the
-//! emulated environment answers on):
+//! The RULE the rows assert:
 //!
-//! > The `Url` a read of an OIDC provider reports is an address a relying party
-//! > DEREFERENCES — it fetches `<Url>/.well-known/openid-configuration` and then the key set
-//! > that document locates — so for an issuer hosted under one of AWS's own endpoint zones,
-//! > which is an issuer a service this emulator emulates publishes, the reported value
-//! > carries the `host[:port]` this emulator answers on with the registered path kept as it
-//! > is, and those documents are served there. An issuer at any other host is a third-party
-//! > identity provider nothing here hosts, and is reported exactly as registered.
+//! > The `Url` a read of an OIDC provider reports is the issuer the create REGISTERED with
+//! > only its `https://` scheme removed — "the URL that the IAM OIDC provider resource object
+//! > is associated with" (`GetOpenIDConnectProvider$Url`) — so its host, the port it does or
+//! > does not carry and its path are the registered issuer's, whichever host that is and
+//! > whatever address of this emulator served the call. A relying party DEREFERENCES the
+//! > value — it fetches `<Url>/.well-known/openid-configuration` and then the key set that
+//! > document locates — so a provider registered from the issuer this emulator announces for
+//! > a pool reports a value those documents are served at here.
 //!
 //! The rows span what the rule generalises over: whether the registered issuer's host is one
 //! AWS publishes an endpoint at, and which form of a user pool's issuer was registered (the
@@ -253,7 +253,7 @@ fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
                     (
                         "the pool's issuer in AWS's own documented form",
                         format!("https://cognito-idp.{REGION}.amazonaws.com/{pool_id}"),
-                        format!("{SERVED_AUTHORITY}/{pool_id}"),
+                        format!("cognito-idp.{REGION}.amazonaws.com/{pool_id}"),
                     ),
                     (
                         "the same pool's issuer as this emulator announces it",
@@ -273,6 +273,15 @@ fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
                         &url, expected,
                         "case {case:?}: expected the read to report {expected:?}, got {url:?}"
                     );
+                    // Only an issuer REGISTERED on this emulator's address carries it: no
+                    // part of the reported value comes from the endpoint that served a call.
+                    assert_eq!(
+                        url.contains(SERVED_AUTHORITY),
+                        issuer.contains(SERVED_AUTHORITY),
+                        "case {case:?}: expected this emulator's own address \
+                         {SERVED_AUTHORITY:?} in the reported issuer only where the \
+                         registration carried it, got {url:?}"
+                    );
                     // The provider's IDENTITY is the registered text: its ARN names the
                     // issuer the account registered, whatever a read announces it on.
                     let registered = issuer
@@ -285,10 +294,11 @@ fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
                     );
                 }
 
-                // 3. The announced issuer of the pool-backed providers is an address this
-                //    emulator SERVES: the discovery document fetched under it names it and
+                // 3. The issuer this emulator announces for the pool is an address it
+                //    SERVES, so a provider registered from it reports a value a relying party
+                //    dereferences here: the discovery document fetched under it names it and
                 //    locates a key set that is served too.
-                for (case, _issuer, expected) in rows.iter().take(2) {
+                for (case, _issuer, expected) in rows.iter().skip(1).take(1) {
                     let announced = format!("https://{expected}");
                     let discovered =
                         fetch(&router, case, &format!("{announced}{OPENID_CONFIGURATION}")).await;
@@ -321,14 +331,18 @@ fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
                     );
                 }
 
-                // 4. And the third-party issuer is NOT announced on this emulator's address:
-                //    nothing here hosts it, so the read reports the host the account
+                // 4. And neither the AWS-documented host nor the third-party one acquires
+                //    this emulator's address: each keeps the authority the account
                 //    registered.
-                let (_case, _issuer, third_party) = &rows[2];
-                assert!(
-                    !third_party.contains(SERVED_AUTHORITY),
-                    "a third-party issuer must keep its own authority, got {third_party:?}"
-                );
+                for (case, _issuer, reported) in rows.iter().filter(|(_, _, reported)| {
+                    reported != &format!("{SERVED_AUTHORITY}/{pool_id}")
+                }) {
+                    assert!(
+                        !reported.contains(SERVED_AUTHORITY),
+                        "case {case:?}: an issuer registered elsewhere must keep its own \
+                         authority, got {reported:?}"
+                    );
+                }
             });
         })
         .expect("spawn the sized thread")

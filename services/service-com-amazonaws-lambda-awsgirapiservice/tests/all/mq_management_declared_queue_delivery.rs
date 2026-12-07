@@ -24,12 +24,27 @@
 //! with the messages published over the broker's `amqps://` endpoint; this one is the other
 //! half: the queue that does NOT exist when the mapping is made, declared and fed over the
 //! broker's management API afterwards.
+//!
+//! Nothing here is decided by how fast the host runs. Every span the chain takes is waited for
+//! as the CONDITION it ends in, and the end of the chain — the line the handler's run left in
+//! the log group, what the mapping reports of its last pass, and what the management API
+//! reports of the drained queue — is waited for as ONE settled reading ([`settled_delivery`]),
+//! because a pass whose invocation was not accepted hands its batch BACK to the queue for the
+//! next pass to take: a reader that stopped at the first of the three would read the other two
+//! at an instant of its own choosing in the middle of a redelivery. The suite also joins the
+//! one stream of invocations the suites that RUN handlers share
+//! ([`crate::invoke_request_id::one_invocation_stream_at_a_time`]), since this emulator serves
+//! at most `state::execution::max_concurrent_runs` invocations at once for the whole process
+//! and this target runs its suites in parallel.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_lambda_awsgirapiservice::state::LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED;
+use service_com_amazonaws_lambda_awsgirapiservice::state::{
+    LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED, LAST_PROCESSING_RESULT_NO_RECORDS,
+    LAST_PROCESSING_RESULT_OK,
+};
 use smithy_server_runtime::MultiServiceRouter;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -37,8 +52,9 @@ use tokio::time::Instant;
 
 use crate::event_source_mappings::{
     await_mapping_state, create_mapping, create_request, create_running_function, get_mapping,
-    mq_call, LOOK_AGAIN, STATE_ENABLED,
+    mq_call, Answer, LOOK_AGAIN, STATE_ENABLED,
 };
+use crate::invoke_request_id::one_invocation_stream_at_a_time;
 use crate::mq_event_source_delivery::AcceptTheEmulatorsCertificate;
 use crate::sqs_event_source_log_delivery::{emulator, logged_lines};
 
@@ -77,7 +93,12 @@ const BROKER_RUNNING: &str = "RUNNING";
 const BUDGET: Duration = Duration::from_secs(120);
 
 /// The `Timeout` the function runs inside, in seconds.
-const FUNCTION_TIMEOUT: i64 = 10;
+///
+/// Generous, because this suite asserts nothing about the span the handler's own run takes: a
+/// run a loaded host held up for longer than a tight `Timeout` would be answered as a
+/// timed-out invocation and its batch handed back to the queue, so a limit this suite does not
+/// test would be deciding what it reads.
+const FUNCTION_TIMEOUT: i64 = 60;
 
 /// The handler the function runs: it writes one line per record it was handed, naming the
 /// queue key the batch arrived under and the message's own body — so a line in the log group is
@@ -283,14 +304,67 @@ async fn result_until(router: &MultiServiceRouter, uuid: &str, wanted: &str) -> 
     }
 }
 
-/// Read the function's log group until it holds the line, answering every line last read.
-async fn lines_until(router: &MultiServiceRouter, case: &str, group: &str, wanted: &str) -> Vec<String> {
+/// What a pass over a queue the broker DOES hold reports of itself: the reading of a pass that
+/// handed a batch over, and the reading of one that found the queue there and empty — which is
+/// what a later pass of this suite's own mapping records once the batch it delivered is gone.
+const RESULTS_OF_A_REACHED_QUEUE: [&str; 2] =
+    [LAST_PROCESSING_RESULT_OK, LAST_PROCESSING_RESULT_NO_RECORDS];
+
+/// What the end of the chain reports at ONE instant: every line the function's log group
+/// holds, what `GetEventSourceMapping` reports of the mapping, and what the management API
+/// reports of the queue it consumed.
+struct Delivered {
+    lines: Vec<String>,
+    mapping: Answer,
+    queue: Answered,
+}
+
+/// Look at all three until they have settled TOGETHER — the handler's line is in the log
+/// group, the mapping still reports [`STATE_ENABLED`] and reports a pass over a queue it
+/// reached, and the queue holds nothing — answering whatever was last read.
+///
+/// Waited for as one condition because they are one chain and its steps are not atomic: a pass
+/// takes the message off the queue, hands it to the function, the run writes its line, and the
+/// pass records its result only once that invocation has been decided — and a pass whose
+/// invocation was NOT accepted hands the batch back to the queue, so the line of a run that
+/// was not accepted can be in the group while the message is waiting for the pass that
+/// delivers it. Each reading is the one the assertions below are made on, so none of them is
+/// read at an instant in the middle of that chain.
+///
+/// Bounded by [`BUDGET`], which fails only when the chain did not happen at all: nothing here
+/// is asserted about elapsed time.
+async fn settled_delivery(
+    router: &MultiServiceRouter,
+    case: &str,
+    port: u16,
+    uuid: &str,
+    group: &str,
+    wanted: &str,
+) -> Delivered {
     let deadline = Instant::now() + BUDGET;
     loop {
         let lines = logged_lines(router, case, group).await;
-        let held = lines.iter().any(|line| line.contains(wanted));
-        if held || Instant::now() >= deadline {
-            return lines;
+        let mapping = get_mapping(router, uuid).await;
+        let queue = management(
+            case,
+            port,
+            "GET",
+            &format!("/api/queues/{ENCODED_VIRTUAL_HOST}/{QUEUE}"),
+            None,
+        )
+        .await;
+        let settled = lines.iter().any(|line| line.contains(wanted))
+            && mapping.string("State").as_deref() == Some(STATE_ENABLED)
+            && mapping
+                .string("LastProcessingResult")
+                .is_some_and(|result| RESULTS_OF_A_REACHED_QUEUE.contains(&result.as_str()))
+            && queue.json().pointer("/messages") == Some(&json!(0));
+        if settled || Instant::now() >= deadline {
+            return Delivered {
+                lines,
+                mapping,
+                queue,
+            };
         }
         tokio::time::sleep(LOOK_AGAIN).await;
     }
@@ -303,6 +377,9 @@ async fn lines_until(router: &MultiServiceRouter, case: &str, group: &str, wante
 /// function.
 #[tokio::test]
 async fn a_queue_declared_over_the_management_api_is_consumed_by_the_waiting_mapping() {
+    // The one invocation this suite makes joins the stream the suites that run handlers share,
+    // so the run it waits for is not starved by theirs while the whole target runs in parallel.
+    let _stream = one_invocation_stream_at_a_time().await;
     let case = "a queue declared after the mapping was made";
     let router = emulator();
     let (broker_arn, console, port) = running_broker(&router, case).await;
@@ -438,42 +515,49 @@ async fn a_queue_declared_over_the_management_api_is_consumed_by_the_waiting_map
     );
 
     // ---- The waiting mapping consumes it: the handler's own run says so. ----
+    // The whole settled end of the chain is waited for as one condition, and every assertion
+    // below is made on the readings that wait answered.
     let wanted = expected_line();
-    let lines = lines_until(&router, case, &group, &wanted).await;
+    let delivered = settled_delivery(&router, case, port, &uuid, &group, &wanted).await;
     assert!(
-        lines.iter().any(|line| line.contains(&wanted)),
-        "case {case:?}: expected the function's log group to hold {wanted:?}, got {lines:?}"
+        delivered.lines.iter().any(|line| line.contains(&wanted)),
+        "case {case:?}: expected the function's log group to hold {wanted:?}, got {:?}",
+        delivered.lines
     );
 
     // The mapping is the one it was: still polling, and no longer reporting that it cannot
     // reach its source.
-    let settled = get_mapping(&router, &uuid).await;
     assert_eq!(
-        settled.string("State").as_deref(),
+        delivered.mapping.string("State").as_deref(),
         Some(STATE_ENABLED),
         "case {case:?}: the mapping keeps polling once its queue is there, got {}",
-        settled.text()
+        delivered.mapping.text()
     );
     assert_ne!(
-        settled.string("LastProcessingResult").as_deref(),
+        delivered.mapping.string("LastProcessingResult").as_deref(),
         Some(LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED),
         "case {case:?}: the reading of a reachable source replaces the connect failure, got {}",
-        settled.text()
+        delivered.mapping.text()
+    );
+    let reading = delivered.mapping.string("LastProcessingResult");
+    assert!(
+        reading
+            .as_deref()
+            .is_some_and(|result| RESULTS_OF_A_REACHED_QUEUE.contains(&result)),
+        "case {case:?}: expected the reading of a pass over the queue it reached, one of \
+         {RESULTS_OF_A_REACHED_QUEUE:?}, got {reading:?}"
     );
 
     // And the queue it drained is reported as empty by the same management API.
-    let drained = management(
-        case,
-        port,
-        "GET",
-        &format!("/api/queues/{ENCODED_VIRTUAL_HOST}/{QUEUE}"),
-        None,
-    )
-    .await;
     assert_eq!(
-        drained.json().pointer("/messages"),
+        delivered.queue.status, 200,
+        "case {case:?}: the console must report the queue the mapping drained, got {} {:?}",
+        delivered.queue.status, delivered.queue.body
+    );
+    assert_eq!(
+        delivered.queue.json().pointer("/messages"),
         Some(&json!(0)),
         "case {case:?}: the mapping took what it delivered out of the queue, got {:?}",
-        drained.body
+        delivered.queue.body
     );
 }

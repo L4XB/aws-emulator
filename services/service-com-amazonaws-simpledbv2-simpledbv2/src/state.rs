@@ -11,8 +11,14 @@
 //! and the items those domains hold ([`simpledb_domains`]). A domain enters the
 //! registry from the operator's declaration ([`EXISTING_DOMAINS_ENV`]), from a stored
 //! export, and from a `CreateDomain` on the Amazon SimpleDB 2009-04-15 query API this
-//! endpoint serves ([`crate::service::sdb_query_api`]); a name the registry does not
-//! hold is the modelled `NoSuchDomainException`. A value that is not a SimpleDB domain
+//! endpoint serves ([`crate::service::sdb_query_api`]), and leaves it on that API's
+//! `DeleteDomain`, which removes the domain and its items and nothing else: an export
+//! is a resource of its own and its record outlives the domain it exported. So a
+//! domain a request names to ACT on must be in the registry
+//! ([`ComAmazonawsSimpledbv2Simpledbv2State::has_domain`]), while a filter over the
+//! stored records resolves against the records too
+//! ([`ComAmazonawsSimpledbv2Simpledbv2State::knows_domain`]); a name neither holds is
+//! the modelled `NoSuchDomainException`. A value that is not a SimpleDB domain
 //! name at all never reaches that lookup: its FORM is judged first
 //! ([`domain_name_rejection`]), which is also the screen the declaration goes through.
 
@@ -466,11 +472,31 @@ impl ComAmazonawsSimpledbv2Simpledbv2State {
 
     /// Whether this account holds a domain named `domain_name`.
     ///
-    /// This is the precondition `StartDomainExport` and a `ListExports` `domainName`
-    /// filter resolve before they mint or enumerate anything, and whose failure is the
-    /// modelled `NoSuchDomainException`.
+    /// This is the precondition `StartDomainExport` resolves before it mints anything —
+    /// an export is STARTED against a live domain — and whose failure is the modelled
+    /// `NoSuchDomainException`. A report over the stored records resolves its filter
+    /// against [`Self::knows_domain`] instead, because a record outlives the domain it
+    /// names.
     pub fn has_domain(&self, domain_name: &str) -> bool {
         self.domains.contains_key(domain_name)
+    }
+
+    /// Whether this service holds ANY record of a domain named `domain_name`: the
+    /// account's registry holds it, or a stored export names it.
+    ///
+    /// This is what a report's `domainName` filter resolves against. An export is a
+    /// resource of its own, so deleting the domain it exported (the 2009-04-15
+    /// `DeleteDomain`) removes the registry entry and leaves the export records
+    /// untouched; resolving a filter against the registry alone would then refuse a
+    /// name whose summaries the same enumeration still reports. The answer is DERIVED
+    /// from the authoritative record store rather than kept in a second index, so it
+    /// cannot drift from what the enumeration reports.
+    pub fn knows_domain(&self, domain_name: &str) -> bool {
+        self.has_domain(domain_name)
+            || self
+                .exports
+                .values()
+                .any(|export| export.domain_name == domain_name)
     }
 
     /// Every domain this account holds, in name order.
@@ -573,8 +599,9 @@ impl ComAmazonawsSimpledbv2Simpledbv2State {
     ///
     /// The export's domain is recorded in the registry at the same time: an export can
     /// only be started for a domain that exists, so a stored record is itself evidence
-    /// of its domain, and that is what keeps `ListExports` from refusing a filter on a
-    /// domain it reports summaries for.
+    /// of its domain. The registry entry is not what keeps a report's filter resolvable,
+    /// though — the 2009-04-15 `DeleteDomain` can remove it while this record stays —
+    /// so that is answered off the records themselves ([`Self::knows_domain`]).
     pub fn insert_export(&mut self, export: StoredExport) -> bool {
         if self.export_order.len() >= MAX_EXPORTS {
             return false;

@@ -277,6 +277,13 @@ impl ComAmazonawsSimpledbv2Simpledbv2State {
     ///
     /// "Deleting a domain that does not exist" changes nothing and is not an error, which
     /// is what makes the 2009-04-15 `DeleteDomain` a no-op on an absent name.
+    ///
+    /// The domain and its items are ALL this removes: an export is a resource of its
+    /// own, so the records of the exports that domain was exported by stay exactly as
+    /// they were and keep being reported — which is why a report's `domainName` filter
+    /// resolves against those records as well as the registry
+    /// ([`ComAmazonawsSimpledbv2Simpledbv2State::knows_domain`]), while a start that
+    /// names this domain is refused until it is created again.
     pub fn delete_domain(&mut self, domain_name: &str) -> bool {
         self.domains.remove(domain_name).is_some()
     }

@@ -3,8 +3,9 @@
 //! @op ListExports
 //! Enumerates the persisted export records, newest page last, filtered by
 //! `domainName` when the request names one — a filter that is not a SimpleDB domain name
-//! is the modelled `InvalidParameterValueException`, and a well-formed one the account's
-//! domain registry does not hold is the modelled `NoSuchDomainException`, not an empty
+//! is the modelled `InvalidParameterValueException`, and a well-formed one this service
+//! holds no record of (neither a domain of the account nor a domain any stored export
+//! names) is the modelled `NoSuchDomainException`, not an empty
 //! page. `exportSummaries` is built from the stored records; `nextToken` appears only
 //! while records remain.
 //!
@@ -188,16 +189,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A filter names a domain, so it is RESOLVED against the account's domain
-        // registry before anything is enumerated: a name no domain of this account
-        // carries is the modelled `NoSuchDomainException`, not an empty page that would
-        // read as "that domain has no exports". The registry holds the domains the
-        // operator declared plus the domain of every stored export (see
-        // `crate::state::EXISTING_DOMAINS_ENV`), so a domain this service ever exported
-        // is always resolvable, while a domain that exists with no exports still
-        // answers the empty list the required member needs.
+        // A filter names a domain, so it is RESOLVED before anything is enumerated: a
+        // name this service holds no record of is the modelled `NoSuchDomainException`,
+        // not an empty page that would read as "that domain has no exports". What counts
+        // as a record is the account's domain registry TOGETHER with the stored export
+        // records themselves (`crate::state::knows_domain`): an export is a resource of
+        // its own and outlives the domain it exported — the 2009-04-15 `DeleteDomain`
+        // this endpoint also serves removes the registry entry and leaves the records —
+        // so this enumeration never refuses a filter on a domain whose summaries it
+        // reports, while a domain that exists with no exports still answers the empty
+        // list the required member needs.
         if let Some(domain) = domain_filter {
-            if !store.has_domain(domain) {
+            if !store.knows_domain(domain) {
                 access(ctx, "refused-no-such-domain", 0);
                 return Err(ListExportsErrorModeled::NoSuchDomainException(
                     NoSuchDomainException {

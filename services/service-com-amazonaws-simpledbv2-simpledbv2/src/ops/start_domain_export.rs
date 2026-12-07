@@ -272,12 +272,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `domainName` names the domain to export, so it is RESOLVED against the
             // account's domain registry before an id is minted or anything is stored — the
             // request's own parameter values are checked first (above), then the resource
-            // it names. The registry holds the domains the operator declared and the domain
-            // of every stored export (see `crate::state::EXISTING_DOMAINS_ENV`): no
-            // modelled operation of this service creates a SimpleDB domain (that is the
-            // 2009-04-15 `CreateDomain` this endpoint also serves), so an account nobody
-            // declared one for holds none and every start is refused here, exactly as the
-            // real service refuses a start naming a domain the account does not hold.
+            // it names. A start ACTS on a live domain, so the registry alone decides it:
+            // the domains the operator declared (see `crate::state::EXISTING_DOMAINS_ENV`)
+            // and the ones the 2009-04-15 `CreateDomain` this endpoint also serves put
+            // there, minus the ones its `DeleteDomain` took away. No modelled operation of
+            // this service creates a SimpleDB domain, so an account nobody declared one for
+            // holds none and every start is refused here, exactly as the real service
+            // refuses a start naming a domain the account does not hold — a stored export
+            // of a since-deleted domain is a record of a past export, not a domain to
+            // export again.
             if !store.has_domain(&input.domain_name) {
                 audit(ctx, "refused-no-such-domain", None);
                 return Err(StartDomainExportErrorModeled::NoSuchDomainException(

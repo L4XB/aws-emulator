@@ -6,7 +6,9 @@
 //! All four answer from the one domain registry
 //! ([`crate::state::simpledb_domains`]) — the same registry the v2 export operations
 //! resolve a `domainName` against — so a domain created here is a domain
-//! `StartDomainExport` can export, and a domain deleted here stops being one.
+//! `StartDomainExport` can export, and a domain deleted here stops being one. What a
+//! delete does NOT touch is the export records: an export is a resource of its own, so
+//! `GetExport` and `ListExports` go on reporting the exports of a deleted domain.
 
 use std::time::UNIX_EPOCH;
 
@@ -49,6 +51,11 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
     /// "Running DeleteDomain on a domain that does not exist or running the function
     /// multiple times using the same domain name will not result in an error response",
     /// so the answer is the same document whether anything was removed or not.
+    ///
+    /// The domain and its items are all that goes: the export records that name it are a
+    /// separate resource and stay reportable, which is why a `ListExports` filter still
+    /// resolves this name afterwards ([`crate::state::ComAmazonawsSimpledbv2Simpledbv2State::knows_domain`])
+    /// while a further `StartDomainExport` of it is refused.
     pub(super) fn delete_domain(
         &self,
         parameters: &QueryParameters,

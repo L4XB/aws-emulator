@@ -316,24 +316,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The modelled constraint traits of the header members this operation judges itself, as
+/// The modelled constraint traits of the header members this operation both judges and
+/// declares itself, as
 /// `smithy_query(query="shape",shape="com.amazonaws.ebs#CompleteSnapshotRequest")`
-/// reports them: `Checksum`'s `@length` 0..64 and `@pattern`,
-/// `ChecksumAggregationMethod`'s `@length` 0..32, `@pattern` and the value set its enum
-/// declares, and `ChangedBlocksCount`'s `@range` min 0. The fourth such member,
-/// `ChecksumAlgorithm`, is declared once for both operations that carry it
-/// ([`crate::state::checksum_algorithm`]), which is also where the value set ITS enum
+/// reports them: `ChecksumAggregationMethod`'s `@length` 0..32, `@pattern` and the value
+/// set its enum declares, and `ChangedBlocksCount`'s `@range` min 0. The other two such
+/// members are each declared once for both operations that carry them: `Checksum` in
+/// [`crate::state::checksum`] and `ChecksumAlgorithm` in
+/// [`crate::state::checksum_algorithm`], which is also where the value set ITS enum
 /// declares comes from.
 ///
 /// Restated here because `skip_validation` takes them off the generated member schemas,
 /// so there is none left at the boundary to read them from.
-static CHECKSUM_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
-    let mut traits = TraitMap::new();
-    traits.insert(Box::new(PatternTrait::new("^[A-Za-z0-9+/=]+$")));
-    traits.insert(Box::new(LengthTrait::new(Some(0), Some(64))));
-    traits
-});
-
 static CHECKSUM_AGGREGATION_METHOD_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
     let mut traits = TraitMap::new();
     traits.insert(Box::new(PatternTrait::new("^[A-Za-z0-9]+$")));
@@ -356,20 +350,6 @@ static CHANGED_BLOCKS_COUNT_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
 /// check is the framework's walk and the violation it reports — its kind, its
 /// lower-camelled path and its ceiling on how much of the rejected value is echoed — is
 /// the framework's too.
-static CHECKSUM_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
-    Schema::new_member(
-        ShapeId::from_static(
-            "com.amazonaws.ebs#CompleteSnapshotRequest$Checksum",
-            "com.amazonaws.ebs",
-            "Checksum",
-        ),
-        ShapeType::String,
-        "Checksum",
-        0,
-    )
-    .with_traits(&CHECKSUM_TRAITS)
-});
-
 static CHECKSUM_AGGREGATION_METHOD_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
     Schema::new_member(
         ShapeId::from_static(
@@ -413,7 +393,7 @@ fn header_constraint_refusal(input: &CompleteSnapshotInput) -> Option<String> {
     // Infallible: the validator accumulates violations instead of failing.
     let _ = validator.write_integer(&CHANGED_BLOCKS_COUNT_SCHEMA, input.changed_blocks_count);
     if let Some(checksum) = input.checksum.as_deref() {
-        let _ = validator.write_string(&CHECKSUM_SCHEMA, checksum);
+        let _ = validator.write_string(&crate::state::checksum::CHECKSUM_SCHEMA, checksum);
     }
     if let Some(algorithm) = input.checksum_algorithm.as_deref() {
         // The member's form AND the value set its enum declares: on this operation a value

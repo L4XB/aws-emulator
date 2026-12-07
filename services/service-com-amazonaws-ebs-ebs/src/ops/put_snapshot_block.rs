@@ -111,9 +111,7 @@ use std::time::SystemTime;
 
 use ::aws_smithy_schema::serde::ShapeSerializer as _;
 use ::aws_smithy_schema::{Schema, ShapeId, ShapeType, TraitMap};
-use ::aws_smithy_schema_server::constraints::{
-    LengthTrait, PatternTrait, RangeTrait, ValidatingSerializer,
-};
+use ::aws_smithy_schema_server::constraints::{RangeTrait, ValidatingSerializer};
 
 use crate::state::{
     block_index_beyond_volume_message, blocks_in_volume, checksum_base64_sha256,
@@ -403,45 +401,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The modelled constraint traits of the header members this operation judges itself:
-/// `Checksum`'s `@length` 0..64 and `@pattern` and `Progress`'s `@range` 0..100, as
+/// The modelled constraint traits of the header member this operation both judges and
+/// declares itself: `Progress`'s `@range` 0..100, as
 /// `smithy_query(query="shape",shape="com.amazonaws.ebs#PutSnapshotBlockRequest")`
-/// reports them. The third such member, `ChecksumAlgorithm`, is declared once for both
-/// operations that carry it ([`crate::state::checksum_algorithm`]).
+/// reports it. The other two such members are each declared once for both operations that
+/// carry them: `Checksum` in [`crate::state::checksum`] and `ChecksumAlgorithm` in
+/// [`crate::state::checksum_algorithm`].
 ///
-/// Restated here because `skip_validation` takes them off the generated member schemas,
-/// so there is none left at the boundary to read them from.
-static CHECKSUM_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
-    let mut traits = TraitMap::new();
-    traits.insert(Box::new(PatternTrait::new("^[A-Za-z0-9+/=]+$")));
-    traits.insert(Box::new(LengthTrait::new(Some(0), Some(64))));
-    traits
-});
-
+/// Restated here because `skip_validation` takes it off the generated member schema, so
+/// there is none left at the boundary to read it from.
 static PROGRESS_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
     let mut traits = TraitMap::new();
     traits.insert(Box::new(RangeTrait::new(Some(0.0), Some(100.0))));
     traits
 });
 
-/// `Checksum` and `Progress` as MEMBER schemas carrying their modelled constraints, so
-/// the check is the framework's walk and the violation it reports — its kind, its
-/// lower-camelled path and its ceiling on how much of the rejected value is echoed — is
-/// the framework's too.
-static CHECKSUM_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
-    Schema::new_member(
-        ShapeId::from_static(
-            "com.amazonaws.ebs#PutSnapshotBlockRequest$Checksum",
-            "com.amazonaws.ebs",
-            "Checksum",
-        ),
-        ShapeType::String,
-        "Checksum",
-        0,
-    )
-    .with_traits(&CHECKSUM_TRAITS)
-});
-
+/// `Progress` as a MEMBER schema carrying its modelled constraints, so the check is the
+/// framework's walk and the violation it reports — its kind, its lower-camelled path and
+/// its ceiling on how much of the rejected value is echoed — is the framework's too.
 static PROGRESS_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
     Schema::new_member(
         ShapeId::from_static(
@@ -468,7 +445,7 @@ static PROGRESS_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
 fn header_constraint_refusal(input: &PutSnapshotBlockInput) -> Option<String> {
     let mut validator = ValidatingSerializer::new();
     // Infallible: the validator accumulates violations instead of failing.
-    let _ = validator.write_string(&CHECKSUM_SCHEMA, &input.checksum);
+    let _ = validator.write_string(&crate::state::checksum::CHECKSUM_SCHEMA, &input.checksum);
     if let Some(progress) = input.progress {
         let _ = validator.write_integer(&PROGRESS_SCHEMA, progress);
     }

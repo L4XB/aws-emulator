@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
+pub mod checksum;
 pub mod checksum_algorithm;
 pub mod kms_reference;
 

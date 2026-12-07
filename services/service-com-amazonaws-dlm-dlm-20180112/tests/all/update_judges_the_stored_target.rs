@@ -293,7 +293,7 @@ fn described(text: &str) -> String {
 
 /// The refusal wording this service answers for members the resource type a
 /// policy targets does not admit: the fixed text, the target in braces and the
-/// parameter name of each member refused.
+/// modeled member name of each member refused.
 fn invalid_for_target(target: &str, members: &[&str]) -> String {
     format!(
         "The following parameter(s) are invalid for Resource Type {{{target}}}: {}",
@@ -398,8 +398,7 @@ async fn an_update_judges_a_body_exclusion_against_the_target_the_policy_holds()
                             at(read.policy(), &pointer)
                         );
                     } else {
-                        let named = format!("Exclusions.{member}");
-                        assert_refused_for_target(case, &answer, target, &[named.as_str()]);
+                        assert_refused_for_target(case, &answer, target, &[member]);
                         assert_eq!(
                             at(get(&router, &id).await.policy(), "/PolicyDetails"),
                             stored,
@@ -434,20 +433,19 @@ async fn a_create_and_an_update_refuse_the_same_combination_alike() {
                 kind.label()
             );
             let case = case.as_str();
-            let named = format!("Exclusions.{member}");
             let router = emulator();
 
             // The create of the whole configuration at once.
             let mut configuration = kind.create_configuration(refused_target);
             configuration["Exclusions"] = json!({member: value.clone()});
             let created = create(&router, create_request(&described(case), configuration)).await;
-            assert_refused_for_target(case, &created, refused_target, &[named.as_str()]);
+            assert_refused_for_target(case, &created, refused_target, &[member]);
 
             // And the update that would reach the same configuration in two
             // steps: the same status, code and message.
             let (id, _) = created_policy(&router, case, kind, refused_target).await;
             let patched = update(&router, &id, json!({"Exclusions": {member: value}})).await;
-            assert_refused_for_target(case, &patched, refused_target, &[named.as_str()]);
+            assert_refused_for_target(case, &patched, refused_target, &[member]);
             assert_eq!(
                 patched.message(),
                 created.message(),
@@ -486,7 +484,7 @@ async fn an_update_refuses_every_exclusion_the_stored_target_does_not_admit() {
         let mut named = Vec::new();
         for (member, value) in target_restricted_exclusions() {
             exclusions.insert(member.to_string(), value);
-            named.push(format!("Exclusions.{member}"));
+            named.push(member);
         }
         let answer = update(
             &router,
@@ -494,7 +492,6 @@ async fn an_update_refuses_every_exclusion_the_stored_target_does_not_admit() {
             json!({"Exclusions": Value::Object(exclusions)}),
         )
         .await;
-        let named: Vec<&str> = named.iter().map(String::as_str).collect();
         assert_refused_for_target(case, &answer, refused_target, &named);
         assert_eq!(
             at(get(&router, &id).await.policy(), "/PolicyDetails"),

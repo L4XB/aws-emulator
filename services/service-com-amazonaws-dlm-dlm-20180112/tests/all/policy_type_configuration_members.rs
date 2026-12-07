@@ -45,10 +45,10 @@
 //! `LocationValues` catalog, several refused members at once, and both the
 //! create and the update path.
 //!
-//! A refused member is named by the one convention this crate reports a refused
-//! parameter by (`refused_parameter_element_names.rs` pins it): the model's own
-//! member name, qualified by the structure that carries it and subscripted onto
-//! every collection on the way, so each row states the name it expects in full.
+//! A refused member is named by its own modeled member name alone, whichever
+//! structure of the configuration carries it and whichever element of a list
+//! that structure is (`member_admission_refusal_names.rs` pins that), so each
+//! row expects the member it stated.
 
 use std::sync::Arc;
 
@@ -377,12 +377,10 @@ fn stating(mut details: Value, parent: &str, member: &str, value: &Value) -> Val
 /// with that type and a complete configuration to state it inside.
 struct TypeRestricted {
     case: &'static str,
-    /// The member's own wire name, as the request states it.
+    /// The member's own wire name, as the request states it — and the parameter
+    /// name a refusal reports it by, whichever structure of the configuration
+    /// carries it.
     member: &'static str,
-    /// The parameter name a refusal spells it by: the member's name qualified by
-    /// the structure that carries it, with each list element subscripted onto
-    /// its collection by 1-based position.
-    named: &'static str,
     /// The `PolicyTypeValues` member its documentation admits.
     admitted: &'static str,
     /// The resource type the policy targets, the same for both policy types so
@@ -411,7 +409,6 @@ fn type_restricted_members() -> Vec<TypeRestricted> {
         TypeRestricted {
             case: "a creation rule naming its destination",
             member: "Location",
-            named: "PolicyDetails.Schedules[1].CreateRule.Location",
             admitted: SNAPSHOT_POLICY_TYPE,
             target: INSTANCE_TARGET,
             base: one_schedule_details,
@@ -424,7 +421,6 @@ fn type_restricted_members() -> Vec<TypeRestricted> {
             // whatever the policy targets.
             case: "a creation rule naming its destination, on a volume-targeting policy",
             member: "Location",
-            named: "PolicyDetails.Schedules[1].CreateRule.Location",
             admitted: SNAPSHOT_POLICY_TYPE,
             target: VOLUME_TARGET,
             base: one_schedule_details,
@@ -437,7 +433,6 @@ fn type_restricted_members() -> Vec<TypeRestricted> {
             // `Stages` is omitted (`smithy_query(query="shape", shape="Script")`).
             case: "Scripts automating VSS backups on the creation rule",
             member: "Scripts",
-            named: "PolicyDetails.Schedules[1].CreateRule.Scripts",
             admitted: SNAPSHOT_POLICY_TYPE,
             target: INSTANCE_TARGET,
             base: one_schedule_details,
@@ -447,10 +442,9 @@ fn type_restricted_members() -> Vec<TypeRestricted> {
         TypeRestricted {
             // The other documented form of the same member, on a LATER element
             // of `Schedules`: the rule is judged on every schedule, and the
-            // refusal names the element that states it.
+            // member is named the same way wherever it was stated.
             case: "Scripts running a custom SSM document, on the second schedule",
             member: "Scripts",
-            named: "PolicyDetails.Schedules[2].CreateRule.Scripts",
             admitted: SNAPSHOT_POLICY_TYPE,
             target: INSTANCE_TARGET,
             base: two_schedule_details,
@@ -467,7 +461,6 @@ fn type_restricted_members() -> Vec<TypeRestricted> {
         TypeRestricted {
             case: "a count-based FastRestoreRule on the schedule",
             member: "FastRestoreRule",
-            named: "PolicyDetails.Schedules[1].FastRestoreRule",
             admitted: SNAPSHOT_POLICY_TYPE,
             target: INSTANCE_TARGET,
             base: one_schedule_details,
@@ -477,7 +470,6 @@ fn type_restricted_members() -> Vec<TypeRestricted> {
         TypeRestricted {
             case: "a ShareRule on the schedule",
             member: "ShareRules",
-            named: "PolicyDetails.Schedules[1].ShareRules",
             admitted: SNAPSHOT_POLICY_TYPE,
             target: INSTANCE_TARGET,
             base: one_schedule_details,
@@ -485,11 +477,10 @@ fn type_restricted_members() -> Vec<TypeRestricted> {
             value: json!([{"TargetAccounts": ["111122223333"]}]),
         },
         TypeRestricted {
-            // A member of the cross-Region copy rule nested in a schedule, named
-            // through both collections it is reached by.
+            // A member of the cross-Region copy rule nested in a schedule, which
+            // the refusal names by the member itself.
             case: "a cross-Region copy rule naming its snapshot copy Target",
             member: "Target",
-            named: "PolicyDetails.Schedules[1].CrossRegionCopyRules[1].Target",
             admitted: SNAPSHOT_POLICY_TYPE,
             target: INSTANCE_TARGET,
             base: copy_rule_details,
@@ -499,7 +490,6 @@ fn type_restricted_members() -> Vec<TypeRestricted> {
         TypeRestricted {
             case: "Parameters excluding the boot volume",
             member: "ExcludeBootVolume",
-            named: "PolicyDetails.Parameters.ExcludeBootVolume",
             admitted: SNAPSHOT_POLICY_TYPE,
             target: INSTANCE_TARGET,
             base: parameter_details,
@@ -509,7 +499,6 @@ fn type_restricted_members() -> Vec<TypeRestricted> {
         TypeRestricted {
             case: "Parameters excluding tagged data volumes",
             member: "ExcludeDataVolumeTags",
-            named: "PolicyDetails.Parameters.ExcludeDataVolumeTags",
             admitted: SNAPSHOT_POLICY_TYPE,
             target: INSTANCE_TARGET,
             base: parameter_details,
@@ -521,7 +510,6 @@ fn type_restricted_members() -> Vec<TypeRestricted> {
             // in both directions. A count-based schedule deprecates by Count.
             case: "a DeprecateRule on the schedule",
             member: "DeprecateRule",
-            named: "PolicyDetails.Schedules[1].DeprecateRule",
             admitted: IMAGE_POLICY_TYPE,
             target: INSTANCE_TARGET,
             base: one_schedule_details,
@@ -529,11 +517,10 @@ fn type_restricted_members() -> Vec<TypeRestricted> {
             value: json!({"Count": 1}),
         },
         TypeRestricted {
-            // The same member name declared by ANOTHER structure: the parameter
-            // name is what tells the two occurrences apart.
+            // The same member name declared by ANOTHER structure: it carries the
+            // same documented sentence, so it is the same member to drop.
             case: "a DeprecateRule on the cross-Region copy rule",
             member: "DeprecateRule",
-            named: "PolicyDetails.Schedules[1].CrossRegionCopyRules[1].DeprecateRule",
             admitted: IMAGE_POLICY_TYPE,
             target: INSTANCE_TARGET,
             base: copy_rule_details,
@@ -543,7 +530,6 @@ fn type_restricted_members() -> Vec<TypeRestricted> {
         TypeRestricted {
             case: "Parameters leaving targeted instances running",
             member: "NoReboot",
-            named: "PolicyDetails.Parameters.NoReboot",
             admitted: IMAGE_POLICY_TYPE,
             target: INSTANCE_TARGET,
             base: parameter_details,
@@ -594,7 +580,7 @@ async fn a_create_refuses_a_member_the_policy_type_does_not_admit() {
                     "case {case:?}: an accepted create must store its policy"
                 );
             } else {
-                assert_refused_for_policy_type(case, &answer, policy_type, &[row.named]);
+                assert_refused_for_policy_type(case, &answer, policy_type, &[row.member]);
                 assert_eq!(
                     policy_count(&router).await,
                     before,
@@ -644,7 +630,7 @@ async fn an_update_refuses_a_member_the_policy_type_does_not_admit() {
                     at(&stored, &pointer)
                 );
             } else {
-                assert_refused_for_policy_type(case, &answer, policy_type, &[row.named]);
+                assert_refused_for_policy_type(case, &answer, policy_type, &[row.member]);
                 let stored = read_details(&router, case, &id).await;
                 assert_eq!(
                     stored, stored_before,
@@ -662,8 +648,8 @@ async fn an_update_refuses_a_member_the_policy_type_does_not_admit() {
     }
 }
 
-/// The refusal names EVERY place the request states a member the policy's type
-/// does not admit, in the order the configuration declares them.
+/// The refusal names EVERY member the policy's type does not admit, once each,
+/// in the order the configuration declares them.
 #[tokio::test]
 async fn the_refusal_names_every_member_the_policy_type_does_not_admit() {
     let router = emulator();
@@ -691,13 +677,13 @@ async fn the_refusal_names_every_member_the_policy_type_does_not_admit() {
         &answer,
         IMAGE_POLICY_TYPE,
         &[
-            "PolicyDetails.Schedules[1].CreateRule.Location",
-            "PolicyDetails.Schedules[1].CreateRule.Scripts",
-            "PolicyDetails.Schedules[1].FastRestoreRule",
-            "PolicyDetails.Schedules[1].CrossRegionCopyRules[1].Target",
-            "PolicyDetails.Schedules[1].ShareRules",
-            "PolicyDetails.Parameters.ExcludeBootVolume",
-            "PolicyDetails.Parameters.ExcludeDataVolumeTags",
+            "Location",
+            "Scripts",
+            "FastRestoreRule",
+            "Target",
+            "ShareRules",
+            "ExcludeBootVolume",
+            "ExcludeDataVolumeTags",
         ],
     );
     assert_eq!(
@@ -707,8 +693,8 @@ async fn the_refusal_names_every_member_the_policy_type_does_not_admit() {
     );
 
     // And every AMI-only member at once on a snapshot policy. The same member
-    // name stated on two schedules and on a copy rule is a parameter to correct
-    // in each of those places, so each is named by its own path.
+    // name stated on a schedule and on a copy rule carries one documented
+    // sentence, so it is the one member the refusal names.
     let case = "a snapshot policy stating every AMI-only member";
     let mut first = good_schedule("daily");
     first["DeprecateRule"] = json!({"Count": 1});
@@ -727,11 +713,7 @@ async fn the_refusal_names_every_member_the_policy_type_does_not_admit() {
         case,
         &answer,
         SNAPSHOT_POLICY_TYPE,
-        &[
-            "PolicyDetails.Schedules[1].DeprecateRule",
-            "PolicyDetails.Schedules[2].CrossRegionCopyRules[1].DeprecateRule",
-            "PolicyDetails.Parameters.NoReboot",
-        ],
+        &["DeprecateRule", "NoReboot"],
     );
     assert_eq!(
         policy_count(&router).await,
@@ -786,11 +768,11 @@ async fn an_event_based_policy_refuses_the_snapshot_and_ami_members() {
         &answer,
         EVENT_BASED_POLICY_TYPE,
         &[
-            "PolicyDetails.ResourceTypes",
-            "PolicyDetails.ResourceLocations",
-            "PolicyDetails.TargetTags",
-            "PolicyDetails.Schedules",
-            "PolicyDetails.Parameters",
+            "ResourceTypes",
+            "ResourceLocations",
+            "TargetTags",
+            "Schedules",
+            "Parameters",
         ],
     );
     assert_eq!(
@@ -822,7 +804,7 @@ async fn a_snapshot_or_ami_policy_refuses_the_event_based_members() {
             case,
             &answer,
             policy_type,
-            &["PolicyDetails.EventSource", "PolicyDetails.Actions"],
+            &["EventSource", "Actions"],
         );
         assert_eq!(
             policy_count(&router).await,
@@ -844,7 +826,7 @@ async fn a_snapshot_or_ami_policy_refuses_the_event_based_members() {
             case,
             &refused,
             policy_type,
-            &["PolicyDetails.EventSource", "PolicyDetails.Actions"],
+            &["EventSource", "Actions"],
         );
         let stored = read_details(&router, case, &id).await;
         assert_eq!(

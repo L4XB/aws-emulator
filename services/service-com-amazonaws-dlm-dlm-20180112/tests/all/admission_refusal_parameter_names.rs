@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How the member-admission refusals NAME the parameter they refuse, end to end
-//! over HTTP.
+//! How this service's refusals NAME the parameter they refuse, end to end over
+//! HTTP.
 //!
-//! The rule under test: in the parameter names an `InvalidRequestException`
-//! reports, a refused member is named by the model's own member name, qualified
-//! by the structure that carries it and subscripted onto every collection on the
-//! way to it (`PolicyDetails.Schedules[1].CreateRule.Scripts`, 1-based as the
-//! validation path a request is walked along numbers a list element), whichever
-//! layer refused the request — the constraint walk that precedes the handler, the
-//! cross-member rules of a schedule, or the tables that judge which members the
-//! policy's TARGET resource type and its POLICY TYPE admit. So one member is
-//! named one way however it was refused, a member nested in a list element is
-//! locatable, and two structures that declare the same member name are told
-//! apart by the path.
+//! Two conventions, one per family of refusal:
+//!
+//! * a MEMBER-ADMISSION refusal — the tables that judge which members the
+//!   policy's TARGET resource type and its POLICY TYPE admit — names the
+//!   offending parameter by the model's own member name ALONE: no structure that
+//!   carries it and no position of the list it was stated in, so one member is
+//!   named one way however deeply the configuration nests it, wherever in
+//!   `Schedules` its schedule sits, and however many places of one request state
+//!   it;
+//! * a refusal naming a parameter of the REQUEST — the kind-of-policy refusals,
+//!   and the `RequiredParameters` the constraint walk and the cross-member rules
+//!   of a schedule report — spells it from a request member, qualified by the
+//!   structure that carries it and subscripted onto every collection on the way
+//!   (`PolicyDetails.Schedules[1].CreateRule.IntervalUnit`), so a caller can
+//!   locate the field.
 //!
 //! The member names, the structures that carry them and the list bounds are the
 //! model's (`smithy_query(query="shape", shape="PolicyDetails")`,
@@ -22,7 +26,7 @@
 //! `shape="CrossRegionCopyRules"`); the refusal classes are
 //! `InvalidRequestException` / 400 / `Code` `InvalidParameter`.
 //!
-//! The rows span what the rule generalises over: every `PolicyDetails` member
+//! The rows span what the rules generalise over: every `PolicyDetails` member
 //! two different refusal families can refuse on one operation, a member of a
 //! schedule's creation rule at every position `ScheduleList` admits, a member of
 //! a cross-Region copy rule at every position that list admits, the same member
@@ -201,11 +205,12 @@ fn schedule_at(position: usize) -> String {
     element(&member_of(POLICY_DETAILS, "Schedules"), position)
 }
 
-/// Whether `name` is spelled by the convention under test: it starts at a member
-/// of the REQUEST (the configuration structure, or the body `Exclusions`), and
-/// every collection element on the way is subscripted rather than left as a
-/// dotted segment, so no segment is a bare index.
-fn named_by_the_convention(name: &str) -> bool {
+/// Whether `name` is spelled by the convention a refusal naming a parameter of
+/// the REQUEST follows: it starts at a member of the request (the configuration
+/// structure, or the body `Exclusions`), and every collection element on the way
+/// is subscripted rather than left as a dotted segment, so no segment is a bare
+/// index.
+fn named_by_the_request_convention(name: &str) -> bool {
     let rooted = name.starts_with(&format!("{POLICY_DETAILS}."))
         || name.starts_with(&format!("{EXCLUSIONS}."));
     let subscripted = name
@@ -214,16 +219,47 @@ fn named_by_the_convention(name: &str) -> bool {
     rooted && subscripted
 }
 
-/// Which wording a refusal lists its parameter names in — the names are the rule
-/// under test, the wording belongs to the tests that pin each family's prose.
+/// Whether `name` is spelled by the convention a member-admission refusal
+/// follows: the modeled member name on its own, so nothing qualifies it and
+/// nothing subscripts it.
+fn named_by_the_member_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric())
+}
+
+/// Which wording a refusal lists its parameter names in, and so which convention
+/// names it — the names are the rule under test, the wording belongs to the tests
+/// that pin each family's prose.
 #[derive(Debug, Clone, Copy)]
 enum Listing {
     /// A member-admission refusal: the fact it was decided on in braces, then
-    /// the parameters.
+    /// the members refused, each by its own model name.
     AfterTheDecidingValue,
-    /// A kind-of-policy refusal: the parameters, then the kind of policy that
-    /// takes them.
+    /// A kind-of-policy refusal: the request's parameters, then the kind of
+    /// policy that takes them.
     BeforeTheKindOfPolicy,
+}
+
+impl Listing {
+    /// Whether `name` follows the convention this family names a parameter by.
+    fn names_well(self, name: &str) -> bool {
+        match self {
+            Listing::AfterTheDecidingValue => named_by_the_member_name(name),
+            Listing::BeforeTheKindOfPolicy => named_by_the_request_convention(name),
+        }
+    }
+
+    /// What a name of this family must look like, for an assertion message.
+    fn convention(self) -> &'static str {
+        match self {
+            Listing::AfterTheDecidingValue => "the modeled member name alone",
+            Listing::BeforeTheKindOfPolicy => {
+                "a name rooted at a request member with every element subscripted"
+            }
+        }
+    }
 }
 
 /// The parameter names `message` lists, or `None` when it is not a refusal of
@@ -268,9 +304,10 @@ fn refused_names(case: &str, answer: &Answer, listing: Listing) -> Vec<String> {
     let names: Vec<String> = listed.split(", ").map(str::to_string).collect();
     for name in &names {
         assert!(
-            named_by_the_convention(name),
-            "case {case:?}: expected every refused parameter to be named from a request \
-             member with every element subscripted, got {name:?} in {message:?}"
+            listing.names_well(name),
+            "case {case:?}: expected every refused parameter to be {}, got {name:?} in \
+             {message:?}",
+            listing.convention()
         );
     }
     names
@@ -428,14 +465,15 @@ fn members_both_families_refuse() -> Vec<BothFamilies> {
     ]
 }
 
-/// RULE — one configuration member is named ONE way whichever family refused it:
-/// the member-admission tables spell it exactly as the kind-of-policy refusal
-/// does, qualified by the configuration structure the request stated it in.
+/// RULE — each family names one configuration member by its OWN convention: the
+/// kind-of-policy refusal spells the parameter of the request the caller wrote,
+/// qualified by the configuration structure, while the member-admission refusal
+/// names the modeled member alone — the last segment of that same path.
 #[tokio::test]
-async fn both_refusal_families_name_one_configuration_member_the_same_way() {
+async fn each_refusal_family_names_one_configuration_member_by_its_own_convention() {
     let router = emulator();
     for row in members_both_families_refuse() {
-        let expected = member_of(POLICY_DETAILS, row.member);
+        let in_the_request = member_of(POLICY_DETAILS, row.member);
 
         // The KIND of policy: a request for a default policy may state none of
         // these members inside its configuration structure.
@@ -456,8 +494,8 @@ async fn both_refusal_families_name_one_configuration_member_the_same_way() {
         let by_kind = refused_names(case, &refused_for_kind, Listing::BeforeTheKindOfPolicy);
         assert_eq!(
             by_kind,
-            vec![expected.clone()],
-            "case {case:?}: expected the refusal to name {expected:?}, got {by_kind:?}"
+            vec![in_the_request.clone()],
+            "case {case:?}: expected the refusal to name {in_the_request:?}, got {by_kind:?}"
         );
 
         // And the TYPE of policy: the same member stated by a policy of a type
@@ -471,23 +509,26 @@ async fn both_refusal_families_name_one_configuration_member_the_same_way() {
         let by_type = refused_names(case, &refused_for_type, Listing::AfterTheDecidingValue);
         assert_eq!(
             by_type,
-            vec![expected.clone()],
-            "case {case:?}: expected the refusal to name {expected:?}, got {by_type:?}"
+            vec![row.member.to_string()],
+            "case {case:?}: expected the refusal to name {:?}, got {by_type:?}",
+            row.member
         );
         assert_eq!(
-            by_kind, by_type,
-            "case {case:?}: one member must be named one way by either family, got \
-             {by_kind:?} and {by_type:?}"
+            in_the_request,
+            member_of(POLICY_DETAILS, &by_type[0]),
+            "case {case:?}: the admission refusal must name the last segment of the request \
+             parameter {in_the_request:?}, got {by_type:?}"
         );
     }
 }
 
-/// RULE — a member nested in a schedule's creation rule is named through the
-/// element of `Schedules` that states it and through the rule that carries it, at
-/// every position the list admits, and that is the SAME path the schedule's own
-/// cross-member rules name a member of that rule by.
+/// RULE — the member-admission refusal names a member of a schedule's creation
+/// rule by the member itself, the same at every position of `Schedules` the list
+/// admits, while the `RequiredParameters` of that same schedule's own
+/// cross-member rule still spells the rule's path through the element that
+/// states it.
 #[tokio::test]
-async fn a_member_of_a_creation_rule_is_named_through_the_schedule_that_states_it() {
+async fn a_member_of_a_creation_rule_is_named_by_itself_wherever_its_schedule_sits() {
     let router = emulator();
     let scripts = json!([{"ExecutionHandler": "AWS_VSS_BACKUP"}]);
 
@@ -516,17 +557,16 @@ async fn a_member_of_a_creation_rule_is_named_through_the_schedule_that_states_i
         )
         .await;
         let named = refused_names(case, &answer, Listing::AfterTheDecidingValue);
-        let expected = member_of(&rule, "Scripts");
         assert_eq!(
             named,
-            vec![expected.clone()],
-            "case {case:?}: expected the refusal to name {expected:?}, got {named:?}"
+            vec!["Scripts".to_string()],
+            "case {case:?}: expected the refusal to name the member alone, got {named:?}"
         );
 
         // The same creation rule, refused by the schedule's own cross-member
         // rule instead: an interval form states both `Interval` and
-        // `IntervalUnit`, and the parameter it reports is reached by the very
-        // same path.
+        // `IntervalUnit`, and THAT refusal names a parameter of the request, so
+        // it is reached through the element of `Schedules` that states it.
         let case = format!("an incomplete creation rule on schedule {position}");
         let case = case.as_str();
         let incomplete = json!({
@@ -553,9 +593,8 @@ async fn a_member_of_a_creation_rule_is_named_through_the_schedule_that_states_i
             "case {case:?}: expected RequiredParameters to name {required:?}, got {omitted:?}"
         );
         assert!(
-            expected.starts_with(&format!("{rule}.")) && required.starts_with(&format!("{rule}.")),
-            "case {case:?}: both families must reach the rule as {rule:?}, got {expected:?} \
-             and {required:?}"
+            required.starts_with(&format!("{rule}.")),
+            "case {case:?}: the omitted parameter must be reached as {rule:?}, got {required:?}"
         );
 
         // And the target the member's documentation admits accepts the very same
@@ -581,11 +620,12 @@ async fn a_member_of_a_creation_rule_is_named_through_the_schedule_that_states_i
     }
 }
 
-/// RULE — a member of a cross-Region copy rule is named through BOTH collections
-/// it is reached by, at every position that list admits: the schedule's element
-/// of `Schedules` and the rule's element of `CrossRegionCopyRules`.
+/// RULE — a member of a cross-Region copy rule is named by the member itself, at
+/// every position of `CrossRegionCopyRules` the list admits: neither the
+/// schedule's element of `Schedules` nor the rule's element of that list is
+/// spelled into the name.
 #[tokio::test]
-async fn a_member_of_a_copy_rule_is_named_through_both_collections() {
+async fn a_member_of_a_copy_rule_is_named_by_itself_at_every_position() {
     let router = emulator();
 
     for position in 1..=MAX_COPY_RULES {
@@ -607,17 +647,10 @@ async fn a_member_of_a_copy_rule_is_named_through_both_collections() {
         let details = custom_details(IMAGE_POLICY_TYPE, INSTANCE_TARGET, json!([subject.clone()]));
         let answer = create(&router, "copy rule member", json!({"PolicyDetails": details})).await;
         let named = refused_names(case, &answer, Listing::AfterTheDecidingValue);
-        let expected = member_of(
-            &element(
-                &member_of(&schedule_at(1), "CrossRegionCopyRules"),
-                position,
-            ),
-            "Target",
-        );
         assert_eq!(
             named,
-            vec![expected.clone()],
-            "case {case:?}: expected the refusal to name {expected:?}, got {named:?}"
+            vec!["Target".to_string()],
+            "case {case:?}: expected the refusal to name the member alone, got {named:?}"
         );
 
         // The policy type the member's documentation admits accepts the same
@@ -639,18 +672,14 @@ async fn a_member_of_a_copy_rule_is_named_through_both_collections() {
     }
 }
 
-/// RULE — one member NAME declared by two structures is two parameters, each
-/// named by its own path: `Schedule$DeprecateRule` and
-/// `CrossRegionCopyRule$DeprecateRule` carry the same documented sentence, and a
-/// refusal says which occurrence it refused.
+/// RULE — one member NAME declared by two structures carries one documented
+/// sentence, so it is ONE member to drop: `Schedule$DeprecateRule` and
+/// `CrossRegionCopyRule$DeprecateRule` are named alike, and a request stating
+/// both is refused for that member once.
 #[tokio::test]
-async fn two_structures_declaring_one_member_name_are_named_apart() {
+async fn one_member_name_declared_by_two_structures_is_named_once() {
     let router = emulator();
-    let on_schedule = member_of(&schedule_at(1), "DeprecateRule");
-    let on_copy_rule = member_of(
-        &element(&member_of(&schedule_at(1), "CrossRegionCopyRules"), 1),
-        "DeprecateRule",
-    );
+    let deprecate_rule = "DeprecateRule".to_string();
 
     // The schedule's own rule alone. A count-based schedule deprecates by Count.
     let case = "a DeprecateRule on the schedule";
@@ -668,12 +697,11 @@ async fn two_structures_declaring_one_member_name_are_named_apart() {
     let named = refused_names(case, &answer, Listing::AfterTheDecidingValue);
     assert_eq!(
         named,
-        vec![on_schedule.clone()],
-        "case {case:?}: expected the refusal to name {on_schedule:?}, got {named:?}"
+        vec![deprecate_rule.clone()],
+        "case {case:?}: expected the refusal to name {deprecate_rule:?}, got {named:?}"
     );
 
-    // The copy rule's rule alone — the occurrence the caller has to correct is
-    // the copy rule's, so that is the parameter the refusal names.
+    // The copy rule's rule alone — the same member, so the same name.
     let case = "a DeprecateRule on the cross-Region copy rule";
     let details = custom_details(
         SNAPSHOT_POLICY_TYPE,
@@ -692,12 +720,11 @@ async fn two_structures_declaring_one_member_name_are_named_apart() {
     let named = refused_names(case, &answer, Listing::AfterTheDecidingValue);
     assert_eq!(
         named,
-        vec![on_copy_rule.clone()],
-        "case {case:?}: expected the refusal to name {on_copy_rule:?}, got {named:?}"
+        vec![deprecate_rule.clone()],
+        "case {case:?}: expected the refusal to name {deprecate_rule:?}, got {named:?}"
     );
 
-    // Both at once: two places to correct, so both are named, the schedule's own
-    // first.
+    // Both at once: one member to drop, named once.
     let case = "a DeprecateRule on the schedule and on its copy rule";
     let subject = stating(
         stating(
@@ -716,19 +743,18 @@ async fn two_structures_declaring_one_member_name_are_named_apart() {
     let details = custom_details(SNAPSHOT_POLICY_TYPE, INSTANCE_TARGET, json!([subject]));
     let answer = create(&router, "both deprecations", json!({"PolicyDetails": details})).await;
     let named = refused_names(case, &answer, Listing::AfterTheDecidingValue);
-    let expected = vec![on_schedule, on_copy_rule];
     assert_eq!(
-        named, expected,
-        "case {case:?}: expected the refusal to name {expected:?}, got {named:?}"
+        named,
+        vec![deprecate_rule.clone()],
+        "case {case:?}: expected the refusal to name {deprecate_rule:?} once, got {named:?}"
     );
 }
 
-/// RULE — a member of `Exclusions` is named through the place the request stated
-/// the structure in: the request-body member on its own, the structure-stated one
-/// qualified by the configuration structure, so the name points at the parameter
-/// the caller really wrote.
+/// RULE — a member of `Exclusions` is named by the member itself, the same
+/// whichever of the two places the request stated that structure in: the member
+/// is what the caller has to drop either way.
 #[tokio::test]
-async fn an_exclusion_is_named_through_the_place_the_request_stated_it() {
+async fn an_exclusion_is_named_by_itself_in_either_place_a_request_states_it() {
     let router = emulator();
     // `Exclusions$ExcludeTags` is "[Default policies for EBS-backed AMIs only]",
     // so a default policy for EBS snapshots — which targets volumes — is refused
@@ -742,12 +768,11 @@ async fn an_exclusion_is_named_through_the_place_the_request_stated_it() {
         json!({"DefaultPolicy": VOLUME_TARGET, "Exclusions": exclusions.clone()}),
     )
     .await;
-    let named = refused_names(case, &answer, Listing::AfterTheDecidingValue);
-    let expected = member_of(EXCLUSIONS, "ExcludeTags");
+    let in_the_body = refused_names(case, &answer, Listing::AfterTheDecidingValue);
     assert_eq!(
-        named,
-        vec![expected.clone()],
-        "case {case:?}: expected the refusal to name {expected:?}, got {named:?}"
+        in_the_body,
+        vec!["ExcludeTags".to_string()],
+        "case {case:?}: expected the refusal to name the member alone, got {in_the_body:?}"
     );
 
     let case = "ExcludeTags stated inside PolicyDetails";
@@ -764,10 +789,9 @@ async fn an_exclusion_is_named_through_the_place_the_request_stated_it() {
     )
     .await;
     let named = refused_names(case, &answer, Listing::AfterTheDecidingValue);
-    let expected = member_of(&member_of(POLICY_DETAILS, EXCLUSIONS), "ExcludeTags");
     assert_eq!(
-        named,
-        vec![expected.clone()],
-        "case {case:?}: expected the refusal to name {expected:?}, got {named:?}"
+        named, in_the_body,
+        "case {case:?}: both places must name the member alike, got {named:?} and \
+         {in_the_body:?}"
     );
 }

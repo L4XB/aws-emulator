@@ -103,11 +103,11 @@
 //! the [`container`](super::configuration_members::RestrictedMember) of a table
 //! entry states.
 //!
-//! Each refused member is named by the parameter-name convention
-//! [`super::configuration_members`] spells every one of them through, so the
-//! member of a schedule's creation rule is
-//! `PolicyDetails.Schedules[1].CreateRule.Scripts` and the two structures that
-//! declare a `DeprecateRule` are told apart by the path the refusal names.
+//! Each refused member is named as this refusal names a parameter
+//! ([`super::configuration_members`]): by the member's own model name alone, so
+//! a `Scripts` stated on a schedule's creation rule is refused for `Scripts`,
+//! and the two structures that declare a `DeprecateRule` are one member to
+//! correct.
 
 use super::configuration_members::*;
 use super::*;
@@ -148,7 +148,7 @@ const DECIDING_MEMBER: &str = "Policy Type";
 /// order that shape declares them, each followed by the members nested inside
 /// it in the order their own shapes declare them — which is the order the
 /// refusal names them in. Each entry's `name` is the member's own model name,
-/// which the refusal spells through the structure that carries it.
+/// which is what the refusal reports.
 const TYPE_RESTRICTED_MEMBERS: [RestrictedMember; 17] = [
     RestrictedMember {
         name: RESOURCE_TYPES_MEMBER,

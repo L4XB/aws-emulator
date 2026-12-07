@@ -197,19 +197,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `Parameters` is "the constraint parameters, in JSON format" and the model
-        // constrains it no further, so a value that is not a JSON object is a
-        // parameter this operation cannot act on.
-        if !serde_json::from_str::<serde_json::Value>(&input.parameters)
-            .is_ok_and(|parameters| parameters.is_object())
+        // `Parameters` is "the constraint parameters, in JSON format. The syntax
+        // depends on the constraint type", so a document that is not an object, or
+        // one whose values do not have the form the constraint's own kind gives
+        // them, is a parameter this operation cannot act on
+        // ([`crate::state::constraint_parameters_violation`]).
+        if let Some(violation) =
+            crate::state::constraint_parameters_violation(&input.r#type, &input.parameters)
         {
             return Err(CreateConstraintErrorModeled::InvalidParametersException(
                 InvalidParametersException {
-                    message: Some(
-                        "Package properties validation failed: Could not read package properties \
-                         from JSON."
-                            .to_string(),
-                    ),
+                    message: Some(violation),
                 },
             )
             .into());

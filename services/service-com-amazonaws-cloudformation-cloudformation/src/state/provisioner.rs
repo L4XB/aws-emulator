@@ -2271,6 +2271,39 @@ pub(super) enum Provisioner {
     /// `DisassociateResourceSharePermission` removes. It declares no resource of its own, so
     /// its identity is the pair it binds and nothing of the call's answer replaces it.
     RamPermissionAssociation,
+    /// `AWS::ServiceCatalog::Portfolio`: the portfolio AWS Service Catalog's own
+    /// `CreatePortfolio` makes, `UpdatePortfolio` reconfigures and re-tags and
+    /// `DeletePortfolio` removes. That service MINTS the `port-…` id — the create takes no
+    /// identifier at all — so the id it answered is the resource's physical id and the handle
+    /// every later call on a portfolio takes ([`service_catalog`]).
+    ServiceCatalogPortfolio,
+    /// `AWS::ServiceCatalog::CloudFormationProduct`: the product that service's own
+    /// `CreateProduct` makes together with its first version, `UpdateProduct` reconfigures and
+    /// `DeleteProduct` removes. Its `prod-…` id is that service's to mint the same way, and
+    /// what the create ANSWERS beside it — the product's name and the id and name of the
+    /// version it minted — reaches the resource as its attributes.
+    ServiceCatalogProduct,
+    /// `AWS::ServiceCatalog::PortfolioProductAssociation`: the MEMBERSHIP of a product in a
+    /// portfolio, which that service's own `AssociateProductWithPortfolio` makes and
+    /// `DisassociateProductFromPortfolio` removes. It declares no resource of its own, so its
+    /// identity is the pair it binds and nothing of the call's answer replaces it.
+    ServiceCatalogPortfolioProductAssociation,
+    /// The five `AWS::ServiceCatalog::*Constraint` types: ONE constraint of that service's,
+    /// which `CreateConstraint` makes under the `cons-…` id it minted, `UpdateConstraint`
+    /// re-parameterises and `DeleteConstraint` removes. Which of the five the declaration is
+    /// travels with the variant, since all five share one set of arms and differ only in the
+    /// `ConstraintType` and the `Parameters` document the call carries
+    /// ([`service_catalog_constraints::Kind`]).
+    ServiceCatalogConstraint(service_catalog_constraints::Kind),
+    /// `AWS::ServiceCatalog::ServiceAction`: the self-service action that service's own
+    /// `CreateServiceAction` makes under the `act-…` id it minted, `UpdateServiceAction`
+    /// re-defines and `DeleteServiceAction` removes ([`service_catalog_service_actions`]).
+    ServiceCatalogServiceAction,
+    /// `AWS::ServiceCatalog::ServiceActionAssociation`: the BINDING of one such action to one
+    /// product version, which `AssociateServiceActionWithProvisioningArtifact` makes and
+    /// `DisassociateServiceActionFromProvisioningArtifact` removes. It declares no resource of
+    /// its own, so its identity is the triple it binds.
+    ServiceCatalogServiceActionAssociation,
 }
 
 impl Provisioner {
@@ -3678,6 +3711,29 @@ impl Provisioner {
             Self::RamPermissionAssociation => {
                 disassociate_ram_share_permission(ctx, region, resource).await
             }
+            // Each AWS Service Catalog resource of the catalogue plane is deleted by the id
+            // that service minted for it, which is this resource's physical id; a MEMBERSHIP
+            // is taken away by the pair it binds, which its own declaration states.
+            Self::ServiceCatalogPortfolio => {
+                delete_service_catalog_portfolio(ctx, region, physical_resource_id).await
+            }
+            Self::ServiceCatalogProduct => {
+                delete_service_catalog_product(ctx, region, physical_resource_id).await
+            }
+            Self::ServiceCatalogPortfolioProductAssociation => {
+                disassociate_service_catalog_product(ctx, region, resource).await
+            }
+            // A constraint and a self-service action are each deleted by the id that service
+            // minted; a service-action BINDING is taken away by the triple it binds.
+            Self::ServiceCatalogConstraint(_) => {
+                delete_service_catalog_constraint(ctx, region, physical_resource_id).await
+            }
+            Self::ServiceCatalogServiceAction => {
+                delete_service_catalog_service_action(ctx, region, physical_resource_id).await
+            }
+            Self::ServiceCatalogServiceActionAssociation => {
+                disassociate_service_catalog_service_action(ctx, region, resource).await
+            }
         }
     }
 
@@ -4514,6 +4570,43 @@ use ram_resource_sharing::{
     describe_ram_resource_share, describe_ram_share_permission,
     disassociate_ram_share_permission, ram_permission_removal, retag_ram_permission,
     retag_ram_resource_share, update_ram_permission, update_ram_resource_share,
+};
+
+/// The AWS Service Catalog CATALOGUE plane — the portfolio a template declares, the product it
+/// declares and the membership of the one in the other — whose arms are
+/// [`service_catalog`]'s. Visible to the rest of this service's state because that module
+/// names the three types it serves, that service's wire identity and the attributes those
+/// types publish, which the catalogue of declarable types and the identity catalogue each key
+/// an entry by.
+pub(in crate::state) mod service_catalog;
+use service_catalog::{
+    associate_service_catalog_product, create_service_catalog_portfolio,
+    create_service_catalog_product, delete_service_catalog_portfolio,
+    delete_service_catalog_product, describe_service_catalog_portfolio,
+    describe_service_catalog_product, describe_service_catalog_product_association,
+    disassociate_service_catalog_product, retag_service_catalog_portfolio,
+    retag_service_catalog_product, update_service_catalog_portfolio,
+    update_service_catalog_product,
+};
+
+/// The five AWS Service Catalog CONSTRAINT types a portfolio governs a product with, whose
+/// arms are [`service_catalog_constraints`]'s. Visible for the reason the catalogue plane
+/// above is: that module names the five types it serves and which `ConstraintType` each one
+/// carries.
+pub(in crate::state) mod service_catalog_constraints;
+use service_catalog_constraints::{
+    create_service_catalog_constraint, delete_service_catalog_constraint,
+    describe_service_catalog_constraint, update_service_catalog_constraint,
+};
+
+/// The AWS Service Catalog SELF-SERVICE ACTION type and the binding of one to a product
+/// version, whose arms are [`service_catalog_service_actions`]'s. Visible for the same reason.
+pub(in crate::state) mod service_catalog_service_actions;
+use service_catalog_service_actions::{
+    associate_service_catalog_service_action, create_service_catalog_service_action,
+    delete_service_catalog_service_action, describe_service_catalog_service_action,
+    describe_service_catalog_service_action_association,
+    disassociate_service_catalog_service_action, update_service_catalog_service_action,
 };
 
 /// What the owning service says about a resource's LIFECYCLE PROGRESS — whether a created

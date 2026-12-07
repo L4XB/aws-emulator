@@ -52,6 +52,12 @@ mod service_action_automation;
 
 pub use service_action_automation::*;
 
+/// What a constraint's `Parameters` document has to SAY for this service to act on it: its own
+/// concern, in its own file, shared by the create and the update that both take one.
+mod constraint_parameters;
+
+pub use constraint_parameters::*;
+
 use crate::ops::types::{
     BudgetDetail, ConstraintDetail, ConstraintSummary, PortfolioDetail, ProductViewDetail,
     ProductViewSummary, ProvisionedProductAttribute, ProvisionedProductDetail,

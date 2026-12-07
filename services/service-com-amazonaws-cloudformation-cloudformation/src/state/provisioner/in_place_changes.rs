@@ -1386,6 +1386,39 @@ impl Provisioner {
             | Self::SageMakerNotebookInstanceLifecycleConfig => {
                 Ok(update_sagemaker_resource(resource, declared))
             }
+            // Each AWS Service Catalog resource a changed declaration can reach is reached
+            // through the one call of that service that rewrites it: `UpdatePortfolio`,
+            // `UpdateProduct`, `UpdateConstraint` and `UpdateServiceAction`, each addressed by
+            // the id that service minted. The two BINDINGS have nothing to change — a binding
+            // IS the resources it names — so a declaration naming others replaces it
+            // ([`super::super::template::replacement_properties`]). Each portfolio's and
+            // product's `Tags` travel separately ([`Self::retag`]).
+            Self::ServiceCatalogPortfolio => {
+                Box::pin(update_service_catalog_portfolio(
+                    ctx, region, resource, declared,
+                ))
+                .await
+                .map(Some)
+            }
+            Self::ServiceCatalogProduct => {
+                Box::pin(update_service_catalog_product(ctx, region, resource, declared))
+                    .await
+                    .map(Some)
+            }
+            Self::ServiceCatalogConstraint(kind) => {
+                Box::pin(update_service_catalog_constraint(
+                    ctx, region, kind, resource, declared,
+                ))
+                .await
+                .map(Some)
+            }
+            Self::ServiceCatalogServiceAction => {
+                Box::pin(update_service_catalog_service_action(
+                    ctx, region, resource, declared,
+                ))
+                .await
+                .map(Some)
+            }
             _ => Ok(None),
         }
     }
@@ -1722,6 +1755,23 @@ impl Provisioner {
             | Self::SageMakerNotebookInstance
             | Self::SageMakerNotebookInstanceLifecycleConfig => {
                 retag_sagemaker_resource(ctx, region, resource, declared, propagated).await
+            }
+            // An AWS Service Catalog portfolio and product each hold their tags on the resource
+            // itself, and each create's `Tags` member applies to the resource that call creates
+            // and to no resource that already exists — so the set a carried-forward one is to
+            // end up carrying is reconciled through the `AddTags`/`RemoveTags` members of that
+            // service's own update.
+            Self::ServiceCatalogPortfolio => {
+                Box::pin(retag_service_catalog_portfolio(
+                    ctx, region, resource, declared, propagated,
+                ))
+                .await
+            }
+            Self::ServiceCatalogProduct => {
+                Box::pin(retag_service_catalog_product(
+                    ctx, region, resource, declared, propagated,
+                ))
+                .await
             }
             // Every other type's re-tagging is its own entry here, for the same reason its
             // create, update and delete are: the tag set is the same for every type, but the

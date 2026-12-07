@@ -1430,6 +1430,44 @@ impl Provisioner {
             Self::RamPermissionAssociation => {
                 describe_ram_share_permission(ctx, region, resource).await
             }
+            // Service Catalog's own reads of the resources a stack declares in it: the
+            // portfolio and the product each by the id that service minted, a constraint and a
+            // self-service action the same way, and each of the two BINDINGS out of what that
+            // service reports for the resource it is on.
+            Self::ServiceCatalogPortfolio => {
+                describe_service_catalog_portfolio(ctx, region, physical_resource_id).await
+            }
+            Self::ServiceCatalogProduct => {
+                Box::pin(describe_service_catalog_product(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::ServiceCatalogPortfolioProductAssociation => {
+                describe_service_catalog_product_association(ctx, region, resource).await
+            }
+            Self::ServiceCatalogConstraint(kind) => {
+                Box::pin(describe_service_catalog_constraint(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::ServiceCatalogServiceAction => {
+                Box::pin(describe_service_catalog_service_action(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::ServiceCatalogServiceActionAssociation => {
+                describe_service_catalog_service_action_association(ctx, region, resource).await
+            }
         }
     }
 }

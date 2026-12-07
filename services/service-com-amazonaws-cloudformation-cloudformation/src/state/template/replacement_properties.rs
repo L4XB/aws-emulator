@@ -1569,6 +1569,39 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
                 resource_type,
             )
         }
-        _ => composite_identity_properties(resource_type),
+        _ => service_catalog_replacement_properties(resource_type)
+            .unwrap_or_else(|| composite_identity_properties(resource_type)),
     }
+}
+
+/// The create-only properties of the AWS Service Catalog types, which
+/// [`replacement_properties`] above reads rather than listing inline.
+///
+/// A product's TYPE and its VERSION LIST are members of `CreateProduct` and of no call that
+/// changes a product that exists (`UpdateProduct` takes the product's own fields and its tags),
+/// so a declaration stating either differently asks for a DIFFERENT product; the flag that says
+/// whether a restated version list replaces the existing versions is in that position for the
+/// same reason. A CONSTRAINT is about one product in one portfolio and `UpdateConstraint` takes
+/// neither id, so a declaration naming another product or portfolio asks for a different
+/// constraint. A self-service action's DEFINITION TYPE is a member of its create alone,
+/// `UpdateServiceAction` taking the action's name, description and definition. A portfolio has
+/// no create-only property at all — every one of its own is a member of `UpdatePortfolio` — so
+/// it has no row.
+fn service_catalog_replacement_properties(resource_type: &str) -> Option<&'static [&'static str]> {
+    if resource_type
+        == crate::state::provisioner::service_catalog::SERVICECATALOG_CLOUDFORMATION_PRODUCT
+    {
+        return Some(&[
+            "ProductType",
+            "ProvisioningArtifactParameters",
+            "ReplaceProvisioningArtifacts",
+        ]);
+    }
+    if resource_type
+        == crate::state::provisioner::service_catalog_service_actions::SERVICECATALOG_SERVICE_ACTION
+    {
+        return Some(&["DefinitionType"]);
+    }
+    crate::state::provisioner::service_catalog_constraints::Kind::of(resource_type)
+        .map(|_| &["PortfolioId", "ProductId"] as &[&str])
 }

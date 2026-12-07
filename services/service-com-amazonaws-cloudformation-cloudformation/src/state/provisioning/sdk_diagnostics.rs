@@ -1160,7 +1160,164 @@ const SDK_SHARED_NAME_SERVICES: &[(&str, &str, &str, SdkDiagnostic)] = &[
         MAIL_MANAGER_SDK_NAME,
         SdkDiagnostic::Attempts,
     ),
+    // AWS Service Catalog, whose signing name `servicecatalog` it shares with Service Catalog
+    // AppRegistry (that model's own `sigv4Name` too, under its own `servicecatalog-appregistry`
+    // endpoint prefix) — so which of the two the SDK of a refused call names is decided by the
+    // OPERATION that was called, exactly as the Bedrock planes above are.
+    //
+    // Its SDK names it `ServiceCatalog` — that model's own `sdkId` (`Service Catalog`) written
+    // as one word — and words the ATTEMPT-counting shape, as the recorded
+    // `ResourceStatusReason` of an `AWS::ServiceCatalog::StackSetConstraint` whose declared
+    // account list that service refuses carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__servicecatalog.\
+    // deploy-servicecatalog-stackset-constraint-account-list-rejected`, whose reason reads
+    // `<the service's sentence> (Service: ServiceCatalog, Status Code: 400, Request ID: …)
+    // (SDK Attempt Count: …)`). The rows beside the constraint's create are the other calls the
+    // arms that provision that service's types make
+    // ([`provisioner::service_catalog`] and the two governance modules beside it), which word
+    // the shape it words — a recording of one of them is what would correct them.
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "CreateConstraint",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "UpdateConstraint",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "DeleteConstraint",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "DescribeConstraint",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "CreatePortfolio",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "UpdatePortfolio",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "DeletePortfolio",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "DescribePortfolio",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "CreateProduct",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "UpdateProduct",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "DeleteProduct",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "DescribeProductAsAdmin",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "AssociateProductWithPortfolio",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "DisassociateProductFromPortfolio",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "ListPortfoliosForProduct",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "CreateServiceAction",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "UpdateServiceAction",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "DeleteServiceAction",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "DescribeServiceAction",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "AssociateServiceActionWithProvisioningArtifact",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "DisassociateServiceActionFromProvisioningArtifact",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SERVICE_CATALOG_SIGNING_NAME,
+        "ListServiceActionsForProvisioningArtifact",
+        SERVICE_CATALOG_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
 ];
+
+/// AWS Service Catalog's own signing name, read from the module that makes its calls so the
+/// name those calls are signed under and the name this table is keyed by cannot drift apart.
+const SERVICE_CATALOG_SIGNING_NAME: &str =
+    crate::state::provisioner::service_catalog::SERVICE_CATALOG_SIGNING_NAME;
+
+/// The name the SDK of AWS Service Catalog states for it, written once so the rows above cannot
+/// spell it differently.
+const SERVICE_CATALOG_SDK_NAME: &str = "ServiceCatalog";
 
 /// The name the SDK of Amazon SES Mail Manager states for it, written once so the rows above
 /// cannot spell it differently.

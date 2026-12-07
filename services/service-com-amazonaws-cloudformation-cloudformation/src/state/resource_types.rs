@@ -118,6 +118,18 @@ use super::provisioner::ses_v2_resources::{
     SES_MULTI_REGION_ENDPOINT, SES_TENANT, SES_VDM_ATTRIBUTES,
 };
 use super::provisioner::synthetics_resources::{SYNTHETICS_CANARY, SYNTHETICS_GROUP};
+use super::provisioner::service_catalog::{
+    SERVICECATALOG_CLOUDFORMATION_PRODUCT, SERVICECATALOG_PORTFOLIO,
+    SERVICECATALOG_PORTFOLIO_PRODUCT_ASSOCIATION,
+};
+use super::provisioner::service_catalog_constraints::{
+    SERVICECATALOG_LAUNCH_NOTIFICATION_CONSTRAINT, SERVICECATALOG_LAUNCH_ROLE_CONSTRAINT,
+    SERVICECATALOG_LAUNCH_TEMPLATE_CONSTRAINT, SERVICECATALOG_RESOURCE_UPDATE_CONSTRAINT,
+    SERVICECATALOG_STACK_SET_CONSTRAINT,
+};
+use super::provisioner::service_catalog_service_actions::{
+    SERVICECATALOG_SERVICE_ACTION, SERVICECATALOG_SERVICE_ACTION_ASSOCIATION,
+};
 use super::provisioning::sagemaker_studio::SAGEMAKER_SPACE;
 use super::provisioning::ec2_ipam::{EC2_IPAM, EC2_IPAM_POOL, EC2_IPAM_SCOPE};
 use super::provisioning::s3files_resources::{
@@ -1348,10 +1360,21 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Serverless::SimpleTable",
     "AWS::Serverless::StateMachine",
     "AWS::Serverless::WebSocketApi",
-    // AWS Service Catalog
-    "AWS::ServiceCatalog::CloudFormationProduct",
-    "AWS::ServiceCatalog::Portfolio",
-    "AWS::ServiceCatalog::PortfolioProductAssociation",
+    // AWS Service Catalog. The portfolio, the product and the membership of the one in the
+    // other are each created in that service (`super::provisioner::service_catalog`), the five
+    // CONSTRAINT types beside them in `super::provisioner::service_catalog_constraints`, and
+    // the self-service action and its binding to a product version in
+    // `super::provisioner::service_catalog_service_actions`.
+    SERVICECATALOG_CLOUDFORMATION_PRODUCT,
+    SERVICECATALOG_LAUNCH_NOTIFICATION_CONSTRAINT,
+    SERVICECATALOG_LAUNCH_ROLE_CONSTRAINT,
+    SERVICECATALOG_LAUNCH_TEMPLATE_CONSTRAINT,
+    SERVICECATALOG_PORTFOLIO,
+    SERVICECATALOG_PORTFOLIO_PRODUCT_ASSOCIATION,
+    SERVICECATALOG_RESOURCE_UPDATE_CONSTRAINT,
+    SERVICECATALOG_SERVICE_ACTION,
+    SERVICECATALOG_SERVICE_ACTION_ASSOCIATION,
+    SERVICECATALOG_STACK_SET_CONSTRAINT,
     // AWS Service Catalog AppRegistry
     "AWS::ServiceCatalogAppRegistry::Application",
     "AWS::ServiceCatalogAppRegistry::AttributeGroup",

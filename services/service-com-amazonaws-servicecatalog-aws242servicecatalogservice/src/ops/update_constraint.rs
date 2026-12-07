@@ -150,20 +150,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let mut state = state.lock();
 
-        // `Parameters` is "the constraint parameters, in JSON format", so a value
-        // that is not a JSON object names no parameters this service can store —
-        // checked before the stored constraint is touched.
-        if let Some(parameters) = input.parameters.as_deref() {
-            if !serde_json::from_str::<serde_json::Value>(parameters)
-                .is_ok_and(|parsed| parsed.is_object())
+        // `Parameters` is "the constraint parameters, in JSON format. The syntax
+        // depends on the constraint type", so what a new document is judged against
+        // is the type of the constraint it is FOR — read off the stored record before
+        // anything is touched ([`crate::state::constraint_parameters_violation`]).
+        let constraint_type = state
+            .constraints
+            .get(&input.id)
+            .map(|constraint| constraint.constraint_type.clone());
+        if let (Some(constraint_type), Some(parameters)) =
+            (constraint_type.as_deref(), input.parameters.as_deref())
+        {
+            if let Some(violation) =
+                crate::state::constraint_parameters_violation(constraint_type, parameters)
             {
                 return Err(UpdateConstraintErrorModeled::InvalidParametersException(
                     InvalidParametersException {
-                        message: Some(
-                            "Package properties validation failed: Could not read package \
-                             properties from JSON."
-                                .to_string(),
-                        ),
+                        message: Some(violation),
                     },
                 )
                 .into());

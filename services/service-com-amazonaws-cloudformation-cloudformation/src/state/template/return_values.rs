@@ -2269,6 +2269,24 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // and the ARN computed here is the stand-in a declaration is resolved against until
         // then.
         || resource_type == S3TABLES_TABLE
+        // Every AWS Service Catalog resource that service MINTS an identifier for is one more:
+        // `CreatePortfolio`, `CreateProduct`, `CreateConstraint` and `CreateServiceAction` each
+        // take no identifier at all and answer the `port-…`, `prod-…`, `cons-…` or `act-…` id
+        // Service Catalog assigned — which is what each type's `Ref` returns and the handle
+        // every later call on the resource takes (`DescribePortfolio$Id`,
+        // `CreateConstraint$ProductId`, `DescribeServiceAction$Id`). A portfolio's
+        // `DisplayName` and a product's `Name` are only what the resource is called; no
+        // operation of that service takes a name where it takes one of those ids. So the
+        // identifiers the naming rules compute for one are stand-ins until the create has
+        // answered ([`crate::state::provisioner::service_catalog`] and the two governance
+        // modules beside it).
+        || resource_type == crate::state::provisioner::service_catalog::SERVICECATALOG_PORTFOLIO
+        || resource_type
+            == crate::state::provisioner::service_catalog::SERVICECATALOG_CLOUDFORMATION_PRODUCT
+        || resource_type
+            == crate::state::provisioner::service_catalog_service_actions::SERVICECATALOG_SERVICE_ACTION
+        || crate::state::provisioner::service_catalog_constraints::Kind::of(resource_type)
+            .is_some()
 }
 
 /// Whether `resource_type` is one of the six Amazon Bedrock AgentCore types whose identity is
@@ -2596,6 +2614,20 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         }
         crate::state::provisioner::mediapackagev2_resources::MEDIAPACKAGEV2_ORIGIN_ENDPOINT_POLICY => {
             crate::state::provisioner::mediapackagev2_resources::ORIGIN_ENDPOINT_ADDRESS
+        }
+        // The two AWS Service Catalog BINDING types: a product's membership of a portfolio is
+        // `<PortfolioId>|<ProductId>` and a self-service action's binding to a product version
+        // `<ProductId>|<ProvisioningArtifactId>|<ServiceActionId>`. Neither is a resource of
+        // that service's own — `AssociateProductWithPortfolio` and
+        // `AssociateServiceActionWithProvisioningArtifact` each take the ids and mint nothing,
+        // and each disassociate addresses the binding by the same ids — so what identifies one
+        // is the resources it names, which is what its schema declares as its primary
+        // identifier and what its `Ref` returns.
+        crate::state::provisioner::service_catalog::SERVICECATALOG_PORTFOLIO_PRODUCT_ASSOCIATION => {
+            &["PortfolioId", "ProductId"]
+        }
+        crate::state::provisioner::service_catalog_service_actions::SERVICECATALOG_SERVICE_ACTION_ASSOCIATION => {
+            crate::state::provisioner::service_catalog_service_actions::SERVICE_ACTION_ASSOCIATION_IDENTITY
         }
         _ => &[],
     }

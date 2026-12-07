@@ -432,6 +432,23 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         // between a tracker and a geofence collection, whose arms are the two calls that make
         // and remove it ([`location_resources`]).
         LOCATION_TRACKER_CONSUMER => Some(Provisioner::LocationTrackerConsumer),
+        // The AWS Service Catalog family: the catalogue plane's three types, its five
+        // constraint types (which share one set of arms and differ only in the
+        // `ConstraintType` the variant carries) and the self-service action beside the binding
+        // of one to a product version.
+        service_catalog::SERVICECATALOG_PORTFOLIO => Some(Provisioner::ServiceCatalogPortfolio),
+        service_catalog::SERVICECATALOG_CLOUDFORMATION_PRODUCT => {
+            Some(Provisioner::ServiceCatalogProduct)
+        }
+        service_catalog::SERVICECATALOG_PORTFOLIO_PRODUCT_ASSOCIATION => {
+            Some(Provisioner::ServiceCatalogPortfolioProductAssociation)
+        }
+        service_catalog_service_actions::SERVICECATALOG_SERVICE_ACTION => {
+            Some(Provisioner::ServiceCatalogServiceAction)
+        }
+        service_catalog_service_actions::SERVICECATALOG_SERVICE_ACTION_ASSOCIATION => {
+            Some(Provisioner::ServiceCatalogServiceActionAssociation)
+        }
         // The Amazon Bedrock AgentCore family's entries are catalogued beside that family's
         // own type names and arms ([`type_registry`]), so adding one of its types is a change
         // to that file alone; the Amazon VPC Lattice family's are catalogued beside its own
@@ -486,6 +503,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             .or_else(|| {
                 appstream_resources::resource_of(resource_type)
                     .map(Provisioner::AppStreamResource)
+            })
+            // The five AWS Service Catalog CONSTRAINT types are catalogued beside their own
+            // arms the same way ([`service_catalog_constraints`]).
+            .or_else(|| {
+                service_catalog_constraints::Kind::of(resource_type)
+                    .map(Provisioner::ServiceCatalogConstraint)
             }),
     }
 }

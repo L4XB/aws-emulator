@@ -1754,6 +1754,39 @@ impl Provisioner {
             Self::LocationTrackerConsumer => {
                 associate_tracker_consumer(ctx, region, resource).await
             }
+            // An AWS Service Catalog portfolio and product each publish `Tags`, and each
+            // create takes that `[{Key, Value}]` list as its own member, so a portfolio or a
+            // product a stack creates carries the tags CloudFormation gives it beside the ones
+            // its declaration asks for. BOXED, like the arms beside it whose future is one of
+            // the larger ones here: the call's future is the owning service's whole handler.
+            Self::ServiceCatalogPortfolio => {
+                Box::pin(create_service_catalog_portfolio(
+                    ctx, region, resource, propagated,
+                ))
+                .await
+            }
+            Self::ServiceCatalogProduct => {
+                Box::pin(create_service_catalog_product(
+                    ctx, region, resource, propagated,
+                ))
+                .await
+            }
+            // Neither the MEMBERSHIP of a product in a portfolio nor any of the constraints,
+            // the self-service action or its binding publishes a `Tags` property, and none of
+            // their calls takes one: Service Catalog holds tags on its portfolios, products
+            // and TagOptions, so no tags are propagated to any of them.
+            Self::ServiceCatalogPortfolioProductAssociation => {
+                associate_service_catalog_product(ctx, region, resource).await
+            }
+            Self::ServiceCatalogConstraint(kind) => {
+                Box::pin(create_service_catalog_constraint(ctx, region, kind, resource)).await
+            }
+            Self::ServiceCatalogServiceAction => {
+                Box::pin(create_service_catalog_service_action(ctx, region, resource)).await
+            }
+            Self::ServiceCatalogServiceActionAssociation => {
+                associate_service_catalog_service_action(ctx, region, resource).await
+            }
         }
     }
 

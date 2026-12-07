@@ -393,6 +393,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // The rows the restore reproduces. Amazon Keyspaces reproduces the table's data as of
+        // the chosen instant; this store holds ONE version of each row — it keeps a table's
+        // SETTINGS per revision ([`crate::state::TableRevision`]) and its rows only as they
+        // stand — so a restore reproduces the rows the source table holds now. That is exact
+        // for a restore to the most recent restorable point, which is what a request naming no
+        // `restoreTimestamp` asks for, and it is the only state that exists for an earlier
+        // instant inside the window: the alternative would be reporting a restored table as
+        // complete while holding none of the data the restore is for.
+        let restored_rows = source.rows.clone();
         // What the restore reproduces. The schema and the TTL settings come from the
         // revision of the source table that was in effect at the selected timestamp; the
         // capacity mode, auto scaling, encryption, point-in-time recovery and tags come from
@@ -705,6 +714,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
                 // Nothing has been dropped: this table's own settings date from this call.
                 earliest_known_settings: None,
+                // The rows the restore reproduced (see where they are read, above).
+                rows: restored_rows,
             },
         );
         // The clock now owes the restored table its ACTIVE transition; tell the store the

@@ -41,6 +41,26 @@ service-com-amazonaws-keyspacesstreams-keyspacesstreams = { workspace = true }
 # engine, which needs its state TYPE.
 service-com-amazonaws-applicationautoscaling-anyscalefrontendservice = { workspace = true }
 
+# The CQL grammar: the data plane reads a client's statements with a real CQL3 parser rather
+# than a hand-written subset of the language.
+#
+# CAPABILITY: this is a NATIVE component, not a pure-Rust library. It links the C
+# `tree-sitter` runtime and the generated `tree-sitter-cql` grammar through FFI, so (1) the
+# crate root's `forbid(unsafe_code)` does not reach the code that does the parsing, and (2) its
+# build script compiles third-party C on the BUILDER's machine — an accepted decision about the
+# build host, taken here because no pure-Rust CQL3 grammar is published and a hand-written
+# parser over caller-supplied statement text is the thing this dependency exists to avoid.
+# What reaches it is bounded by this crate: a statement longer than
+# `state::cql_plane::session`'s own cap is refused before the grammar sees it, well below the
+# protocol's frame cap, and a statement is parsed once per request and never retained.
+# `tree-sitter` is at the version this parser depends on (0.22), which is the newest release it
+# accepts; `cargo_audit` reports no advisory against it or against the grammar.
+cql3-parser = "0.4.2"
+# The verifier of the service-specific credential a Cassandra client authenticates with:
+# `CreateServiceSpecificCredential(ServiceName=cassandra.amazonaws.com)` mints it in IAM, so
+# IAM's own store is what the data plane asks whether a presented credential was issued.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 

@@ -9,6 +9,12 @@ Issue-Commit: cb20f68e94bbc6cb070c362820a8401b3373aae4
 
 # keyspaces: two more native-protocol data-plane checks (clustering-order slice, query on an absent table) cannot run — nothing answers on the published cassandra.<region>.amazonaws.com:9142 CQL endpoint, so the driver exhausts its reconnect budget and the checks time out
 
+> _Resolution: the data plane this report asks for is implemented — a core-owned listener per Region speaking Cassandra native binary protocol v4 (OPTIONS/SUPPORTED, STARTUP/AUTHENTICATE, SASL PLAIN against the IAM service-specific credential issued for `cassandra.amazonaws.com`, QUERY/PREPARE/EXECUTE/BATCH, ERROR) over the keyspaces, tables, types and rows this service's control plane owns, with the clustering-order slice, the `ORDER BY` reversal, the partition-restricted read, the full scan and the `unconfigured table <keyspace>.<table>` refusal with its no-write guarantee all served and asserted end to end over a real socket in `core/router/tests/all/keyspaces_native_cql_data_plane.rs`
+> (`services/service-com-amazonaws-keyspaces-keyspacesservice/src/state/cql_plane.rs` and the modules under it).
+>
+> What is NOT closed is the ADDRESS, and it is re-filed so these two checks are not recorded as working: a stock driver dials the port the protocol fixes (9142), and a service cannot name the port its listener binds — `vendor/server/src/listeners.rs` offers no entry point that takes one — so the plane answers on the port the core assigned it. That remainder, with both of this report's `Issue-Key` lines and both trace ids, is
+> `issues/things-that-do-not-work/20261207T120000Z-keyspaces-the-published-cql-port-cannot-be-bound-by-a-service.md`, which names the core change it needs._
+
 > _Note: this issue was identified against the code base at commit `cb20f68e94bbc6cb070c362820a8401b3373aae4`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

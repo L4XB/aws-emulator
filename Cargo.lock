@@ -4281,6 +4281,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cql3-parser"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c12df513fd3ac6a590ae18a8d5e45a54e04247d4bba2e7acd5b11499d1427d9f"
+dependencies = [
+ "bigdecimal",
+ "bytes",
+ "hex",
+ "itertools 0.13.0",
+ "num-bigint 0.4.8",
+ "serde",
+ "tree-sitter",
+ "tree-sitter-cql",
+ "uuid",
+]
+
+[[package]]
 name = "crc"
 version = "3.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6542,6 +6559,15 @@ name = "itertools"
 version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0fd2260e829bddf4cb6ea802289de2f86d6a7a690192fbe91b3f46e0f2c8473"
+dependencies = [
+ "either",
+]
+
+[[package]]
+name = "itertools"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
 dependencies = [
  "either",
 ]
@@ -18098,10 +18124,12 @@ dependencies = [
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
  "bytes",
+ "cql3-parser",
  "hex",
  "http",
  "serde_json",
  "service-com-amazonaws-applicationautoscaling-anyscalefrontendservice",
+ "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-keyspacesstreams-keyspacesstreams",
  "service-common",
  "sha2 0.10.9",
@@ -26444,6 +26472,27 @@ dependencies = [
  "tracing-core",
  "tracing-log",
  "tracing-serde",
+]
+
+[[package]]
+name = "tree-sitter"
+version = "0.22.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df7cc499ceadd4dcdf7ec6d4cbc34ece92c3fa07821e287aedecd4416c516dca"
+dependencies = [
+ "cc",
+ "regex",
+]
+
+[[package]]
+name = "tree-sitter-cql"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "39fdf3275f199260fe55b903bac78e3d85a9c95c3a8432f044d81a2d5baab6d1"
+dependencies = [
+ "cc",
+ "regex",
+ "tree-sitter",
 ]
 
 [[package]]

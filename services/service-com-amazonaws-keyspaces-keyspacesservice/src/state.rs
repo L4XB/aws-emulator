@@ -58,6 +58,20 @@ pub use ::service_com_amazonaws_keyspacesstreams_keyspacesstreams::state::{
     STREAM_STATUS_ENABLING as CDC_STATUS_ENABLING,
 };
 
+/// The DATA plane: the Cassandra native-protocol endpoint a client reads and writes this
+/// service's rows over, and the rows themselves.
+///
+/// Amazon Keyspaces models no operation that writes or reads a row — its data plane is the
+/// Apache Cassandra wire protocol, not an AWS API — so the module below serves that protocol
+/// against THIS store: a table a `CreateTable` created is the table a statement addresses, and
+/// the rows it holds live on that table's own record ([`Table::rows`]).
+pub mod cql_plane;
+
+pub use cql_plane::{
+    cql_plane_authority, cql_plane_published_addresses, ensure_cql_plane, rows::TableRows,
+    CqlPlane, CQL_PORT,
+};
+
 /// The `cassandra` ARN namespace / SigV4 signing name of Amazon Keyspaces
 /// (`awsService.arnNamespace` in this service's Smithy model).
 pub const ARN_NAMESPACE: &str = "cassandra";
@@ -966,6 +980,14 @@ pub struct ComAmazonawsKeyspacesKeyspacesserviceState {
     /// resource until that instant arrives, so a request pays O(1) for the clock except on
     /// the calls where a transition really is due.
     next_transition_at: Option<SystemTime>,
+    /// The data-plane socket each Region's keyspaces are served on, keyed by Region
+    /// ([`cql_plane`]): the endpoint Amazon Keyspaces publishes is regional, so a Region's
+    /// first create opens one and every client of that Region dials it.
+    ///
+    /// Bounded by [`MAX_REGIONS`] entries, like the keyspaces themselves, and the handle's
+    /// life is this store's: dropping the store closes the ports and severs every connection
+    /// on them.
+    cql_planes: BTreeMap<String, CqlPlane>,
 }
 
 /// One keyspace, with the tables it owns.
@@ -1223,6 +1245,10 @@ pub struct Table {
     /// `None` while nothing has been dropped — which is every table whose revisions all
     /// still fit.
     pub earliest_known_settings: Option<SystemTime>,
+    /// The ROWS this table holds, which the data plane reads and writes
+    /// ([`cql_plane`]): empty for a table nothing has been written to, which is every table
+    /// a create has just made, and gone with the table when it is dropped.
+    pub rows: TableRows,
 }
 
 /// One superseded revision of the table settings a point-in-time restore reproduces
@@ -2020,6 +2046,9 @@ fn service_managed_keyspace(region: &str, keyspace_name: &str, table_names: &[&s
                     superseded: Vec::new(),
                     restored_from: None,
                     earliest_known_settings: None,
+                    // A catalog view holds no row of its own: what a read of one answers is
+                    // projected from this store per read (`cql_plane::system_catalog`).
+                    rows: TableRows::default(),
                 },
             )
         })
@@ -2254,6 +2283,23 @@ impl ComAmazonawsKeyspacesKeyspacesserviceState {
         // kept for the life of the process.
         self.regions.retain(|_, keyspaces| !keyspaces.is_empty());
         self.next_transition_at = earliest;
+    }
+
+    /// The data plane open for `region`, or `None` while no call has opened one.
+    pub fn cql_plane(&self, region: &str) -> Option<&CqlPlane> {
+        self.cql_planes.get(region)
+    }
+
+    /// Keep `plane` as the data plane of `region`.
+    ///
+    /// Called once per Region, by the create that opened the socket
+    /// ([`ensure_cql_plane`]), which keeps the FIRST plane a Region was given: the address a
+    /// client holds must not change under it. The number of planes is bounded by the number of
+    /// Regions the store keeps keyspaces for ([`MAX_REGIONS`]).
+    pub fn open_cql_plane(&mut self, region: &str, plane: CqlPlane) {
+        if self.cql_planes.len() < MAX_REGIONS || self.cql_planes.contains_key(region) {
+            self.cql_planes.entry(region.to_string()).or_insert(plane);
+        }
     }
 
     /// The tags of the resource `resource_arn` names to a request signed for `region`, or

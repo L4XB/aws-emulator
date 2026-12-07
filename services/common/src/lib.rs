@@ -1316,6 +1316,38 @@ pub fn uuid_from_random_bytes(bytes: [u8; 16]) -> String {
         .to_string()
 }
 
+/// The SIXTEEN BYTES behind [`uuid_from_random_bytes`], derived from `parts`: a `uuid` a
+/// service MINTS for a wire that carries the bytes rather than their text.
+///
+/// Several wires carry a UUID as sixteen octets — the Cassandra native protocol's `uuid` and
+/// `timeuuid` columns among them — so a service serving one needs the BYTES, and rendering the
+/// text only to parse it back would be a second copy of the layout. The derivation is
+/// [`stable_hex_id`]'s: SHA-256 from the maintained `sha2` crate over the parts, each followed
+/// by a NUL so two different part lists whose concatenation coincides still mix differently.
+/// The version and variant bits are the maintained `uuid` crate's, exactly as
+/// [`uuid_from_random_bytes`] takes them, so nothing here spells out a bit mask.
+///
+/// DETERMINISTIC in the parts and in nothing else, so the same parts name the same identifier
+/// on every read and in every build — which is what an identifier a client caches (a node id,
+/// a schema version, a table id) needs. Truncated from a digest like that it is an OPAQUE
+/// identifier, not an unguessable one: nothing may authenticate on it.
+#[must_use]
+pub fn stable_uuid_bytes(parts: &[&str]) -> [u8; 16] {
+    use sha2::{Digest, Sha256};
+
+    let mut digest = Sha256::new();
+    for part in parts {
+        digest.update(part.as_bytes());
+        digest.update(b"\0");
+    }
+    let digested = digest.finalize();
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digested[..16]);
+    ::uuid::Builder::from_random_bytes(bytes)
+        .into_uuid()
+        .into_bytes()
+}
+
 /// The fixed first path segment of every `rpcv2Cbor` request
 /// (`POST /service/{Service}/operation/{Operation}`), as
 /// `emulator-core-build-support` publishes it in `ROUTE_PATH_SEGMENTS` for a service

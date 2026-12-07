@@ -537,6 +537,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Nothing has been dropped, so every instant since this create is one whose
                 // restorable settings are known.
                 earliest_known_settings: None,
+                // A table a create has just made holds no row; the rows a client writes over
+                // the data plane live here (`crate::state::cql_plane`), which the create of
+                // this table's KEYSPACE opened for the Region.
+                rows: crate::state::TableRows::default(),
             },
         );
         // The clock now owes this table its ACTIVE transition; tell the store the earliest

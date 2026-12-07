@@ -55,3 +55,47 @@ Caveat recorded for the fixer, not a requirement: this check's own protocol incl
 6. Once delivery is fixed, assert the envelope contract on the delivered message: exact key set, body verbatim, messageId/md5OfBody/md5OfMessageAttributes equal to what SendMessage reported for the SOURCE message, eventSource 'aws:sqs', eventSourceARN the SOURCE queue ARN, awsRegion the pipe's region, messageAttributes lowercase-keyed (dataType/stringValue), attributes exactly the four SQS system attributes with ApproximateReceiveCount == "1", and no MessageAttributes on the target message itself.
 7. Then confirm the negative half non-vacuously: the suppressed record must be absent from the target both by payload and by its messageId while the control record is present.
 8. Re-replay pipes__sqs.pipe-filter-criteria-non-matching-not-delivered to confirm the fix.
+
+## Resolution note
+
+Cause 1's stated difference does not reproduce, and the hypothesis behind it is wrong in both
+halves. A pipe's filter reads a polled record's payload in the FORMAT its producer sent it in: a
+body spelling a JSON document is matched as the document it parses to, so a structured `body`
+clause is compared against that document and not against the raw text
+(`services/service-com-amazonaws-pipes-pipes/src/state/data_plane.rs`, `FilterView`/`read_payload`,
+with the clause's own form read through `service_common::event_pattern::reads_as`). And a batch the
+filter empties is finished with its source because every record of it was REJECTED — nothing
+admitted is consumed unmoved (`deliver_records`, where an empty admitted set reports exactly the
+polled identifiers as processed).
+
+Driven exactly as "Steps to Reproduce" asks — source queue with `VisibilityTimeout` 60, a target
+queue, a role trusting `pipes.amazonaws.com` carrying receive/delete/get-attributes on the source
+and send on the target, `CreatePipe` with that `FilterCriteria` and `SqsQueueParameters`
+`BatchSize` 10 and NO `DesiredState`, polled to `RUNNING`, then the suppressed body sent before the
+admitted one — the admitted record reaches the target within a fraction of a second as the ten-member
+SQS record envelope (`body` verbatim, `messageId`/`md5OfBody`/`md5OfMessageAttributes` the values the
+source `SendMessage` reported, `eventSource` `aws:sqs`, `eventSourceARN` the SOURCE queue, the Region,
+the four system attributes with `ApproximateReceiveCount` `"1"`, lowercase-keyed `messageAttributes`,
+and no `MessageAttributes` on the delivery itself), the suppressed record reaches no target over the
+quiet window — neither by payload nor by its `messageId` — and both are consumed, so the source holds
+nothing visible and nothing in flight.
+
+What is new for this report is the REACH of a structured clause inside the document, now pinned over
+a table in `core/router/tests/all/pipes_filter_document_descent.rs` (pipes, Amazon SQS and IAM on one
+engine): the rows differ in how many levels the clause descends (one, two, three), whether it descends
+through a member holding a list of documents, whether it names members at several depths at once, and
+the JSON type of the leaf it compares (text, whole number, fractional number, boolean). Each row
+asserts the envelope identity of every admitted record, the absence of every suppressed record by
+payload AND by its source `messageId`, and the drained source.
+
+What is NOT green is this report's own replay key (`_collect#31|Timeout`): replaying the recorded
+unit still ends in the harness's "Check timed out after 60.0s" inside the check's collect step, with
+no call answering an error. The report's own caveat says why — the check's protocol carries a
+240 s probe for the control record plus an unconditional 45 s idle-collect window, so the 60 s
+harness cap is reached inside the check's own waiting — and no emulator change shortens an
+unconditional idle window. The sibling reports
+`20261117T142140Z-pipes-sqs-the-filtercriteria-non-delivery-check-never.md` and
+`20261201T103511Z-pipes-sqs-the-filtercriteria-non-delivery-differential-on.md` record the same cap
+for the same check against two earlier commits. A later reader should not take the key as verified,
+and should not re-file the narrative it carries without first driving the sequence by hand or with
+the cap raised.

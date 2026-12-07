@@ -32,6 +32,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
 
 use super::application_read_projection::stream_group_fully_active;
 use super::stream_group_capacity::group_with_locations;
@@ -161,6 +162,31 @@ fn rows() -> Vec<Row> {
     ]
 }
 
+/// The location a row configures.
+///
+/// `pub(crate)` beside the row shape, so a sibling suite reads a row's location through
+/// this one accessor.
+pub(crate) fn name_of(row: &Row) -> &str {
+    row.configuration["LocationName"]
+        .as_str()
+        .expect("every row names its location")
+}
+
+/// `GetStreamGroup`, asserted 200, so every suite that reads a group back reaches it
+/// through one reader.
+pub(crate) async fn read_group(
+    router: &MultiServiceRouter,
+    group_id: &str,
+    case: &str,
+) -> Value {
+    let (status, body) = call(router, "GET", &format!("/streamgroups/{group_id}"), None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected GetStreamGroup 200, got {status} {body}"
+    );
+    body
+}
+
 /// The entry named `name` of a `LocationState`-shaped list — `LocationStates` on a stream
 /// group, `Locations` on the response of a call that adds some.
 pub(crate) fn named_state(states: &Value, name: &str, case: &str) -> Value {
@@ -216,12 +242,7 @@ async fn each_capacity_member_reports_the_setting_of_its_own_name() {
 
         // And one more read reports them unchanged: a read reports the configuration, it
         // does not consume it.
-        let (status, again) = call(&router, "GET", &format!("/streamgroups/{group_id}"), None).await;
-        assert_eq!(
-            status, 200,
-            "case {:?}: expected GetStreamGroup 200, got {status} {again}",
-            row.case
-        );
+        let again = read_group(&router, &group_id, row.case).await;
         assert_members(&location_state(&again, row.case), row, "the second read");
     }
 }

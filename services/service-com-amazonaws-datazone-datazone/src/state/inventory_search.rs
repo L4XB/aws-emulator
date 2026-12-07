@@ -21,7 +21,7 @@
 //! ([`scope_attributes`]).
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     date_time, form_output, latest_data_point_forms, name_sort_key, term_relations_output,
@@ -588,8 +588,16 @@ pub fn text_match_rationale(
     if terms.is_empty() {
         return Some(Vec::new());
     }
+    // Each attribute is looked at ONCE however many times the request names it: a
+    // repeated name asks the same question of the same stored text, so answering it twice
+    // would report the same hit twice and do the work for it twice.
+    let mut named_once = BTreeSet::new();
     let looked_at: Vec<&str> = match search_in {
-        Some(named) => named.iter().map(String::as_str).collect(),
+        Some(named) => named
+            .iter()
+            .map(String::as_str)
+            .filter(|attribute| named_once.insert(*attribute))
+            .collect(),
         None => entry.searchable.clone(),
     };
     let mut matches: Vec<TextMatchItem> = Vec::new();
@@ -650,6 +658,8 @@ fn record_offsets(
 
 /// The terms of a search text, and whether the text asked for a LEXICAL search: the terms
 /// of a text wrapped in double quotes, with the quotes taken off.
+///
+/// Each keyword is answered once, however often the text names it.
 fn search_terms(search_text: &str) -> (Vec<String>, bool) {
     let trimmed = search_text.trim();
     let lexical = trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"');
@@ -658,10 +668,18 @@ fn search_terms(search_text: &str) -> (Vec<String>, bool) {
     } else {
         trimmed
     };
-    (
-        body.split_whitespace().map(str::to_string).collect(),
-        lexical,
-    )
+    // One term per DISTINCT keyword, in the order the text first names it: a text is a
+    // conjunction of its terms, so a keyword repeated in it asks exactly what its first
+    // occurrence already asked — of the same attributes, over the same stored text, with
+    // the same hits to report. Distinct by the case-folded spelling, which is the form
+    // every match below is made in.
+    let mut asked_once = BTreeSet::new();
+    let terms = body
+        .split_whitespace()
+        .filter(|term| asked_once.insert(term.to_ascii_lowercase()))
+        .map(str::to_string)
+        .collect();
+    (terms, lexical)
 }
 
 /// Whether `text` carries `term` at all, by the same rule [`term_offsets`] locates one
@@ -696,6 +714,13 @@ fn term_offsets(text: &str, term: &str, lexical: bool) -> Vec<(usize, usize)> {
         return Vec::new();
     }
     let mut found = Vec::new();
+    // Reported in CHARACTERS, which is what an offset into text means, so the byte
+    // position a match stands at is counted out as the characters before it. The walk
+    // carries that count: `match_indices` answers the hits in increasing position, so each
+    // one is counted out from where the last count stopped rather than from the start of
+    // the text, and locating every hit costs ONE pass over the text however many there are.
+    let mut counted_to = 0;
+    let mut characters = 0;
     for (at, hit) in haystack.match_indices(&needle) {
         let end = at + hit.len();
         if lexical {
@@ -705,12 +730,10 @@ fn term_offsets(text: &str, term: &str, lexical: bool) -> Vec<(usize, usize)> {
                 continue;
             }
         }
-        // Reported in CHARACTERS, which is what an offset into text means, so the byte
-        // position a match was found at is counted out as the characters before it.
-        found.push((
-            haystack[..at].chars().count(),
-            haystack[..end].chars().count(),
-        ));
+        characters += haystack[counted_to..at].chars().count();
+        counted_to = at;
+        let start = characters;
+        found.push((start, start + haystack[at..end].chars().count()));
     }
     found
 }

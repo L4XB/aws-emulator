@@ -21,30 +21,14 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
+use serde_json::json;
 
 use crate::application_read_projection::stream_group_fully_active;
-use crate::location_state_capacity_members::{assert_members, named_state, Row};
+use crate::location_state_capacity_members::{
+    assert_members, name_of, named_state, read_group, Row,
+};
 use crate::stream_group_capacity::group_with_locations;
 use crate::stream_workflow::{call, emulator, ready_application, REGION};
-
-/// The location a row configures.
-fn name_of(row: &Row) -> &str {
-    row.configuration["LocationName"]
-        .as_str()
-        .expect("every row names its location")
-}
-
-/// `GetStreamGroup`, asserted 200.
-async fn read_group(router: &MultiServiceRouter, group_id: &str, case: &str) -> Value {
-    let (status, body) = call(router, "GET", &format!("/streamgroups/{group_id}"), None).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected GetStreamGroup 200, got {status} {body}"
-    );
-    body
-}
 
 /// (the primary location the group is created with, the location added to it afterwards).
 /// The pairs differ along which spelling configured each side, and include the published

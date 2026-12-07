@@ -11,8 +11,12 @@
 //!   signature, and no signature in the query string — is refused with the missing-token
 //!   class and its fixed sentence;
 //! * a presentation with components MISSING is refused with the incomplete-signature class,
-//!   whose sentence lists one clause for every component the request left out, and none for
-//!   a component it supplied — and a HEADER presentation's sentence closes with a report of
+//!   whose sentence lists one clause for every component the request did not SUPPLY — one it
+//!   left out and one it wrote with an empty value alike — and none for a component it
+//!   supplied; a query presentation's clauses are stated in the front door's fixed component
+//!   order rather than the order the request wrote its parameters in
+//!   (`a_presigned_presentation_names_every_component_it_did_not_supply` owns that rule),
+//!   and a HEADER presentation's sentence closes with a report of
 //!   the `Authorization` header the request arrived with, its SHA-256 digest written in
 //!   Base64, so a caller can confirm the server read the bytes it wrote without the header
 //!   itself being reflected back; a query-string presentation closes with its own
@@ -31,8 +35,9 @@
 //!
 //! The rows differ along what the rule generalises over: WHICH form presented the signature
 //! (the header, the query string, both, neither), WHICH components of it are missing (all of
-//! them, two, one, none), whether the header names an AWS signature at all, and the
-//! operation the request named.
+//! them, two, one, none), HOW each one is missing (left out, or written with an empty value),
+//! whether the header names an AWS signature at all, the order the request wrote its query
+//! parameters in, and the operation the request named.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -155,11 +160,22 @@ fn complete_header(access_key_id: &str) -> String {
 /// parameters in `without` left out — the way a presigned request arrives with one component
 /// missing.
 fn presigned_query(access_key_id: &str, without: &[&str]) -> String {
+    presigned_query_stating(access_key_id, without, &[], false)
+}
+
+/// The query string of a presigned presentation signed with `access_key_id`, with every
+/// parameter in `absent` left out and every one in `empty` written with no value after its
+/// `=`; `reversed` writes the parameters in the opposite order, which the refusal's clause
+/// order must not follow.
+fn presigned_query_stating(
+    access_key_id: &str,
+    absent: &[&str],
+    empty: &[&str],
+    reversed: bool,
+) -> String {
     let (signing_instant, signing_date) = signed_at();
-    let scope = format!(
-        "{access_key_id}%2F{signing_date}%2F{REGION}%2Fdynamodb%2Faws4_request"
-    );
-    [
+    let scope = format!("{access_key_id}%2F{signing_date}%2F{REGION}%2Fdynamodb%2Faws4_request");
+    let mut written: Vec<String> = [
         ("X-Amz-Algorithm", "AWS4-HMAC-SHA256".to_string()),
         ("X-Amz-Credential", scope),
         ("X-Amz-Date", signing_instant),
@@ -168,10 +184,19 @@ fn presigned_query(access_key_id: &str, without: &[&str]) -> String {
         ("X-Amz-Signature", WRONG_SIGNATURE.to_string()),
     ]
     .into_iter()
-    .filter(|(name, _)| !without.contains(name))
-    .map(|(name, value)| format!("{name}={value}"))
-    .collect::<Vec<String>>()
-    .join("&")
+    .filter(|(name, _)| !absent.contains(name))
+    .map(|(name, value)| {
+        if empty.contains(&name) {
+            format!("{name}=")
+        } else {
+            format!("{name}={value}")
+        }
+    })
+    .collect();
+    if reversed {
+        written.reverse();
+    }
+    written.join("&")
 }
 
 /// One row: how the request presents its signature, and the status, class and sentence the
@@ -244,9 +269,9 @@ async fn a_signature_presentation_fault_is_answered_with_the_class_aws_names_for
         },
         Row {
             // The algorithm parameter CARRIED, empty: the mechanism is named, so the answer
-            // is the incomplete-signature class rather than the missing-token one, and what
-            // the query must still include is every parameter it does not carry at all.
-            case: "an empty algorithm parameter: the mechanism named, nothing else presented",
+            // is the incomplete-signature class rather than the missing-token one, and the
+            // query supplied no component at all — the empty one included.
+            case: "an empty algorithm parameter: the mechanism named, nothing else supplied",
             probe: Probe {
                 authorization: None,
                 query: Some("X-Amz-Algorithm=".to_string()),
@@ -256,10 +281,11 @@ async fn a_signature_presentation_fault_is_answered_with_the_class_aws_names_for
             },
             status: 400,
             class: INCOMPLETE_SIGNATURE,
-            message: "AWS query-string parameters must include 'X-Amz-Credential'. AWS \
-                      query-string parameters must include 'X-Amz-Date'. AWS query-string \
+            message: "AWS query-string parameters must include 'X-Amz-Algorithm'. AWS \
+                      query-string parameters must include 'X-Amz-Credential'. AWS \
+                      query-string parameters must include 'X-Amz-Signature'. AWS query-string \
                       parameters must include 'X-Amz-SignedHeaders'. AWS query-string \
-                      parameters must include 'X-Amz-Signature'. Re-examine the query-string \
+                      parameters must include 'X-Amz-Date'. Re-examine the query-string \
                       parameters."
                 .to_string(),
         },
@@ -416,6 +442,241 @@ async fn a_signature_presentation_fault_is_answered_with_the_class_aws_names_for
              wording, got {status} {answer}"
         );
     }
+}
+
+/// The five SigV4 query parameters that MAKE a presigned presentation (`X-Amz-Algorithm`,
+/// `X-Amz-Credential`, `X-Amz-Signature`, `X-Amz-SignedHeaders`, `X-Amz-Date`: SigV4's own
+/// presigned parameters, less `X-Amz-Expires`, which bounds a complete presentation rather
+/// than making one), in the fixed order the front door enumerates the ones a request did not
+/// supply — neither alphabetical nor the order the request wrote them in.
+const QUERY_COMPONENTS: [&str; 5] = [
+    "X-Amz-Algorithm",
+    "X-Amz-Credential",
+    "X-Amz-Signature",
+    "X-Amz-SignedHeaders",
+    "X-Amz-Date",
+];
+
+/// The sentence a query presentation that did not supply the components in `missing` is
+/// refused with: one clause naming each of them, in the fixed order above whatever order
+/// `missing` lists them in, then the fixed closing clause.
+fn query_sentence(missing: &[&str]) -> String {
+    let mut sentence: String = QUERY_COMPONENTS
+        .iter()
+        .filter(|name| missing.contains(name))
+        .map(|name| format!("AWS query-string parameters must include '{name}'. "))
+        .collect();
+    sentence.push_str("Re-examine the query-string parameters.");
+    sentence
+}
+
+/// A presigned presentation is refused with one clause for every signing component it did
+/// not SUPPLY — a parameter it left out and one it wrote with an empty value alike — in the
+/// front door's fixed component order, however many components are missing and in whatever
+/// order the request wrote its parameters.
+///
+/// The rows differ along what the rule generalises over: WHICH components are not supplied
+/// (all five, two, one, none), HOW each one is not supplied (left out, or written empty),
+/// WHICH of the five it is, and the order the request wrote its parameters in. The last row
+/// is the contrast: a presentation that supplies all five is complete, so what is at fault is
+/// the signature it carried and not the presentation.
+#[tokio::test]
+async fn a_presigned_presentation_names_every_component_it_did_not_supply() {
+    let (router, published) = verifying_emulator();
+
+    // The fixed order itself, pinned as the whole sentence a client reads for a request that
+    // supplied nothing — stated here as a literal, with the components handed over in the
+    // opposite order to show the sentence follows neither the request nor the argument.
+    assert_eq!(
+        query_sentence(&[
+            "X-Amz-Date",
+            "X-Amz-SignedHeaders",
+            "X-Amz-Signature",
+            "X-Amz-Credential",
+            "X-Amz-Algorithm",
+        ]),
+        "AWS query-string parameters must include 'X-Amz-Algorithm'. AWS query-string \
+         parameters must include 'X-Amz-Credential'. AWS query-string parameters must include \
+         'X-Amz-Signature'. AWS query-string parameters must include 'X-Amz-SignedHeaders'. \
+         AWS query-string parameters must include 'X-Amz-Date'. Re-examine the query-string \
+         parameters.",
+        "case the fixed component order: the clauses must be stated in it"
+    );
+
+    let rows = vec![
+        Row {
+            case: "every component written with an empty value",
+            probe: Probe {
+                authorization: None,
+                query: Some(presigned_query_stating(
+                    &published,
+                    &[],
+                    &QUERY_COMPONENTS,
+                    false,
+                )),
+                dated: false,
+                operation: "ListTables",
+                body: json!({}),
+            },
+            status: 400,
+            class: INCOMPLETE_SIGNATURE,
+            message: query_sentence(&QUERY_COMPONENTS),
+        },
+        Row {
+            case: "every component left out but the algorithm, which is written empty",
+            probe: Probe {
+                authorization: None,
+                query: Some(presigned_query_stating(
+                    &published,
+                    &[
+                        "X-Amz-Credential",
+                        "X-Amz-Date",
+                        "X-Amz-Expires",
+                        "X-Amz-SignedHeaders",
+                        "X-Amz-Signature",
+                    ],
+                    &["X-Amz-Algorithm"],
+                    false,
+                )),
+                dated: false,
+                operation: "DescribeTable",
+                body: json!({"TableName": TABLE}),
+            },
+            status: 400,
+            class: INCOMPLETE_SIGNATURE,
+            message: query_sentence(&QUERY_COMPONENTS),
+        },
+        Row {
+            case: "the signature written empty, every other component supplied",
+            probe: Probe {
+                authorization: None,
+                query: Some(presigned_query_stating(
+                    &published,
+                    &[],
+                    &["X-Amz-Signature"],
+                    false,
+                )),
+                dated: false,
+                operation: "ListTables",
+                body: json!({}),
+            },
+            status: 400,
+            class: INCOMPLETE_SIGNATURE,
+            message: query_sentence(&["X-Amz-Signature"]),
+        },
+        Row {
+            case: "the instant written empty, every other component supplied",
+            probe: Probe {
+                authorization: None,
+                query: Some(presigned_query_stating(
+                    &published,
+                    &[],
+                    &["X-Amz-Date"],
+                    false,
+                )),
+                dated: false,
+                operation: "ListTables",
+                body: json!({}),
+            },
+            status: 400,
+            class: INCOMPLETE_SIGNATURE,
+            message: query_sentence(&["X-Amz-Date"]),
+        },
+        Row {
+            case: "one component left out and another written empty",
+            probe: Probe {
+                authorization: None,
+                query: Some(presigned_query_stating(
+                    &published,
+                    &["X-Amz-SignedHeaders"],
+                    &["X-Amz-Credential"],
+                    false,
+                )),
+                dated: false,
+                operation: "ListTables",
+                body: json!({}),
+            },
+            status: 400,
+            class: INCOMPLETE_SIGNATURE,
+            message: query_sentence(&["X-Amz-Credential", "X-Amz-SignedHeaders"]),
+        },
+        Row {
+            // The same two components, with the query written in the opposite order: the
+            // clauses keep the fixed order, so the sentence is the row above's.
+            case: "the parameters written in the opposite order",
+            probe: Probe {
+                authorization: None,
+                query: Some(presigned_query_stating(
+                    &published,
+                    &["X-Amz-SignedHeaders"],
+                    &["X-Amz-Credential"],
+                    true,
+                )),
+                dated: false,
+                operation: "ListTables",
+                body: json!({}),
+            },
+            status: 400,
+            class: INCOMPLETE_SIGNATURE,
+            message: query_sentence(&["X-Amz-Credential", "X-Amz-SignedHeaders"]),
+        },
+        Row {
+            case: "every component supplied: the presentation is complete",
+            probe: Probe {
+                authorization: None,
+                query: Some(presigned_query_stating(&published, &[], &[], false)),
+                dated: false,
+                operation: "ListTables",
+                body: json!({}),
+            },
+            status: 400,
+            class: INVALID_SIGNATURE,
+            message: SIGNATURE_MISMATCH_MESSAGE.to_string(),
+        },
+    ];
+
+    for Row {
+        case,
+        probe,
+        status: expected_status,
+        class: expected_class,
+        message: expected_message,
+    } in rows
+    {
+        let (status, answer) = send(&router, &probe).await;
+        let (class, message) = reported(&answer);
+        assert_eq!(
+            (status, class.as_str(), message.as_str()),
+            (expected_status, expected_class, expected_message.as_str()),
+            "case {case:?}: expected {expected_status} {expected_class} with \
+             {expected_message:?}, got {status} {answer}"
+        );
+    }
+
+    // And the parameter that is NOT one of the five: `X-Amz-Expires` bounds how long a
+    // complete presentation stays valid rather than making one, so a request that writes it
+    // empty while supplying every component has presented a complete signature — whatever
+    // the layers below then say of the signature or the caller it named, the presentation
+    // itself is not reported incomplete.
+    let window_empty = Probe {
+        authorization: None,
+        query: Some(presigned_query_stating(
+            &published,
+            &[],
+            &["X-Amz-Expires"],
+            false,
+        )),
+        dated: false,
+        operation: "ListTables",
+        body: json!({}),
+    };
+    let (status, answer) = send(&router, &window_empty).await;
+    let (class, _) = reported(&answer);
+    assert_ne!(
+        class, INCOMPLETE_SIGNATURE,
+        "case the validity window written empty: the window is not a signing component, got \
+         {status} {answer}"
+    );
 }
 
 /// A request presenting its signature in BOTH forms is refused ahead of the operation, with

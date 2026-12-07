@@ -173,19 +173,25 @@ fn hashed_authorization(authorization: &str) -> String {
 /// algorithm it names, which is the query form's counterpart of the header's algorithm token.
 const QUERY_ALGORITHM: &str = "X-Amz-Algorithm";
 
-/// The query parameters a signature presented in the query string must carry, in the order
-/// the refusal lists the ones a request left out.
+/// The query parameters a signature presented in the query string must carry, in the FIXED
+/// order the refusal lists the ones a request did not supply.
+///
+/// The order is the component order the front door states, which is neither alphabetical nor
+/// the order the request wrote the parameters in: the algorithm that names the mechanism, the
+/// credential scope, the signature, the headers it covers, and last the instant it was
+/// computed at. One request's parameter order therefore cannot be read off its refusal, and
+/// two requests missing the same components read the same sentence.
 ///
 /// The five that MAKE the presentation: the algorithm it names, the credential scope, the
-/// instant, the headers that were signed, and the signature itself. `X-Amz-Expires` is not
+/// signature itself, the headers that were signed, and the instant. `X-Amz-Expires` is not
 /// among them — it bounds how long a complete presentation stays valid rather than making
 /// one.
 const QUERY_PARAMETERS: [&str; 5] = [
     QUERY_ALGORITHM,
     "X-Amz-Credential",
-    "X-Amz-Date",
-    "X-Amz-SignedHeaders",
     "X-Amz-Signature",
+    "X-Amz-SignedHeaders",
+    "X-Amz-Date",
 ];
 
 /// The response header a media type is announced in.
@@ -267,10 +273,17 @@ pub fn presentation_fault(req: &RtRequest) -> Option<SignatureFault> {
 ///
 /// Its PRESENCE, not a value of it: a query carrying the parameter empty has named the
 /// mechanism — the query form of `Authorization: AWS4-` — rather than offered no signature at
-/// all, and what it leaves out is then listed as missing ([`incomplete_query`]). A query
-/// string that does not carry the parameter presents nothing, however many of the other
-/// signing fields it names, and a bare name with no `=` after it carries no parameter at all
-/// ([`query_parameter`]).
+/// all, and every component it did not SUPPLY, that empty one included, is then listed as one
+/// it must include ([`incomplete_query`]). A query string that does not carry the parameter
+/// presents nothing, however many of the other signing fields it names, and a bare name with
+/// no `=` after it carries no parameter at all ([`query_parameter`]).
+///
+/// This is deliberately NOT the shared reading of whether a query offers a credential to
+/// resolve (`::service_common::sigv4_presentation::query_presents_a_credential`, which reads
+/// an empty parameter as offering nothing): that one asks whether there is a caller to look
+/// up, and this one asks which of SigV4's two presentations the request chose, so that the
+/// request is answered about the components it did not supply rather than told it presented
+/// no signature at all.
 fn query_presents_a_signature(req: &RtRequest) -> bool {
     query_parameter(req, QUERY_ALGORITHM).is_some()
 }
@@ -316,13 +329,14 @@ fn incomplete_header(req: &RtRequest, header: &str) -> Option<SignatureFault> {
 /// The fault of a query-string presentation that leaves parameters out, or `None` when it
 /// carries all of them.
 ///
-/// One clause per parameter the query does not CARRY, in the order they are listed, and the
-/// re-examine clause that closes such a sentence. A parameter carried empty is carried
-/// ([`query_parameter`]): the query stated it, so it is not among the ones it must include.
+/// One clause per parameter the query does not SUPPLY, in the fixed component order they are
+/// listed in ([`QUERY_PARAMETERS`]), and the re-examine clause that closes such a sentence. A
+/// parameter stated with no value is not supplied ([`supplied_query_parameter`]), so it is
+/// among the ones the query must include.
 fn incomplete_query(req: &RtRequest) -> Option<SignatureFault> {
     let mut clauses: Vec<String> = QUERY_PARAMETERS
         .iter()
-        .filter(|name| query_parameter(req, name).is_none())
+        .filter(|name| supplied_query_parameter(req, name).is_none())
         .map(|name| format!("AWS query-string parameters must include '{name}'."))
         .collect();
     if clauses.is_empty() {
@@ -352,15 +366,28 @@ fn header_field<'h>(fields: &'h str, field: &str) -> Option<&'h str> {
     (!value.is_empty()).then_some(value)
 }
 
+/// The value a query presentation SUPPLIES for one signing component: the value of that
+/// parameter when the query carries one, and `None` both for a parameter the query does not
+/// carry and for one it carries with an empty value.
+///
+/// A component written with no value has not been supplied — the same reading a header
+/// presentation's fields get ([`header_field`]), so one rule covers both forms: a request
+/// that writes a signing field empty is told that field is one to add, rather than that the
+/// server read something there. Which presentation the request carries is a different
+/// question, answered from whether the parameter is written at all
+/// ([`query_presents_a_signature`]).
+fn supplied_query_parameter<'r>(req: &'r RtRequest, name: &str) -> Option<&'r str> {
+    query_parameter(req, name).filter(|value| !value.is_empty())
+}
+
 /// The value of one query parameter of `req`, or `None` for a parameter the query does not
 /// CARRY — one it does not state at all, and one it states as a bare name with no `=` after
 /// it, which states no parameter of that name to a reader of the string.
 ///
-/// A parameter the query carries is read as PRESENT whatever value it carries, the empty
-/// value included: a component is presented by being written, which is how the parameter
-/// that names the mechanism is read too ([`query_presents_a_signature`]), so one reading
-/// answers both which presentation the request carries and which of its components are
-/// missing.
+/// A parameter the query carries is read here whatever value it carries, the empty value
+/// included, which is what makes it the reading of whether the query names the SigV4
+/// mechanism at all ([`query_presents_a_signature`]); whether a component was supplied is
+/// [`supplied_query_parameter`]'s question.
 ///
 /// The scan itself is the tree's one reader of a raw query string
 /// ([`::service_common::query_parameter`]), which compares the name as written — a SigV4
@@ -551,7 +578,7 @@ mod tests {
     #[test]
     fn each_presentation_is_the_fault_it_states() {
         // (case, authorization, query, states an instant, the class and sentence expected)
-        let rows: [Row; 14] = [
+        let rows: [Row; 15] = [
             (
                 "a complete header presentation, which only a verifier can decide",
                 Some(COMPLETE_HEADER),
@@ -616,8 +643,9 @@ mod tests {
                 Some((MISSING_TOKEN, Some(MISSING_TOKEN_MESSAGE.to_string()))),
             ),
             (
-                // The parameter CARRIED, empty: the mechanism is named, so what the query
-                // must still include is every parameter it does not carry at all.
+                // The parameter CARRIED, empty: the mechanism is named, and the parameter
+                // naming it is still a component the query did not SUPPLY, so it is listed
+                // among them.
                 "an empty algorithm parameter: the mechanism named, nothing else presented",
                 None,
                 Some("X-Amz-Algorithm="),
@@ -625,10 +653,11 @@ mod tests {
                 Some((
                     INCOMPLETE_SIGNATURE,
                     Some(
-                        "AWS query-string parameters must include 'X-Amz-Credential'. AWS \
-                         query-string parameters must include 'X-Amz-Date'. AWS query-string \
-                         parameters must include 'X-Amz-SignedHeaders'. AWS query-string \
-                         parameters must include 'X-Amz-Signature'. Re-examine the \
+                        "AWS query-string parameters must include 'X-Amz-Algorithm'. AWS \
+                         query-string parameters must include 'X-Amz-Credential'. AWS \
+                         query-string parameters must include 'X-Amz-Signature'. AWS \
+                         query-string parameters must include 'X-Amz-SignedHeaders'. AWS \
+                         query-string parameters must include 'X-Amz-Date'. Re-examine the \
                          query-string parameters."
                             .to_string(),
                     ),
@@ -690,10 +719,30 @@ mod tests {
                     INCOMPLETE_SIGNATURE,
                     Some(
                         "AWS query-string parameters must include 'X-Amz-Credential'. AWS \
-                         query-string parameters must include 'X-Amz-Date'. AWS query-string \
-                         parameters must include 'X-Amz-SignedHeaders'. AWS query-string \
-                         parameters must include 'X-Amz-Signature'. Re-examine the \
+                         query-string parameters must include 'X-Amz-Signature'. AWS \
+                         query-string parameters must include 'X-Amz-SignedHeaders'. AWS \
+                         query-string parameters must include 'X-Amz-Date'. Re-examine the \
                          query-string parameters."
+                            .to_string(),
+                    ),
+                )),
+            ),
+            (
+                // A complete presentation but for one component written empty: not supplied,
+                // so that one is named, and the parameter order the request wrote does not
+                // change the order the clause is stated in.
+                "a query presentation whose signature is written empty",
+                None,
+                Some(
+                    "X-Amz-Signature=&X-Amz-SignedHeaders=host&X-Amz-Date=20260101T000000Z\
+                     &X-Amz-Credential=AKIDTEST%2Fscope&X-Amz-Algorithm=AWS4-HMAC-SHA256",
+                ),
+                false,
+                Some((
+                    INCOMPLETE_SIGNATURE,
+                    Some(
+                        "AWS query-string parameters must include 'X-Amz-Signature'. \
+                         Re-examine the query-string parameters."
                             .to_string(),
                     ),
                 )),

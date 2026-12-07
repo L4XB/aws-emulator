@@ -153,9 +153,21 @@ pub(crate) async fn put_object(
     );
 }
 
-/// The object at `key`, or `None` when the store holds none.
+/// The object at `key` of this suite's own bucket, or `None` when the store holds none.
 pub(crate) async fn object(router: &MultiServiceRouter, key: &str) -> Option<String> {
-    let (status, answered) = s3(router, "GET", &format!("/{BUCKET}/{key}"), &[]).await;
+    object_in(router, BUCKET, key).await
+}
+
+/// The object at `key` of `bucket`, or `None` when the store holds none.
+///
+/// `pub(crate)` and parameterised on the bucket so a sibling suite reading an object a step
+/// wrote reads it through this one rather than its own copy.
+pub(crate) async fn object_in(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    key: &str,
+) -> Option<String> {
+    let (status, answered) = s3(router, "GET", &format!("/{bucket}/{key}"), &[]).await;
     (200..300)
         .contains(&status)
         .then(|| String::from_utf8_lossy(&answered).to_string())

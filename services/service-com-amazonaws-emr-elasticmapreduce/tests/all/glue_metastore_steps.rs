@@ -49,15 +49,21 @@ const SETTLE_BUDGET: Duration = Duration::from_secs(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The Glue database the catalog holds in these cases.
-const DATABASE: &str = "sim_catalog_db";
+///
+/// `pub(crate)` for the reason [`Pairing::register_catalog`] is.
+pub(crate) const DATABASE: &str = "sim_catalog_db";
 
 /// The table that database holds.
-const REGISTERED_TABLE: &str = "orders";
+///
+/// `pub(crate)` for the reason [`Pairing::register_catalog`] is.
+pub(crate) const REGISTERED_TABLE: &str = "orders";
 
 /// The bucket the registered table's data lives in, the prefix its location names and the
 /// key one object of it is at: a query over that table reads the rows that object holds, so
 /// the catalog's tables point at data this emulator really serves.
-const DATA_BUCKET: &str = "sim-catalog";
+///
+/// `pub(crate)` for the reason [`Pairing::register_catalog`] is.
+pub(crate) const DATA_BUCKET: &str = "sim-catalog";
 const DATA_PREFIX: &str = "orders";
 const DATA_OBJECT: &str = "orders/rows.csv";
 
@@ -75,8 +81,10 @@ const METASTORE_PROPERTY: &str = "hive.metastore.client.factory.class";
 pub(crate) const GLUE_FACTORY: &str =
     "com.amazonaws.glue.catalog.metastore.AWSGlueDataCatalogHiveClientFactory";
 
-/// The step states a step never leaves again (`com.amazonaws.emr#StepState`).
+/// The step states a step never leaves again, and the ones a poller is still waiting
+/// through — together every value of `com.amazonaws.emr#StepState`.
 const TERMINAL_STATES: [&str; 4] = ["COMPLETED", "CANCELLED", "FAILED", "INTERRUPTED"];
+const NON_TERMINAL_STATES: [&str; 3] = ["PENDING", "CANCEL_PENDING", "RUNNING"];
 
 /// One emulator carrying Amazon EMR and the Glue Data Catalog over one shared engine.
 ///
@@ -169,7 +177,11 @@ impl Pairing {
 
     /// Register `DATABASE` with one table over an S3 location, the way a client prepares a
     /// Glue-metastore cluster's catalog — and put the table's own data at that location.
-    async fn register_catalog(&self) {
+    ///
+    /// `pub(crate)` so a sibling suite whose steps resolve their work in that same catalog
+    /// (`crate::every_submitted_step_settles`) prepares it through this one rather than
+    /// standing up a second copy of the same bucket, object, database and table.
+    pub(crate) async fn register_catalog(&self) {
         for (case, uri, body) in [
             ("CreateBucket", format!("/{DATA_BUCKET}"), ""),
             (
@@ -319,6 +331,12 @@ impl Pairing {
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
+            assert!(
+                TERMINAL_STATES.contains(&state.as_str())
+                    || NON_TERMINAL_STATES.contains(&state.as_str()),
+                "case {case:?}: expected a StepState the model declares, got {state:?} in \
+                 {step}"
+            );
             if TERMINAL_STATES.contains(&state.as_str()) {
                 return step;
             }
@@ -347,7 +365,9 @@ pub(crate) fn sql_step(name: &str, client: &str, sql: &str) -> Value {
 }
 
 /// The seconds of a step timeline member, or `None` when it is absent.
-fn instant(step: &Value, member: &str) -> Option<f64> {
+///
+/// `pub(crate)` so a sibling suite asserting the same timeline reads it through one helper.
+pub(crate) fn instant(step: &Value, member: &str) -> Option<f64> {
     at(step, &["Status", "Timeline", member]).as_f64()
 }
 

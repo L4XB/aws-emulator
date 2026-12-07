@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteProfile
-//! IMPLEMENTED: removes the stored Profile and reports the removed record with
-//! `Status` `DELETING`; refuses with `ConflictException` while it still has
-//! associations.
+//! IMPLEMENTED: removes the stored Profile, and with it everything that exists only
+//! inside it, and reports the removed record with `Status` `DELETING`; refuses with
+//! `ConflictException` while the Profile is still associated with a VPC.
 //!
 //! ## Shape of an operation
 //!
@@ -166,9 +166,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A Profile still associated with a resource cannot be deleted: the
-        // associations have to be removed first, so the refusal names the blocking
-        // association read off the store rather than the Profile the request named.
+        // A Profile still associated with a VPC cannot be deleted: those associations
+        // have to be removed first, so the refusal names the blocking association read
+        // off the store rather than the Profile the request named. The DNS resources
+        // the Profile carries are not what blocks it — only its VPC associations are.
         if let Some(blocking) = store.association_blocking_profile(&input.profile_id) {
             let blocking_id = blocking.id.clone();
             return Err(DeleteProfileErrorModeled::ConflictException(
@@ -188,6 +189,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An idempotency token never outlives the Profile it minted, so the id is not
         // resurrected by a replay of the create that minted it.
         store.forget_client_tokens_for(&input.profile_id);
+        // Neither does a resource association, which exists only inside the Profile it
+        // names: the DNS resources the Profile carries go with the Profile, so no reader
+        // resolves one onto a Profile the store no longer holds.
+        store.forget_resource_associations_for(&input.profile_id);
         removed.status = crate::state::STATUS_DELETING.to_string();
         // The status the response reports carries its own sentence, from the same
         // place every other Profile status reads one.

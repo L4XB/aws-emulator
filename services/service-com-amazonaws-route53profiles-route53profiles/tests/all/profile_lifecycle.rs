@@ -38,8 +38,13 @@
 //!   lifecycle timestamps are carried as epoch-seconds numbers at millisecond
 //!   resolution;
 //! * `DisassociateProfile` removes the association and reports it `DELETING`;
-//! * `DeleteProfile` refuses with `ConflictException` while the Profile still has
-//!   associations, and otherwise removes it and reports it `DELETING`;
+//! * `DeleteProfile` refuses with `ConflictException` while the Profile is still
+//!   associated with a VPC, and otherwise removes it and reports it `DELETING`,
+//!   taking with it every record that exists only inside it — so after the delete no
+//!   reader resolves one of its resource associations onto a Profile the store no
+//!   longer holds, and the allowance those records occupied is free again, while
+//!   another Profile's records and a REFUSED delete's own records are left as they
+//!   stand;
 //! * an id that names nothing is `ResourceNotFoundException`, and a `MaxResults`
 //!   outside the modelled range is refused;
 //! * the tag slice holds one key-to-value set per resource, addressed by that
@@ -57,7 +62,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use super::harness::{assert_timestamp_form, Emulator, ACCOUNT_ID};
+use super::harness::{assert_timestamp_form, association_not_found_message, Emulator, ACCOUNT_ID};
 
 /// The names in this table are the classes the modelled `Name` shape accepts —
 /// `@length(0..64)` with pattern `^(?!^[0-9]+$)([a-zA-Z0-9\-_' ']+)$`: a single
@@ -2277,4 +2282,387 @@ async fn an_update_reprioritises_the_vpcs_association_and_refuses_what_it_cannot
             refused.body
         );
     }
+}
+
+/// The `Status` a Profile is reported in by the call that removes it.
+const DELETING_STATUS: &str = "DELETING";
+
+/// An ARN naming a resource of a kind a Profile can hold, for this account in the
+/// region every request of this suite is signed for.
+///
+/// The kinds are the DNS resources this service documents a Profile as carrying
+/// (`smithy_query(query="doc",shape="ProfileResourceAssociation",member="ResourceType")`:
+/// "Resource type, such as a private hosted zone, or DNS Firewall rule group"), each
+/// written as its owning service's ARN: a private hosted zone, a Resolver rule, a DNS
+/// Firewall rule group, a Resolver query-logging configuration, a Resolver DNSSEC
+/// validation configuration and an interface VPC endpoint.
+fn associable_arn(service: &str, segment: &str, resource_id: &str) -> String {
+    format!("arn:aws:{service}:{REGION}:{ACCOUNT_ID}:{segment}/{resource_id}")
+}
+
+/// The resources each case's Profile holds before it is deleted: a label, and the ARNs
+/// associated with it. The cases differ along what the rule generalises over — how
+/// many resources the Profile held, of how many different kinds.
+fn held_resource_cases() -> Vec<(&'static str, Vec<String>)> {
+    vec![
+        ("no resource at all", Vec::new()),
+        (
+            "one DNS Firewall rule group",
+            vec![associable_arn(
+                "route53resolver",
+                "firewall-rule-group",
+                "rslvr-frg-cascade",
+            )],
+        ),
+        (
+            "two resources of one kind",
+            vec![
+                associable_arn(
+                    "route53resolver",
+                    "resolver-query-log-config",
+                    "rslvr-qlc-one",
+                ),
+                associable_arn(
+                    "route53resolver",
+                    "resolver-query-log-config",
+                    "rslvr-qlc-two",
+                ),
+            ],
+        ),
+        (
+            "four resources of four kinds",
+            vec![
+                associable_arn("route53", "hostedzone", "Z0CASCADE1"),
+                associable_arn("route53resolver", "resolver-rule", "rslvr-rr-cascade"),
+                associable_arn(
+                    "route53resolver",
+                    "resolver-dnssec-config",
+                    "rslvr-dnssec-cascade",
+                ),
+                associable_arn("ec2", "vpc-endpoint", "vpce-cascade"),
+            ],
+        ),
+    ]
+}
+
+/// Associate every ARN in `arns` with `profile_id`, reporting the (association id,
+/// ARN) pair of each association the service minted.
+async fn associate_every_resource(
+    em: &Emulator,
+    case: &str,
+    profile_id: &str,
+    arns: &[String],
+) -> Vec<(String, String)> {
+    let mut held = Vec::new();
+    for (index, arn) in arns.iter().enumerate() {
+        let reply = em
+            .associate_resource(profile_id, arn, &format!("held-{index}"), None)
+            .await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case}: associating {arn} must succeed, got {} / {:?}",
+            reply.status, reply.body
+        );
+        held.push((
+            reply.nested_string("ProfileResourceAssociation", "Id"),
+            arn.clone(),
+        ));
+    }
+    held
+}
+
+/// Asserts `reply` is this service's `ResourceNotFoundException`, carrying `message`.
+fn assert_not_found(case: &str, what: &str, reply: &super::harness::Reply, message: String) {
+    assert_eq!(
+        reply.status, 400,
+        "case {case}: {what} must be refused with 400, got {} / {:?}",
+        reply.status, reply.body
+    );
+    assert_eq!(
+        reply.error.as_deref(),
+        Some("ResourceNotFoundException"),
+        "case {case}: {what} must be ResourceNotFoundException, got {:?}",
+        reply.body
+    );
+    assert_eq!(
+        reply.message(),
+        message,
+        "case {case}: {what} carried an unexpected refusal message"
+    );
+}
+
+/// The message an operation addressed by a (Profile, resource) pair the store holds no
+/// association for carries: this family's sub-error code for an unresolvable pair, the
+/// fixed sentence, and both values taken verbatim from the request. Transcribed here so
+/// the suite states the template independently of the code that renders it.
+fn pair_not_found_message(profile_id: &str, resource_arn: &str) -> String {
+    format!(
+        "[RSLVR-05300] Can't locate the Profile ID: \"{profile_id}\" or resource ID \
+         \"{resource_arn}\"."
+    )
+}
+
+/// The message a `ProfileId` that names no stored Profile is refused with: this
+/// family's sub-error code for an id naming nothing, with the id from the request.
+/// Transcribed here for the same reason.
+fn profile_not_found_message(profile_id: &str) -> String {
+    format!("[RSLVR-05007] Can't find the resource with ID \"{profile_id}\".")
+}
+
+/// Every reader addressed by a resource association's own id, the operation addressed
+/// by its (Profile, resource) pair, and the Profile's own listing must all refuse each
+/// record the deleted Profile held.
+async fn assert_resource_associations_are_gone(
+    em: &Emulator,
+    case: &str,
+    profile_id: &str,
+    held: &[(String, String)],
+) {
+    for (association_id, arn) in held {
+        let read = em.get_resource_association(association_id).await;
+        assert_not_found(
+            case,
+            &format!("GetProfileResourceAssociation({association_id})"),
+            &read,
+            association_not_found_message(association_id),
+        );
+
+        let update = em
+            .update_resource_association(association_id, json!({ "Name": "renamed" }))
+            .await;
+        assert_not_found(
+            case,
+            &format!("UpdateProfileResourceAssociation({association_id})"),
+            &update,
+            association_not_found_message(association_id),
+        );
+
+        let disassociate = em.disassociate_resource(profile_id, arn).await;
+        assert_not_found(
+            case,
+            &format!("DisassociateResourceFromProfile({profile_id}, {arn})"),
+            &disassociate,
+            pair_not_found_message(profile_id, arn),
+        );
+    }
+
+    let listing = em.list_resource_associations(profile_id, "").await;
+    assert_not_found(
+        case,
+        &format!("ListProfileResourceAssociations({profile_id})"),
+        &listing,
+        profile_not_found_message(profile_id),
+    );
+}
+
+/// The ids the listing of `profile_id` reports, which are exactly the resource
+/// associations that Profile still holds.
+async fn listed_resource_association_ids(
+    em: &Emulator,
+    case: &str,
+    profile_id: &str,
+) -> Vec<String> {
+    let listing = em.list_resource_associations(profile_id, "").await;
+    assert_eq!(
+        listing.status, 200,
+        "case {case}: listing the resources of {profile_id} must succeed, got {} / {:?}",
+        listing.status, listing.body
+    );
+    listing
+        .list("ProfileResourceAssociations")
+        .iter()
+        .map(|association: &Value| {
+            association["Id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case}: a listed association carries no Id"))
+                .to_string()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn deleting_a_profile_removes_every_resource_association_it_held() {
+    for (case, arns) in held_resource_cases() {
+        let em = Emulator::new();
+
+        // Another Profile, holding a resource of its own: nothing about it may change
+        // when the Profile under test is deleted.
+        let keeper = em.create_named("keeper").await;
+        assert_eq!(
+            keeper.status, 200,
+            "case {case}: creating the untouched Profile must succeed, got {:?}",
+            keeper.body
+        );
+        let keeper_id = keeper.nested_string("Profile", "Id");
+        let keeper_held = associate_every_resource(
+            &em,
+            case,
+            &keeper_id,
+            &[associable_arn("route53", "hostedzone", "Z0KEEPER")],
+        )
+        .await;
+
+        let created = em.create_named("subject").await;
+        assert_eq!(
+            created.status, 200,
+            "case {case}: creating the Profile under test must succeed, got {:?}",
+            created.body
+        );
+        let profile_id = created.nested_string("Profile", "Id");
+        let held = associate_every_resource(&em, case, &profile_id, &arns).await;
+        assert_eq!(
+            em.stored_resource_association_count(),
+            held.len() + keeper_held.len(),
+            "case {case}: the store must hold every association just made"
+        );
+
+        let deleted = em.delete_profile(&profile_id).await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case}: DeleteProfile must succeed with no VPC association, got {} / {:?}",
+            deleted.status, deleted.body
+        );
+        assert_eq!(
+            deleted.nested_string("Profile", "Status"),
+            DELETING_STATUS,
+            "case {case}: the removed Profile is reported in the phase of being deleted"
+        );
+
+        let read_profile = em.get_profile(&profile_id).await;
+        assert_not_found(
+            case,
+            &format!("GetProfile({profile_id})"),
+            &read_profile,
+            profile_not_found_message(&profile_id),
+        );
+
+        assert_resource_associations_are_gone(&em, case, &profile_id, &held).await;
+        assert_eq!(
+            em.stored_resource_association_count(),
+            keeper_held.len(),
+            "case {case}: only the untouched Profile's associations may be left in the store"
+        );
+
+        // The other Profile's records are untouched: still readable one by one, and
+        // still the whole of its listing.
+        for (association_id, _) in &keeper_held {
+            let read = em.get_resource_association(association_id).await;
+            assert_eq!(
+                read.status, 200,
+                "case {case}: another Profile's association {association_id} must still be \
+                 readable, got {} / {:?}",
+                read.status, read.body
+            );
+            assert_eq!(
+                read.nested_string("ProfileResourceAssociation", "ProfileId"),
+                keeper_id,
+                "case {case}: another Profile's association must still name that Profile"
+            );
+        }
+        let keeper_ids: Vec<String> = keeper_held
+            .iter()
+            .map(|(association_id, _)| association_id.clone())
+            .collect();
+        assert_eq!(
+            listed_resource_association_ids(&em, case, &keeper_id).await,
+            keeper_ids,
+            "case {case}: the untouched Profile must still list exactly its own associations"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_delete_refused_by_a_vpc_association_leaves_every_record_as_it_stands() {
+    let case = "refused delete";
+    let em = Emulator::new();
+    let created = em.create_named("vpc-held").await;
+    assert_eq!(
+        created.status, 200,
+        "case {case}: creating the Profile must succeed, got {:?}",
+        created.body
+    );
+    let profile_id = created.nested_string("Profile", "Id");
+    let arns = vec![
+        associable_arn("route53resolver", "resolver-rule", "rslvr-rr-refused"),
+        associable_arn("ec2", "vpc-endpoint", "vpce-refused"),
+    ];
+    let held = associate_every_resource(&em, case, &profile_id, &arns).await;
+
+    // The Profile is associated with a VPC, which is the one thing that blocks its
+    // deletion.
+    let vpc_resource = "vpc-0cascade";
+    let vpc = em.associate(&profile_id, vpc_resource, "to-a-vpc").await;
+    assert_eq!(
+        vpc.status, 200,
+        "case {case}: associating the VPC must succeed, got {} / {:?}",
+        vpc.status, vpc.body
+    );
+
+    let refused = em.delete_profile(&profile_id).await;
+    assert_eq!(
+        refused.status, 400,
+        "case {case}: DeleteProfile must be refused while a VPC association stands, \
+         got {} / {:?}",
+        refused.status, refused.body
+    );
+    assert_eq!(
+        refused.error.as_deref(),
+        Some("ConflictException"),
+        "case {case}: expected ConflictException, got {:?}",
+        refused.body
+    );
+
+    // A refused delete removes nothing: every record is where it was.
+    let expected_ids: Vec<String> = held
+        .iter()
+        .map(|(association_id, _)| association_id.clone())
+        .collect();
+    assert_eq!(
+        listed_resource_association_ids(&em, case, &profile_id).await,
+        expected_ids,
+        "case {case}: the Profile must still list every resource it holds"
+    );
+    assert_eq!(
+        em.stored_resource_association_count(),
+        held.len(),
+        "case {case}: a refused delete may remove nothing from the store"
+    );
+
+    // Once the VPC association is gone the delete succeeds, and takes the resources
+    // the Profile carried with it.
+    let disassociated = em.disassociate(&profile_id, vpc_resource).await;
+    assert_eq!(
+        disassociated.status, 200,
+        "case {case}: DisassociateProfile must succeed, got {} / {:?}",
+        disassociated.status, disassociated.body
+    );
+    let deleted = em.delete_profile(&profile_id).await;
+    assert_eq!(
+        deleted.status, 200,
+        "case {case}: DeleteProfile must succeed once no VPC association stands, \
+         got {} / {:?}",
+        deleted.status, deleted.body
+    );
+    assert_resource_associations_are_gone(&em, case, &profile_id, &held).await;
+    assert_eq!(
+        em.stored_resource_association_count(),
+        0,
+        "case {case}: the deleted Profile's associations must leave the store"
+    );
+
+    // The allowance those records occupied is free again: the same resources associate
+    // with a fresh Profile, and the store holds exactly those.
+    let again = em.create_named("re-created").await;
+    assert_eq!(
+        again.status, 200,
+        "case re-associated: creating the next Profile must succeed, got {:?}",
+        again.body
+    );
+    let again_id = again.nested_string("Profile", "Id");
+    let again_held = associate_every_resource(&em, "re-associated", &again_id, &arns).await;
+    assert_eq!(
+        em.stored_resource_association_count(),
+        again_held.len(),
+        "case re-associated: the store must hold only the new Profile's associations"
+    );
 }

@@ -644,6 +644,22 @@ impl ComAmazonawsRoute53profilesRoute53profilesState {
         self.client_token_order.retain(|token| live.contains_key(token));
     }
 
+    /// Drop every resource association that names `profile_id`, so a resource
+    /// association never outlives the Profile it is an association OF.
+    ///
+    /// A resource association is addressed by its own id but exists only inside the
+    /// Profile it names — which is why the operation that makes one refuses a
+    /// `ProfileId` the store does not hold, and why the operation that lists them
+    /// refuses such a `ProfileId` too. Removing the Profile therefore removes them
+    /// with it, so no reader resolves one onto a Profile that is gone and the store's
+    /// bounded allowance ([`MAX_PROFILE_RESOURCE_ASSOCIATIONS`]) is not spent by
+    /// records no listing can reach. A resource association carries no ARN of its own,
+    /// so nothing hangs off one to drop beside it.
+    pub fn forget_resource_associations_for(&mut self, profile_id: &str) {
+        self.profile_resource_associations
+            .retain(|_, association| association.profile_id != profile_id);
+    }
+
     /// The id of the stored association of `profile_id` with `resource_id`, or
     /// `None` when that pair is not associated.
     ///

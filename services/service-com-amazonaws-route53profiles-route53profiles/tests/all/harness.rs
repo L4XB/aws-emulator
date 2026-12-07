@@ -256,6 +256,17 @@ impl Emulator {
         });
     }
 
+    /// How many resource associations the store holds, whatever Profile each names.
+    ///
+    /// This is the count the bounded allowance `AssociateResourceToProfile` weighs a
+    /// new association against, so a suite can state that a record is GONE from the
+    /// store rather than merely unreachable through a reader.
+    pub(crate) fn stored_resource_association_count(&self) -> usize {
+        let state = service_state(&*self.engine).expect("the service's store is mounted");
+        let store = state.lock();
+        store.profile_resource_associations.len()
+    }
+
     pub(crate) async fn get_association(&self, id: &str) -> Reply {
         self.call("GET", &format!("/profileassociation/{id}"), None)
             .await

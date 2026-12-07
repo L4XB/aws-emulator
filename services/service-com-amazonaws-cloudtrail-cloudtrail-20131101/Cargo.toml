@@ -88,8 +88,8 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 pkcs1 = { version = "0.7", default-features = false, features = ["alloc"] }
 # The MD5 digest a public key's `Fingerprint` is, over that DER body.
 md-5 = "0.10"
-# Derives the bits of the per-Region, per-period digest-signing keys `ListPublicKeys`
-# reports, so the same Region and period always answer the same key.
+# Derives the rotation instants and the bits of the per-Region digest-signing keys
+# `ListPublicKeys` reports, so the same Region and rotation always answer the same key.
 sha2 = { workspace = true }
 # The CloudTrail Lake DATA PLANE's channel registry, which `PutAuditEvents` ingests onto:
 # this control plane owns the channel resource, so `CreateChannel` registers the channel

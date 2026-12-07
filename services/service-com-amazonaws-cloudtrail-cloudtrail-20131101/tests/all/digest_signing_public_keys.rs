@@ -15,12 +15,16 @@
 //!   digest files within the specified time range"), with an absent bound reading as the
 //!   instant of the call ("if not specified, the current time is used, and the current
 //!   public key is returned");
-//! * a window spanning several of the rotation schedule's periods reports ONE key per
-//!   period, each carrying its own validity range as whole-second instants;
-//! * no key exists for a period that has not begun, and none predates the service, so a
-//!   window wholly in the future or wholly before CloudTrail existed selects nothing;
+//! * several keys are valid over the same instants, so even a window of a single instant
+//!   reports every key still valid then ("the returned public keys may have validity time
+//!   ranges that overlap"), each carrying its own validity range as whole-second instants
+//!   beginning at that key's own rotation instant rather than on a day-aligned grid;
+//! * a wider window reports the keys of every rotation it reaches as well, so a window
+//!   containing another reports everything that one did and more;
+//! * no key minted after the call exists, and none predates the service, so a window wholly
+//!   in the future or wholly before CloudTrail existed selects nothing;
 //! * a key is a real PKCS#1 public key with a fingerprint over its own body, and is stable:
-//!   the same Region and the same window answer the same key every time, while two Regions
+//!   the same Region and the same window answer the same keys every time, while two Regions
 //!   answer different ones ("CloudTrail uses different private and public key pairs per
 //!   Region");
 //! * an inverted window is `InvalidTimeRangeException` in CloudTrail's own fixed sentence
@@ -47,6 +51,10 @@ const REFUSED_STATUS: u16 = 400;
 
 /// Milliseconds in a day, the unit the windows below are written in.
 const DAY_MILLIS: i64 = 86_400_000;
+
+/// Seconds in a day: the grid a tiled schedule's validity bounds would land on, which a
+/// rotation instant does not.
+const DAY_SECONDS: f64 = 86_400.0;
 
 /// The modulus size of the keys the service reports: 2048 bits, which is 256 bytes.
 const MODULUS_BYTES: usize = 256;
@@ -191,9 +199,10 @@ fn assert_well_formed(key: &ReportedKey, case: &str) {
     );
 }
 
-/// Assert the reported keys are one run of a rotation schedule: oldest first, each taking
-/// over where the previous one left off, no two the same key, and none valid later than
-/// `now` + the request's own window can reach.
+/// Assert the reported keys are one run of a rotation schedule whose validity ranges may
+/// OVERLAP: ordered by the instant each key's validity begins, no two the same key, every key
+/// valid for the same span, and the ranges beginning at rotation instants of their own rather
+/// than on a day-aligned grid.
 fn assert_schedule(keys: &[ReportedKey], case: &str) {
     for key in keys {
         assert_well_formed(key, case);
@@ -201,26 +210,35 @@ fn assert_schedule(keys: &[ReportedKey], case: &str) {
     for pair in keys.windows(2) {
         let (earlier, later) = (&pair[0], &pair[1]);
         assert!(
-            earlier.end < later.start,
-            "case {case:?}: expected the keys oldest first with no overlap, got {earlier:?} \
-             before {later:?}"
-        );
-        assert!(
-            (later.start - earlier.end).abs() <= 1.0,
-            "case {case:?}: expected each key to take over where the previous one ended, \
-             got a gap of {} seconds between {earlier:?} and {later:?}",
-            later.start - earlier.end
+            earlier.start <= later.start,
+            "case {case:?}: expected the keys ordered by the start of their validity, got \
+             {earlier:?} before {later:?}"
         );
         assert_ne!(
             earlier.fingerprint, later.fingerprint,
-            "case {case:?}: expected a distinct key per period, got {earlier:?} twice"
+            "case {case:?}: expected a distinct key per rotation, got {earlier:?} twice"
         );
         assert!(
             (later.end - later.start - (earlier.end - earlier.start)).abs() <= SECOND_SLACK,
             "case {case:?}: expected every key to be valid for the same span, got {earlier:?} \
              and {later:?}"
         );
+        // A pair is minted before the pairs in use expire, which is WHAT makes the ranges
+        // overlap: successive rotations are less than one validity span apart, so the key
+        // that takes over is valid alongside the ones already in use rather than after them.
+        assert!(
+            later.start - earlier.start < earlier.end - earlier.start,
+            "case {case:?}: expected the next key to be minted before {earlier:?} expired, \
+             got {later:?}"
+        );
     }
+    // A key's validity begins when CloudTrail minted that pair, so the reported instants are
+    // rotation instants and not boundaries of a day-aligned grid of fixed tiles.
+    assert!(
+        keys.is_empty() || keys.iter().any(|key| key.start % DAY_SECONDS != 0.0),
+        "case {case:?}: expected validity ranges beginning at rotation instants rather than \
+         on a day-aligned grid, got {keys:?}"
+    );
 }
 
 /// One window a listing is asked about, written as offsets from the instant of the call.
@@ -231,7 +249,8 @@ struct WindowCase {
     start: Option<i64>,
     /// `EndTime`, in milliseconds from now; `None` leaves the member out.
     end: Option<i64>,
-    /// The fewest keys the window must select, given that a key signs for a bounded span.
+    /// The fewest keys the window must select, given that several keys are valid at once and
+    /// each is valid for a bounded span, so a wider window reaches more rotations.
     at_least: usize,
     /// Whether the window reaches the instant of the call, so the CURRENT key is among the
     /// keys it selects.
@@ -248,59 +267,59 @@ struct WindowCase {
 async fn a_listing_reports_the_keys_whose_validity_overlaps_the_window() {
     let windows = [
         WindowCase {
-            case: "neither bound: the current key",
+            case: "neither bound: the keys valid at the call",
             start: None,
             end: None,
-            at_least: 1,
+            at_least: 2,
             covers_now: true,
         },
         WindowCase {
             case: "a start a hundred days back, no end",
             start: Some(-100 * DAY_MILLIS),
             end: None,
-            at_least: 2,
+            at_least: 6,
             covers_now: true,
         },
         WindowCase {
             case: "a year back to now",
             start: Some(-365 * DAY_MILLIS),
             end: None,
-            at_least: 5,
+            at_least: 20,
             covers_now: true,
         },
         WindowCase {
             case: "a year back, ended now",
             start: Some(-365 * DAY_MILLIS),
             end: Some(0),
-            at_least: 5,
+            at_least: 20,
             covers_now: true,
         },
         WindowCase {
             case: "a window wholly in the past",
             start: Some(-365 * DAY_MILLIS),
             end: Some(-300 * DAY_MILLIS),
-            at_least: 1,
+            at_least: 5,
             covers_now: false,
         },
         WindowCase {
             case: "a single past instant",
             start: Some(-200 * DAY_MILLIS),
             end: Some(-200 * DAY_MILLIS),
-            at_least: 1,
+            at_least: 2,
             covers_now: false,
         },
         WindowCase {
             case: "no start, an end a day ahead",
             start: None,
             end: Some(DAY_MILLIS),
-            at_least: 1,
+            at_least: 2,
             covers_now: true,
         },
         WindowCase {
             case: "a window that straddles the call into the future",
             start: Some(-10 * DAY_MILLIS),
             end: Some(300 * DAY_MILLIS),
-            at_least: 1,
+            at_least: 2,
             covers_now: true,
         },
     ];
@@ -341,8 +360,8 @@ async fn a_listing_reports_the_keys_whose_validity_overlaps_the_window() {
                 "case {case:?}: expected every reported key to overlap [{from}, {to}], \
                  got {key:?}"
             );
-            // No key exists for a period CloudTrail has not reached yet, however far into the
-            // future the window reaches.
+            // No key CloudTrail has not minted yet exists, however far into the future the
+            // window reaches.
             assert!(
                 key.start <= now_secs + SECOND_SLACK,
                 "case {case:?}: expected no key whose validity begins after the call, \
@@ -350,15 +369,27 @@ async fn a_listing_reports_the_keys_whose_validity_overlaps_the_window() {
             );
         }
 
-        // The oldest key reported covers the start of the window, and the newest covers its
-        // end (or the instant of the call, when the window runs past it) — so the run is the
-        // whole overlap rather than a sample of it.
+        // "The returned public keys may have validity time ranges that overlap": several keys
+        // are valid at once, so the window's own start is covered by more than one of them.
+        let valid_at_start = keys
+            .iter()
+            .filter(|key| key.valid_at(from + SECOND_SLACK))
+            .count();
+        assert!(
+            valid_at_start > 1,
+            "case {case:?}: expected several keys valid at {from} at once, got \
+             {valid_at_start} of {keys:?}"
+        );
+
+        // The key whose validity began earliest covers the start of the window, and the one
+        // that began latest covers its end (or the instant of the call, when the window runs
+        // past it) — so the answer is the whole overlap rather than a sample of it.
         let first = keys.first().expect("the row asserts at least one key");
         let last = keys.last().expect("the row asserts at least one key");
         assert!(
             first.valid_at(from + SECOND_SLACK),
-            "case {case:?}: expected the oldest reported key to cover the window's start \
-             {from}, got {first:?}"
+            "case {case:?}: expected the key whose validity began earliest to cover the \
+             window's start {from}, got {first:?}"
         );
         let latest = to.min(now_secs);
         assert!(
@@ -368,7 +399,7 @@ async fn a_listing_reports_the_keys_whose_validity_overlaps_the_window() {
         assert_eq!(
             keys.iter().any(|key| key.valid_at(now_secs)),
             window.covers_now,
-            "case {case:?}: expected the current key to be reported: {}",
+            "case {case:?}: expected a key valid at the instant of the call to be reported: {}",
             window.covers_now
         );
     }
@@ -376,7 +407,7 @@ async fn a_listing_reports_the_keys_whose_validity_overlaps_the_window() {
 
 /// A window no key of the schedule can fall in selects none: one wholly before CloudTrail
 /// existed (its API version is 2013-11-01, so nothing it signed predates that), and one far
-/// enough ahead that the period it asks about has not begun.
+/// enough ahead that no key minted by the call is still valid in it.
 #[tokio::test]
 async fn a_window_outside_the_schedule_reports_no_keys() {
     let now = now_millis();
@@ -410,10 +441,10 @@ async fn a_window_outside_the_schedule_reports_no_keys() {
     }
 }
 
-/// A key is a property of its Region and its period, not of the call: the same window
-/// answers the same keys however often it is asked, and reading it leaves the next reader the
-/// same answer. Two Regions answer the same schedule with different keys, since "CloudTrail
-/// uses different private and public key pairs per Region".
+/// A key is a property of its Region and the rotation that minted it, not of the call: the
+/// same window answers the same keys however often it is asked, and reading it leaves the next
+/// reader the same answer. Two Regions rotate independently, so neither shares key material
+/// with the other — "CloudTrail uses different private and public key pairs per Region".
 #[tokio::test]
 async fn keys_are_stable_per_region_and_differ_between_regions() {
     let emulator = Emulator::new();
@@ -453,28 +484,18 @@ async fn keys_are_stable_per_region_and_differ_between_regions() {
             &list_in(&emulator, other_region, Some(start), Some(end)).await,
             case,
         );
-        assert_eq!(
-            elsewhere.len(),
-            home.len(),
-            "case {case:?}: expected {other_region} to run the same schedule, got \
-             {elsewhere:?} against {home:?}"
+        assert_schedule(&elsewhere, case);
+        assert!(
+            !elsewhere.is_empty(),
+            "case {case:?}: expected {other_region} to run a schedule of its own, got no keys"
         );
-        for (mine, theirs) in home.iter().zip(&elsewhere) {
-            assert_eq!(
-                (mine.start, mine.end),
-                (theirs.start, theirs.end),
-                "case {case:?}: expected the same validity ranges in every Region, got \
-                 {mine:?} and {theirs:?}"
-            );
-            assert_ne!(
-                mine.value, theirs.value,
-                "case {case:?}: expected a different key pair per Region, got {mine:?} in \
-                 both"
-            );
-            assert_ne!(
-                mine.fingerprint, theirs.fingerprint,
-                "case {case:?}: expected a different fingerprint per Region, got {mine:?} in \
-                 both"
+        for theirs in &elsewhere {
+            assert!(
+                !home
+                    .iter()
+                    .any(|mine| mine.value == theirs.value || mine.fingerprint == theirs.fingerprint),
+                "case {case:?}: expected a different key pair per Region, got {theirs:?} in \
+                 both {HOME_REGION} and {other_region}"
             );
         }
     }
@@ -506,70 +527,45 @@ async fn an_inverted_window_is_refused_in_one_sentence() {
     }
 }
 
-/// A window spanning several of the schedule's periods reports the key of EACH of them, and
+/// Several keys are valid over the same instants: a window of ONE instant reports every key
+/// still valid then, each with a validity range of its own that overlaps the others', and
 /// every validity instant a key is reported with is a whole second.
 ///
-/// The span one key signs for is read off the schedule itself — the current key's own range —
-/// so the rows generalise over how many periods a window covers rather than naming a period
-/// length: a window of `k` spans back from the call covers `k + 1` of them, since the
-/// instant `k` spans back sits at the same offset inside its own period as the call does
-/// inside the current one.
+/// This is what the output member documents — "the returned public keys may have validity
+/// time ranges that overlap" — so the rows generalise over WHICH instant the schedule is read
+/// at (the call itself, a day back, most of a year back, years back) rather than over a
+/// window width: a single instant can only hold several keys if several are valid at once.
 #[tokio::test]
-async fn a_window_spanning_several_periods_reports_one_key_per_period() {
+async fn several_keys_are_valid_at_once_over_overlapping_ranges() {
     let emulator = Emulator::new();
+    let now = now_millis();
+    let instants: [(&str, i64); 4] = [
+        ("the instant of the call", now),
+        ("a day back", now - DAY_MILLIS),
+        ("two hundred days back", now - 200 * DAY_MILLIS),
+        ("three years back", now - 1_095 * DAY_MILLIS),
+    ];
 
-    // The current key, which a request stating neither bound asks about.
-    let current = reported_keys(
-        &list_in(&emulator, HOME_REGION, None, None).await,
-        "the current key",
-    );
-    assert_eq!(
-        current.len(),
-        1,
-        "case the current key: expected exactly the current key, got {current:?}"
-    );
-    let span_seconds = current[0].end - current[0].start + 1.0;
-    assert!(
-        span_seconds > 0.0,
-        "case the current key: expected a forward validity range, got {current:?}"
-    );
-    let span_millis = (span_seconds * 1_000.0).round() as i64;
-
-    for periods in [1_i64, 2, 3, 4, 12] {
-        let case = match periods {
-            1 => "one period back",
-            2 => "two periods back",
-            3 => "three periods back",
-            4 => "four periods back",
-            _ => "a year's worth of periods back",
-        };
-        let now = now_millis();
+    for (case, instant) in instants {
         let keys = reported_keys(
-            &list_in(
-                &emulator,
-                HOME_REGION,
-                Some(now - periods * span_millis),
-                Some(now),
-            )
-            .await,
+            &list_in(&emulator, HOME_REGION, Some(instant), Some(instant)).await,
             case,
         );
         assert_schedule(&keys, case);
-        let expected = usize::try_from(periods + 1).expect("a small count fits a usize");
-        assert_eq!(
-            keys.len(),
-            expected,
-            "case {case:?}: expected one key per period the window covers, got {keys:?}"
+        assert!(
+            keys.len() > 1,
+            "case {case:?}: expected several keys valid at one instant, got {keys:?}"
         );
+
+        let instant_secs = instant as f64 / 1_000.0;
         for key in &keys {
-            // Each entry carries its OWN period, not the window the request asked about.
             assert!(
-                (key.end - key.start + 1.0 - span_seconds).abs() <= SECOND_SLACK,
-                "case {case:?}: expected each key's range to span its own period of \
-                 {span_seconds} seconds, got {key:?}"
+                key.valid_at(instant_secs),
+                "case {case:?}: expected every reported key to be valid at {instant_secs}, \
+                 got {key:?}"
             );
-            // Both instants are whole seconds: the granularity every reported validity
-            // bound carries, which is what a second-granularity consumer parses.
+            // Both instants are whole seconds: the granularity every reported validity bound
+            // carries, which is what a second-granularity consumer parses.
             for (member, instant) in [("ValidityStartTime", key.start), ("ValidityEndTime", key.end)]
             {
                 assert_eq!(
@@ -580,6 +576,90 @@ async fn a_window_spanning_several_periods_reports_one_key_per_period() {
                 );
             }
         }
+
+        // The ranges OVERLAP rather than tile: every pair of them shares instants, and no two
+        // keys are reported with the same range, since each begins when its own pair was
+        // minted.
+        for (index, key) in keys.iter().enumerate() {
+            for other in &keys[index + 1..] {
+                assert!(
+                    key.start <= other.end && other.start <= key.end,
+                    "case {case:?}: expected the validity ranges to overlap, got {key:?} \
+                     against {other:?}"
+                );
+                assert_ne!(
+                    (key.start, key.end),
+                    (other.start, other.end),
+                    "case {case:?}: expected each key its own validity range, got {key:?} \
+                     and {other:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A wider window reports the keys of every rotation it reaches as well: the answer grows with
+/// the window and never loses a key the narrower window inside it reported, so a validator
+/// widening its window only ever gains candidates.
+///
+/// The rows are nested windows differing in width — what the rule generalises over — from a
+/// single instant to a year; a row wide enough to contain a rotation whatever the schedule's
+/// instants are must report strictly more keys than the row inside it.
+#[tokio::test]
+async fn a_wider_window_reports_the_keys_of_every_rotation_it_reaches() {
+    let emulator = Emulator::new();
+    let now = now_millis();
+    let end = now - 1_000;
+    // (case, how many days back the window starts, whether it must report strictly more keys
+    // than the row before it)
+    let widths: [(&str, i64, bool); 5] = [
+        ("a single instant", 0, false),
+        ("a day", 1, false),
+        ("thirty days", 30, true),
+        ("ninety days", 90, true),
+        ("a year", 365, true),
+    ];
+
+    let mut narrower: Option<(&str, Vec<ReportedKey>)> = None;
+    for (case, days, strictly_more) in widths {
+        let keys = reported_keys(
+            &list_in(
+                &emulator,
+                HOME_REGION,
+                Some(end - days * DAY_MILLIS),
+                Some(end),
+            )
+            .await,
+            case,
+        );
+        assert_schedule(&keys, case);
+        if let Some((inner_case, inner)) = &narrower {
+            if strictly_more {
+                assert!(
+                    keys.len() > inner.len(),
+                    "case {case:?}: expected more keys than the {} of the {inner_case:?} \
+                     window it contains, got {}",
+                    inner.len(),
+                    keys.len()
+                );
+            } else {
+                assert!(
+                    keys.len() >= inner.len(),
+                    "case {case:?}: expected at least the {} keys of the {inner_case:?} \
+                     window it contains, got {}",
+                    inner.len(),
+                    keys.len()
+                );
+            }
+            for key in inner {
+                assert!(
+                    keys.contains(key),
+                    "case {case:?}: expected it to report {key:?} of the {inner_case:?} \
+                     window as well, got {keys:?}"
+                );
+            }
+        }
+        narrower = Some((case, keys));
     }
 }
 
@@ -632,21 +712,21 @@ async fn a_next_token_is_reserved_and_changes_nothing() {
 /// instant of the call.
 type WindowPair = (&'static str, (i64, i64), (i64, i64));
 
-/// WHICH keys a listing reports follows from the window asked about: two windows that cannot
-/// hold the same signing period report disjoint catalogs, and a window containing another
+/// WHICH keys a listing reports follows from the window asked about: two windows no single
+/// key's validity can reach both of report disjoint catalogs, and a window containing another
 /// reports everything that one did and more. So a client validating a digest file looks the
-/// digest's own time range up and finds the key of THAT range, not one fixed catalog.
+/// digest's own time range up and finds the keys of THAT range, not one fixed catalog.
 ///
 /// The rows differ in how far apart the two windows sit and how wide each is, which is what
-/// the rule generalises over; the span one key signs for is read off the schedule itself (the
-/// keys a known-wide window reports) rather than written down here.
+/// the rule generalises over; the span one key is valid for is read off the schedule itself
+/// (the keys a known-wide window reports) rather than written down here.
 #[tokio::test]
 async fn a_different_window_reports_a_different_catalog() {
     let emulator = Emulator::new();
     let now = now_millis();
 
     // (case, the earlier window, the later window) — each pair separated by far more than
-    // one validity span, so no signing period can fall in both.
+    // one validity span, so no key can be valid in both.
     let pairs: [WindowPair; 3] = [
         (
             "two narrow windows a year apart",
@@ -695,14 +775,14 @@ async fn a_different_window_reports_a_different_catalog() {
         for key in &earlier {
             assert!(
                 !later.iter().any(|other| other.fingerprint == key.fingerprint),
-                "case {case:?}: expected disjoint catalogs for windows that share no \
-                 signing period, got {key:?} in both"
+                "case {case:?}: expected disjoint catalogs for windows no one key's validity \
+                 reaches both of, got {key:?} in both"
             );
         }
     }
 
-    // A window CONTAINING another reports every key that one did, plus the periods only the
-    // wider window reaches.
+    // A window CONTAINING another reports every key that one did, plus the keys of the
+    // rotations only the wider window reaches.
     let inner = reported_keys(
         &list_in(
             &emulator,

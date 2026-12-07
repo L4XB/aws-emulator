@@ -7,11 +7,12 @@
 //!
 //! THE RULE UNDER TEST, one level above the recorded case:
 //!
-//! > Where the unsupported pattern is a DIAGNOSTIC of the submitted document, its sentence
-//! > is closed by its own space, so the subject the refusal quotes reads
-//! > `<code>: <sentence>  at <location>` — two spaces before the place, where every other
-//! > diagnostic of a definition has one — and the same sentence reported as the CAUSE of an
-//! > execution that failed at the state ends at its last word.
+//! > Where the unsupported pattern is a DIAGNOSTIC of the submitted document, the subject the
+//! > refusal quotes joins the sentence and the place with the single space every diagnostic of
+//! > a definition is joined by, and each pattern's sentence is closed as the service closes
+//! > THAT sentence: the callback pattern's carries its own space (so two stand before the
+//! > place), the run-a-job pattern's ends at its last word (so one does). The same sentence
+//! > reported as the CAUSE of an execution that failed at the state carries no place at all.
 //!
 //! One rendering per operation that reads a definition: `CreateStateMachine` and
 //! `UpdateStateMachine` quote the subject inside their `InvalidDefinition` message, and
@@ -81,8 +82,8 @@ fn refusal(subject: &str) -> String {
 }
 
 /// One subject of such a refusal: the code, the detail, and the place it was found. The
-/// detail and the place are joined by the ` at ` clause every subject ends with, so a
-/// detail closing with its own space is what renders two.
+/// detail and the place are joined by the single-spaced ` at ` clause every subject ends
+/// with, so only a detail closing with its own space renders two.
 fn subject(detail: &str, location: &str) -> String {
     format!("{SCHEMA_VALIDATION_FAILED}: {detail} at {location}")
 }
@@ -143,49 +144,63 @@ fn rows() -> Vec<Row> {
     rows
 }
 
-/// RULE: `CreateStateMachine` and `UpdateStateMachine` refuse such a definition
-/// `InvalidDefinition`, quoting the subject with the sentence closed by its own space.
+/// RULE: `CreateStateMachine` refuses such a definition `InvalidDefinition`, quoting each
+/// pattern's sentence closed the way the service closes that sentence.
+///
+/// The two RECORDED subjects, written out rather than built from this service's own
+/// constants: the callback pattern's sentence and the TWO spaces that separate it from the
+/// place, and the run-a-job pattern's sentence and the ONE that separates it from the place.
 #[tokio::test]
-async fn the_create_quotes_the_recorded_subject_literally() {
-    // The RECORDED subject, written out rather than built from this service's own
-    // constants: the sentence, the TWO spaces that separate it from the place, and the JSON
-    // pointer naming the offending state of the submitted definition.
-    const RECORDED: &str = "SCHEMA_VALIDATION_FAILED: Express state machine does not support \
-                            '.waitForTaskToken' service integration  at \
-                            /States/AwaitApproval/Resource";
+async fn the_create_quotes_the_recorded_subjects_literally() {
+    // (case, the state name, the Resource, the recorded subject)
+    let rows: [(&str, &str, &str, &str); 2] = [
+        (
+            "the recorded callback definition",
+            "AwaitApproval",
+            "arn:aws:states:::states:startExecution.waitForTaskToken",
+            "SCHEMA_VALIDATION_FAILED: Express state machine does not support \
+             '.waitForTaskToken' service integration  at /States/AwaitApproval/Resource",
+        ),
+        (
+            "the recorded run-a-job definition",
+            "RunTask",
+            "arn:aws:states:::ecs:runTask.sync",
+            "SCHEMA_VALIDATION_FAILED: Express state machine does not support '.sync' service \
+             integration at /States/RunTask/Resource",
+        ),
+    ];
 
     let emulator = Emulator::new();
-    let definition = one_task(
-        "AwaitApproval",
-        "arn:aws:states:::states:startExecution.waitForTaskToken",
-    );
-    let (status, body) = emulator
-        .call(
-            "CreateStateMachine",
-            &json!({
-                "name": "express-pattern-recorded",
-                "definition": definition.to_string(),
-                "roleArn": ROLE_ARN,
-                "type": "EXPRESS",
-            }),
-        )
-        .await;
-    let (code, message) = (error_code(&body), string(&body, "message"));
-    assert_eq!(
-        (status, code.as_str()),
-        (400, "InvalidDefinition"),
-        "case \"the recorded definition\": expected 400 InvalidDefinition, got {status} {code} \
-         with {message:?}"
-    );
-    let expected = format!("{INVALID_STATE_MACHINE_DEFINITION}: '{RECORDED}'");
-    assert_eq!(
-        message, expected,
-        "case \"the recorded definition\": expected {expected:?}, got {message:?}"
-    );
+    for (index, (case, state, resource, recorded)) in rows.into_iter().enumerate() {
+        let definition = one_task(state, resource);
+        let (status, body) = emulator
+            .call(
+                "CreateStateMachine",
+                &json!({
+                    "name": format!("express-pattern-recorded-{index}"),
+                    "definition": definition.to_string(),
+                    "roleArn": ROLE_ARN,
+                    "type": "EXPRESS",
+                }),
+            )
+            .await;
+        let (code, message) = (error_code(&body), string(&body, "message"));
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "InvalidDefinition"),
+            "case {case:?}: expected 400 InvalidDefinition, got {status} {code} with {message:?}"
+        );
+        let expected = format!("{INVALID_STATE_MACHINE_DEFINITION}: '{recorded}'");
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+    }
 }
 
 /// RULE: `CreateStateMachine` and `UpdateStateMachine` refuse such a definition
-/// `InvalidDefinition`, quoting the subject with the sentence closed by its own space.
+/// `InvalidDefinition`, quoting the subject with each pattern's sentence closed the way the
+/// service closes that sentence.
 #[tokio::test]
 async fn the_create_and_the_update_quote_the_sentence_the_service_closes_it_with() {
     let emulator = Emulator::new();
@@ -276,8 +291,8 @@ async fn the_validation_reports_the_same_sentence_and_place() {
     }
 }
 
-/// RULE: the same sentence as the CAUSE of an execution that failed at the state ends at its
-/// last word — the space belongs to the document's diagnostic alone.
+/// RULE: the same sentence as the CAUSE of an execution that failed at the state carries no
+/// place — the ` at <location>` clause belongs to the document's diagnostic alone.
 ///
 /// The one definition whose pattern an EXPRESS create ACCEPTS and the execution then fails at
 /// is this service's own nested execution through the run-a-job pattern, so that is what the
@@ -342,9 +357,8 @@ async fn an_execution_that_failed_at_the_state_states_the_sentence_unclosed() {
              {cause:?}"
         );
         assert!(
-            !cause.contains(&express_pattern_diagnostic(EXPRESS_RUN_A_JOB_UNSUPPORTED)),
-            "case {case:?}: expected the cause to close the sentence at its last word, got \
-             {cause:?}"
+            !cause.contains(" at /States/"),
+            "case {case:?}: expected the cause to carry no place, got {cause:?}"
         );
     }
 }

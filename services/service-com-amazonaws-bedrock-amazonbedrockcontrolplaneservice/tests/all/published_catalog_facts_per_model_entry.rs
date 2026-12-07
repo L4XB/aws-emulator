@@ -66,6 +66,11 @@ const REASONING_EFFORT_WITH_NONE: &str = concat!(
     r#""enum":["none","low","medium","high","xhigh","max"]}}"#
 );
 
+/// The schema a model whose entry documents NO provider-specific request field publishes:
+/// an object with no property in it, which says the entry was written and the model adds no
+/// field of its provider's own.
+const NO_REQUEST_FIELD: &str = "{}";
+
 /// `InferenceType` as the catalogue publishes it for a model offered on demand.
 const ON_DEMAND: &[&str] = &["ON_DEMAND"];
 /// The same beside the reserved capacity AWS sells over the model.
@@ -263,7 +268,7 @@ const CASES: &[Case] = &[
         count_tokens: false,
         prompt_caching: false,
         reasoning_embedded: None,
-        request_fields_schema: None,
+        request_fields_schema: Some(NO_REQUEST_FIELD),
         takes_an_image: true,
     },
     Case {
@@ -278,7 +283,7 @@ const CASES: &[Case] = &[
         count_tokens: false,
         prompt_caching: false,
         reasoning_embedded: None,
-        request_fields_schema: None,
+        request_fields_schema: Some(NO_REQUEST_FIELD),
         takes_an_image: false,
     },
 ];
@@ -500,8 +505,9 @@ async fn every_published_capability_is_read_off_the_models_own_entry() {
         });
 
         // A member whose value the model's own entry publishes is reported where that entry
-        // carries one and is ABSENT otherwise, rather than carrying an empty value of its own
-        // type.
+        // states one — including the EMPTY schema, which says the entry was written and the
+        // model adds no provider-specific field — and is ABSENT for a model whose entry
+        // states none at all.
         let schema = converse
             .get("additionalRequestFieldsSchema")
             .and_then(Value::as_str);

@@ -25,12 +25,12 @@
 //!    second (`DocumentFormat` of the Amazon Bedrock Runtime model names the vocabulary), so
 //!    a model no document block reaches reports an empty
 //!    `converse.userDocumentTypesSupported` rather than the whole vocabulary or no member at
-//!    all. A member that reports what the model's own published line CONTRIBUTES to a
-//!    request is reported only where that line publishes one and is ABSENT otherwise, never
-//!    rendered as an empty value of its own type: a line that publishes no provider-specific
-//!    request field carries no `converse.additionalRequestFieldsSchema` (an empty JSON object
-//!    there is a schema, which is a published value), and no line publishes a default stop
-//!    sequence, so `converse.stopSequencesDefault` is reported for no model. So is a member
+//!    all. A member that reports what the model's own published ENTRY states about a request
+//!    is reported for a model whose entry states it, WHATEVER it states, and is absent for a
+//!    model whose entry states none: the empty JSON object is a schema and the empty list is
+//!    a halt set, each saying the entry was written and the model adds nothing — so
+//!    `converse.additionalRequestFieldsSchema` and `converse.stopSequencesDefault` are read
+//!    off their own published per-model tables. So is a member
 //!    answering a question only SOME models raise: `converse.reasoningSupported`, which names
 //!    where a model's reasoning arrives, is there for a model whose provider publishes
 //!    extended reasoning and absent for the rest.
@@ -331,6 +331,10 @@ struct ApiCase {
     converse: bool,
     /// Whether the model streams what it answers.
     streaming: bool,
+    /// Whether the model's answer is an artifact Amazon Bedrock writes to Amazon S3 instead
+    /// of a response body, which an ASYNCHRONOUS invocation is started for and which no
+    /// synchronous call can be answered with.
+    asynchronous: bool,
     /// Whether Amazon Bedrock publishes the model on its OpenAI-compatible Chat Completions
     /// endpoint.
     openai_chat_completions: bool,
@@ -351,6 +355,7 @@ const API_CASES: &[ApiCase] = &[
         note: "an embedding model: a vector is no turn of a conversation",
         converse: false,
         streaming: false,
+        asynchronous: false,
         openai_chat_completions: false,
         openai_responses: false,
     },
@@ -359,6 +364,7 @@ const API_CASES: &[ApiCase] = &[
         note: "a reranking model: a relevance score is no turn either",
         converse: false,
         streaming: false,
+        asynchronous: false,
         openai_chat_completions: false,
         openai_responses: false,
     },
@@ -367,14 +373,17 @@ const API_CASES: &[ApiCase] = &[
         note: "an image model, answered in one piece",
         converse: false,
         streaming: false,
+        asynchronous: false,
         openai_chat_completions: false,
         openai_responses: false,
     },
     ApiCase {
         model_id: "luma.ray-v2:0",
-        note: "a model that generates a clip of frames",
+        note: "a model that generates a CLIP, which is written to Amazon S3 rather than \
+               answered in a response body",
         converse: false,
         streaming: false,
+        asynchronous: true,
         openai_chat_completions: false,
         openai_responses: false,
     },
@@ -383,6 +392,7 @@ const API_CASES: &[ApiCase] = &[
         note: "a streaming text model neither endpoint is published for",
         converse: true,
         streaming: true,
+        asynchronous: false,
         openai_chat_completions: false,
         openai_responses: false,
     },
@@ -392,6 +402,7 @@ const API_CASES: &[ApiCase] = &[
                neither is named after",
         converse: true,
         streaming: true,
+        asynchronous: false,
         openai_chat_completions: true,
         openai_responses: true,
     },
@@ -400,6 +411,7 @@ const API_CASES: &[ApiCase] = &[
         note: "a text model published on Chat Completions and on no Responses endpoint",
         converse: true,
         streaming: true,
+        asynchronous: false,
         openai_chat_completions: true,
         openai_responses: false,
     },
@@ -408,6 +420,7 @@ const API_CASES: &[ApiCase] = &[
         note: "a text model published on both endpoints",
         converse: true,
         streaming: true,
+        asynchronous: false,
         openai_chat_completions: true,
         openai_responses: true,
     },
@@ -444,18 +457,24 @@ async fn the_invocation_apis_answer_per_api_and_per_calling_mode() {
             "case {name:?} ({note}): expected inferenceAPIsSupported to be the record naming \
              each invocation API, got {apis:?}"
         );
-        // InvokeModel reaches every offered model, whatever it answers with, and streams
-        // its answer exactly where the row streams; no modality this catalogue declares is
-        // carried by a stream running in both directions.
+        // InvokeModel reaches every offered model whose answer arrives as the response to
+        // the call, whatever it answers with, and streams its answer exactly where the row
+        // streams; no modality this catalogue declares is carried by a stream running in both
+        // directions.
         assert_eq!(
             (
                 apis["invokeModel"]["sync"].as_bool(),
                 apis["invokeModel"]["responseStreaming"].as_bool(),
                 apis["invokeModel"]["bidirectionalStreaming"].as_bool(),
             ),
-            (Some(true), Some(case.streaming), Some(false)),
-            "case {name:?} ({note}): expected invokeModel to answer in one piece, to stream \
+            (
+                Some(!case.asynchronous),
+                Some(case.streaming),
+                Some(false)
+            ),
+            "case {name:?} ({note}): expected invokeModel to answer in one piece {:?}, to stream \
              {:?} and to carry no two-way stream, got {apis:?}",
+            !case.asynchronous,
             case.streaming
         );
         // Converse carries a CONVERSATION, so it answers for a model that takes part in one
@@ -483,12 +502,13 @@ async fn the_invocation_apis_answer_per_api_and_per_calling_mode() {
             );
         }
         // An asynchronous invocation answers with an artifact instead of a response body,
-        // which Amazon Bedrock serves for a generation that takes minutes; no modality
-        // `ModelModality` declares is one, so no row answers yes.
+        // which Amazon Bedrock serves for a generation that takes minutes — the row published
+        // with a CLIP as its answer.
         assert_eq!(
             apis["asyncInvoke"].as_bool(),
-            Some(false),
-            "case {name:?} ({note}): expected asyncInvoke false, got {apis:?}"
+            Some(case.asynchronous),
+            "case {name:?} ({note}): expected asyncInvoke {:?}, got {apis:?}",
+            case.asynchronous
         );
 
         // The Converse record states one answer per attachment kind, and the schema of the
@@ -812,8 +832,12 @@ struct RequestMetadataCase {
     /// What this row contributes: the combination of published facts it stands for.
     note: &'static str,
     /// The schema of the provider-specific fields a request may carry, as the JSON text the
-    /// member reports, or `None` for a line that publishes none — which carries no member.
+    /// member reports — the empty object for an entry that documents no such field — or `None`
+    /// for a model whose entry states no schema, which carries no member.
     schema: Option<&'static str>,
+    /// Whether the model's own entry states the set of stop sequences it halts at before a
+    /// request names any.
+    states_a_halt_set: bool,
     /// The ceiling a request may ask for, or `None` for a model whose line publishes none.
     max_tokens_maximum: Option<i64>,
     /// The document formats a turn may attach; empty for a model no document reaches.
@@ -828,49 +852,60 @@ const REASONING_EFFORT_SCHEMA: Option<&str> = Some(concat!(
     r#""enum":["low","medium","high","xhigh","max"]}}"#
 ));
 
-/// A line that publishes no provider-specific request field publishes no schema, so its
-/// models carry no such member.
+/// A model whose published entry documents no provider-specific request field states the
+/// EMPTY schema: the entry was written and the model adds no field of its provider's own.
+const EMPTY_REQUEST_FIELDS_SCHEMA: Option<&str> = Some("{}");
+
+/// A model whose published entry states no schema at all carries no such member.
 const NO_REQUEST_FIELDS_SCHEMA: Option<&str> = None;
 
-/// The table: the rows differ along what the catalogue publishes for the model's line — a
-/// line with a provider-specific request field and one without, a model with a ceiling of
-/// its own and one that reads its line's, a provider that publishes neither, and a line
-/// published with document input.
+/// The table: the rows differ along what the catalogue publishes for the model and its line
+/// — an entry with a provider-specific request field, one with the empty schema and one with
+/// no schema at all, an entry that states a halt set and one that does not, a model with a
+/// ceiling of its own and one that reads its line's, a provider that publishes neither, and a
+/// line published with document input.
 const REQUEST_METADATA_CASES: &[RequestMetadataCase] = &[
     RequestMetadataCase {
         model_id: "openai.gpt-6-astra",
-        note: "a line that publishes a provider-specific request field, and a line ceiling",
+        note: "an entry that states a provider-specific request field, on a line with a \
+               ceiling",
         schema: REASONING_EFFORT_SCHEMA,
+        states_a_halt_set: true,
         max_tokens_maximum: Some(131_072),
         documents: &[],
     },
     RequestMetadataCase {
         model_id: "nvidia.nemotron-nano-12b-v2",
-        note: "a line that publishes no extra request field, and a line ceiling",
-        schema: NO_REQUEST_FIELDS_SCHEMA,
+        note: "an entry that states the empty schema, on a line with a ceiling",
+        schema: EMPTY_REQUEST_FIELDS_SCHEMA,
+        states_a_halt_set: true,
         max_tokens_maximum: Some(131_072),
         documents: &[],
     },
     RequestMetadataCase {
         model_id: "amazon.nova-pro-v1:0",
-        note: "a model with a ceiling published for it rather than for its line, and with \
-               document understanding published for the model itself",
+        note: "an entry that states neither, with a ceiling published for the model rather \
+               than for its line, and with document understanding published for the model \
+               itself",
         schema: NO_REQUEST_FIELDS_SCHEMA,
+        states_a_halt_set: false,
         max_tokens_maximum: Some(5120),
         documents: PUBLISHED_EVERY_DOCUMENT_FORMAT,
     },
     RequestMetadataCase {
         model_id: "anthropic.claude-opus-4-6-v1",
-        note: "a model of the line published with document input, whose ceiling is published \
-               nowhere",
+        note: "an entry that states a halt set and no schema, on the line published with \
+               document input and a ceiling of its own",
         schema: NO_REQUEST_FIELDS_SCHEMA,
-        max_tokens_maximum: None,
+        states_a_halt_set: true,
+        max_tokens_maximum: Some(65_536),
         documents: &["pdf"],
     },
     RequestMetadataCase {
         model_id: "zai.glm-4.7",
         note: "a provider that publishes no ceiling, per model or per line",
         schema: NO_REQUEST_FIELDS_SCHEMA,
+        states_a_halt_set: true,
         max_tokens_maximum: None,
         documents: &[],
     },
@@ -892,9 +927,9 @@ async fn what_a_request_may_carry_and_ask_is_answered_for_every_model_converse_r
             )
         });
 
-        // Which extra fields a request may carry is reported where the model's line
-        // publishes them, as a JSON OBJECT a client can read, and not at all where that line
-        // publishes none.
+        // Which extra fields a request may carry is reported where the model's own entry
+        // states them, as a JSON OBJECT a client can read — the empty object where the entry
+        // documents none — and not at all where the entry states no schema.
         let schema = converse
             .get("additionalRequestFieldsSchema")
             .and_then(Value::as_str);
@@ -918,12 +953,16 @@ async fn what_a_request_may_carry_and_ask_is_answered_for_every_model_converse_r
             );
         }
 
-        // No line publishes a default stop-sequence set, so no model reports one — not even
-        // as an empty list, which would be a published default of its own.
-        assert!(
-            converse.get("stopSequencesDefault").is_none(),
-            "case {name:?} ({note}): a model whose line publishes no default stop sequence \
-             carries no converse.stopSequencesDefault, got {converse:?}"
+        // A halt set is reported where the model's entry states one, as the empty list that
+        // entry publishes, and not at all for a model whose entry states none.
+        assert_eq!(
+            converse.get("stopSequencesDefault"),
+            case.states_a_halt_set
+                .then(|| Value::Array(Vec::new()))
+                .as_ref(),
+            "case {name:?} ({note}): expected converse.stopSequencesDefault to be reported \
+             {:?}, got {converse:?}",
+            case.states_a_halt_set
         );
 
         // How large an answer a request may ask for is the ceiling published for the
@@ -1017,10 +1056,12 @@ async fn every_model_converse_reaches_reports_the_request_members_its_line_publi
                  object, got {parsed:?}"
             );
         }
-        assert!(
-            converse.get("stopSequencesDefault").is_none(),
-            "case {name:?}: no line this catalogue carries publishes a default stop-sequence \
-             set, so no model reports converse.stopSequencesDefault, got {converse:?}"
+        let halts = bedrock::state::model_stop_sequences_default(model).is_some();
+        assert_eq!(
+            converse.get("stopSequencesDefault").is_some(),
+            halts,
+            "case {name:?}: the halt set is reported for a model whose own published entry \
+             states one ({halts:?}) and for no other, got {converse:?}"
         );
         assert!(
             string_list(converse, "userDocumentTypesSupported").is_some(),

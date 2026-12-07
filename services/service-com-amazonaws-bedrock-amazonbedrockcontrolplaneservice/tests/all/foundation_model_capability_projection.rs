@@ -22,11 +22,12 @@
 //!    supported-models table lists, which is where a freshly offered model starts, supports
 //!    none of them whatever its modalities, streaming or inference types are.
 //! 4. **What a model itself establishes is decided from the row**: `inferenceAPIsSupported`
-//!    answers per API and per calling mode — `invokeModel` reaches every offered model;
-//!    `converse` carries a CONVERSATION, so it reaches a model that produces TEXT and
-//!    streams through it when the model streams; the OpenAI-compatible endpoints reach the
-//!    models that provider publishes — and a guardrail applies to a model that produces
-//!    TEXT, because a guardrail decides about text and is applied beside the invocation.
+//!    answers per API and per calling mode — `invokeModel` reaches every offered model it
+//!    answers in one piece for; `converse` carries a CONVERSATION, so it reaches a model that
+//!    produces TEXT and streams through it when the model streams; the OpenAI-compatible
+//!    endpoints reach the models that provider publishes — and a guardrail applies to a model
+//!    that produces TEXT, because a guardrail decides about the content a conversation
+//!    carries, beside the image models Amazon Bedrock's own guardrail table publishes.
 //! 5. **The account-level access default travels with the listing**: a response reports
 //!    once, beside the summaries, whether this account reaches every model the catalog
 //!    offers without requesting access per model — whatever filters the request carried and
@@ -165,8 +166,8 @@ struct Case {
     routing: bool,
     latency: bool,
     /// `featuresSupported.promptOptimization`: a feature with a supported-models table of its
-    /// own, so it is published per model rather than implied by the model being
-    /// conversational.
+    /// own, so it is published for the model one by one — a row carries nothing about it, and
+    /// being conversational establishes nothing either.
     optimization: bool,
     /// `batchSupported.baseModelSupported`: whether a job submitted where the model is
     /// offered accepts it.
@@ -207,14 +208,15 @@ const fn row(
 
 /// Every feature a row can publish, in the order a summary reports them. Batch inference
 /// publishes one supported-models table per REGION SCOPE, so each scope is a feature value
-/// of its own.
+/// of its own. Prompt optimization is NOT among them: like a token count and the
+/// batch-inference scopes, it is published in the feature's own supported-models table rather
+/// than carried on a row.
 const ALL_FEATURES: &[&str] = &[
     "BATCH_INFERENCE",
     "CROSS_REGION_BATCH_INFERENCE",
     "INTELLIGENT_PROMPT_ROUTING",
     "LATENCY_OPTIMIZATION",
     "PROMPT_CACHING",
-    "PROMPT_OPTIMIZATION",
 ];
 
 /// The APIs whose own answer for a model that produces TEXT and that no OpenAI-compatible
@@ -246,9 +248,37 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
             caching: true,
             routing: true,
             latency: true,
-            optimization: true,
+            // Prompt optimization is read off the feature's own table, and this id is in no
+            // row of it, so a row that publishes every feature a row can carry still answers
+            // no for it.
+            optimization: false,
             batch: true,
             cross_region_batch: true,
+            converse: true,
+            converse_streaming: true,
+        },
+        Case {
+            name: "a published model the prompt-optimization table lists and no row carries a \
+                   feature for",
+            model: row(
+                // A published id, so the feature's own table answers for it whatever the row
+                // beside it says: the table is keyed by model id.
+                "meta.llama3-8b-instruct-v1:0",
+                "Table AI",
+                &["TEXT"],
+                &["TEXT"],
+                true,
+                &["ON_DEMAND"],
+                &[],
+            ),
+            inference_apis: CONVERSE_AND_INVOKE,
+            guardrails: true,
+            caching: false,
+            routing: false,
+            latency: false,
+            optimization: true,
+            batch: false,
+            cross_region_batch: false,
             converse: true,
             converse_streaming: true,
         },
@@ -531,8 +561,8 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
         assert_eq!(
             apis.async_invoke,
             Some(false),
-            "case {name:?}: an asynchronous invocation generates a clip, and no modality this \
-             catalogue declares is one, got {apis:?}"
+            "case {name:?}: an asynchronous invocation generates a clip, and no row of this \
+             table answers with one, got {apis:?}"
         );
         // `featuresSupported` names each published feature, and the capability members
         // below report one feature at a time, so the record and those members agree.

@@ -95,10 +95,15 @@ pub struct LegacyWindow {
 pub(super) const IN_TEXT: &[&str] = &["TEXT"];
 /// `ModelModality` — a model that takes text or an image.
 pub(super) const IN_TEXT_AND_IMAGE: &[&str] = &["TEXT", "IMAGE"];
+/// `ModelModality` — a model that takes text, an image or a VIDEO clip, which is what a
+/// multimodal line published with video understanding takes.
+pub(super) const IN_TEXT_IMAGE_AND_VIDEO: &[&str] = &["TEXT", "IMAGE", MODALITY_VIDEO];
 /// `ModelModality` — a model that generates text.
 pub(super) const OUT_TEXT: &[&str] = &["TEXT"];
 /// `ModelModality` — a model that generates an image.
 pub(super) const OUT_IMAGE: &[&str] = &["IMAGE"];
+/// `ModelModality` — a model that generates a VIDEO clip.
+pub(super) const OUT_VIDEO: &[&str] = &[MODALITY_VIDEO];
 /// `ModelModality` — a model that produces an embedding vector.
 pub(super) const OUT_EMBEDDING: &[&str] = &["EMBEDDING"];
 /// `ModelModality` — a model that takes a SPOKEN turn, beside the text it is prompted with.
@@ -141,7 +146,11 @@ pub(super) const GPT_5_6_LAUNCH: &str = "2026-08-13T17:00:00Z";
 ///
 /// Each one has its own "Supported models" table in the Amazon Bedrock User Guide, which is
 /// what makes support for it a published per-model fact; the order here is that of the
-/// feature names, so two rows list the features they share in the same order.
+/// feature names, so two rows list the features they share in the same order. The features a
+/// summary reports out of a table of their own rather than off the row — a token count
+/// ([`COUNT_TOKENS_MODELS`]), prompt optimization ([`PROMPT_OPTIMIZATION_MODELS`]) and the
+/// batch-inference scopes ([`BATCH_INFERENCE_FEATURE_IN_REGION`]) — are not among these
+/// values, because no row carries them.
 ///
 /// Batch inference is published per REGION SCOPE — a model a job may run where it is offered
 /// is not thereby a model a job in another region may run — so each scope is a value of its
@@ -155,7 +164,6 @@ pub const PUBLISHED_FEATURE_VALUES: &[&str] = &[
     FEATURE_INTELLIGENT_PROMPT_ROUTING,
     FEATURE_LATENCY_OPTIMIZATION,
     FEATURE_PROMPT_CACHING,
-    FEATURE_PROMPT_OPTIMIZATION,
 ];
 
 /// `featuresSupported` — no feature's table lists the model, which is where a freshly
@@ -195,9 +203,9 @@ pub(super) const CROSS_REGION_BATCH_AND_CACHING: &[&str] = &[
 /// `featuresSupported` — a model batch inference runs in both scopes, a prompt router routes
 /// to, a prompt prefix may be cached for and latency-optimized inference is offered over.
 ///
-/// Prompt optimization is NOT among them: it is published in its own supported-models table
-/// ([`FEATURE_PROMPT_OPTIMIZATION`]), which lists none of this catalog's models, so a row
-/// that publishes every other feature still publishes no prompt optimization.
+/// Prompt optimization is NOT among them: it is published in the feature's own
+/// supported-models table ([`PROMPT_OPTIMIZATION_MODELS`]) rather than on a row, so a row
+/// that publishes every feature a row can carry still says nothing about it.
 pub(super) const BATCH_ROUTING_CACHING_AND_LATENCY: &[&str] = &[
     FEATURE_BATCH_INFERENCE,
     FEATURE_CROSS_REGION_BATCH_INFERENCE,
@@ -320,6 +328,37 @@ pub(super) const fn image_model(
         model_family,
         input_modalities,
         output_modalities: OUT_IMAGE,
+        response_streaming_supported: false,
+        customizations_supported: NO_CUSTOMIZATION,
+        inference_types_supported: ON_DEMAND,
+        features_supported,
+        lifecycle_status: LIFECYCLE_ACTIVE,
+        start_of_life_time,
+        legacy_window: None,
+    }
+}
+
+/// A catalog row for a model that generates a VIDEO CLIP: a clip takes minutes to generate
+/// and is written to Amazon S3 rather than answered in a response body, which is what Amazon
+/// Bedrock serves through an ASYNCHRONOUS invocation
+/// ([`model_async_invoke_supported`]) — so nothing it answers is streamed and nothing it
+/// answers arrives in one piece either.
+pub(super) const fn video_model(
+    model_id: &'static str,
+    model_name: &'static str,
+    provider_name: &'static str,
+    model_family: &'static str,
+    input_modalities: &'static [&'static str],
+    features_supported: &'static [&'static str],
+    start_of_life_time: &'static str,
+) -> FoundationModel {
+    FoundationModel {
+        model_id,
+        model_name,
+        provider_name,
+        model_family,
+        input_modalities,
+        output_modalities: OUT_VIDEO,
         response_streaming_supported: false,
         customizations_supported: NO_CUSTOMIZATION,
         inference_types_supported: ON_DEMAND,
@@ -504,7 +543,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Nova 2 Lite",
         "Amazon",
         "Nova 2",
-        IN_TEXT_AND_IMAGE,
+        IN_TEXT_IMAGE_AND_VIDEO,
         BATCH_AND_CACHING,
         "2025-12-03T00:00:00Z",
     ),
@@ -521,7 +560,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         model_name: "Nova Lite",
         provider_name: "Amazon",
         model_family: "Nova",
-        input_modalities: IN_TEXT_AND_IMAGE,
+        input_modalities: IN_TEXT_IMAGE_AND_VIDEO,
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING_AND_DISTILLATION,
@@ -551,7 +590,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         model_name: "Nova Pro",
         provider_name: "Amazon",
         model_family: "Nova",
-        input_modalities: IN_TEXT_AND_IMAGE,
+        input_modalities: IN_TEXT_IMAGE_AND_VIDEO,
         output_modalities: OUT_TEXT,
         response_streaming_supported: true,
         customizations_supported: FINE_TUNING_AND_DISTILLATION,
@@ -747,7 +786,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "Anthropic",
         "Claude Sonnet 4",
         IN_TEXT_AND_IMAGE,
-        BATCH_AND_CACHING,
+        CROSS_REGION_BATCH_AND_CACHING,
         "2025-05-14T00:00:00Z",
     ),
     text_model(
@@ -893,9 +932,10 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_REGION_BATCH_ONLY,
         "2026-01-20T00:00:00Z",
     ),
-    // Luma AI generates a clip rather than a conversation, so what it answers is an IMAGE
-    // sequence and nothing it answers is streamed.
-    image_model(
+    // Luma AI generates a CLIP rather than a conversation: what it answers is a VIDEO, which
+    // is written to Amazon S3 by an asynchronous invocation rather than answered in a
+    // response body, so nothing it answers is streamed either.
+    video_model(
         "luma.ray-v2:0",
         "Ray 2",
         "Luma AI",
@@ -2120,9 +2160,6 @@ pub(super) const FEATURE_BATCH_INFERENCE: &str = "BATCH_INFERENCE";
 /// cross-region scope has its own table, so a model listed for one scope is not thereby
 /// listed for the other.
 pub(super) const FEATURE_CROSS_REGION_BATCH_INFERENCE: &str = "CROSS_REGION_BATCH_INFERENCE";
-/// `featuresSupported` — a prompt optimization job may rewrite a prompt for the model
-/// ("Supported models and Regions for prompt optimization").
-pub(super) const FEATURE_PROMPT_OPTIMIZATION: &str = "PROMPT_OPTIMIZATION";
 /// `featuresSupported` — a prompt router may route a prompt to the model ("Supported models
 /// and Regions for intelligent prompt routing").
 pub(super) const FEATURE_INTELLIGENT_PROMPT_ROUTING: &str = "INTELLIGENT_PROMPT_ROUTING";
@@ -2173,17 +2210,45 @@ pub fn model_answers_a_turn(model: &FoundationModel) -> bool {
 
 /// Whether a guardrail may be applied to `model`.
 ///
-/// A guardrail evaluates the WRITTEN text a model is given and the written text it produces,
-/// so it applies to a model whose turn is that text ([`model_is_conversational`]) and to no
-/// other: there is nothing in a vector, an image or a stream of speech for a topic, word or
-/// contextual-grounding policy to decide about. Unlike the four features of
-/// [`PUBLISHED_FEATURE_VALUES`], this needs nothing of the model beyond that — a guardrail
-/// is applied BESIDE the invocation rather than built into the model's integration — so it
-/// is decided here rather than published per model.
+/// A guardrail decides about CONTENT: the written text a turn carries to the model and the
+/// written text the model answers with, which is what a topic, word or contextual-grounding
+/// policy evaluates — so it applies to a model whose turn is that text
+/// ([`model_is_conversational`]), and not to one whose answer is a vector or a stream of
+/// speech, where there is no written turn to decide about.
+///
+/// Beside those, Amazon Bedrock publishes guardrail support for the IMAGE models its own
+/// table lists ([`GUARDRAIL_IMAGE_MODELS`]): an image a model generates is content a policy
+/// decides about too, and whether that is offered for a given image model is published with
+/// the model rather than implied by its modality — so one image model of a provider carries
+/// it and an older one of the same provider does not.
 #[must_use]
 pub fn model_guardrails_supported(model: &FoundationModel) -> bool {
-    model_is_conversational(model)
+    model_is_conversational(model) || GUARDRAIL_IMAGE_MODELS.contains(&model.model_id)
 }
+
+/// The image models a guardrail may be applied to, by `modelId`, in `modelId` order.
+///
+/// The guardrail table's own entries for models that answer with an IMAGE, as the catalog
+/// Amazon Bedrock serves for the region publishes them; an image model in no row reports no
+/// guardrail support ([`model_guardrails_supported`]).
+pub const GUARDRAIL_IMAGE_MODELS: &[&str] = &[
+    "stability.sd3-5-large-v1:0",
+    "stability.stable-conservative-upscale-v1:0",
+    "stability.stable-creative-upscale-v1:0",
+    "stability.stable-fast-upscale-v1:0",
+    "stability.stable-image-control-sketch-v1:0",
+    "stability.stable-image-control-structure-v1:0",
+    "stability.stable-image-core-v1:1",
+    "stability.stable-image-erase-object-v1:0",
+    "stability.stable-image-inpaint-v1:0",
+    "stability.stable-image-remove-background-v1:0",
+    "stability.stable-image-search-recolor-v1:0",
+    "stability.stable-image-search-replace-v1:0",
+    "stability.stable-image-style-guide-v1:0",
+    "stability.stable-image-ultra-v1:1",
+    "stability.stable-outpaint-v1:0",
+    "stability.stable-style-transfer-v1:0",
+];
 
 /// Whether `feature` — one of [`PUBLISHED_FEATURE_VALUES`] — is published for `model`.
 pub(super) fn model_publishes_feature(model: &FoundationModel, feature: &str) -> bool {
@@ -2264,10 +2329,13 @@ pub fn model_cross_region_batch_supported(model: &FoundationModel) -> bool {
 /// directions (`bidirectionalStreaming`).
 ///
 /// Each mode is read off the catalog row, and what decides every SYNC mode is whether the
-/// model's answer arrives in ONE PIECE: a model that SPEAKS its answer ([`model_speaks`])
-/// is reached through a stream and through nothing else, so its sync modes are not offered
-/// however it is called. So `invokeModel` answers in one piece for every model that does not
-/// speak, whatever else it produces, and streams its answer exactly where the row streams;
+/// model's answer arrives in ONE PIECE as the response to the call: a model that SPEAKS its
+/// answer ([`model_speaks`]) is reached through a stream and through nothing else, and a
+/// model whose answer is an artifact Amazon Bedrock writes to Amazon S3 instead of a
+/// response body ([`model_async_invoke_supported`]) is reached by starting an asynchronous
+/// invocation, so neither offers a sync mode however it is called. So `invokeModel` answers
+/// in one piece for every model that neither speaks nor generates such an artifact, whatever
+/// else it produces, and streams its answer exactly where the row streams;
 /// `converse` answers a WRITTEN turn in one piece for a conversational model
 /// ([`model_is_conversational`]) and streams a turn for any model that takes part in a
 /// conversation at all, spoken or written, and streams it; each of the two OpenAI-compatible
@@ -2279,8 +2347,9 @@ pub fn model_cross_region_batch_supported(model: &FoundationModel) -> bool {
 pub fn model_inference_apis_supported(model: &FoundationModel) -> InferenceApisSupport {
     let conversational = model_is_conversational(model);
     let speaks = model_speaks(model);
+    let asynchronous = model_async_invoke_supported(model);
     InferenceApisSupport {
-        async_invoke: Some(model_async_invoke_supported(model)),
+        async_invoke: Some(asynchronous),
         converse: Some(ConverseApiSupport {
             streaming: Some((conversational || speaks) && model.response_streaming_supported),
             sync: Some(conversational),
@@ -2288,7 +2357,7 @@ pub fn model_inference_apis_supported(model: &FoundationModel) -> InferenceApisS
         invoke_model: Some(InvokeModelApiSupport {
             bidirectional_streaming: Some(model_bidirectional_streaming_supported(model)),
             response_streaming: Some(model.response_streaming_supported),
-            sync: Some(!speaks),
+            sync: Some(!speaks && !asynchronous),
         }),
         open_ai_chat_completions: Some(model_open_ai_chat_completions_supported(model)),
         open_ai_responses: Some(model_open_ai_responses_supported(model)),
@@ -2430,9 +2499,8 @@ pub const OPENAI_RESPONSES_MODELS: &[&str] = &[
 ///
 /// `StartAsyncInvoke` answers with an artifact written to Amazon S3 instead of with a
 /// response body, which is how Amazon Bedrock serves a model whose generation takes minutes
-/// — a model that generates a CLIP. No value `ModelModality` declares
-/// (`crate::ops::types::MODEL_MODALITY_VALUES` is EMBEDDING/IMAGE/TEXT) is that modality, so
-/// no row of this catalog produces one and no offered model is reachable asynchronously.
+/// — a model that generates a CLIP ([`MODALITY_VIDEO`]), which is what the catalog publishes
+/// for a video-generation row ([`video_model`]).
 #[must_use]
 pub fn model_async_invoke_supported(model: &FoundationModel) -> bool {
     model.output_modalities.contains(&MODALITY_VIDEO)
@@ -2605,16 +2673,74 @@ pub fn model_features_supported(model: &FoundationModel) -> FeaturesSupport {
 
 /// Whether a prompt may be OPTIMIZED for `model`.
 ///
-/// PUBLISHED per model like the other features of [`PUBLISHED_FEATURE_VALUES`] rather than
-/// implied by what the model does: an advanced prompt optimization job rewrites a prompt
-/// TEMPLATE for the models it is told to target, and Amazon Bedrock publishes the models it
-/// may be asked for in that feature's own "Supported models" table — so a model the table
-/// does not list publishes no prompt optimization however conversational it is, which is
-/// where every row of this catalog stands.
+/// PUBLISHED per model in the feature's OWN supported-models table
+/// ([`PROMPT_OPTIMIZATION_MODELS`]) rather than implied by what the model does or carried on
+/// the row beside the features that are: an advanced prompt optimization job rewrites a
+/// prompt TEMPLATE for the models it is told to target, and Amazon Bedrock publishes the
+/// models it may be asked for one by one — so two models of one provider differ here, a
+/// model the table does not list publishes no prompt optimization however conversational it
+/// is, and a model that answers a vector or an image is listed where the feature is offered
+/// for it.
 #[must_use]
 pub fn model_prompt_optimization_supported(model: &FoundationModel) -> bool {
-    model_publishes_feature(model, FEATURE_PROMPT_OPTIMIZATION)
+    PROMPT_OPTIMIZATION_MODELS.contains(&model.model_id)
 }
+
+/// The models a prompt may be optimized for, by `modelId`, in `modelId` order.
+///
+/// The feature's own supported-models table, as the catalog Amazon Bedrock serves for the
+/// region publishes it; a model in no row reports no prompt optimization
+/// ([`model_prompt_optimization_supported`]).
+pub const PROMPT_OPTIMIZATION_MODELS: &[&str] = &[
+    "amazon.nova-2-lite-v1:0",
+    "amazon.nova-lite-v1:0",
+    "amazon.nova-micro-v1:0",
+    "amazon.rerank-v1:0",
+    "amazon.titan-embed-g1-text-02",
+    "amazon.titan-embed-image-v1",
+    "amazon.titan-embed-image-v1:0",
+    "amazon.titan-embed-text-v1",
+    "amazon.titan-embed-text-v1:2:8k",
+    "amazon.titan-embed-text-v2:0",
+    "anthropic.claude-fable-5",
+    "anthropic.claude-fable-5-1",
+    "anthropic.claude-haiku-4-5-20251001-v1:0",
+    "anthropic.claude-opus-4-5-20251101-v1:0",
+    "anthropic.claude-opus-4-6-v1",
+    "anthropic.claude-opus-4-7",
+    "anthropic.claude-opus-4-8",
+    "anthropic.claude-opus-5",
+    "anthropic.claude-opus-5-5",
+    "anthropic.claude-sonnet-4-20250514-v1:0",
+    "anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "anthropic.claude-sonnet-4-6",
+    "anthropic.claude-sonnet-5",
+    "anthropic.claude-sonnet-5-5",
+    "cohere.embed-english-v3",
+    "cohere.embed-english-v3:0:512",
+    "cohere.embed-multilingual-v3",
+    "cohere.embed-multilingual-v3:0:512",
+    "cohere.rerank-v3-5:0",
+    "deepseek.r1-v1:0",
+    "luma.ray-v2:0",
+    "meta.llama3-1-70b-instruct-v1:0",
+    "meta.llama3-1-8b-instruct-v1:0",
+    "meta.llama3-3-70b-instruct-v1:0",
+    "meta.llama3-70b-instruct-v1:0",
+    "meta.llama3-8b-instruct-v1:0",
+    "meta.llama4-maverick-17b-instruct-v1:0",
+    "meta.llama4-scout-17b-instruct-v1:0",
+    "mistral.mistral-7b-instruct-v0:2",
+    "mistral.mistral-large-2402-v1:0",
+    "mistral.mistral-large-2407-v1:0",
+    "mistral.mixtral-8x7b-instruct-v0:1",
+    "mistral.pixtral-large-2502-v1:0",
+    "stability.sd3-5-large-v1:0",
+    "stability.stable-image-core-v1:1",
+    "stability.stable-image-ultra-v1:1",
+    "writer.palmyra-x4-v1:0",
+    "writer.palmyra-x5-v1:0",
+];
 
 /// Whether the tokens of a conversation may be COUNTED for `model`.
 ///
@@ -2660,25 +2786,30 @@ pub(super) const COUNT_TOKENS_MODELS: &[&str] = &[
 /// the API reaches, with the EMPTY answer of its own type where the model takes no such
 /// attachment (the empty list for a format set), because "this model takes none" is a
 /// published answer a client can act on. A member that reports what the model's own
-/// published LINE contributes — the provider-specific fields a request may carry, the stop
-/// sequences the line halts at by default — is reported only where that line publishes one,
-/// and is left out otherwise rather than filled with an empty value of its own type: an
-/// empty schema or an empty default is a published value, so reporting one for a line that
-/// publishes nothing states a fact the catalog does not carry.
+/// published ENTRY contributes — the provider-specific fields a request may carry, the stop
+/// sequences the line halts at by default, the answer size a request gets when it asks for
+/// none — is reported for a model whose entry states it, WHATEVER that entry states: the
+/// empty field schema and the empty stop-sequence set are published values of their own,
+/// which say the entry was written and adds no field and names no sequence. A model whose
+/// entry states none of them carries no such member at all, because the catalog has nothing
+/// to report for it — so each of these members is read off its own published per-model table
+/// rather than decided from the model's modalities or provider.
 ///
 /// * `streamingSupported` is the model's own `responseStreamingSupported`.
 /// * `maxTokensMaximum` is the ceiling published for the model's line
 ///   ([`model_max_output_tokens`]), which is the ceiling the inference plane caps a
-///   generated answer at; `maxTokensDefault` is absent, because a default for it is
-///   published nowhere.
+///   generated answer at, and `maxTokensDefault` the size the line answers at when a request
+///   asks for none ([`model_max_tokens_default`]); each is absent for a line that publishes
+///   no figure of that kind.
 /// * `systemRoleSupported` holds of a model Converse reaches: a system role is part of the
 ///   conversation the API carries rather than of any one model's integration.
 /// * `reasoningSupported` is published per model ([`REASONING_MODELS`]) and names where the
 ///   reasoning arrives as well as whether it is asked for ([`model_reasoning_support`]), so
 ///   it is reported for a model whose line publishes extended reasoning and for no other: a
 ///   model that reasons nowhere raises no question about where its reasoning would arrive.
-/// * `stopSequencesDefault` is absent: a conversation halts at the stop sequences the
-///   REQUEST carries, and no line this catalog carries publishes a default set of its own.
+/// * `stopSequencesDefault` is the set of sequences the model's published entry halts at
+///   before a request names any ([`model_stop_sequences_default`]) — the empty set for every
+///   entry this catalog carries that states one, and absent for an entry that states none.
 /// * `userImageTypesSupported` and `userVideoTypesSupported` are the formats a turn may
 ///   carry TO the model in a modality the model TAKES
 ///   ([`FoundationModel::input_modalities`]) — the image formats in the order the model's
@@ -2689,8 +2820,9 @@ pub(super) const COUNT_TOKENS_MODELS: &[&str] = &[
 ///   for a model no attachment of that kind reaches, because a document is a FILE a turn
 ///   carries rather than a modality the model declares.
 /// * `additionalRequestFieldsSchema` is the schema of the provider-specific request fields
-///   the model's line accepts ([`model_additional_request_fields_schema`]), and is absent for
-///   a line that publishes none.
+///   the model's published entry accepts ([`model_additional_request_fields_schema`]) — the
+///   empty schema for an entry that documents no such field — and is absent for a model with
+///   no entry of its own.
 #[must_use]
 pub fn model_converse_support(model: &FoundationModel) -> Option<ConverseSupport> {
     if !model_is_conversational(model) {
@@ -2708,10 +2840,10 @@ pub fn model_converse_support(model: &FoundationModel) -> Option<ConverseSupport
         supported: Some(true),
         streaming_supported: Some(model.response_streaming_supported),
         additional_request_fields_schema: model_additional_request_fields_schema(model),
-        max_tokens_default: None,
+        max_tokens_default: model_max_tokens_default(model),
         max_tokens_maximum: model_max_output_tokens(model),
         reasoning_supported: model_reasoning_support(model),
-        stop_sequences_default: None,
+        stop_sequences_default: model_stop_sequences_default(model),
         system_role_supported: Some(true),
         user_document_types_supported: Some(model_user_document_formats(model)),
         user_image_types_supported: Some(formats(
@@ -2761,17 +2893,17 @@ pub fn model_user_document_formats(model: &FoundationModel) -> Vec<String> {
 
 /// The schema of the PROVIDER-SPECIFIC request fields a Converse request may carry to
 /// `model` — what a client builds `additionalModelRequestFields` from — as the JSON-encoded
-/// string the Converse record reports it in, or `None` for a model whose line publishes no
-/// such field.
+/// string the Converse record reports it in, or `None` for a model with no published entry
+/// of its own.
 ///
-/// Published per model LINE: a provider-specific field is part of the provider's own API
-/// rather than of the Converse request, so the fields a model accepts are the ones its
-/// published line documents ([`CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS`]). A line that
-/// documents none publishes NO schema, and the member is then absent from the record rather
-/// than carrying an empty JSON object: the catalog has no schema to report for that model,
-/// and a schema with no property in it is a published value of its own — it would tell a
-/// client the line was documented and accepts nothing, which is not what the catalog
-/// publishes.
+/// Published per MODEL: a provider-specific field is part of the provider's own API rather
+/// than of the Converse request, and which of its fields a model accepts is published with
+/// that model's own entry ([`CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS`]) — so two revisions
+/// of one line differ, and an entry that documents no extra field at all publishes the EMPTY
+/// schema ([`NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA`]) rather than nothing: a schema with no
+/// property in it says the entry was written and the model takes no provider-specific field,
+/// which is an answer a client can act on. A model the table does not name has no entry to
+/// report, and the member is left out for it.
 #[must_use]
 pub fn model_additional_request_fields_schema(model: &FoundationModel) -> Option<String> {
     CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS
@@ -2780,6 +2912,90 @@ pub fn model_additional_request_fields_schema(model: &FoundationModel) -> Option
         .map(|(_, schema)| (*schema).to_string())
 }
 
+/// The set of stop sequences `model`'s published entry halts a conversation at before a
+/// request names any, or `None` for a model whose entry states none.
+///
+/// Published per MODEL ([`CONVERSE_STOP_SEQUENCES_DEFAULT_MODELS`]) like the field schema
+/// beside it, and for the same reason: whether the catalog states a halt set for a model is
+/// a fact about that model's entry, not about its provider or its modalities. Every entry
+/// this catalog carries that states one states the EMPTY set — a conversation with those
+/// models halts at what the REQUEST carries and at nothing else — and that empty set is the
+/// published answer, so it is reported rather than suppressed; a model whose entry states no
+/// halt set carries no such member at all.
+#[must_use]
+pub fn model_stop_sequences_default(model: &FoundationModel) -> Option<Vec<String>> {
+    CONVERSE_STOP_SEQUENCES_DEFAULT_MODELS
+        .contains(&model.model_id)
+        .then(Vec::new)
+}
+
+/// The models whose published entry states the set of stop sequences the model halts at
+/// before a request names any, by `modelId`, in `modelId` order.
+///
+/// The source is the catalog Amazon Bedrock serves for the region: these entries report the
+/// member — as the empty set, which is the only halt set this catalog publishes — and the
+/// models in no row report none ([`model_stop_sequences_default`]).
+pub const CONVERSE_STOP_SEQUENCES_DEFAULT_MODELS: &[&str] = &[
+    "anthropic.claude-fable-5",
+    "anthropic.claude-fable-5-1",
+    "anthropic.claude-opus-4-5-20251101-v1:0",
+    "anthropic.claude-opus-4-6-v1",
+    "anthropic.claude-opus-4-7",
+    "anthropic.claude-opus-4-8",
+    "anthropic.claude-opus-5",
+    "anthropic.claude-opus-5-5",
+    "anthropic.claude-sonnet-4-6",
+    "anthropic.claude-sonnet-5",
+    "anthropic.claude-sonnet-5-5",
+    "deepseek.v3-v1:0",
+    "deepseek.v3.2",
+    "google.gemma-3-12b-it",
+    "google.gemma-3-27b-it",
+    "google.gemma-3-4b-it",
+    "minimax.minimax-m2",
+    "minimax.minimax-m2.1",
+    "minimax.minimax-m2.5",
+    "mistral.devstral-2-123b",
+    "mistral.magistral-small-2509",
+    "mistral.ministral-3-14b-instruct",
+    "mistral.ministral-3-3b-instruct",
+    "mistral.ministral-3-8b-instruct",
+    "mistral.mistral-large-3-675b-instruct",
+    "mistral.voxtral-mini-3b-2507",
+    "mistral.voxtral-small-24b-2507",
+    "moonshot.kimi-k2-thinking",
+    "moonshotai.kimi-k2.5",
+    "moonshotai.kimi-k3",
+    "nvidia.nemotron-nano-12b-v2",
+    "nvidia.nemotron-nano-3-30b",
+    "nvidia.nemotron-nano-9b-v2",
+    "nvidia.nemotron-super-3-120b",
+    "openai.gpt-5.4",
+    "openai.gpt-5.5",
+    "openai.gpt-5.6-luna",
+    "openai.gpt-5.6-sol",
+    "openai.gpt-5.6-terra",
+    "openai.gpt-6-astra",
+    "openai.gpt-6-luna",
+    "openai.gpt-6-sol",
+    "openai.gpt-6.1-sol",
+    "openai.gpt-oss-safeguard-120b",
+    "openai.gpt-oss-safeguard-20b",
+    "qwen.qwen3-235b-a22b-2507-v1:0",
+    "qwen.qwen3-32b-v1:0",
+    "qwen.qwen3-coder-30b-a3b-v1:0",
+    "qwen.qwen3-coder-480b-a35b-v1:0",
+    "qwen.qwen3-next-80b-a3b",
+    "qwen.qwen3-vl-235b-a22b",
+    "writer.palmyra-vision-7b",
+    "xai.grok-4.6",
+    "xai.grok-4.7",
+    "zai.glm-4.7",
+    "zai.glm-4.7-flash",
+    "zai.glm-5",
+    "zai.glm-5.3",
+];
+
 /// The provider-specific request fields each published model accepts, by `modelId`, as the
 /// JSON-encoded schema the Converse record reports.
 ///
@@ -2787,12 +3003,61 @@ pub fn model_additional_request_fields_schema(model: &FoundationModel) -> Option
 /// own API, but WHICH values of it a model accepts is published with that model's own entry,
 /// so two revisions of one line differ — one whose entry publishes the option to spend NO
 /// reasoning carries that value in the enum ([`REASONING_EFFORT_WITH_NONE_SCHEMA`]) and one
-/// whose entry does not leaves it out ([`REASONING_EFFORT_REQUEST_FIELDS_SCHEMA`]). A model
-/// in no row publishes no schema at all — where a freshly published model starts — and the
-/// member is left out for it ([`model_additional_request_fields_schema`]).
+/// whose entry does not leaves it out ([`REASONING_EFFORT_REQUEST_FIELDS_SCHEMA`]) — and an
+/// entry that documents no extra field publishes the empty schema
+/// ([`NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA`]), which is a published value of its own. A model
+/// in no row has no published entry to report, and the member is left out for it
+/// ([`model_additional_request_fields_schema`]).
 ///
 /// In `modelId` order, so a row is looked up where a reader expects it.
 pub(super) const CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS: &[(&str, &str)] = &[
+    ("amazon.nova-2-lite-v1:0", NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA),
+    (
+        "anthropic.claude-haiku-4-5-20251001-v1:0",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "anthropic.claude-opus-4-1-20250805-v1:0",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "anthropic.claude-opus-4-5-20251101-v1:0",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "anthropic.claude-sonnet-4-5-20250929-v1:0",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    ("deepseek.v3-v1:0", NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA),
+    ("mistral.devstral-2-123b", NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA),
+    (
+        "mistral.ministral-3-14b-instruct",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "mistral.ministral-3-3b-instruct",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "mistral.ministral-3-8b-instruct",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "mistral.mistral-large-3-675b-instruct",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "nvidia.nemotron-nano-12b-v2",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "nvidia.nemotron-nano-9b-v2",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "nvidia.nemotron-super-3-120b",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
     ("openai.gpt-5.4", REASONING_EFFORT_WITH_NONE_SCHEMA),
     ("openai.gpt-5.5", REASONING_EFFORT_WITH_NONE_SCHEMA),
     ("openai.gpt-5.6-luna", REASONING_EFFORT_WITH_NONE_SCHEMA),
@@ -2802,7 +3067,29 @@ pub(super) const CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS: &[(&str, &str)] = &[
     ("openai.gpt-6-luna", REASONING_EFFORT_WITH_NONE_SCHEMA),
     ("openai.gpt-6-sol", REASONING_EFFORT_WITH_NONE_SCHEMA),
     ("openai.gpt-6.1-sol", REASONING_EFFORT_REQUEST_FIELDS_SCHEMA),
+    (
+        "qwen.qwen3-235b-a22b-2507-v1:0",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    ("qwen.qwen3-32b-v1:0", NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA),
+    (
+        "qwen.qwen3-coder-30b-a3b-v1:0",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "qwen.qwen3-coder-480b-a35b-v1:0",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "writer.palmyra-vision-7b",
+        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
 ];
+
+/// The schema a published entry that documents NO provider-specific request field carries:
+/// an object with no property in it, which says the model takes no field of its provider's
+/// own beside what the Converse request itself declares.
+pub(super) const NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA: &str = "{}";
 
 /// The schema of the reasoning-effort field a line that lets a caller CHOOSE how much the
 /// model reasons accepts: one enum-valued property, whose default is the effort the model
@@ -2878,6 +3165,22 @@ fn provider_max_output_tokens(provider_name: &str) -> Option<i32> {
         .map(|(_, ceiling)| *ceiling)
 }
 
+/// The size of the answer `model` generates when a Converse request asks for none —
+/// `maxTokensDefault` — or `None` for a model whose line publishes no such figure.
+///
+/// Published for the model's LINE ([`CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT`]), like the
+/// ceiling beside it ([`model_max_output_tokens`]): the default answer size belongs to the
+/// line a provider serves its models under, so every model of a line that publishes one
+/// reports it and a model of a line that publishes none reports nothing rather than a figure
+/// derived from the ceiling.
+#[must_use]
+pub fn model_max_tokens_default(model: &FoundationModel) -> Option<i32> {
+    CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT
+        .iter()
+        .find(|(provider, _)| *provider == model.provider_name)
+        .map(|(_, default)| *default)
+}
+
 /// The ceiling on generated tokens each model's provider publishes for it, by `modelId`:
 /// the largest `maxTokens` a Converse request may ask of the model.
 ///
@@ -2917,14 +3220,35 @@ pub(super) const CONVERSE_MAX_OUTPUT_TOKENS: &[(&str, i32)] = &[
 /// model ("Inference parameters for foundation models" in the Amazon Bedrock User Guide
 /// states a ceiling per provider line, and names a model of its own only where that model
 /// departs from the line) — which is why a row this table covers needs no row of its own.
-/// Both lines here are published at the 128K generation ceiling, as the recorded catalog
-/// reports for them.
+/// The Claude line is published at a 64K generation ceiling and the other two at 128K, as
+/// the recorded catalog reports for them.
 ///
 /// A provider that publishes a figure per model and none for the line is in no row, and a
 /// model of its line the per-model table does not name reports no ceiling rather than one
 /// borrowed from a sibling.
-pub(super) const CONVERSE_PROVIDER_MAX_OUTPUT_TOKENS: &[(&str, i32)] =
-    &[(NEMOTRON_MODEL_PROVIDER, 131_072), (OPENAI_MODEL_PROVIDER, 131_072)];
+pub(super) const CONVERSE_PROVIDER_MAX_OUTPUT_TOKENS: &[(&str, i32)] = &[
+    (ANTHROPIC_MODEL_PROVIDER, 65_536),
+    (NEMOTRON_MODEL_PROVIDER, 131_072),
+    (OPENAI_MODEL_PROVIDER, 131_072),
+];
+
+/// The size each provider publishes as the answer its LINE generates when a Converse request
+/// asks for none, by `providerName`: `maxTokensDefault`, the figure a client reads to know
+/// how large an answer it gets without naming a size.
+///
+/// Read per provider LINE for the reason [`CONVERSE_PROVIDER_MAX_OUTPUT_TOKENS`] is: the
+/// default answer size is published with the line a provider serves its models under rather
+/// than invented per model, and the Claude line this catalog carries publishes 8192 against
+/// its 64K ceiling — a default well under the ceiling, which is what makes it worth
+/// publishing at all.
+///
+/// A provider that publishes no default for its line is in no row, and a model of that line
+/// reports no `maxTokensDefault` rather than one borrowed from another provider.
+pub(super) const CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT: &[(&str, i32)] =
+    &[(ANTHROPIC_MODEL_PROVIDER, 8192)];
+
+/// The `providerName` of the Claude lines this catalog carries.
+pub(super) const ANTHROPIC_MODEL_PROVIDER: &str = "Anthropic";
 
 /// The `providerName` of the Nemotron lines this catalog carries.
 pub(super) const NEMOTRON_MODEL_PROVIDER: &str = "NVIDIA";
@@ -2954,7 +3278,7 @@ pub(super) const REASONING_MODELS: &[(&str, bool)] = &[
     ("anthropic.claude-opus-4-8", false),
     ("anthropic.claude-opus-5", false),
     ("anthropic.claude-opus-5-5", false),
-    ("anthropic.claude-sonnet-4-20250514-v1:0", false),
+    ("anthropic.claude-sonnet-4-20250514-v1:0", true),
     ("anthropic.claude-sonnet-4-5-20250929-v1:0", false),
     ("anthropic.claude-sonnet-4-6", false),
     ("anthropic.claude-sonnet-5", false),
@@ -3033,7 +3357,7 @@ pub(super) const DOCUMENTS_EVERY_FORMAT: &[&str] =
     &["pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md"];
 
 /// The `providerName` whose Converse integration parses a document a turn carries.
-pub(super) const DOCUMENT_MODEL_PROVIDER: &str = "Anthropic";
+pub(super) const DOCUMENT_MODEL_PROVIDER: &str = ANTHROPIC_MODEL_PROVIDER;
 
 /// `DocumentFormat` — the one document format a provider line that parses a document is
 /// published with.
@@ -3084,11 +3408,10 @@ pub fn model_user_image_formats(model: &FoundationModel) -> &'static [&'static s
         .map_or(CONVERSE_IMAGE_FORMATS, |(_, formats)| *formats)
 }
 
-/// The video formats a turn may carry to a model that takes video (`VideoFormat`). The
-/// modality is written as the rule the other two are — the formats of a modality the model
-/// takes — and no value `ModelModality` declares
-/// (`crate::ops::types::MODEL_MODALITY_VALUES`) is video, so no row of this catalog takes
-/// one and the member is empty for every model today.
+/// The video formats a turn may carry to a model that takes video (`VideoFormat` of the
+/// Amazon Bedrock Runtime model), in the order Amazon Bedrock publishes them for a user
+/// turn: what a line published with video understanding ([`IN_TEXT_IMAGE_AND_VIDEO`])
+/// parses, and the empty list for a model that takes no clip.
 pub(super) const CONVERSE_VIDEO_FORMATS: &[&str] = &[
     "mkv", "mov", "mp4", "webm", "flv", "mpeg", "mpg", "wmv", "three_gp",
 ];
@@ -3096,9 +3419,12 @@ pub(super) const CONVERSE_VIDEO_FORMATS: &[&str] = &[
 /// `ModelModality` — the modality of a model that takes an image.
 pub(super) const MODALITY_IMAGE: &str = "IMAGE";
 
-/// The modality of a model that takes a video clip. `ModelModality` declares no such value
-/// in this model copy, so the catalog carries it on no row; it is named so the Converse
-/// record states the same RULE for all three format sets.
+/// The modality of a model that takes or generates a VIDEO clip. `ModelModality` declares no
+/// such value in this model copy, while the catalog publishes it for the rows that take a
+/// clip and the row that generates one — RECORDED behaviour, not modelled, like the
+/// capability members of a summary — so the value is stated here and reported as published.
+/// A `byOutputModality` filter still accepts the three values the enum declares and no
+/// other, because the validating walk runs on operation INPUTS.
 pub(super) const MODALITY_VIDEO: &str = "VIDEO";
 
 /// One catalog row as the `FoundationModelSummary` a `ListFoundationModels` response for

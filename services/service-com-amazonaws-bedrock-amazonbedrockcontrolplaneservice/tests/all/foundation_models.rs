@@ -437,16 +437,18 @@ async fn listing_changes_nothing_a_later_caller_sees() {
 // ---------------------------------------------------------------------------------------
 
 /// Whether `value` is a modality value a catalog row may publish: one `ModelModality`
-/// declares (`MODEL_MODALITY_VALUES`), or the SPOKEN turn a speech-to-speech model is
-/// published with.
+/// declares (`MODEL_MODALITY_VALUES`), the SPOKEN turn a speech-to-speech model is published
+/// with, or the VIDEO clip a model published with video understanding takes and a
+/// video-generation model answers.
 ///
-/// The spoken modality is RECORDED behaviour, not modelled: this model copy declares TEXT,
-/// IMAGE and EMBEDDING and no value for a spoken turn
-/// (`smithy_query(query="shape",shape="ModelModality")`), while the catalog publishes one
-/// for a model whose conversation is carried by a stream in both directions — the same split
-/// as the capability members a summary reports, which the shape declares none of.
+/// Both of those are RECORDED behaviour, not modelled: this model copy declares TEXT, IMAGE
+/// and EMBEDDING and no value for a spoken turn or for a clip
+/// (`smithy_query(query="shape",shape="ModelModality")`), while the catalog publishes one for
+/// a model whose conversation is carried by a stream in both directions and one for the rows
+/// that take or generate a clip — the same split as the capability members a summary reports,
+/// which the shape declares none of.
 fn carries_modality(value: &str) -> bool {
-    carries(MODEL_MODALITY_VALUES, value) || value == "SPEECH"
+    carries(MODEL_MODALITY_VALUES, value) || value == "SPEECH" || value == "VIDEO"
 }
 
 /// Whether `value` is an inference type a catalog row may publish: one `InferenceType`

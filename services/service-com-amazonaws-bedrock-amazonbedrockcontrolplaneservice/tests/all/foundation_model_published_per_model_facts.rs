@@ -18,7 +18,8 @@
 //!    each published for the models it serves, so neither follows from the model's provider
 //!    and one of them answering is no reason for the other to.
 //! 2. `featuresSupported.promptOptimization` — a feature with a supported-models table of its
-//!    own, so it is published per model rather than implied by a model being conversational.
+//!    own, so it is read off that table model by model rather than implied by a model being
+//!    conversational or carried on the row beside the features that are.
 //! 3. `featuresSupported.batchInference` and `batchSupported` — batch inference publishes one
 //!    table per REGION SCOPE, and the feature's own table for a scope is published apart
 //!    from the models a JOB accepts in it, so the two records are four published facts.
@@ -269,7 +270,9 @@ async fn prompt_optimization_answers_what_the_catalogue_publishes_for_the_model(
 
     // The rows span what the member was derived from before: a streaming conversational
     // model, one that answers in one piece, a vision model, a model that answers by
-    // SPEAKING, an embedding model and an image model.
+    // SPEAKING, an embedding model and an image model — and the feature's own table lists
+    // some of each kind and not others, so neither the model's turn nor its provider decides
+    // the answer.
     let spanned = [
         ("amazon.nova-pro-v1:0", "a streaming conversational model"),
         ("mistral.ministral-3-3b-instruct", "another written-turn model"),
@@ -277,26 +280,31 @@ async fn prompt_optimization_answers_what_the_catalogue_publishes_for_the_model(
         ("amazon.nova-2-sonic-v1:0", "a model that answers by speaking"),
         ("amazon.titan-embed-text-v2:0", "an embedding model"),
         ("stability.stable-image-ultra-v1:1", "an image model"),
+        ("amazon.nova-lite-v1:0", "a sibling of the first row the table does list"),
+        (
+            "stability.stable-outpaint-v1:0",
+            "a sibling of that image model the table does not list",
+        ),
     ];
 
     for (model_id, note) in spanned {
-        let model = row(model_id, model_id);
-        let published = model.features_supported.contains(&"PROMPT_OPTIMIZATION");
+        let published = bedrock::state::PROMPT_OPTIMIZATION_MODELS.contains(&model_id);
         let summary = summary_of(model_id, &listed, model_id);
         let features = summary.get("featuresSupported").unwrap_or(&Value::Null);
         assert_eq!(
             features.get("promptOptimization").and_then(Value::as_bool),
             Some(published),
             "case {model_id:?} ({note}): featuresSupported.promptOptimization answers what the \
-             row publishes ({published:?}) rather than what the model's turn is, got {features:?}"
+             feature's own supported-models table publishes ({published:?}) rather than what \
+             the model's turn is, got {features:?}"
         );
     }
 
-    // And over the whole catalogue, so a conversational row cannot report a feature its
-    // published data does not carry.
+    // And over the whole catalogue, so a conversational row cannot report a feature the
+    // feature's own table does not list it in.
     for model in FOUNDATION_MODELS {
         let name = model.model_id;
-        let published = model.features_supported.contains(&"PROMPT_OPTIMIZATION");
+        let published = bedrock::state::PROMPT_OPTIMIZATION_MODELS.contains(&name);
         let summary = summary_of(name, &listed, name);
         let features = summary.get("featuresSupported").unwrap_or(&Value::Null);
         assert_eq!(

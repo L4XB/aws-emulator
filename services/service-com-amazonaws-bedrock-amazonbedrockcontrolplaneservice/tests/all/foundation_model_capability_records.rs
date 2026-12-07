@@ -46,8 +46,9 @@ use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 use crate::support::{
     emulator, expected_batch_inference_cross_region, expected_batch_inference_in_region,
     expected_count_tokens_supported, expected_foundation_model_projection,
-    expected_max_output_tokens, expected_open_ai_chat_completions, expected_open_ai_responses,
-    expected_reasoning_embedded, label, Emulator, Reply, REGION,
+    expected_guardrails_supported, expected_max_output_tokens, expected_max_tokens_default,
+    expected_open_ai_chat_completions, expected_open_ai_responses, expected_reasoning_embedded,
+    label, Emulator, Reply, REGION,
 };
 
 /// The path `ListFoundationModels` is bound to, and the prefix `GetFoundationModel` reads
@@ -390,11 +391,14 @@ async fn a_capability_is_reported_as_the_record_that_names_what_is_supported() {
             "case {case:?}: an image format is carried to a model that takes IMAGE ({takes_images:?}), \
              got {converse:?}"
         );
+        let takes_video = model.input_modalities.contains(&"VIDEO");
         assert_eq!(
-            converse["userVideoTypesSupported"].as_array().map(Vec::len),
-            Some(0),
-            "case {case:?}: no modality the model declares is video, so no format is carried \
-             to it, got {converse:?}"
+            converse["userVideoTypesSupported"]
+                .as_array()
+                .map(|formats| !formats.is_empty()),
+            Some(takes_video),
+            "case {case:?}: a clip format is carried to a model published with video \
+             understanding ({takes_video:?}) and to no other, got {converse:?}"
         );
         // A ceiling is reported exactly where the catalogue publishes one for the model.
         let ceiling = expected_max_output_tokens(model);
@@ -403,10 +407,12 @@ async fn a_capability_is_reported_as_the_record_that_names_what_is_supported() {
             ceiling.map(i64::from),
             "case {case:?}: expected converse.maxTokensMaximum {ceiling:?}, got {converse:?}"
         );
-        assert!(
-            converse.get("maxTokensDefault").is_none(),
-            "case {case:?}: a default for maxTokens is published nowhere, so it is not \
-             reported, got {converse:?}"
+        // And so is the answer size the model's line generates when a request asks for none.
+        let default = expected_max_tokens_default(model);
+        assert_eq!(
+            converse.get("maxTokensDefault").and_then(Value::as_i64),
+            default.map(i64::from),
+            "case {case:?}: expected converse.maxTokensDefault {default:?}, got {converse:?}"
         );
 
         // And the whole projection is the one the rule states for the row.
@@ -479,11 +485,14 @@ async fn a_model_that_answers_no_turn_of_a_conversation_carries_no_capability_me
              answers no turn of one, got {apis:?}"
         );
         // What is decided BESIDE the invocation is still reported: a guardrail decides about
-        // text, so it does not apply to this model.
+        // the content a conversation carries, so it does not apply to a model that answers a
+        // vector or a score — while a generated image IS content a policy decides about,
+        // which Amazon Bedrock publishes per image model.
+        let guarded = expected_guardrails_supported(model);
         assert_eq!(
             summary.get("guardrailsSupported").and_then(Value::as_bool),
-            Some(false),
-            "case {case:?}: expected guardrailsSupported false, got {:?}",
+            Some(guarded),
+            "case {case:?}: expected guardrailsSupported {guarded:?}, got {:?}",
             summary.get("guardrailsSupported")
         );
         // The modelled members are all there.

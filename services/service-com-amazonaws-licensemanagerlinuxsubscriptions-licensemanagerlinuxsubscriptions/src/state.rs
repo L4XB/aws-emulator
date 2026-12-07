@@ -1221,10 +1221,17 @@ fn encode_page_token(token_key: &PageTokenKey, kind: &str, key: &[String]) -> St
 /// Decode a cursor THIS store minted for the same list, into the key of the element the
 /// minting page reported last.
 ///
-/// Every other value is the one refusal: a token that is not hex, one too short to carry an
-/// authenticator, one whose authenticator this store's secret does not verify (a
-/// caller-assembled one included, however exactly it has a minted token's shape), one whose
-/// payload is not the pair a cursor carries, and one minted for another list.
+/// Every other value is the one refusal: a token that is not hex, one spelled otherwise than
+/// [`encode_page_token`] renders a cursor, one too short to carry an authenticator, one whose
+/// authenticator this store's secret does not verify (a caller-assembled one included,
+/// however exactly it has a minted token's shape), one whose payload is not the pair a cursor
+/// carries, and one minted for another list.
+///
+/// A cursor is honoured only in the very SPELLING the minter handed out, which is why the
+/// decoded bytes are rendered back and compared against the value received: reading a token
+/// is otherwise wider than writing one, because `::hex::decode` takes digits
+/// `::hex::encode` never emits (the upper-case `A`-`F` of the same bytes), and a value the
+/// service never handed out must be refused rather than resume a walk.
 fn decode_page_token(
     token_key: &PageTokenKey,
     kind: &str,
@@ -1232,6 +1239,9 @@ fn decode_page_token(
 ) -> Result<Vec<String>, StateError> {
     let invalid = || StateError::Validation("NextToken is not a valid pagination token".to_string());
     let authenticated = ::hex::decode(token).map_err(|_| invalid())?;
+    if ::hex::encode(&authenticated) != token {
+        return Err(invalid());
+    }
     let payload = token_key.cursor_of(&authenticated).ok_or_else(invalid)?;
     let (token_identity, key): (String, Vec<String>) =
         ::serde_json::from_str(&payload).map_err(|_| invalid())?;

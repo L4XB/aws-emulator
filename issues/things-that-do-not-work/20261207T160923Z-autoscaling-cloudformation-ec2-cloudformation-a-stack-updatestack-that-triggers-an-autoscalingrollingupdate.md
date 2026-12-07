@@ -1,0 +1,42 @@
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: autoscaling__cloudformation__ec2.cfn-rolling-update-honours-max-batch-size-then-rolls-back-on-a-failed-signal
+Issue-Key: autoscaling__cloudformation__ec2.cfn-rolling-update-honours-max-batch-size-then-rolls-back-on-a-failed-signal|run#21|AssertionError|assert len(samples) >= min_samples, (
+Issue-Commit: 803e6d77f1115d1182bc0e213de8b9d918f70d13
+
+# cloudformation: a stack UpdateStack that triggers an AutoScalingRollingUpdate UpdatePolicy goes terminal in one step — no per-batch replacement window and no resource-signal wait is ever observable
+
+> _Note: this issue was identified against the code base at commit `803e6d77f1115d1182bc0e213de8b9d918f70d13`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+UpdateStack
+
+## Description
+Cause 1 of 1: an UpdateStack that changes an AWS::AutoScaling::AutoScalingGroup's LaunchTemplate under an AutoScalingRollingUpdate UpdatePolicy is carried out as a single immediate step instead of as a sequence of batched instance replacements gated on resource signals. Failing check: autoscaling__cloudformation__ec2.cfn-rolling-update-honours-max-batch-size-then-rolls-back-on-a-failed-signal.
+
+AWS: the batching itself is a template feature, so the API model says nothing about it — Smithy: UpdateStack takes only StackName/TemplateBody/Parameters/Capabilities and returns StackId (errors InsufficientCapabilitiesException, TokenAlreadyExistsException), and SignalResource takes StackName/LogicalResourceId/UniqueId/Status. The documented behavior of the UpdatePolicy attribute's AutoScalingRollingUpdate is: when an updated property of the group (here the LaunchTemplate version) requires replacement of its instances, CloudFormation replaces them in batches of at most MaxBatchSize, taking a batch OUT of service before launching its replacements (this policy does not surge above DesiredCapacity), never letting the InService count fall below MinInstancesInService, and — with WaitOnResourceSignals and MinSuccessfulInstancesPercent — waiting for each batch's replacement instances to signal (cfn-signal / SignalResource) before starting the next batch; the group's stack events record those signals, and a FAILURE signal under MinSuccessfulInstancesPercent=100 cancels the update and rolls the stack back to the previous launch template version. Consequently, for a 3-instance group with MaxBatchSize=1 the stack stays in UPDATE_IN_PROGRESS across at least three sequential batches, and a client polling DescribeAutoScalingGroups during the update observes the InService count repeatedly dip to DesiredCapacity-MaxBatchSize and recover, one batch at a time.
+
+Emulator: the same update reaches a terminal stack status almost immediately. Sampling DescribeAutoScalingGroups every 10s from the UpdateStack call until the stack went terminal collected only 5 samples for a 3-batch (DesiredCapacity=3, MaxBatchSize=1) rolling update, i.e. the whole update finished inside roughly one batch's worth of time, far fewer than the 3 x DesiredCapacity observations the staged behavior requires. There is therefore no per-batch replacement window, no terminate-before-launch dip to observe, and no window in which the update is held waiting on a replacement's resource signal. Hypothesis: the resource update is applied as one instantaneous state swap on the group (new launch template version pinned, instances replaced in a single transition) with the UpdatePolicy/AutoScalingRollingUpdate block ignored, rather than being executed as a staged plan.
+
+Why: a client that relies on AWS's rolling-update semantics gets no fidelity at all for the thing it is testing. Deployment code and tests that watch an in-flight update — asserting the group never drops below MinInstancesInService, that no batch exceeds MaxBatchSize, that the group never surges past DesiredCapacity, that each batch's instances signal before the next starts, or that a FAILURE signal cancels the update and restores the prior launch template version — can observe none of those states against the emulator: the update is already terminal by the time the first or second poll returns. Checks of this kind cannot distinguish a correct rolling update from a replace-everything-at-once update, and the whole resource-signal leg (success gating and signal-driven rollback, including the stack events that blame a signal) is never exercised.
+
+Fix: CloudFormation's UpdateStack execution path for AWS::AutoScaling::AutoScalingGroup — the UpdatePolicy/AutoScalingRollingUpdate executor: parse the policy, sequence replacements in MaxBatchSize batches with the MinInstancesInService floor and terminate-before-launch ordering, keep the stack non-terminal while a batch is in flight, gate each batch on WaitOnResourceSignals/MinSuccessfulInstancesPercent via SignalResource, emit the group's per-batch stack events (including the signal-blaming ResourceStatusReason), and cancel+roll back to the previous launch template version on a failed signal. The corresponding instance lifecycle transitions belong in the Auto Scaling group state the plan drives.
+
+Traces: autoscaling__cloudformation__ec2.cfn-rolling-update-honours-max-batch-size-then-rolls-back-on-a-failed-signal.
+
+## Evidence
+Expected (AWS): with DesiredCapacity=3, MaxBatchSize=1, MinInstancesInService=1 and WaitOnResourceSignals, UpdateStack on a changed launch template keeps the stack in UPDATE_IN_PROGRESS across >=3 sequential batches; polling DescribeAutoScalingGroups every 10s yields at least 3 x DesiredCapacity (9) samples, whose InService counts dip to exactly DesiredCapacity-MaxBatchSize (2) while each batch is held and never exceed DesiredCapacity; every original instance id is replaced; and in the negative leg a FAILURE resource signal ends the stack in UPDATE_ROLLBACK_COMPLETE with the group pinned back to the pre-update launch template version and a stack event whose ResourceStatusReason names the signal.
+
+Actual (emulator): the sampling loop that runs from UpdateStack until the stack reaches a terminal status captured only 5 samples at a 10s interval before the stack went terminal, so the update completed in well under one batch-hold's worth of time. Replay failure:
+  File "check_autoscaling__cloudformation__ec2_cfn_rolling_update_honours_max_batch_size_then_rolls_back_on_a_failed_signal.py", line 111, in run
+    assert len(samples) >= min_samples
+  AssertionError: only 5 samples were taken across a 3-batch rolling update; at least 9 are needed before the observed minimum in-service count means anything. The update finished faster than expected -- widen the sampling, do not trust this run.
+No per-batch state of the group was observable, so neither the MaxBatchSize dip, the MinInstancesInService floor, nor the resource-signal gating/rollback leg could be exercised. (The sample count and interval are this run's figures; the requirement is the staged, signal-gated progression, not any particular duration.)
+
+## Steps to Reproduce
+1. CreateStack from a template that declares an AWS::AutoScaling::AutoScalingGroup with DesiredCapacity=3, a CreationPolicy requiring 3 resource signals, and UpdatePolicy: AutoScalingRollingUpdate { MaxBatchSize: 1, MinInstancesInService: 1, WaitOnResourceSignals: true, MinSuccessfulInstancesPercent: 100 }, backed by an AWS::EC2::LaunchTemplate whose UserData signals success. Wait for CREATE_COMPLETE and record the group's 3 InService instance ids and its LaunchTemplate Version.
+2. Call UpdateStack with the same template and a parameter change that rewrites the launch template UserData (new launch template version), so the group's LaunchTemplate property changes.
+3. From the moment UpdateStack returns, poll autoscaling:DescribeAutoScalingGroups every 10s, recording the InService instance ids, until cloudformation:DescribeStacks reports a terminal UPDATE_* status.
+4. Observe: the stack is already terminal after ~5 polls, and no poll shows a partially-replaced group (count dipped to 2 with one batch held). On AWS the stack stays in UPDATE_IN_PROGRESS for at least 9 polls and the dip is observed once per batch.
+5. Then repeat the update with UserData that signals FAILURE and observe that the stack does not cancel/roll back to the previous launch template version with a signal-blaming stack event for the group.

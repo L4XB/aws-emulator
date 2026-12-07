@@ -539,8 +539,16 @@ pub async fn absent_input_objects(
         let Some(source) = channel.data_source.s3_data_source.as_ref() else {
             continue;
         };
-        if let Some(refusal) =
-            unlistable_input_location(ctx, region, &request.role_arn, &source.s3_uri).await
+        // A training job's channels are enumerated under the JOB's own session, which is the
+        // session name this family's refusal is recorded naming.
+        if let Some(refusal) = unlistable_input_location(
+            ctx,
+            region,
+            &request.role_arn,
+            &source.s3_uri,
+            crate::state::EXECUTION_ROLE_SESSION,
+        )
+        .await
         {
             return Some(refusal);
         }
@@ -558,6 +566,13 @@ pub async fn absent_input_objects(
 /// this per location and refuse with the sentence it answers
 /// ([`crate::state::no_s3_objects_found`]).
 ///
+/// `session` is the name the component that MAKES this listing opened the role's session under,
+/// which the refusal's own clause names the calling principal by: a job that reads its data
+/// opens the job's session ([`crate::state::EXECUTION_ROLE_SESSION`]), while the validator that
+/// enumerates a processing job's inputs while the create is being answered opens its own
+/// ([`crate::state::PROCESSING_VALIDATION_SESSION`]). The caller states it, because only the
+/// caller knows which component is asking.
+///
 /// Two conditions produce it and the sentence states both, because the service itself cannot
 /// tell them apart: the prefix holds nothing, or the role may not list the bucket. Which it was
 /// is carried by the clause naming what Amazon S3 ANSWERED — the identity-based refusal for a
@@ -574,6 +589,7 @@ pub async fn unlistable_input_location(
     region: &str,
     role_arn: &str,
     s3_uri: &str,
+    session: &str,
 ) -> Option<String> {
     let location = S3Location::parse(s3_uri)?;
     let partition = arn_partition(role_arn);
@@ -613,6 +629,7 @@ pub async fn unlistable_input_location(
             role_arn,
             &bucket_arn,
             &partition,
+            session,
             &reason,
         ))));
     }

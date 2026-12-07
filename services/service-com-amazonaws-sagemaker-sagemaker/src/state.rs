@@ -186,7 +186,7 @@ pub use admission::{
     execution_role_failure_reason, execution_role_is_unassumable, failed_to_download_model_data,
     names_an_s3_location, no_s3_objects_found, s3_input_prefix_does_not_exist, s3_listing_refusal,
     transform_input_refusal, vpc_placement_refusal, EXECUTION_ROLE_SESSION,
-    SECURITY_GROUPS_NOT_SPECIFIED, SERVICE_PRINCIPAL,
+    PROCESSING_VALIDATION_SESSION, SECURITY_GROUPS_NOT_SPECIFIED, SERVICE_PRINCIPAL,
 };
 
 /// The Amazon S3 ACCESS slice: the one reading of an Amazon S3 location a request names and

@@ -749,9 +749,10 @@ async fn create_processing_job_refuses_an_input_source_that_names_no_listable_ob
             row.bucket
         );
         let clause = format!(
-            " Error message from S3: User: arn:aws:sts::{ACCOUNT}:assumed-role/{ROLE}/SageMaker \
+            " Error message from S3: User: arn:aws:sts::{ACCOUNT}:assumed-role/{ROLE}/{} \
              is not authorized to perform: s3:ListBucket on resource: \"arn:aws:s3:::{}\" \
              because no identity-based policy allows the s3:ListBucket action",
+            service_com_amazonaws_sagemaker_sagemaker::state::PROCESSING_VALIDATION_SESSION,
             row.bucket
         );
         let answered_message = message(&answered);

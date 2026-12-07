@@ -251,34 +251,57 @@ pub fn transform_input_refusal(
     no_s3_objects_found(uri, region, role_arn, &bucket, unreadable.s3_error())
 }
 
-/// The session name SageMaker assumes an execution role under, which is what the Amazon S3
-/// refusal names the calling principal by: an assumed-role session ARN carries the role's own
-/// name and then the session's.
+/// The session name SageMaker assumes an execution role under when a JOB of that role reads
+/// the data it was given, which is what the Amazon S3 refusal of one of its own calls names
+/// the calling principal by: an assumed-role session ARN carries the role's own name and then
+/// the session's.
 pub const EXECUTION_ROLE_SESSION: &str = "SageMaker";
+
+/// The session name the PROCESSING-job validator assumes an execution role under when it
+/// enumerates an input data source while the create is being answered.
+///
+/// A create-time enumeration is made by the component that VALIDATES that family's request
+/// rather than by the job, and each component opens its own session, so the principal the
+/// refusal names carries that component's session name: the processing family's validator
+/// opens this one, while a training job's channels are enumerated under the job's own
+/// ([`EXECUTION_ROLE_SESSION`]). Which name a family's refusal carries is therefore decided by
+/// what that family is recorded answering, never by taste — and a client reads it: the job's
+/// own session names the reads a job makes once it is running, which a grant still taking
+/// effect also refuses, so naming that session for a create the service settled would leave a
+/// caller unable to tell this TERMINAL refusal from that transient one.
+pub const PROCESSING_VALIDATION_SESSION: &str = "AnalyticsValidation";
 
 /// What Amazon S3 ANSWERS a listing it refuses on the identity-based question: the principal
 /// the call was made by, the action it is not authorized to perform, the resource it was
 /// attempted on, and the IAM rule that withheld it.
 ///
-/// The principal is the assumed-role SESSION SageMaker reads the data under — not the role ARN
+/// The principal is the assumed-role SESSION the listing was made under — not the role ARN
 /// the request carried — because that is the identity the call is signed with
 /// (`arn:<partition>:sts::<account>:assumed-role/<role name>/<session name>`), and the
-/// resource is the BUCKET, quoted, which is what `s3:ListBucket` is granted on.
+/// resource is the BUCKET, quoted, which is what `s3:ListBucket` is granted on. `session` is
+/// the name whoever made that listing opened it under ([`EXECUTION_ROLE_SESSION`] for a job's
+/// own reads, [`PROCESSING_VALIDATION_SESSION`] for the processing validator's).
 ///
 /// The sentence and its reason clause are the tree's ONE wording of an identity-based refusal
 /// ([`::service_common::iam_authorization::not_authorized_by_identity_policy`]), so this states
 /// only which principal, action and resource Amazon S3 names. Every variable part is taken from
 /// the request and from the role the request named; nothing of any one run is written here.
 #[must_use]
-pub fn s3_listing_refusal(role_arn: &str, bucket_arn: &str, partition: &str, reason: &str) -> String {
+pub fn s3_listing_refusal(
+    role_arn: &str,
+    bucket_arn: &str,
+    partition: &str,
+    session: &str,
+    reason: &str,
+) -> String {
     let parsed = ::service_common::arn::parse(role_arn);
     let account = parsed.map_or("", |role| role.account);
     let role_name = ::service_common::iam_role::role_name(role_arn)
         .unwrap_or_else(|| role_arn.rsplit('/').next().unwrap_or(role_arn));
-    let session =
-        format!("arn:{partition}:sts::{account}:assumed-role/{role_name}/{EXECUTION_ROLE_SESSION}");
+    let principal =
+        format!("arn:{partition}:sts::{account}:assumed-role/{role_name}/{session}");
     ::service_common::iam_authorization::not_authorized_by_identity_policy(
-        &session,
+        &principal,
         crate::state::LIST_BUCKET_ACTION,
         &format!("\"{bucket_arn}\""),
         reason,

@@ -243,6 +243,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the same sentence, every create that resolves an input data source takes
         // (`crate::state::unlistable_input_location`, which `CreateTrainingJob` asks per
         // channel and `CreateTransformJob` per dataset), asked with no store guard held.
+        //
+        // The enumeration is made while the CREATE is being answered, by the component that
+        // validates this family's requests rather than by the job, so the principal the
+        // refusal's own clause names is THAT component's session of the role
+        // (`crate::state::PROCESSING_VALIDATION_SESSION`) — the name this family's refusal is
+        // recorded carrying, and the one that tells a client the refusal is terminal rather
+        // than a grant that has not propagated yet.
         for source in input
             .processing_inputs
             .iter()
@@ -257,6 +264,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &region,
                 &input.role_arn,
                 &source.s3_uri,
+                crate::state::PROCESSING_VALIDATION_SESSION,
             )
             .await
             {

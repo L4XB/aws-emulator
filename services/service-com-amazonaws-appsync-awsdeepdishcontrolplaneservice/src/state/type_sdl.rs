@@ -10,10 +10,22 @@
 //!
 //! The layout is recorded behaviour: the declaring keyword and the type's name on a line
 //! of their own, then a blank line, then the body's opening brace on its own line, then
-//! the body's members, one per line and unindented, separated by a blank line — and a
-//! member that NAMES A TYPE (a field, an input field) is followed by one further blank
-//! line, while a member that is a name alone (an enum value) is not — then the closing
-//! brace on its own line, and the whole document terminated by a newline.
+//! the body's members, one per line and unindented, then the closing brace, and the whole
+//! document terminated by a newline.
+//!
+//! What stands BETWEEN a member and the line that follows it, and where the closing brace
+//! stands, are read off the member FORM the body holds ([`BodyLayout`]) rather than being
+//! one count every body shares:
+//!
+//! * a FIELD of an object or interface type is written with a blank line of its own, two
+//!   consecutive fields are a further blank line apart, and the brace stands on its own
+//!   line — one blank line further down when the last field names a NON-NULL type
+//!   ([`closing_blank_lines`]);
+//! * an ENUM VALUE is a name alone: it carries no blank line of its own, two consecutive
+//!   values are one blank line apart, and the brace stands on its own line directly after
+//!   the last value;
+//! * an INPUT FIELD of an input object type carries no blank line at all: the input fields
+//!   stand on consecutive lines and the brace CLOSES the last one's line.
 //!
 //! A UNION states its members in a `= A | B` list rather than in a `{ … }` body, and that
 //! list is written over the same lines a body is: the declaration, a blank line, the token
@@ -21,11 +33,6 @@
 //! its brace — and then the member names on one line, joined as GraphQL joins them
 //! ([`UNION_MEMBER_SEPARATOR`]). A kind that states neither — a scalar, and a union that
 //! names no member at all — is the declaration alone, terminated the same way.
-//!
-//! What CLOSES a body is read off its last member: the brace follows one further blank
-//! line when that member names a NON-NULL type ([`closing_blank_lines`]), so the lines
-//! between the last member and the brace are the member's own rather than a count that
-//! holds for every body.
 //!
 //! Everything the document says comes from the parsed definition
 //! ([`super::TypeDefinition`]): the kind's keyword, the interfaces it implements, the
@@ -54,7 +61,8 @@ const UNION_LIST_OPEN: &str = " = ";
 /// one.
 const UNION_MEMBER_SEPARATOR: &str = " | ";
 
-/// The line a rendered body closes with.
+/// The line a rendered body closes with, which is also the text that closes the last line
+/// of a body written the way [`BodyLayout::Tight`] writes one.
 const BLOCK_CLOSE: &str = "}";
 
 /// The quotation a GraphQL block string — the form a description is written in — is
@@ -64,6 +72,31 @@ const BLOCK_QUOTE: &str = "\"\"\"";
 /// The keyword GraphQL's SDL declares an OBJECT type with, which is also what a parsed
 /// definition carrying no kind at all would be written with.
 const OBJECT_KEYWORD: &str = "type";
+
+/// How the lines of a rendered body stand around its members, which is read off the member
+/// FORM the kind's body holds rather than fixed for every body.
+///
+/// RECORDED behaviour: a body of fields or of enum values is written SPACED — its members
+/// stand a blank line apart and its brace on a line of its own — while a body of input
+/// fields is written TIGHT: the input fields stand on consecutive lines and the brace
+/// closes the last one's line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyLayout {
+    /// A blank line between consecutive members, and the brace on a line of its own after
+    /// the blank lines the last member carries ([`closing_blank_lines`]).
+    Spaced,
+    /// One member per line and nothing between them, the brace closing the last member's
+    /// own line.
+    Tight,
+}
+
+/// How the body of a type of `kind` is written ([`BodyLayout`]).
+fn body_layout(kind: &str) -> BodyLayout {
+    match kind {
+        INPUT_OBJECT_KIND => BodyLayout::Tight,
+        _ => BodyLayout::Spaced,
+    }
+}
 
 impl TypeDefinition {
     /// This type's definition as the service renders it in GraphQL SDL.
@@ -88,17 +121,30 @@ impl TypeDefinition {
         if !members.is_empty() {
             lines.push(String::new());
             lines.push(BLOCK_OPEN.to_string());
+            let layout = body_layout(self.kind);
             for (index, member) in members.into_iter().enumerate() {
-                // One blank line separates consecutive members; the lines a member is
-                // written over carry whatever follows it (see `field_lines`).
-                if index > 0 {
+                // A spaced body separates consecutive members by one blank line; the lines
+                // a member is written over carry whatever else follows it (see
+                // `field_lines`). A tight body writes nothing between two members.
+                if index > 0 && layout == BodyLayout::Spaced {
                     lines.push(String::new());
                 }
                 lines.extend(member);
             }
-            // What closes the body is read off its LAST member.
-            lines.extend(closing_blank_lines(self.last_member_type()));
-            lines.push(BLOCK_CLOSE.to_string());
+            match layout {
+                // What closes a spaced body is read off its LAST member.
+                BodyLayout::Spaced => {
+                    lines.extend(closing_blank_lines(self.last_member_type()));
+                    lines.push(BLOCK_CLOSE.to_string());
+                }
+                // A tight body is closed ON the last member's line, so the brace follows
+                // that member's own text with nothing between them.
+                BodyLayout::Tight => {
+                    if let Some(last) = lines.last_mut() {
+                        last.push_str(BLOCK_CLOSE);
+                    }
+                }
+            }
         }
 
         let mut document = lines.join("\n");
@@ -137,22 +183,20 @@ impl TypeDefinition {
         }
     }
 
-    /// The type the LAST member of this type's body names, or `None` for a body whose last
+    /// The type the LAST member of a SPACED body names, or `None` for a body whose last
     /// member names none — an enum value, which is a name alone — and for a kind with no
     /// body at all.
     ///
     /// Read off the same members [`Self::member_lines`] writes, so what closes a body
-    /// ([`closing_blank_lines`]) is read off the member the brace actually follows.
+    /// ([`closing_blank_lines`]) is read off the member the brace actually follows. A body
+    /// written [`BodyLayout::Tight`] closes on its last member's line whatever that member
+    /// names, so it asks nothing of this.
     fn last_member_type(&self) -> Option<&TypeRef> {
         match self.kind {
             OBJECT_KIND | INTERFACE_KIND => self
                 .fields
                 .last()
                 .and_then(|field| field.value_type.as_ref()),
-            INPUT_OBJECT_KIND => self
-                .input_fields
-                .last()
-                .and_then(|input| input.value_type.as_ref()),
             _ => None,
         }
     }
@@ -175,21 +219,20 @@ pub(crate) fn keyword(kind: &str) -> &'static str {
     }
 }
 
-/// The blank lines between the LAST member of a body and the closing brace, over the
-/// `value_type` that member names (`None` for a member that names none).
+/// The blank lines between the LAST member of a SPACED body and the closing brace, over
+/// the `value_type` that member names (`None` for a member that names none).
 ///
-/// RECORDED behaviour: the brace follows the blank line a member that names a type is
-/// written with, and one FURTHER blank line when the type that member names is non-null —
-/// so what closes a body is read off its last member rather than fixed for every body.
+/// RECORDED behaviour: the brace follows the blank line a FIELD is written with, and one
+/// FURTHER blank line when the type that field names is non-null — so what closes a spaced
+/// body is read off its last member rather than fixed for every body.
 fn closing_blank_lines(value_type: Option<&TypeRef>) -> Vec<String> {
     let non_null = matches!(value_type, Some(TypeRef::NonNull(_)));
     vec![String::new(); usize::from(non_null)]
 }
 
-
 /// One field of an object or interface type: its description, then its name, the
 /// arguments it takes, the type it resolves to and the directives it carries — and then
-/// the blank line a member that names a type is followed by.
+/// the blank line a FIELD is written with.
 fn field_lines(field: &FieldDefinition) -> Vec<String> {
     let mut lines = description_lines(field.description.as_deref());
     let mut line = field.name.clone();
@@ -209,13 +252,14 @@ fn field_lines(field: &FieldDefinition) -> Vec<String> {
     lines
 }
 
-/// One field of an input object type: its description, then the field itself and the
-/// blank line that follows it — the same shape a field of an object type has, since it
-/// names a type the same way.
+/// One field of an input object type: its description, then the field itself.
+///
+/// RECORDED behaviour: an input field carries NO blank line of its own — the body it
+/// stands in is written [`BodyLayout::Tight`], so its input fields stand on consecutive
+/// lines and the closing brace closes the last one's line, whatever each of them names.
 fn input_field_lines(input: &InputValueDefinition) -> Vec<String> {
     let mut lines = description_lines(input.description.as_deref());
     lines.push(input_value_text(input));
-    lines.push(String::new());
     lines
 }
 

@@ -6,12 +6,19 @@
 //! request that exposed the defect: a read of a type (`GetType`, `ListTypes`) reports
 //! `Type$definition` as the service's own rendering of the type it holds — the declaring
 //! keyword and the type's name on a line of their own, a blank line, the body's opening
-//! brace on its own line, each member unindented and separated from the next by a blank
-//! line (a member that NAMES A TYPE followed by one further blank line, an enum value not),
-//! the closing brace — which follows one further blank line when the body's last member
-//! names a NON-NULL type — and a terminating newline, whatever text the definition arrived
-//! as and whichever way it got into the API, while the call that STATED a definition
+//! brace on its own line, each member written unindented on its own line, the closing
+//! brace, and a terminating newline — whatever text the definition arrived as and
+//! whichever way it got into the API, while the call that STATED a definition
 //! (`CreateType`, `UpdateType`) reports that definition back as the request wrote it.
+//!
+//! What stands between two consecutive members, and where the brace closing the body
+//! stands, are read off the member FORM the kind's body holds: a FIELD of an object or
+//! interface type is written with a blank line of its own and consecutive fields stand one
+//! further blank line apart, with the brace on a line of its own — one blank line further
+//! down when the last field names a NON-NULL type; an ENUM VALUE is a name alone, so
+//! consecutive values stand one blank line apart and the brace follows the last of them
+//! directly on its own line; and an INPUT FIELD carries no blank line at all, so an input
+//! object's fields stand on consecutive lines and the brace CLOSES the last one's line.
 //!
 //! A union states its members in a list rather than in a body, and the list is written over
 //! the same lines: the declaration, a blank line, the ` = ` that opens the list on a line of
@@ -122,7 +129,7 @@ pub(crate) fn rows() -> Vec<Row> {
             label: "an input object type with a default value",
             name: "PostInput",
             stated: "input PostInput { title: String! tags: [String!] = [] }",
-            rendered: "input PostInput\n\n{\ntitle: String!\n\n\ntags: [String!] = []\n\n}\n",
+            rendered: "input PostInput\n\n{\ntitle: String!\ntags: [String!] = []}\n",
         },
         Row {
             label: "a described enum type with a deprecated value",

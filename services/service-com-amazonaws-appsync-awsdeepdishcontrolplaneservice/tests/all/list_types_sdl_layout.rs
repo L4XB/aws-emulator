@@ -6,10 +6,9 @@
 //! suite reuses: a read reports `Type$definition` as the service's own rendering of the
 //! type system the API holds — the declaring keyword and the type's name on a line of
 //! their own, a blank line, the body's opening brace on its own line, each member written
-//! unindented and followed by a blank line, consecutive members separated by one further
-//! blank line, the closing brace on its own line, and the whole document terminated by a
-//! newline — whatever text the definition arrived as and whichever way the type got into
-//! the API.
+//! unindented on its own line, the lines between members and the brace's placement read off
+//! the member form the body holds, and the whole document terminated by a newline —
+//! whatever text the definition arrived as and whichever way the type got into the API.
 //!
 //! What this suite adds to that one is the dimension a LISTING has and a single read does
 //! not: the page. One API is filled both ways a type arrives — declared by a
@@ -195,11 +194,11 @@ async fn the_reported_document_is_rendered_rather_than_echoed() {
             row.label
         );
         if row.rendered.contains('{') {
-            // A body opens on its own line after a blank one and closes on a line of its
-            // own, so the document a client line-parses is multi-line whatever the
+            // A body opens on its own line after a blank one and the document closes with
+            // the brace, so the document a client line-parses is multi-line whatever the
             // request wrote.
             assert!(
-                definition.contains("\n\n{\n") && definition.ends_with("\n}\n"),
+                definition.contains("\n\n{\n") && definition.ends_with("}\n"),
                 "case {}: expected the body written over its own lines, got {definition:?}",
                 row.label
             );

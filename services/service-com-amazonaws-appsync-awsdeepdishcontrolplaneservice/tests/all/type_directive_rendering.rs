@@ -12,11 +12,13 @@
 //!    a type's own directives appear in its JSON document as well (an enum value's reach
 //!    that document through its deprecation alone). A rendering that dropped a directive
 //!    would report a type the caller never declared;
-//! 2. the body of a rendered definition writes a member that NAMES A TYPE (a field, an
-//!    input field) followed by a blank line, and a member that is a name alone (an enum
-//!    value) without it, so an enum's values are one blank line apart and the closing
-//!    brace follows the last value directly — and the brace that closes a body whose last
-//!    member names a NON-NULL type follows one further blank line.
+//! 2. the body of a rendered definition writes what stands between a member and the line
+//!    that follows it off the member FORM it holds: a FIELD of an object or interface type
+//!    is followed by a blank line, an ENUM VALUE (a name alone) by none, so an enum's
+//!    values are one blank line apart and the closing brace follows the last value directly
+//!    — and the brace that closes a body whose last FIELD names a NON-NULL type follows one
+//!    further blank line — while an INPUT FIELD is followed by nothing at all, so an input
+//!    object's fields stand on consecutive lines and the brace closes the last one's line.
 //!
 //! The tables span the shapes each rule generalises over: every kind of type a definition
 //! can declare and every place a directive can be written for rule 1, and bodies of one,
@@ -109,7 +111,7 @@ fn directive_rows() -> Vec<Row> {
             label: "an input object type whose field carries a directive",
             name: "TodoInput",
             stated: "input TodoInput @aws_iam { title: String @aws_api_key }",
-            sdl: "input TodoInput @aws_iam\n\n{\ntitle: String @aws_api_key\n\n}\n",
+            sdl: "input TodoInput @aws_iam\n\n{\ntitle: String @aws_api_key}\n",
             json: "{\"name\":\"TodoInput\",\"kind\":\"INPUT_OBJECT\",\"inputFields\":[\
                    {\"name\":\"title\",\"type\":{\"name\":\"String\"},\"isDeprecated\":false}],\
                    \"directives\":[{\"name\":\"aws_iam\",\"args\":[]}]}",
@@ -187,10 +189,11 @@ fn body_rows() -> Vec<Row> {
                    \"interfaces\":[],\"directives\":[]}",
         },
         Row {
-            label: "an input object type holding two fields, which name types",
+            label: "an input object type holding two fields, which stand on consecutive \
+                    lines",
             name: "Inputs",
             stated: "input Inputs { alpha: ID! beta: String }",
-            sdl: "input Inputs\n\n{\nalpha: ID!\n\n\nbeta: String\n\n}\n",
+            sdl: "input Inputs\n\n{\nalpha: ID!\nbeta: String}\n",
             json: "{\"name\":\"Inputs\",\"kind\":\"INPUT_OBJECT\",\"inputFields\":[\
                    {\"name\":\"alpha\",\"type\":{\"kind\":\"NON_NULL\",\"ofType\":{\"name\":\"ID\"}},\
                    \"isDeprecated\":false},\

@@ -4,13 +4,14 @@
 //! over HTTP, and that they do not depend on how the type got into the API.
 //!
 //! The rule asserted here is the other half of the layout `type_sdl_closing_blank_lines.rs`
-//! states: in the SDL a READ of a type answers with, a member that NAMES A TYPE (a field
-//! of an object or interface type, an input field of an input object type) is written with
-//! one blank line of its own and consecutive members are separated by one further blank
-//! line — so two blank lines stand between them, whatever each of them names — while an
-//! enum value is a name alone and consecutive ones stand one blank line apart. What a
-//! member names decides only what CLOSES the body (the other suite's rule), never what
-//! separates it from the next member.
+//! states: in the SDL a READ of a type answers with, what stands between two consecutive
+//! members of a body is read off the member FORM that body holds — a FIELD of an object or
+//! interface type is written with one blank line of its own and consecutive fields are
+//! separated by one further blank line, so two blank lines stand between them whatever each
+//! of them names; an ENUM VALUE is a name alone, so consecutive values stand one blank line
+//! apart; and an INPUT FIELD of an input object type carries none at all, so consecutive
+//! input fields stand on consecutive lines. What a FIELD names decides only what CLOSES its
+//! body (the other suite's rule), never what separates it from the next member.
 //!
 //! The table spans what the rule generalises over: both kinds of member that name a type
 //! and the kind that is a name alone, every form of type reference on either side of a
@@ -92,11 +93,11 @@ fn rows() -> Vec<Row> {
                        last: Int\n\n}\n",
         },
         Row {
-            label: "an input object type's two input fields",
+            label: "an input object type's three input fields, which stand on consecutive \
+                    lines",
             name: "PairInput",
             stated: "input PairInput { title: String! tags: [String] last: Int }",
-            rendered: "input PairInput\n\n{\ntitle: String!\n\n\ntags: [String]\n\n\n\
-                       last: Int\n\n}\n",
+            rendered: "input PairInput\n\n{\ntitle: String!\ntags: [String]\nlast: Int}\n",
         },
         Row {
             label: "an enum type's three values, which name no type at all",

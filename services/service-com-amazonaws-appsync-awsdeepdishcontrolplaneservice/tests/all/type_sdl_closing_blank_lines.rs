@@ -3,13 +3,14 @@
 //! What CLOSES the body of a rendered type definition, end to end over HTTP.
 //!
 //! The rule asserted here is stated over a CLASS of definitions rather than over the one
-//! request that exposed the defect: in the SDL a READ of a type answers with, the blank
-//! lines between a body's last member and its closing brace are read off THAT member — the
-//! brace follows the blank line a member that NAMES A TYPE (a field of an object or
-//! interface type, an input field of an input object type) is written with, and one
-//! FURTHER blank line when the type that member names is non-null, while a member that is
-//! a name alone (an enum value) is followed by the brace directly. The blank line between
-//! two consecutive members is unaffected by any of it.
+//! request that exposed the defect: in the SDL a READ of a type answers with, where the
+//! closing brace stands is read off the member FORM the body holds and, for a body of
+//! FIELDS, off the type its last field names — the brace follows the blank line a field of
+//! an object or interface type is written with, and one FURTHER blank line when the type
+//! that field names is non-null, while a member that is a name alone (an enum value) is
+//! followed by the brace directly on its own line, and an input object's body closes ON its
+//! last input field's line, the brace following that field's text with nothing between
+//! them. The lines between two consecutive members are unaffected by any of it.
 //!
 //! The table spans what the rule generalises over: the kinds whose bodies hold members
 //! that name a type and the kind whose body holds names alone, bodies of one, two and
@@ -109,16 +110,17 @@ fn rows() -> Vec<Row> {
                        }\n",
         },
         Row {
-            label: "an input object type whose last input field names a non-null type",
+            label: "an input object type whose last input field names a non-null type, \
+                    which closes the body on its own line all the same",
             name: "WidgetInput",
             stated: "input WidgetInput { tags: [String] title: String! }",
-            rendered: "input WidgetInput\n\n{\ntags: [String]\n\n\ntitle: String!\n\n\n}\n",
+            rendered: "input WidgetInput\n\n{\ntags: [String]\ntitle: String!}\n",
         },
         Row {
             label: "an input object type whose last input field names a list",
             name: "PostInput",
             stated: "input PostInput { title: String! tags: [String!] = [] }",
-            rendered: "input PostInput\n\n{\ntitle: String!\n\n\ntags: [String!] = []\n\n}\n",
+            rendered: "input PostInput\n\n{\ntitle: String!\ntags: [String!] = []}\n",
         },
         Row {
             label: "an enum type, whose values name no type at all",
@@ -187,8 +189,8 @@ async fn the_brace_that_closes_a_body_follows_what_its_last_member_names() {
     }
 }
 
-/// The forms one GraphQL type REFERENCE is written in, and the blank lines a body whose
-/// LAST member names one closes after.
+/// The forms one GraphQL type REFERENCE is written in, and the blank lines a body of
+/// FIELDS whose LAST field names one closes after.
 ///
 /// Source: GraphQL's type-reference grammar — a name, a name wrapped in a list (`[T]`) and
 /// a non-null one (`T!`) — over which only the reference that is itself non-null carries

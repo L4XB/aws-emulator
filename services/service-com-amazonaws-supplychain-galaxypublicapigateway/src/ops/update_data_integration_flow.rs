@@ -225,21 +225,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // Each end of the pipeline is optional on this request and required on the create,
-        // so one the request omits is one it asks nothing about: the stored configuration
-        // stands, and only the ends the request carries are replaced — each wholly, since a
-        // source list, a target and a transformation are each one value.
-        let sources = sources.unwrap_or_else(|| record.sources.clone());
-        let transformation = transformation.unwrap_or_else(|| record.transformation.clone());
-        let target = target.unwrap_or_else(|| record.target.clone());
-
         // The same rule the create applies, over the configuration this flow would END UP
         // with: a declared source, target or transformation type whose configuration is
         // absent describes no end of the pipeline at all, so it is refused with the
-        // modelled 400 and the stored flow is left exactly as it was.
-        if let Some(problem) =
-            crate::state::flow_configuration_problem(&sources, &transformation, &target)
-        {
+        // modelled 400 and the stored flow is left exactly as it was. Each end of the
+        // pipeline is optional on this request and required on the create, so one the
+        // request omits is one it asks nothing about and the STORED configuration is what
+        // this flow would end up with for it — judged here, without being written.
+        if let Some(problem) = crate::state::flow_configuration_problem(
+            sources.as_deref().unwrap_or(&record.sources),
+            transformation.as_ref().unwrap_or(&record.transformation),
+            target.as_ref().unwrap_or(&record.target),
+        ) {
             return Err(UpdateDataIntegrationFlowErrorModeled::ValidationException(
                 ValidationException {
                     message: Some(problem),
@@ -248,9 +245,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The write, with `lastModifiedTime` the instant of it; `createdTime` belongs to
-        // the create and never moves.
-        record.apply_update(Some(sources), Some(transformation), Some(target), now);
+        // The write: only the ends the request CARRIED are written — each wholly, since a
+        // source list, a target and a transformation are each one value — and
+        // `lastModifiedTime` is the instant of that write. A request carrying no end wrote
+        // nothing, so it leaves the record, timestamp included, exactly as it was;
+        // `createdTime` belongs to the create and never moves either way.
+        record.apply_update(sources, transformation, target, now);
         let updated = record.clone();
 
         // The write may have pointed the flow at a source it was not reading before, which

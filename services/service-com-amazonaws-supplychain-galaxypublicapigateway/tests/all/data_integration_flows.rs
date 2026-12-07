@@ -2122,6 +2122,178 @@ async fn an_update_writes_the_ends_it_carries_and_leaves_the_rest() {
     );
 }
 
+/// RULE: `lastModifiedTime` is the instant of the flow's last WRITE, and an update writes
+/// exactly the ends the request CARRIES — so a request carrying `sources`, `transformation`
+/// or `target` writes the flow and moves the stamp, while a request carrying none of the
+/// three writes nothing and leaves the stored record, timestamp included, exactly as it was.
+#[tokio::test]
+async fn an_update_moves_last_modified_time_only_when_it_carries_an_end() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.create_instance("update stamp").await;
+
+    let sql = json!({
+        "transformationType": "SQL",
+        "sqlTransformation": { "query": "SELECT * FROM orders" },
+    });
+    let s3_target_value = json!({
+        "targetType": "S3",
+        "s3Target": { "bucketName": "supply-exports", "prefix": "orders/" },
+    });
+    let dataset_target_value = json!({
+        "targetType": "DATASET",
+        "datasetTarget": {
+            "datasetIdentifier": dataset_identifier(&instance_id, "default", "product"),
+        },
+    });
+    let base = json!({
+        "sources": [s3_source("orders", "supply-landing", "orders/", None)],
+        "transformation": sql.clone(),
+        "target": s3_target_value.clone(),
+    });
+
+    // Rows spanning what the rule generalises over: which of the three ends the request
+    // carries (each alone, then all three), how many sources it carries (1 and 2), both
+    // modelled values of a `…Type` enum, and whether the end it carries DIFFERS from the
+    // stored one — what makes the write is the carrying, not the difference.
+    let rows = vec![
+        UpdateRow {
+            case: "the sources alone, one S3 source replaced by two",
+            base: base.clone(),
+            update: json!({
+                "sources": [
+                    s3_source("raw", "supply-landing", "raw/", None),
+                    s3_source("audit", "supply-landing", "audit/", Some("CSV")),
+                ],
+            }),
+        },
+        UpdateRow {
+            case: "the transformation alone, SQL replaced by NONE",
+            base: base.clone(),
+            update: json!({ "transformation": { "transformationType": "NONE" } }),
+        },
+        UpdateRow {
+            case: "the target alone, S3 replaced by DATASET",
+            base: base.clone(),
+            update: json!({ "target": dataset_target_value.clone() }),
+        },
+        UpdateRow {
+            case: "every end at once",
+            base: base.clone(),
+            update: json!({
+                "sources": [s3_source("orders", "supply-landing", "later/", None)],
+                "transformation": { "transformationType": "NONE" },
+                "target": dataset_target_value.clone(),
+            }),
+        },
+        UpdateRow {
+            case: "the stored transformation re-stated, which writes the value it already \
+                   held",
+            base: base.clone(),
+            update: json!({ "transformation": sql.clone() }),
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let case = row.case;
+        let name = format!("stamp-{index}");
+
+        let (status, body) = emulator
+            .create_flow(&instance_id, &name, row.base.clone())
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the flow to update must be created, got {status} with {body}"
+        );
+        let (status, body) = emulator.get_flow(&instance_id, &name).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the created flow must be readable, got {status} with {body}"
+        );
+        let before = flow_of(case, &body);
+        let created_time = timestamp_of(case, &before, "createdTime");
+        let before_stamp = timestamp_of(case, &before, "lastModifiedTime");
+
+        // A request carrying none of the three ends asks nothing about the pipeline, so it
+        // writes nothing: the record it answers with — `lastModifiedTime` included — is the
+        // one it found, and so is the record the next read reports.
+        let (status, body) = emulator.update_flow(&instance_id, &name, json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: an update carrying no end expected 200, got {status} with {body}"
+        );
+        assert_eq!(
+            flow_of(case, &body),
+            before,
+            "case {case}: an update carrying no end wrote nothing, so it must answer with \
+             the stored flow unchanged, expected {before}, got {body}"
+        );
+        let (status, body) = emulator.get_flow(&instance_id, &name).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the flow must still be readable, got {status} with {body}"
+        );
+        assert_eq!(
+            flow_of(case, &body),
+            before,
+            "case {case}: an update carrying no end must leave the record as it was, \
+             expected {before}, got {body}"
+        );
+
+        // The end this row CARRIES is a write, so the stamp moves to the instant of it
+        // while `createdTime` stays the create's.
+        let (status, body) = emulator
+            .update_flow(&instance_id, &name, row.update.clone())
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the update carrying an end expected 200, got {status} with {body}"
+        );
+        let written = flow_of(case, &body);
+        let written_stamp = timestamp_of(case, &written, "lastModifiedTime");
+        assert!(
+            written_stamp > before_stamp,
+            "case {case}: an update carrying an end writes the flow, so lastModifiedTime \
+             must move past {before_stamp}, got {written}"
+        );
+        assert_eq!(
+            timestamp_of(case, &written, "createdTime"),
+            created_time,
+            "case {case}: createdTime belongs to the create and must not move, got {written}"
+        );
+        assert_eq!(
+            configuration_of(case, &written),
+            expected_configuration(&row.base, &row.update),
+            "case {case}: the update must write the ends it carries and leave the rest, got \
+             {written}"
+        );
+
+        // And a request carrying no end, made after that write, leaves the write where it
+        // is rather than stamping the flow again.
+        let (status, body) = emulator.update_flow(&instance_id, &name, json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: an update carrying no end expected 200, got {status} with {body}"
+        );
+        assert_eq!(
+            flow_of(case, &body),
+            written,
+            "case {case}: an update carrying no end must leave the previous write's record \
+             as it was, expected {written}, got {body}"
+        );
+        let (status, body) = emulator.get_flow(&instance_id, &name).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the updated flow must be readable, got {status} with {body}"
+        );
+        assert_eq!(
+            flow_of(case, &body),
+            written,
+            "case {case}: the read must answer with what the last write stored, expected \
+             {written}, got {body}"
+        );
+    }
+}
+
 /// RULE: an update addresses a flow that already exists, so a pair the store holds none
 /// for is refused — a name the instance holds no flow under (including one a delete has
 /// taken) with `ResourceNotFoundException` (404) carrying the not-found sentence, and an

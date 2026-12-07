@@ -120,16 +120,68 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             .filter(|wave| wave.account_id == account_id)
     }
 
+    /// [`Self::wave_of`], for a write: the record of this account, so what a write stores
+    /// is what every later reader of the same store reports. A wave of another account
+    /// stays invisible here too.
+    pub fn wave_of_mut(&mut self, account_id: &str, wave_id: &str) -> Option<&mut Wave> {
+        self.waves
+            .get_mut(wave_id)
+            .filter(|wave| wave.account_id == account_id)
+    }
+
     /// How many of the account's applications are assigned to the wave `wave_id`: the
     /// `totalApplications` its aggregated status reports.
     pub fn applications_in_wave(&self, account_id: &str, wave_id: &str) -> usize {
-        self.applications
-            .values()
-            .filter(|app| {
-                app.account_id == account_id
-                    && app.wave_id.as_deref().is_some_and(|id| id == wave_id)
-            })
+        self.applications_assigned_to_wave(account_id, wave_id).count()
+    }
+
+    /// How many of the account's applications assigned to the wave `wave_id` are ACTIVE —
+    /// not archived.
+    ///
+    /// An archived application is out of the migration plan, so it is no longer part of
+    /// what the wave is still doing; the applications counted here are the ones that are.
+    pub fn active_applications_in_wave(&self, account_id: &str, wave_id: &str) -> usize {
+        self.applications_assigned_to_wave(account_id, wave_id)
+            .filter(|app| !app.is_archived)
             .count()
+    }
+
+    /// Every application of `account_id` whose one wave is `wave_id` — the ONE reading of
+    /// what "the wave's applications" means, which both counts above are taken from.
+    fn applications_assigned_to_wave<'state>(
+        &'state self,
+        account_id: &'state str,
+        wave_id: &'state str,
+    ) -> impl Iterator<Item = &'state Application> {
+        self.applications.values().filter(move |app| {
+            app.account_id == account_id && app.wave_id.as_deref().is_some_and(|id| id == wave_id)
+        })
+    }
+
+    /// Record `archived` as the archival status of one of `account_id`'s waves, answering
+    /// its record as the model's `Wave` shape.
+    ///
+    /// Archival is a single-valued property of the wave record, so this is the ONE place it
+    /// moves: a wave whose status already is what the call asks for is not touched at all,
+    /// so neither its status nor its `lastModifiedDateTime` moves, and a record whose status
+    /// this changed carries `at` as the instant it was last modified. `None` (nothing
+    /// written) when the id names no wave of this account.
+    pub fn set_wave_archived(
+        &mut self,
+        account_id: &str,
+        wave_id: &str,
+        archived: bool,
+        at: &str,
+    ) -> Option<CreateWaveOutput> {
+        let wave = self.wave_of_mut(account_id, wave_id)?;
+        if wave.is_archived != archived {
+            wave.is_archived = archived;
+            wave.last_modified_date_time = at.to_string();
+        }
+        // Re-read through the shared renderer, so the record this answers carries the
+        // `totalApplications` every other reader of the wave reports.
+        let wave = self.wave_of(account_id, wave_id)?;
+        Some(self.wave_shape(wave))
     }
 
     /// `wave` as the model's `Wave` structure, with `totalApplications` counted from the
@@ -347,6 +399,25 @@ pub fn wave_archived(wave_id: &str) -> ConflictException {
 /// The sentence [`wave_archived`] carries, as Application Migration Service words a
 /// request that asks an archived wave to change.
 const ARCHIVED_WAVE_MESSAGE: &str = "Cannot perform actions on an archived wave";
+
+/// The modelled refusal for archiving a wave that still holds an ACTIVE application: the
+/// request conflicts with the wave's current state, because a wave is archived only once
+/// nothing it holds is still being migrated.
+///
+/// The fixed text is the whole sentence; its one variable part is the wave the request
+/// named, which the sentence quotes and the `resourceId` member beside it repeats.
+pub fn wave_has_active_applications(wave_id: &str) -> ConflictException {
+    ConflictException {
+        message: Some(format!(
+            "Cannot archive wave {wave_id}. A wave cannot be archived if it has active \
+             applications."
+        )),
+        code: None,
+        resource_id: Some(wave_id.to_string()),
+        resource_type: Some(WAVE_RESOURCE_TYPE.to_string()),
+        errors: None,
+    }
+}
 
 /// The modelled refusal for an account already holding [`WAVE_QUOTA`] waves.
 pub fn wave_quota_exceeded(account_id: &str) -> ServiceQuotaExceededException {

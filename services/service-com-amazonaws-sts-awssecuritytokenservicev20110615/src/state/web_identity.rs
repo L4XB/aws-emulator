@@ -84,6 +84,37 @@ const SESSION_TAGS_CLAIM: &str = "https://aws.amazon.com/tags";
 /// The member of [`SESSION_TAGS_CLAIM`] holding the tags themselves, keyed by tag key.
 const PRINCIPAL_TAGS_MEMBER: &str = "principal_tags";
 
+/// The claim an identity provider NAMES THE SESSION in: "your identity provider can name the
+/// session instead, by including the `https://aws.amazon.com/role_session_name` claim in the
+/// identity token" (`AssumeRoleWithWebIdentityRequest$RoleSessionName`, this service's
+/// model), which is why that member is no longer required of the request.
+const SESSION_NAME_CLAIM: &str = "https://aws.amazon.com/role_session_name";
+
+/// How AWS words the refusal of an exchange NOTHING names the session of: the request names
+/// no `RoleSessionName` and the token carries no session-name claim, and "you must supply one
+/// or the other" (same reference). Fixed text: the two places a name may come from are the
+/// rule itself, so the sentence names neither the token nor the account.
+const SESSION_NAME_REQUIRED_MESSAGE: &str =
+    "RoleSessionName is required in the request or as the role_session_name claim of the \
+     identity token";
+
+/// How AWS words the refusal of an exchange whose two names DISAGREE: "if you supply both
+/// they must match exactly, including letter case" (same reference). Fixed text: neither
+/// name is echoed, so a refusal discloses nothing of the token to a caller that presented
+/// one it did not read.
+const SESSION_NAME_MISMATCH_MESSAGE: &str =
+    "RoleSessionName in the request must match the role_session_name claim of the identity \
+     token exactly, including letter case";
+
+/// How AWS words the refusal of a session-name CLAIM outside the bounds a role session name
+/// is held to: the claim "must meet the same length and character constraints as the
+/// `RoleSessionName` parameter" and "STS returns `InvalidIdentityToken` when the claim falls
+/// outside them" (same reference), so this is a defect of the TOKEN rather than of the
+/// request. Fixed text, stating the class the claim's value must fall in, the way the
+/// session-name class is stated for the name a SAML assertion carries.
+const SESSION_NAME_CLAIM_PATTERN_MESSAGE: &str =
+    "The role_session_name claim of the identity token must match [a-zA-Z_0-9+=,.@-]{2,64}";
+
 /// How AWS words the refusal of a value that is not a readable identity token, including one
 /// that carries no expiry at all: an ID token is a JSON Web Token, and an OAuth 2.0 ACCESS
 /// token presented in its place is the mistake the sentence names.
@@ -531,6 +562,80 @@ fn identity_of(token: &jwt::CompactJws, expiry: i64) -> WebIdentity {
                 .unwrap_or(UNIX_EPOCH),
         },
         claims: token.claims.clone(),
+    }
+}
+
+/// Why the session a web identity exchange would mint cannot be NAMED.
+///
+/// One variant per class AWS tells apart. The first is a defect of the TOKEN, which the
+/// caller maps to `InvalidIdentityToken`; the other two are defects of the REQUEST as a
+/// whole, which it maps to `ValidationError` — and each is stated with
+/// [`SessionNameDefect::message`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionNameDefect {
+    /// The token's session-name claim is not a role session name: it falls outside the
+    /// length or the character class [`super::is_role_session_name`] holds the parameter to,
+    /// or it is not a JSON string at all, so it is no name a session can be known by.
+    ClaimOutsideConstraints,
+    /// Neither the request nor the token names the session, and one of them must.
+    Unnamed,
+    /// Both name one and the two are not the same name, byte for byte.
+    Disagreeing,
+}
+
+impl SessionNameDefect {
+    /// The sentence AWS words for this class. Fixed text per class: neither name is echoed
+    /// back, so the refusal of a token the caller did not read discloses nothing of it.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::ClaimOutsideConstraints => SESSION_NAME_CLAIM_PATTERN_MESSAGE.to_string(),
+            Self::Unnamed => SESSION_NAME_REQUIRED_MESSAGE.to_string(),
+            Self::Disagreeing => SESSION_NAME_MISMATCH_MESSAGE.to_string(),
+        }
+    }
+}
+
+/// The name the session this exchange mints is known by: the `RoleSessionName` the request
+/// names, the session-name claim the TOKEN carries, or the refusal of an exchange nothing
+/// names the session of.
+///
+/// The rule, as the model states it for `AssumeRoleWithWebIdentityRequest$RoleSessionName`:
+/// an identity provider "can name the session instead, by including the
+/// `https://aws.amazon.com/role_session_name` claim in the identity token. When the token
+/// carries that claim, its value names the session; otherwise the `RoleSessionName`
+/// parameter names it. You must supply one or the other, and if you supply both they must
+/// match exactly, including letter case."
+///
+/// The claim is read FIRST, because a claim outside the bounds a role session name is held
+/// to is a defect of the token whatever the request names
+/// ([`SessionNameDefect::ClaimOutsideConstraints`]): "the `role_session_name` claim must meet
+/// the same length and character constraints as the `RoleSessionName` parameter", which is
+/// [`super::is_role_session_name`], this crate's one reading of them. A claim carrying JSON
+/// `null`, and one the token does not carry at all, name no session: the parameter names it,
+/// exactly as for a token whose issuer named none.
+///
+/// A token this emulator ITSELF issued carries no claim set here, so the parameter names the
+/// session of every exchange of one.
+pub fn session_name(
+    web_identity: &WebIdentity,
+    requested: Option<&str>,
+) -> Result<String, SessionNameDefect> {
+    let claimed = match web_identity.claims.get(SESSION_NAME_CLAIM) {
+        None | Some(::serde_json::Value::Null) => None,
+        Some(::serde_json::Value::String(claimed)) if super::is_role_session_name(claimed) => {
+            Some(claimed.as_str())
+        }
+        // Present and not a role session name: outside the length or the character class, or
+        // not a JSON string, which is no name either.
+        Some(_) => return Err(SessionNameDefect::ClaimOutsideConstraints),
+    };
+    match (requested, claimed) {
+        (Some(requested), Some(claimed)) if requested != claimed => {
+            Err(SessionNameDefect::Disagreeing)
+        }
+        (Some(named), _) | (None, Some(named)) => Ok(named.to_string()),
+        (None, None) => Err(SessionNameDefect::Unnamed),
     }
 }
 

@@ -42,6 +42,19 @@
 //! `MalformedPolicyDocument` and the parser's own diagnostic rather than as a defect of the
 //! token the request presents.
 //!
+//! ## What names the session
+//!
+//! The session this exchange mints is named by the token's own session-name claim where its
+//! issuer named one, and by the request's `RoleSessionName` otherwise: "your identity
+//! provider can name the session instead, by including the
+//! `https://aws.amazon.com/role_session_name` claim in the identity token … You must supply
+//! one or the other, and if you supply both they must match exactly, including letter case"
+//! (`AssumeRoleWithWebIdentityRequest$RoleSessionName`, this service's model) — which is why
+//! that member is not required of the request. The name decides the assumed-role ARN and the
+//! assumed role id the response reports, whichever place it came from, and the whole rule
+//! lives in [`crate::state::web_identity::session_name`]; the handler below states only
+//! which refusal each class it answers travels as.
+//!
 //! ## The session tags the exchange attaches
 //!
 //! A web identity can arrive TAGGED: an issuer that tags the identity its token names
@@ -204,16 +217,20 @@
 //!   without this condition creates a risk that a user from an unintended identity pool can
 //!   assume the role. For more information, see Trust policies for IAM roles in Basic
 //!   (Classic) authentication in the Amazon Cognito Developer Guide.
-//! * `RoleSessionName` (roleSessionNameType, len 2..64, pattern ^[\w+=,.@-]*$) **required** —
-//!   An identifier for the assumed role session. Typically, you pass the name or identifier
+//! * `RoleSessionName` (roleSessionNameType, len 2..64, pattern ^[\w+=,.@-]*$) — An
+//!   identifier for the assumed role session. Typically, you pass the name or identifier
 //!   that is associated with the user who is using your application. That way, the temporary
 //!   security credentials that your application will use are associated with that user. This
 //!   session name is included as part of the ARN and assumed role ID in the AssumedRoleUser
-//!   response element. For security purposes, administrators can view this field in
-//!   CloudTrail logs to help identify who performed an action in Amazon Web Services. Your
-//!   administrator might require that you specify your user name as the session name when you
-//!   assume the role. For more information, see sts:RoleSessionName . The regex used to
-//!   validate …
+//!   response element. Your identity provider can name the session instead, by including the
+//!   https://aws.amazon.com/role_session_name claim in the identity token. When the token
+//!   carries that claim, its value names the session; otherwise the RoleSessionName parameter
+//!   names it. You must supply one or the other, and if you supply both they must match
+//!   exactly, including letter case. STS returns ValidationError when the request omits the
+//!   RoleSessionName parameter and the token carries no role_session_name claim, or when the
+//!   two disagree. The role_session_name claim must meet the same length and character
+//!   constraints as the RoleSessionName parameter. STS returns InvalidIdentityToken when the
+//!   claim falls outside them. …
 //! * `WebIdentityToken` (clientTokenType, len 4..20000) **required** — The OAuth 2.0 access
 //!   token or OpenID Connect ID token that is provided by the identity provider. Your
 //!   application must get this token by authenticating the user who is using your application
@@ -424,6 +441,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(refuse_token)?;
 
+        // WHAT NAMES THE SESSION this exchange mints: the token's own session-name claim
+        // where its issuer named one, and the request's `RoleSessionName` otherwise — the
+        // model's rule for that member, held in one place
+        // (`crate::state::web_identity::session_name`). It is read here, with the rest of
+        // the token's evidence: a claim outside the bounds a role session name is held to is
+        // a defect of the TOKEN (`InvalidIdentityToken`), while a request that names no
+        // session at all and one whose two names disagree are defects of the request
+        // (`ValidationError`), both decided before anything about the role is.
+        let role_session_name = crate::state::web_identity::session_name(
+            &web_identity,
+            input.role_session_name.as_deref(),
+        )
+        .map_err(refuse_session_name)?;
+
         // The role ARN decides the account the session belongs to and the role name the
         // assumed-role ARN carries. Its length and character set are modelled, but being
         // an IAM role ARN of an account is not, so it is refused here.
@@ -539,10 +570,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // setting for the role" (this operation's model) and the identity token's own
         // lifetime is not among its bounds, so the session it vends is not shortened to it.
 
-        let assumed_role_id = format!("{}:{}", role.role_id, input.role_session_name);
+        let assumed_role_id = format!("{}:{}", role.role_id, role_session_name);
         let assumed_role_arn = sts_arn(
             &role.account,
-            &format!("assumed-role/{}/{}", role.role_name, input.role_session_name),
+            &format!("assumed-role/{}/{role_session_name}", role.role_name),
         );
         let session_identity = Identity {
             user_id: assumed_role_id.clone(),
@@ -692,6 +723,36 @@ fn refuse_token(defect: crate::state::web_identity::TokenDefect) -> AssumeRoleWi
         ),
     }
     .into()
+}
+
+/// The refusal AWS answers an exchange whose session cannot be NAMED with, and the sentence
+/// it states it with.
+///
+/// The CLASSES are decided by the rule itself ([`crate::state::web_identity::session_name`]);
+/// this is only which refusal each class travels as. A session-name CLAIM outside the bounds
+/// a role session name is held to is a defect of the token, so it is
+/// `InvalidIdentityToken` / HTTP 400 like every other reading of the token the exchange
+/// refuses; a request that names no session at all and one whose two names disagree are
+/// defects of the request, which STS answers `ValidationError` / HTTP 400.
+fn refuse_session_name(
+    defect: crate::state::web_identity::SessionNameDefect,
+) -> AssumeRoleWithWebIdentityError {
+    use crate::state::web_identity::SessionNameDefect;
+
+    let message = defect.message();
+    match defect {
+        SessionNameDefect::ClaimOutsideConstraints => {
+            AssumeRoleWithWebIdentityErrorModeled::InvalidIdentityTokenException(
+                InvalidIdentityTokenException {
+                    message: Some(message),
+                },
+            )
+            .into()
+        }
+        SessionNameDefect::Unnamed | SessionNameDefect::Disagreeing => {
+            crate::scaffolded::Scaffolded::validation_error(message)
+        }
+    }
 }
 
 // Why a presented value is not a web identity this emulator can federate, and the identity

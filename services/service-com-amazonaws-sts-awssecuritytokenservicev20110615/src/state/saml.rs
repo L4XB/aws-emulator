@@ -184,12 +184,6 @@ const RESPONSE_NOT_YET_VALID_MESSAGE: &str = "Response is not yet valid";
 const IDP_REJECTED_CLAIM_MESSAGE: &str =
     "The identity provider (IdP) reported that authentication failed.";
 
-/// The shortest and longest a role session name may be, and the characters it admits:
-/// `roleSessionNameType` (len 2..64, pattern `^[\w+=,.@-]*$`, this service's model), which
-/// the name an assertion carries is held to just as the one a request names is.
-const SESSION_NAME_MIN_CHARS: usize = 2;
-const SESSION_NAME_MAX_CHARS: usize = 64;
-
 /// Why a presented value is not a SAML 2.0 identity this service can federate.
 ///
 /// One variant per class AWS tells apart, in the order a verifier decides them. The caller
@@ -544,7 +538,10 @@ pub fn resolve(
     if session_name.is_empty() {
         return Err(AssertionDefect::SessionNameMissing);
     }
-    if !is_session_name(&session_name) {
+    // The name an assertion carries is held to `roleSessionNameType`'s own length and
+    // character class, just as the one a request names is: `super::is_role_session_name` is
+    // this crate's one reading of them.
+    if !super::is_role_session_name(&session_name) {
         return Err(AssertionDefect::SessionNamePattern);
     }
     let source_identity = named(SOURCE_IDENTITY_ATTRIBUTE).filter(|value| !value.is_empty());
@@ -1026,16 +1023,6 @@ fn element_text(
         .find(|node| is_element(node, namespace, local))
         .and_then(|node| node.text())
         .map(|text| text.trim().to_string())
-}
-
-/// Whether `name` is a role session name: `roleSessionNameType`'s own length and character
-/// class, which is what AWS holds the name an assertion carries to.
-fn is_session_name(name: &str) -> bool {
-    let characters = name.chars().count();
-    (SESSION_NAME_MIN_CHARS..=SESSION_NAME_MAX_CHARS).contains(&characters)
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_+=,.@-".contains(c))
 }
 
 /// `value` read as base64, with the whitespace a wrapped body carries ignored. The standard

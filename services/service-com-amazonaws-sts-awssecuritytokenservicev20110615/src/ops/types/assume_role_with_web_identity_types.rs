@@ -15,7 +15,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-sts-awssecuritytokenser
 #[derive(Debug, Clone, Default)]
 pub struct AssumeRoleWithWebIdentityInput {
     pub role_arn: String,
-    pub role_session_name: String,
+    pub role_session_name: Option<String>,
     pub web_identity_token: String,
     pub provider_id: Option<String>,
     pub policy_arns: Option<Vec<PolicyDescriptorType>>,

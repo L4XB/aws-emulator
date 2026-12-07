@@ -2164,6 +2164,35 @@ pub const COGNITO_IDENTITY_PROVIDER_NAME: &str = "cognito-identity.amazonaws.com
 // a CLAIM of it, so publishing them is part of reading the token rather than a rule of its
 // own.
 
+/// The shortest and the longest a ROLE SESSION NAME may be, and the characters it admits:
+/// `roleSessionNameType` (length 2..64, pattern `^[\w+=,.@-]*$`, this service's model).
+///
+/// The boundary walk holds the `RoleSessionName` a request NAMES to them. AWS holds a name
+/// the federated identity's own evidence carries to the very same bounds — the session-name
+/// attribute of a SAML assertion, and the session-name claim of a web identity token, each
+/// "must meet the same length and character constraints as the `RoleSessionName` parameter"
+/// — so [`is_role_session_name`] is this crate's ONE reading of them, and a name from either
+/// place is admitted exactly as a named one is.
+pub const SESSION_NAME_MIN_CHARS: usize = 2;
+
+/// See [`SESSION_NAME_MIN_CHARS`].
+pub const SESSION_NAME_MAX_CHARS: usize = 64;
+
+/// Whether `name` is a role session name: `roleSessionNameType`'s own length and character
+/// class ([`SESSION_NAME_MIN_CHARS`]).
+///
+/// Lengths are counted in CHARACTERS, the way the model's own length constraint is applied
+/// to the parameter, and the class is `\w` as AWS states it for this member — "upper- and
+/// lower-case alphanumeric characters with no spaces", underscores, and `=,.@-`.
+#[must_use]
+pub fn is_role_session_name(name: &str) -> bool {
+    let characters = name.chars().count();
+    (SESSION_NAME_MIN_CHARS..=SESSION_NAME_MAX_CHARS).contains(&characters)
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_+=,.@-".contains(c))
+}
+
 /// The modelled character class a session tag's key and value must satisfy
 /// (`tagKeyType` / `tagValueType`, this service's model): letters, separators, numbers
 /// and `_.:/=+-@`. The two shapes declare the same class, differing only in whether the

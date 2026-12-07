@@ -501,18 +501,6 @@ const OVERHANG_REACH: f32 = 0.25;
 /// over nothing.
 const OVERHANG_THICK: f32 = 0.3;
 
-/// How much better a PIECE of a cut run must agree with a character over its OWN ink than
-/// over that ink together with the stroke the cut severed for the piece to be named over its
-/// own ink alone ([`name_piece`]).
-///
-/// A margin rather than a hair: a character whose own stroke runs on over the columns of the
-/// one beside it — the bar of a `T`, the arm of an `L` — is complete inside its own columns
-/// and agrees with its character clearly better there than it does with the ink of its
-/// neighbour taken in as well, while a character whose stroke the cut cut short agrees with
-/// the character the rest of it is shaped like about as well as the whole of its stroke
-/// agrees with its own.
-const SEVERED_STROKE_MARGIN: f32 = 0.05;
-
 /// How closely a mark of PUNCTUATION must be named for a division of a run that is itself
 /// named as a letter or a figure to leave it ([`LookInside::punctuation`]): the ink must be
 /// that mark rather than merely be shaped a little like it.
@@ -2627,13 +2615,12 @@ fn name_region(
 ///
 /// Which of the two readings names the piece: the one that takes in the crossing stroke,
 /// since the stroke a cut severed is part of the character it was cut from — unless the
-/// piece's OWN ink agrees with a character a clear margin better ([`SEVERED_STROKE_MARGIN`]),
-/// which is what the ink beside a complete character says. A `T` whose bar runs on into the
-/// letter after it is a complete `T` either way and agrees with it best over its own ink,
-/// while a `T` whose bar was cut short agrees with the character the rest of it is shaped
-/// like no better than the whole of its bar agrees with a `T`. Where the piece's own ink
-/// leaves the reading OPEN — a bare stem, which is what a severed cross-stroke leaves — the
-/// crossing stroke settles it.
+/// piece's OWN ink agrees with a character better, which is what the ink beside a COMPLETE
+/// character says. A `T` whose bar runs on into the letter after it is a complete `T` either
+/// way and agrees with it best over its own ink, while a `T` whose bar was cut short agrees
+/// with the character the rest of it is shaped like no better than the whole of its bar agrees
+/// with a `T`. Where the piece's own ink leaves the reading OPEN — a bare stem, which is what a
+/// severed cross-stroke leaves — the crossing stroke settles it.
 fn name_piece(
     ink: &Ink,
     glyph: GlyphBox,
@@ -2659,13 +2646,16 @@ fn name_piece(
         // the page drew.
         //
         // A piece whose ink carries a stroke of its OWN keeps its own reading unless taking
-        // the crossing stroke in agrees as closely ([`SEVERED_STROKE_MARGIN`]): a mark the
-        // face draws with a serif, a tail or a flag is that character, and reading it off the
-        // ink of the neighbour the cut left in its columns would name it after a character the
-        // page never drew there.
+        // the crossing stroke in agrees at least as closely: the ink beyond a piece's own
+        // columns may be the stroke the cut severed, and it may as readily be the ink of the
+        // character beside it — the leg of an `A`, the tail of a `Q`, the arm of an `L` the
+        // page set tight against the letter after it — so a reading that takes it in and agrees
+        // with its character LESS closely than the piece's own ink does is a reading of the
+        // neighbour's ink. A mark the face draws with a serif, a tail or a flag is its own
+        // character, and naming it off its neighbour's ink reports a character the page never
+        // drew there.
         (Some(own), Some(crossing))
-            if own.stems.holds(own.ch)
-                || own.score <= crossing.score + SEVERED_STROKE_MARGIN =>
+            if own.stems.holds(own.ch) || own.score <= crossing.score =>
         {
             Some(crossing)
         }
@@ -4156,6 +4146,32 @@ mod separated_words;
 #[cfg(test)]
 #[path = "ocr/zzsweep.rs"]
 mod separated_words_of_another_face;
+
+/// The characters of a word drawn in ONE-STROKE LETTERFORMS, off the recogniser itself.
+///
+/// TODO: this file belongs at `src/state/ocr/one_stroke_letterforms.rs`, which is the module it
+/// is declared as; it is reached through a `#[path]` override only because the tooling that
+/// added it could create a file but not rename one. Rename it and drop the override on the next
+/// touch of this module.
+#[cfg(test)]
+#[path = "ocr/zzcedar.rs"]
+mod one_stroke_letterforms;
+
+/// The same over a page set in a PIXEL face.
+///
+/// TODO: this file belongs at `src/state/ocr/one_stroke_letterforms_of_a_pixel_face.rs`; see
+/// the note on [`one_stroke_letterforms`].
+#[cfg(test)]
+#[path = "ocr/zzcedar2.rs"]
+mod one_stroke_letterforms_of_a_pixel_face;
+
+/// The same over a page drawn SMALL on a wide sheet and submitted as it stands.
+///
+/// TODO: this file belongs at `src/state/ocr/one_stroke_letterforms_of_a_small_page.rs`; see
+/// the note on [`one_stroke_letterforms`].
+#[cfg(test)]
+#[path = "ocr/zzcedar3.rs"]
+mod one_stroke_letterforms_of_a_small_page;
 
 #[cfg(test)]
 mod tests {

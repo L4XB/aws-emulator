@@ -66,6 +66,7 @@
 //! ANSWERS is untouched by this: a template is only ever dropped once the ink it has left is
 //! too little to overtake the one that is winning.
 
+use std::cmp::Ordering;
 use std::sync::OnceLock;
 
 use embedded_graphics::draw_target::DrawTarget;
@@ -102,6 +103,25 @@ mod bounds;
 
 /// The side of the grid a mark and a template are compared on.
 const FINE: usize = 16;
+
+/// How far a template is moved over a mark's frame when the two are laid against each other:
+/// as they STAND and a cell every way around that.
+///
+/// Where a mark sits in its frame is measured off the line it stands on, and a line's baseline
+/// and capital height are themselves read off the marks it carries, so a stroke lands within
+/// about a cell of where the face that drew it lays it. The shift as the grids stand is first,
+/// because a stroke lands where the template lays it far more often than a cell off it.
+const SHIFTS: [(isize, isize); 9] = [
+    (0, 0),
+    (-1, -1),
+    (-1, 0),
+    (-1, 1),
+    (0, -1),
+    (0, 1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+];
 
 /// How many CHARACTERS the proportions shortlist for the fine comparison. The shortlist is
 /// of characters rather than of faces so that one character drawn in several faces cannot
@@ -214,6 +234,30 @@ const STANDS_APART: f32 = 0.15;
 /// two readings stand — so the window has to cover the spread a single stroke of difference
 /// accounts for at any of those sizes, and the sharp ink then settles which character it is.
 const TIED: f32 = 0.05;
+
+/// How much ink two characters must be DRAWN APART by, as a share of what one of them lays
+/// down in all, for that ink to tell the two of them apart ([`told_apart`]).
+///
+/// A stroke of a letterform — the leg of an `R`, the arm of an `F`, the stroke that closes the
+/// counter of an `8` — is a small part of the character it belongs to, and that is exactly the
+/// part the comparison over the whole grid cannot see. Below this the two cuts are the same ink
+/// but for the fraction of a cell two faces' renderings of one letterform differ by, which says
+/// nothing about which character the page drew.
+const DRAWN_APART: f32 = 0.04;
+
+/// How much of the ink one character lays down and the other does not a mark must carry for it
+/// to be that character rather than the other ([`told_apart`]): half of it, which is a stroke
+/// the page drew rather than the halo its rendering left beside one.
+const CARRIED_APART: f32 = 0.5;
+
+/// How much more of what two characters are drawn apart by a mark must carry for that ink to
+/// decide which of them it is ([`told_apart`]).
+///
+/// A margin rather than a hair: a page's own rendering takes part of every thin stroke away and
+/// leaves a halo beside every other, so the share of a stroke a mark carries is measured to
+/// within a good fraction of it, and a difference smaller than that is the rendering rather than
+/// the letterform.
+const APART_MARGIN: f32 = 0.15;
 
 /// How much ink a mark and a template may have shared in the cells a comparison has not
 /// reached, over and above what the rows left hold, before it gives up on that template: a
@@ -504,17 +548,7 @@ impl Grid {
         // The grids as they STAND first, and the eight shifts of them after: a stroke lands
         // where the template lays it far more often than a cell off it, so measuring that
         // one first leaves the others a figure to beat that is usually already the answer.
-        for (across, down) in [
-            (0, 0),
-            (-1, -1),
-            (-1, 0),
-            (-1, 1),
-            (0, -1),
-            (0, 1),
-            (1, -1),
-            (1, 0),
-            (1, 1),
-        ] {
+        for (across, down) in SHIFTS {
             let shared = self.shared_shifted(other, across, down, best * total / 2.0);
             best = best.max(2.0 * shared / total);
         }
@@ -1589,7 +1623,9 @@ fn sharp_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
 
 /// Which of `candidates` a mark is named as: the character its ink agrees with most, and
 /// where several agree with it as closely as the blurred grids can tell ([`TIED`]), the one
-/// of those whose ink the mark really shares most of.
+/// of those the ink tells apart from the rest — measured where the two characters are DRAWN
+/// APART ([`told_apart`]), and where that says nothing, the one whose ink the mark really
+/// shares most of.
 ///
 /// The blur is what lets a stroke that lands half a cell off its template's meet it at all,
 /// and it is also what makes a `t` and an `l`, a `D` and an `O`, a `6` and an `8` the same
@@ -1598,34 +1634,204 @@ fn sharp_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
 /// reported is the agreement itself, which is what every threshold downstream of the naming is
 /// measured in.
 ///
-/// Only the characters the blurred grids left TIED are measured on their sharp ink, and each
-/// of those only while it can still beat the sharpest found: what the ink as drawn is asked
-/// is which of the tied characters it shares most of, and a character the blur already
-/// separated is not one of them.
+/// Only the characters the blurred grids left TIED are measured that closely, and the pair
+/// comparison is of the ink the one lays down and the other does not: two characters that are
+/// the same letterform but for a stroke — the leg of an `R` against the bowl of a `P`, the
+/// foot of an `E` against the arm of an `F` — share so much of their ink that the share they
+/// do not is the only part of either that is evidence, and weighing the whole of two such
+/// grids against each other decides them on how well the bank's cut of the common part
+/// happens to fit instead.
 fn settled(mark: &Mark, candidates: &[Candidate], in_face: Option<usize>) -> Option<Candidate> {
     let best = candidates
         .iter()
         .copied()
         .reduce(|held, found| if found.score > held.score { found } else { held })?;
+    let sharp_of = |candidate: &Candidate| -> f32 {
+        let held = &bank()[candidate.held];
+        // The ink as the character is really drawn: over the character's own faces, or over
+        // the one face the reading is held to, where it is held to one ([`name_mark_in_face`]).
+        match in_face {
+            None => sharp_against(mark, held, 0.0),
+            Some(face) => sharp_in_face(mark, held, face, 0.0),
+        }
+    };
     let mut chosen: Option<Candidate> = None;
     let mut sharpest = 0.0f32;
     for candidate in candidates
         .iter()
         .filter(|candidate| candidate.score >= best.score - TIED)
     {
-        let held = &bank()[candidate.held];
-        // The ink as the character is really drawn: over the character's own faces, or over
-        // the one face the reading is held to, where it is held to one ([`name_mark_in_face`]).
-        let sharp = match in_face {
-            None => sharp_against(mark, held, sharpest),
-            Some(face) => sharp_in_face(mark, held, face, sharpest),
+        let sharp = sharp_of(candidate);
+        let nearer = match chosen.as_ref() {
+            None => true,
+            // What the two characters are drawn APART by decides between them where it is
+            // ink enough to decide anything; where it is not, the ink as each of them draws
+            // it does.
+            Some(held) => match told_apart(mark, candidate, held) {
+                Some(Ordering::Greater) => true,
+                Some(_) => false,
+                None => sharp > sharpest,
+            },
         };
-        if chosen.is_none() || sharp > sharpest {
+        if nearer {
             chosen = Some(*candidate);
             sharpest = sharp;
         }
     }
     Some(chosen.unwrap_or(best))
+}
+
+/// Which of two characters a mark's ink is, measured ONLY where the two are DRAWN APART:
+/// `Greater` for `one`, `Less` for `other`, and `None` where the two are not drawn apart
+/// enough for that ink to say anything.
+///
+/// Two characters cut from one letterform — an `R` and a `P`, an `E` and an `F`, a `G` and a
+/// `C`, an `O` and a `Q` — lay most of their ink in the same cells, and at the size a page is
+/// drawn at that common ink is the greater part of either grid. A comparison over the WHOLE
+/// grid is then settled by how exactly the bank's cut of that common part meets the page's own
+/// rendering of it, which is evidence about the bank's faces and not about which character the
+/// page drew: the one part of either grid that IS evidence is the ink the one character lays
+/// down and the other does not — the leg, the arm, the stroke that closes a counter — and
+/// whether the mark carries it.
+///
+/// Measured in ONE face, and on the ink as each character is really drawn: the ink of two cuts
+/// from two different faces differs by the faces' own letterforms as much as by the two
+/// characters, and the blur that lets a stroke landing half a cell off its template's still
+/// meet it is also what would spread that one stroke of difference over the cells the two
+/// characters share. What covers that half cell here is the SHIFT: the two cuts are laid over
+/// the mark at the one shift that fits the ink BOTH of them draw best, which is most of either
+/// grid, and the ink they are drawn apart by is then measured where it really stands.
+fn told_apart(mark: &Mark, one: &Candidate, other: &Candidate) -> Option<Ordering> {
+    // Only two characters of ONE CLASS, neither of them a bare STEM, are told apart this way.
+    //
+    // A figure and the letter it was cut from — a `0` and an `O`, a `5` and an `S`, a `1` and an
+    // `l` — are one letterform at two proportions, so the ink the one lays down and the other
+    // does not is the proportion rather than a stroke: which of the two such a mark is, is the
+    // width's to say ([`set_apart`]) and the word's ([`Alike`]), and this has nothing to add to
+    // it. The bare stems are the same case over again: a face draws its capital i, its small l,
+    // its figure one and its bar as one bar but for a serif, a foot or a flag, so WHICH of them
+    // a bar is, is what the face that drew it says and the word it stands in settles
+    // ([`StemSet`], [`super::settle_stems`]) — and a serif the page's own rendering left a
+    // fraction of may not stand for the letter instead.
+    if !one.ch.is_ascii_alphanumeric()
+        || !other.ch.is_ascii_alphanumeric()
+        || one.ch.is_ascii_digit() != other.ch.is_ascii_digit()
+        || STEMS.contains(&one.ch)
+        || STEMS.contains(&other.ch)
+    {
+        return None;
+    }
+    let (held_one, held_other) = (&bank()[one.held], &bank()[other.held]);
+    let cut_in = |glyph: &'static Glyph, face: usize| -> Option<&'static Mark> {
+        glyph
+            .faces
+            .iter()
+            .find(|cut| cut.face == face)
+            .map(|cut| &cut.ink)
+    };
+    // A face that draws BOTH characters: the face either of them was read from where that
+    // face draws the other too, and any face of the bank that draws both otherwise.
+    let face = [one.face, other.face]
+        .into_iter()
+        .flatten()
+        .chain(held_one.faces.iter().map(|cut| cut.face))
+        .find(|face| cut_in(held_one, *face).is_some() && cut_in(held_other, *face).is_some())?;
+    let (cut_one, cut_other) = (cut_in(held_one, face)?, cut_in(held_other, face)?);
+    // The cell a cut lays over the mark's cell `row`, `column` when it is moved `across` cells
+    // right and `down` cells down; nothing, where that takes it outside the frame.
+    let laid = |cut: &Mark, row: usize, column: usize, (across, down): (isize, isize)| -> f32 {
+        let (row, column) = (row as isize + down, column as isize + across);
+        if (0..FINE as isize).contains(&row) && (0..FINE as isize).contains(&column) {
+            cut.sharp.cells[row as usize * FINE + column as usize]
+        } else {
+            0.0
+        }
+    };
+    // Where the two cuts stand against the mark: the shift of them that lays the ink BOTH
+    // characters draw — most of either grid — over the mark's own best. The two are moved
+    // TOGETHER, so the ink they are drawn apart by is measured at the one place their common ink
+    // says they stand.
+    let shared = |shift: (isize, isize)| -> f32 {
+        let mut shared = 0.0f32;
+        for row in 0..FINE {
+            for column in 0..FINE {
+                let common =
+                    laid(cut_one, row, column, shift).min(laid(cut_other, row, column, shift));
+                shared += mark.sharp.cells[row * FINE + column].min(common);
+            }
+        }
+        shared
+    };
+    let shift = SHIFTS
+        .iter()
+        .copied()
+        .map(|shift| (shared(shift), shift))
+        .reduce(|held, found| if found.0 > held.0 { found } else { held })
+        .map_or((0, 0), |(_, shift)| shift);
+    // How much of the ink the one cut lays down and the other does not the mark carries, as a
+    // share of that ink, where there is ink enough of it to measure ([`DRAWN_APART`]).
+    let floor = DRAWN_APART * (cut_one.sharp.ink + cut_other.sharp.ink) / 2.0;
+    let carried = |ours: &Mark, theirs: &Mark| -> Option<f32> {
+        // The ink `ours` lays down and `theirs` does not, where the two stand against the mark.
+        let mut only = [0f32; FINE * FINE];
+        let mut apart = 0.0f32;
+        for row in 0..FINE {
+            for column in 0..FINE {
+                let difference =
+                    (laid(ours, row, column, shift) - laid(theirs, row, column, shift)).max(0.0);
+                only[row * FINE + column] = difference;
+                apart += difference;
+            }
+        }
+        if apart <= floor {
+            return None;
+        }
+        // How much of that ink the mark carries, over a one-cell search of the stroke's OWN:
+        // one face draws the leg of an `R` or the arm of an `F` at an angle another draws
+        // straighter, and the page's own rendering lays every stroke down a fraction of a cell
+        // from where the face that cut the template laid it, so the stroke stands a cell from
+        // where this face lays it — as a WHOLE. Ink that meets it a cell one way in one place
+        // and a cell the other way in another is not that stroke: it is the ink of the strokes
+        // BOTH characters draw, the terminals of a `C` either side of the bar of a `G`.
+        let carried = SHIFTS
+            .iter()
+            .map(|(across, down)| {
+                let mut carried = 0.0f32;
+                for row in 0..FINE {
+                    for column in 0..FINE {
+                        let (at_row, at_column) = (row as isize + down, column as isize + across);
+                        if !(0..FINE as isize).contains(&at_row)
+                            || !(0..FINE as isize).contains(&at_column)
+                        {
+                            continue;
+                        }
+                        carried += mark.sharp.cells[row * FINE + column]
+                            .min(only[at_row as usize * FINE + at_column as usize]);
+                    }
+                }
+                carried
+            })
+            .fold(0.0f32, f32::max);
+        Some(carried / apart)
+    };
+    let decide = |ours: f32, theirs: f32| match () {
+        () if ours - theirs > APART_MARGIN => Some(Ordering::Greater),
+        () if theirs - ours > APART_MARGIN => Some(Ordering::Less),
+        () => None,
+    };
+    match (carried(cut_one, cut_other), carried(cut_other, cut_one)) {
+        // One character is the other AND A STROKE MORE: the mark is that character where it
+        // carries the stroke, and the other where it does not.
+        (Some(one), None) => decide(one, CARRIED_APART),
+        (None, Some(other)) => decide(CARRIED_APART, other),
+        // Each of the two lays down ink the other does not, or neither does: they are not one
+        // letterform and a stroke, but two letterforms — a flat side against a bowl, a
+        // shoulder against a bar — and which of THOSE a mark is, is what the ink as each of
+        // them is drawn and how straight each of their sides runs already measure
+        // ([`sharp_against`], [`sides_of`]) over the whole of either grid, where a difference
+        // of letterform stands.
+        _ => None,
+    }
 }
 
 /// The character `mark` is drawn with, over the bank, by the three steps of [`recognise`].
@@ -1640,6 +1846,13 @@ fn name_mark(mark: &Mark) -> Option<Named> {
 /// that face's. Only the ONE face is measured, which is a fraction of the comparison against
 /// the whole bank, and every character of it is: the shortlist [`candidates`] narrows to is
 /// what makes comparing the whole bank affordable, and there is nothing to narrow here.
+///
+/// Measured exactly as the comparison against the whole bank measures a character
+/// ([`agreed_against`]), the distance in everything but the grid ([`apart_of`]) included: what
+/// this reading is FOR is to be weighed against the one the bank gave ([`super::settle_faces`]),
+/// and two agreements measured against different costs cannot be weighed against each other at
+/// all — the one measured against the lesser cost stands higher for having been measured that
+/// way rather than for agreeing with the ink any better.
 fn name_mark_in_face(mark: &Mark, face: usize) -> Option<Named> {
     if mark.fine.ink <= 0.0 {
         return None;
@@ -1651,7 +1864,7 @@ fn name_mark_in_face(mark: &Mark, face: usize) -> Option<Named> {
             continue;
         };
         let floor = held.poorest().unwrap_or(NAMING_FLOOR);
-        let apart = SHAPE_APART * mark.shape_apart(&cut.ink);
+        let apart = apart_of(mark, &cut.ink);
         let agreed = mark.agreement_above(&cut.ink, floor + apart);
         if agreed <= floor + apart {
             continue;
@@ -1704,13 +1917,16 @@ fn stems_of(mark: &Mark, best: &Candidate) -> StemSet {
 /// How well `mark`'s ink agrees with the character `glyph` AS ONE FACE of the bank cuts it, by
 /// the measure the naming is scored by, or `floor` where that face agrees no better than that
 /// — a face that does not draw the character included.
+///
+/// The same measure as [`name_mark_in_face`] scores that face's own reading by, since the two
+/// are weighed against each other ([`super::settle_faces`]).
 fn agreed_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
     glyph
         .faces
         .iter()
         .find(|cut| cut.face == face)
         .map_or(floor, |cut| {
-            let apart = SHAPE_APART * mark.shape_apart(&cut.ink);
+            let apart = apart_of(mark, &cut.ink);
             let agreed = mark.agreement_above(&cut.ink, floor + apart);
             if agreed > floor + apart {
                 agreed - apart

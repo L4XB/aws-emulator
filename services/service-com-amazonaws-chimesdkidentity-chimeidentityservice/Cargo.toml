@@ -34,6 +34,9 @@ tracing = { workspace = true }
 # already in this workspace's dependency set, so the service adds no new locked crate.
 sha2 = { workspace = true }
 hex = { workspace = true }
+# Escapes the Pinpoint application id a `ResourceArn` carries into the one URI path
+# component it occupies, before the existence hop to Pinpoint is addressed with it.
+percent-encoding = "2.3"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

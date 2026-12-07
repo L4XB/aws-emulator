@@ -20,9 +20,11 @@
 //! grounded in what the owning service said, never in this service's silence.
 //!
 //! Nothing here reads or writes this service's own store, and the only values that reach the
-//! request are the application id the `ResourceArn` carries, the Region (held to the ARN
-//! grammar's own label form before it can land in an authority) and the emulator's own
-//! credential, which the shared signer puts in the `Authorization` header and nowhere else.
+//! request are the application id the `ResourceArn` carries (escaped into the ONE path
+//! component it is, so the id the ARN names is the id the question is about), the Region (held
+//! to the ARN grammar's own label form before it can land in an authority) and the emulator's
+//! own credential, which the shared signer puts in the `Authorization` header and nowhere
+//! else.
 
 use ::aws_smithy_runtime_api::client::http::HttpConnector;
 use ::aws_smithy_types::body::SdkBody;
@@ -93,7 +95,10 @@ async fn answers_no_such_application(
     let host = format!("{PINPOINT_ENDPOINT_PREFIX}.{region}.amazonaws.com");
     let Ok(mut request) = ::http::Request::builder()
         .method("GET")
-        .uri(format!("https://{host}{APPS_SPACE}/{application_id}"))
+        .uri(format!(
+            "https://{host}{APPS_SPACE}/{}",
+            uri_component(application_id)
+        ))
         .header("host", &host)
         .header("accept", "application/json")
         .body(Vec::new())
@@ -125,6 +130,23 @@ async fn answers_no_such_application(
     };
     answer.status().as_u16() == NOT_FOUND_STATUS
         && named_error_shape(&answer).as_deref() == Some(NOT_FOUND)
+}
+
+/// One caller value as the single URI component it occupies: every byte outside the ASCII
+/// alphanumerics escaped, through the maintained coder for that encoding.
+///
+/// The application id lands in a PATH component, and the resource field it is read out of
+/// admits any characters after the first (`ResourceArn` is `ChimeArn`,
+/// `smithy_query(query="operation",operation="RegisterAppInstanceUserEndpoint")`) — so an id
+/// carrying `/` would address a further path segment, one carrying `?` or `#` would move its
+/// tail into a query or a fragment, one carrying `%` would be read as the escape it spells,
+/// and one carrying a space or a control byte would not assemble a request at all. Escaped,
+/// every such id is one component that reads back as itself, which is what makes the answer an
+/// answer about the id the `ResourceArn` names; over-encoding an unreserved byte names the
+/// same component (RFC 3986 section 2.1).
+fn uri_component(value: &str) -> String {
+    ::percent_encoding::utf8_percent_encode(value, ::percent_encoding::NON_ALPHANUMERIC)
+        .to_string()
 }
 
 /// The error SHAPE a rendered failure names, read from the two places a JSON failure carries

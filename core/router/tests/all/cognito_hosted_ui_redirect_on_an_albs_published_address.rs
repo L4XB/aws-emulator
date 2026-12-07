@@ -63,7 +63,13 @@ use crate::elbv2_published_address_enforces_its_web_acl::{build_router, dialable
 
 /// The Region the network, the load balancer, the certificate and the first user pool belong
 /// to — the Region the shared helpers above sign their own calls for.
-const REGION: &str = "us-east-1";
+///
+/// `pub(crate)`, with the setup helpers below, so the sibling suite that dials the same
+/// published address with a session cookie of its own
+/// (`cognito_hosted_ui_forged_session_on_an_albs_published_address`) builds its pool, its
+/// certificate and its load balancer through these very calls rather than a second copy of
+/// them.
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The Region the LAST pool is created in, so the host its domain prefix resolves to is read
 /// from the pool's own ARN rather than from the load balancer's Region.
@@ -74,18 +80,18 @@ const ELB_VERSION: &str = "2015-12-01";
 
 /// The body the routing action behind each authentication action answers with, which a client
 /// sees only when the action in front of it let the request through.
-const PROTECTED_BODY: &str = "protected";
+pub(crate) const PROTECTED_BODY: &str = "protected";
 
 /// The path on the load balancer's own name the authorization answer comes back to, which is
 /// the callback an app client registers.
-const CALLBACK_PATH: &str = "/oauth2/idpresponse";
+pub(crate) const CALLBACK_PATH: &str = "/oauth2/idpresponse";
 
 /// The path a user pool's domain serves its authorization endpoint at.
-const AUTHORIZE_PATH: &str = "/oauth2/authorize";
+pub(crate) const AUTHORIZE_PATH: &str = "/oauth2/authorize";
 
 /// The name of the cookie the redirect hands out, which is what ties the answer the identity
 /// provider sends to the request that was redirected.
-const NONCE_COOKIE: &str = "AWSALBAuthNonce";
+pub(crate) const NONCE_COOKIE: &str = "AWSALBAuthNonce";
 
 /// How long one dial of the published address waits for its answer, and how long a wait for
 /// work the clock owes may take before it is a failure, with how long between two looks.
@@ -133,14 +139,18 @@ async fn query(
 }
 
 /// One member of a form body.
-fn p(name: &str, value: &str) -> (String, String) {
+pub(crate) fn p(name: &str, value: &str) -> (String, String) {
     (name.to_string(), value.to_string())
 }
 
 /// One ELBv2 call that must succeed. The credential scope names THIS model's own routing key,
 /// which is how an ELBv2 request is addressed at the model rather than at the Classic one it
 /// shares an endpoint with.
-async fn elbv2(router: &MultiServiceRouter, action: &str, members: &[(String, String)]) -> String {
+pub(crate) async fn elbv2(
+    router: &MultiServiceRouter,
+    action: &str,
+    members: &[(String, String)],
+) -> String {
     let (status, body) = query(
         router,
         "elasticloadbalancingv2",
@@ -235,19 +245,19 @@ fn as_str(what: &str, body: &Value, member: &str) -> String {
 /// What one user pool of this suite contributes to the authorization request: the ARN the
 /// action names it by, the hosted-UI domain prefix Amazon Cognito holds for it, and the app
 /// client the request asks as.
-struct PoolClient {
+pub(crate) struct PoolClient {
     /// The case this pool and client stand for, quoted by every assertion about them.
-    case: &'static str,
-    pool_arn: String,
-    domain: String,
-    client_id: String,
+    pub(crate) case: &'static str,
+    pub(crate) pool_arn: String,
+    pub(crate) domain: String,
+    pub(crate) client_id: String,
 }
 
 impl PoolClient {
     /// The host the authorization endpoint of this pool's hosted-UI domain is served at: the
     /// prefix Amazon Cognito holds under its own regional name for a domain, in the Region the
     /// pool's ARN names (`CreateUserPoolDomain$Domain`).
-    fn hosted_ui_host(&self) -> String {
+    pub(crate) fn hosted_ui_host(&self) -> String {
         format!(
             "{domain}.auth.{region}.amazoncognito.com",
             domain = self.domain,
@@ -273,7 +283,7 @@ fn region_of(arn: &str) -> String {
 /// and each `ClientId`. The callback registered on the client is asserted here, so a row that
 /// later compares the redirect's `redirect_uri` against it is comparing two values this
 /// emulator produced independently.
-async fn hosted_ui_pool(
+pub(crate) async fn hosted_ui_pool(
     router: &MultiServiceRouter,
     region: &str,
     case: &'static str,
@@ -365,7 +375,7 @@ fn private_ca_arn() -> String {
 
 /// Request one private certificate, look at `DescribeCertificate` until Certificate Manager
 /// reports it `ISSUED`, and answer the ARN it minted.
-async fn issued_certificate(router: &MultiServiceRouter, domain: &str) -> String {
+pub(crate) async fn issued_certificate(router: &MultiServiceRouter, domain: &str) -> String {
     let requested = acm(
         router,
         "RequestCertificate",
@@ -402,7 +412,7 @@ async fn issued_certificate(router: &MultiServiceRouter, domain: &str) -> String
 /// Create one internet-facing Application Load Balancer and answer its ARN and the address it
 /// publishes — reported once the load balancer carries the state the clock owes it, which is
 /// what a client waits for before sending traffic.
-async fn load_balancer(
+pub(crate) async fn load_balancer(
     router: &MultiServiceRouter,
     name: &str,
     subnets: &[String],
@@ -465,7 +475,7 @@ async fn wait_until_active(router: &MultiServiceRouter, arn: &str) {
 
 /// An `authenticate-cognito` action's members at action order 1: the pool, its app client and
 /// the hosted-UI domain, plus the scope and the behaviour where the row states them.
-fn authenticate_cognito(
+pub(crate) fn authenticate_cognito(
     pool: &PoolClient,
     scope: Option<&str>,
     on_unauthenticated: Option<&str>,
@@ -490,7 +500,7 @@ fn authenticate_cognito(
 /// The `fixed-response` action at action order 2, which is the routing action every rule here
 /// ends with: "[e]ach rule must include exactly one of the following routing actions ... and
 /// it must be the last action to be performed" (`Action`).
-fn fixed_response() -> Vec<(String, String)> {
+pub(crate) fn fixed_response() -> Vec<(String, String)> {
     vec![
         p("Actions.member.2.Type", "fixed-response"),
         p("Actions.member.2.Order", "2"),
@@ -512,7 +522,7 @@ fn guarded(
 }
 
 /// Create the HTTPS:443 listener whose DEFAULT actions are `actions`, and answer its ARN.
-async fn create_listener(
+pub(crate) async fn create_listener(
     router: &MultiServiceRouter,
     lb_arn: &str,
     certificate_arn: &str,
@@ -536,7 +546,7 @@ async fn create_listener(
 }
 
 /// Add one rule at `priority` matching `pattern` and carrying `actions`.
-async fn create_rule(
+pub(crate) async fn create_rule(
     router: &MultiServiceRouter,
     listener_arn: &str,
     priority: i32,
@@ -554,25 +564,36 @@ async fn create_rule(
 }
 
 /// What one answer on the published address carried.
-struct Dialled {
-    status: u16,
-    location: String,
-    set_cookie: String,
-    body: String,
+///
+/// `pub(crate)` with [`dial`]: the sibling suite that dials the same published address with a
+/// session cookie of its own reads one definition of the exchange rather than a second copy.
+pub(crate) struct Dialled {
+    pub(crate) status: u16,
+    pub(crate) location: String,
+    /// Every `Set-Cookie` the answer carried, joined, so a nonce beside another cookie is seen.
+    pub(crate) set_cookie: String,
+    pub(crate) body: String,
 }
 
-/// Dial the published address over TLS and send one request for `path`, as a browser handed
-/// that address does: no AWS credential, no redirect followed, the answer as it arrived.
+/// Dial the published address over TLS and send one request for `path`, presenting `cookie`
+/// where the caller presents one — as a browser handed that address does: no AWS credential, no
+/// redirect followed, the answer as it arrived.
 ///
 /// The exchange runs on a blocking thread, so the listener it addresses — a task of this same
 /// runtime — is served while the call waits for the answer. The client does not verify the
 /// certificate the listener presents, which is what a client of a local emulator does; what is
 /// under test here is what the listener ANSWERS, not which certificate it holds (the ELBv2
 /// crate's own `alb_https_listener_tls` suite asserts that).
-async fn dial(case: &str, published: &str, path: &str) -> Dialled {
+pub(crate) async fn dial(
+    case: &str,
+    published: &str,
+    path: &str,
+    cookie: Option<&str>,
+) -> Dialled {
     let url = format!("https://{published}{path}");
     let named = case.to_string();
     let dialled = url.clone();
+    let carried = cookie.map(str::to_string);
     tokio::task::spawn_blocking(move || {
         let client = ::reqwest::blocking::Client::builder()
             .danger_accept_invalid_certs(true)
@@ -580,20 +601,27 @@ async fn dial(case: &str, published: &str, path: &str) -> Dialled {
             .timeout(DIAL_DEADLINE)
             .build()
             .expect("a TLS client");
-        let answered = client.get(&dialled).send().unwrap_or_else(|error| {
+        let mut request = client.get(&dialled);
+        if let Some(carried) = &carried {
+            request = request.header("cookie", carried);
+        }
+        let answered = request.send().unwrap_or_else(|error| {
             panic!("case {named:?}: the published address {dialled} answered nothing: {error}")
         });
         let status = answered.status().as_u16();
-        let header = |name: &str| {
-            answered
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or_default()
-                .to_string()
-        };
-        let location = header("location");
-        let set_cookie = header("set-cookie");
+        let location = answered
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let set_cookie = answered
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect::<Vec<&str>>()
+            .join("; ");
         let body = answered.text().unwrap_or_default();
         Dialled {
             status,
@@ -608,7 +636,7 @@ async fn dial(case: &str, published: &str, path: &str) -> Dialled {
 
 /// The RAW (still percent-encoded) value of one query parameter of `location`, or `None` when
 /// the URL carries no such parameter.
-fn parameter(location: &str, name: &str) -> Option<String> {
+pub(crate) fn parameter(location: &str, name: &str) -> Option<String> {
     let query = location.split_once('?')?.1;
     query
         .split('&')
@@ -761,7 +789,7 @@ async fn the_published_address_redirects_an_unauthenticated_request_to_the_pools
 
     for row in rows {
         let pool = &pools[row.pool];
-        let answered = dial(row.case, &published, row.path).await;
+        let answered = dial(row.case, &published, row.path, None).await;
         assert_eq!(
             answered.status, row.status,
             "case {:?}: expected HTTP {} on {published}, got {} with {:?} and body {:?}",

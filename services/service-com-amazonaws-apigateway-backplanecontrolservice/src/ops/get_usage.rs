@@ -4,9 +4,10 @@
 //! Gets the usage data of a usage plan in a specified time interval.
 //!
 //! HAND-IMPLEMENTED. The scaffold's header is gone because the operation is written: the
-//! answer is computed from the usage the `execute-api` data plane recorded for the plan's
-//! API keys (`crate::state::usage`) and from the plan's own `quota`, and nothing is
-//! synthesised per request.
+//! answer is computed from the usage RECORDED for the plan's API keys — what the
+//! `execute-api` data plane counted and what a grant of a remaining quota wrote
+//! (`crate::state::usage`) — and from the plan's own `quota`, and nothing is synthesised per
+//! request: a key the plan meters that holds no such record is indexed by nothing.
 //!
 //! A REPORT, so it takes a shared read of the store and writes nothing: reading the usage
 //! data must not change what a later caller sees, and in particular must not consume or
@@ -118,13 +119,14 @@ impl<Eng> GetUsage<Eng> {
     }
 }
 
-/// The API keys one read of a plan's usage data reports, in the order the plan's
-/// associations were added in — the sequence a page of the report is cut out of.
+/// The API keys the plan METERS, in the order its associations were added in — the sequence a
+/// `keyId` is resolved against and a page of the report is cut out of.
 ///
 /// Each association is joined against the API key record it names
 /// (`ComAmazonawsApigatewayBackplanecontrolserviceState::usage_plan_key`), so a key the
-/// account no longer holds is in no report: the usage data is "indexed over the API keys in
-/// a usage plan" (`Usage$items`), which is the keys the plan meters and that still exist.
+/// account no longer holds names nothing of this plan. Metering a key is NOT by itself usage
+/// of it, so which of these keys a report is indexed by is a further question, answered from
+/// the usage each one holds (`crate::state::reported_daily_usage`).
 fn metered_key_ids(
     store: &crate::state::ComAmazonawsApigatewayBackplanecontrolserviceState,
     usage_plan_id: &str,
@@ -183,7 +185,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names no usage data of this plan: it is refused as the key identifier of a usage
         // report it is — this operation's own sentence, not the one an API key's reader or
         // the grant of a remaining quota answers — rather than served a report of every key
-        // or an empty one.
+        // or an empty one. A key the plan DOES meter is a key of this report, whether or not
+        // it has usage data to show under it: a key with none narrows the report to nothing.
         let metered = metered_key_ids(&store, &input.usage_plan_id);
         let selected = match input.key_id.as_deref() {
             None => metered,
@@ -206,22 +209,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(message),
                 })
             })?;
-        // What is indexed is the keys the plan METERS: the usage data is "indexed over the
-        // API keys in a usage plan" (`Usage$items`), so every one of them carries a daily
-        // log, whether or not it sent anything over the interval. A key that sent nothing is
-        // reported as the days it sent nothing on — `[0, remaining]` per day, the entry the
-        // member's own example opens with — which is what the period counted for it and what
-        // the next request from it would be admitted against; omitting it would report a key
-        // the plan meters as a key the plan does not have.
+        // What is indexed is the keys that HAVE usage data over those days: the usage data is
+        // "daily logs of used and remaining quotas, over the specified time interval indexed
+        // over the API keys in a usage plan" (`Usage$items`), so a key appears under the index
+        // once a log of it exists — a request the data plane counted for it, or a grant of a
+        // remaining quota made to it. Metering a key records no usage of it, so a key the plan
+        // meters that holds neither is reported under no key at all, and a plan none of whose
+        // keys holds any is reported as the empty index: the map is how a caller learns WHICH
+        // keys have usage data in the interval.
         //
-        // The usage data is paged over the KEYS it is indexed by, which is what `position`
-        // and `limit` walk here; `minted_page_of` applies the documented default and maximum
-        // page size, hands back this store's own continuation token rather than a key's id,
-        // and refuses a cursor naming no metered key of this plan.
+        // The usage data is paged over the KEYS it is indexed by — the same set, so a page
+        // walks only keys the report carries. `position` and `limit` walk it here;
+        // `minted_page_of` applies the documented default and maximum page size, hands back
+        // this store's own continuation token rather than a key's id, and refuses a cursor
+        // naming no reported key of this plan.
+        let reported: Vec<String> = selected
+            .into_iter()
+            .filter(|key_id| {
+                store.holds_usage_data(&input.usage_plan_id, key_id, from, through)
+            })
+            .collect();
         let page = crate::state::minted_page_of(
             &store.page_token_key(),
             &crate::state::listing_scope(Self::NAME, &[&input.usage_plan_id]),
-            &selected,
+            &reported,
             input.position.as_deref(),
             input.limit,
         )
@@ -230,18 +241,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(message),
                 })
             })?;
-        // Each key's daily log of used and remaining quota, from the one accounting the
-        // data plane writes it into: "daily logs of used and remaining quotas, over the
-        // specified time interval indexed over the API keys in a usage plan", each entry
-        // "of the format [used quota, remaining quota]" (`Usage$items`).
+        // Each reported key's daily log of used and remaining quota, from the one accounting
+        // the data plane and the grant write it into: "daily logs of used and remaining
+        // quotas, over the specified time interval indexed over the API keys in a usage
+        // plan", each entry "of the format [used quota, remaining quota]" (`Usage$items`).
         let items = page
             .ids
             .iter()
-            .map(|key_id| {
-                (
-                    key_id.clone(),
-                    store.daily_usage(&input.usage_plan_id, key_id, from, through),
-                )
+            .filter_map(|key_id| {
+                let log =
+                    store.reported_daily_usage(&input.usage_plan_id, key_id, from, through)?;
+                Some((key_id.clone(), log))
             })
             .collect();
         Ok(Paged::new(
@@ -254,8 +264,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 end_date: Some(crate::state::usage_date_string(through)),
                 // The report's index of keys, written whether or not it indexes anything:
                 // `Usage$items` is the map the days are reported UNDER, not a page of a
-                // collection, so a plan whose keys sent nothing over the interval is
-                // reported as the empty index rather than no index at all.
+                // collection, so a plan none of whose keys holds usage data over the
+                // interval is reported as the empty index rather than no index at all.
                 items: Some(items),
                 position: page.next_position.clone(),
             },

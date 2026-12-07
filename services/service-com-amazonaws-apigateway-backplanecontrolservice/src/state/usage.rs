@@ -150,6 +150,28 @@ impl UsageLog {
             .fold(0i64, i64::saturating_add)
     }
 
+    /// Whether this pair HOLDS usage data over the days `from` through `through`, both
+    /// included: a counted request on one of those days, or a grant whose own period covers
+    /// one of them.
+    ///
+    /// What makes a `(usage plan, API key)` pair part of a report rather than part of the
+    /// plan's association list: a record of this pair's usage comes into being when a metered
+    /// request is counted for it or a remaining quota is granted to it, and until one of those
+    /// has happened the pair holds no usage data for any day.
+    ///
+    /// A grant intersects the interval when it was made on or before its last day and reaches
+    /// back to or past its first one, which is the same reach [`Self::grant_covering`] reads a
+    /// single day through.
+    pub fn holds_data_between(&self, from: NaiveDate, through: NaiveDate) -> bool {
+        self.per_day
+            .range(from..=through)
+            .any(|(_, counted)| *counted > 0)
+            || self
+                .grants
+                .range(..=through)
+                .any(|(_, grant)| grant.through >= from)
+    }
+
     /// Count one request sent on `day`, forgetting the counts that fell outside the window
     /// a report may cover ([`MAX_USAGE_INTERVAL_DAYS`]).
     fn record(&mut self, day: NaiveDate) {
@@ -355,6 +377,9 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
     /// including the day — so a day in a new period reports the whole budget again however
     /// much the one before it consumed. A pair metered by no quota has no budget to count
     /// down and reports `QuotaSettings$limit`'s own default of zero remaining.
+    ///
+    /// What a pair WITH usage data reads as; whether a pair has any at all is
+    /// [`Self::reported_daily_usage`]'s question, and a reader of a report asks that one.
     pub fn daily_usage(
         &self,
         usage_plan_id: &str,
@@ -375,6 +400,44 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
             day = next;
         }
         entries
+    }
+
+    /// Whether one `(usage plan, API key)` pair HOLDS usage data over the days `from` through
+    /// `through` — the question a report's index of keys is answered from.
+    ///
+    /// A pair's usage data is CREATED by the usage itself: a request the data plane counted
+    /// for the pair ([`Self::quota_admits`]) or a grant of remaining quota made to it
+    /// ([`Self::grant_remaining_quota`]). Metering a key — associating it with the plan — holds
+    /// no usage of it, so the pair holds nothing until one of those has happened.
+    pub fn holds_usage_data(
+        &self,
+        usage_plan_id: &str,
+        key_id: &str,
+        from: NaiveDate,
+        through: NaiveDate,
+    ) -> bool {
+        self.usage_logs
+            .get(&metering_key(usage_plan_id, key_id))
+            .is_some_and(|log| log.holds_data_between(from, through))
+    }
+
+    /// The daily log a READ of the usage data reports for one pair over `from` through
+    /// `through`, or `None` for a pair that holds no usage data over those days.
+    ///
+    /// The one statement of which pairs a report is INDEXED BY: `Usage$items` is "the usage
+    /// data, as daily logs of used and remaining quotas, over the specified time interval
+    /// indexed over the API keys in a usage plan", so the index is the pairs that HAVE such a
+    /// log over the interval — the pairs whose usage was recorded — and a pair with no record
+    /// is reported under no key at all rather than under a log of a day nothing happened on.
+    pub fn reported_daily_usage(
+        &self,
+        usage_plan_id: &str,
+        key_id: &str,
+        from: NaiveDate,
+        through: NaiveDate,
+    ) -> Option<Vec<Vec<i64>>> {
+        self.holds_usage_data(usage_plan_id, key_id, from, through)
+            .then(|| self.daily_usage(usage_plan_id, key_id, from, through))
     }
 }
 

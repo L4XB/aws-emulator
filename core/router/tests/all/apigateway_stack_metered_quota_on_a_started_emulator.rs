@@ -6,12 +6,13 @@
 //! all, as a client calling an api key-protected endpoint sends them.
 //!
 //! The RULE under test: **a usage plan's `quota` is a BUDGET of requests per metering period
-//! counted per `(usage plan, API key)` pair, and the plan's own usage data is "indexed over
-//! the API keys in a usage plan" (`Usage$items`) from the moment the plan meters a key — so
-//! `GetUsage` reports that key's daily `[used, remaining]` log before the key has sent
-//! anything, the deployed stage serves the keyed requests the period still has room for, and
-//! it refuses every later one carrying that key with the quota's own gateway response (HTTP
-//! 429, the message "Limit Exceeded", never the throttle's "Too Many Requests").**
+//! counted per `(usage plan, API key)` pair, and the plan's own usage data is "daily logs of
+//! used and remaining quotas, over the specified time interval indexed over the API keys in a
+//! usage plan" (`Usage$items`) — so `GetUsage` indexes the key once the stage has counted a
+//! request of it and nothing before that, the deployed stage serves the keyed requests the
+//! period still has room for, and it refuses every later one carrying that key with the
+//! quota's own gateway response (HTTP 429, the message "Limit Exceeded", never the throttle's
+//! "Too Many Requests").**
 //!
 //! The rows differ along what the rule generalises over: WHICH of the two addresses this
 //! emulator serves one deployed stage at each keyed call reaches it by — the api's own
@@ -191,9 +192,9 @@ fn a_stack_declared_quota_meters_the_keyed_calls_of_the_emulator_a_client_starts
     let today = usage_date_string(usage_today());
     let yesterday = usage_date_string(usage_today().pred_opt().expect("a day before today"));
 
-    // BEFORE any keyed call: the plan already meters the key the stack associated, so its
-    // usage data is indexed by that key — the days it has sent nothing on, against the whole
-    // budget each of those periods opens with.
+    // BEFORE any keyed call: the stack's association meters the key but records no usage of
+    // it, so the report names the plan and the interval it covers and is indexed by nothing
+    // at all — the index is the keys that HAVE usage data over those days.
     let idle = usage_of(&emulator, case, &plan, &key, &yesterday, &today);
     assert_eq!(
         (
@@ -205,9 +206,10 @@ fn a_stack_declared_quota_meters_the_keyed_calls_of_the_emulator_a_client_starts
         "case {case:?}: the report must name the plan and the interval it covers, got {idle}"
     );
     assert_eq!(
-        idle["values"][&key],
-        json!([[0, QUOTA_LIMIT], [0, QUOTA_LIMIT]]),
-        "case {case:?}: the metered key must be indexed before it has sent anything, got {idle}"
+        idle["values"],
+        json!({}),
+        "case {case:?}: the metered key must be indexed by nothing before any request of it \
+         was counted, got {idle}"
     );
 
     // The keyed calls: every one inside the period's budget is served by the method's

@@ -246,13 +246,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The answer is the usage data of the one API key the request names, on the day the
         // grant was made: the same daily log a read of that data reports, taken from the
         // accounting this call just wrote, so what the caller is told the period has left is
-        // what the next request from that key meets.
-        let items = [(
-            input.key_id.clone(),
-            store.daily_usage(&input.usage_plan_id, &input.key_id, day, day),
-        )]
-        .into_iter()
-        .collect();
+        // what the next request from that key meets. Indexed by the same rule that read uses —
+        // a key is in the map once a record of its usage exists — so a request that granted
+        // nothing to a pair that has none reports the empty index rather than a log of a day
+        // nothing was recorded on.
+        let items = store
+            .reported_daily_usage(&input.usage_plan_id, &input.key_id, day, day)
+            .map(|log| (input.key_id.clone(), log))
+            .into_iter()
+            .collect();
         let body = Self::Output {
             usage_plan_id: Some(input.usage_plan_id.clone()),
             start_date: Some(crate::state::usage_date_string(day)),

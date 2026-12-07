@@ -24,6 +24,7 @@ use service_com_amazonaws_resiliencehub_awsresiliencehub::ops::types::{
     APP_ASSESSMENT_SCHEDULE_TYPE_VALUES, DATA_LOCATION_CONSTRAINT_VALUES, EVENT_TYPE_VALUES,
     PERMISSION_MODEL_TYPE_VALUES, RESILIENCY_POLICY_TIER_VALUES,
 };
+use service_com_amazonaws_resiliencehub_awsresiliencehub::service::error_type_locator::ERROR_TYPE_HEADER;
 use service_com_amazonaws_resiliencehub_awsresiliencehub::state::{
     ComAmazonawsResiliencehubAwsresiliencehubState, MAX_APPS, MAX_IDEMPOTENCY_TOKENS,
     MAX_RESILIENCY_POLICIES,
@@ -53,7 +54,8 @@ pub(crate) fn emulator() -> MultiServiceRouter {
 #[derive(Debug)]
 pub(crate) struct Reply {
     pub(crate) status: u16,
-    /// The restJson1 error shape name, from `x-amzn-errortype`; empty on success.
+    /// The restJson1 error shape name, from the error-type response header; empty on
+    /// success.
     pub(crate) error_code: String,
     pub(crate) body: Value,
 }
@@ -114,7 +116,7 @@ async fn call(
     let status = response.status().as_u16();
     let error_code = response
         .headers()
-        .get("x-amzn-errortype")
+        .get(ERROR_TYPE_HEADER)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_string();

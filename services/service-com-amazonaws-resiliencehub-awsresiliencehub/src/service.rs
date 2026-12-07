@@ -40,21 +40,17 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 //!
-//! Two of those seams are taken here for ONE fact about this service's wire: WHERE a
-//! failure names its error shape ([`error_type_locator`]). `restJson1` conveys it in the
-//! `x-amzn-errortype` header, so the body of a failure carries the error shape's own
-//! modelled members and nothing else — and that discriminator belongs to the RESPONSE
-//! rather than to any modelled shape, so no handler can write it. It is therefore
-//! corrected at the two layers every failure of this service is rendered by: the PROTOCOL
-//! the modelled sequence runs through (`override_protocol`), for what an operation
-//! answers, and the generated DEFINITION's own renderers (`definition`), for a failure no
-//! operation produced — including the routing failure `override_routing_error` defers to.
+//! None of those seams is taken for WHERE a failure names its error shape
+//! ([`error_type_locator`]): this service's wire names it in BOTH the `x-amzn-errortype`
+//! header and the body's `__type` discriminator, with the same bare shape name in each, which
+//! is what the framework's shared renderers already write at every layer a failure here is
+//! rendered by — so the protocol and the generated definition's error renderers are taken
+//! unchanged.
 
-/// Where a failure of this service names its error shape, and the two wrappers that keep
-/// every layer answering the same way.
+/// Where a failure of this service names its error shape: the header AND the body's
+/// discriminator, both written by the framework's own renderers.
 pub mod error_type_locator;
 
-use error_type_locator::{ServedErrorBodyDefinition, ServedErrorBodyRestJson};
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
@@ -96,14 +92,10 @@ fn claims_route_key_and_own_path(parts: &http::request::Parts) -> bool {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    /// The generated entry, with the error renderers IT owns answering a failure the way
-    /// this service's wire does ([`error_type_locator`]): a pre-dispatch refusal, a
-    /// routing failure, a transport failure detected up front.
-    entry: ServedErrorBodyDefinition<crate::ServiceDefinition<Eng>>,
-    /// The codec the modelled sequence runs through, so the failure an OPERATION answers
-    /// is rendered the same way. Held in a field because `override_protocol` hands back a
-    /// borrow of it.
-    protocol: ServedErrorBodyRestJson,
+    /// The generated entry, whose own error renderers — a pre-dispatch refusal, a routing
+    /// failure, a transport failure detected up front — already name a failure's error shape
+    /// where this service's wire carries it ([`error_type_locator`]).
+    entry: crate::ServiceDefinition<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -112,8 +104,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: ServedErrorBodyDefinition::new(crate::ServiceDefinition::new(engine)),
-            protocol: ServedErrorBodyRestJson::new(),
+            entry: crate::ServiceDefinition::new(engine),
         }
     }
 }
@@ -157,12 +148,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
-        // The codec the modelled sequence runs through: this model's own `restJson1`,
-        // with the body of a failure carrying the error shape's modelled members and
-        // nothing else ([`error_type_locator`]). Everything else about the sequence —
-        // request deserialization, the whole success path, every status and header — is
-        // the framework's own.
-        Some(&self.protocol)
+        // `None` keeps the generated entry's own codec — this model's `restJson1` as the
+        // framework renders it. A failure it serializes names its error shape in the
+        // `x-amzn-errortype` header AND in the body's `__type` discriminator, which is
+        // where this service's wire carries it ([`error_type_locator`]), so there is
+        // nothing here to correct.
+        None
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

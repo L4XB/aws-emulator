@@ -21,11 +21,10 @@
 //!    sentence for that kind of duplicate.
 //!
 //! A fifth rule is about the DOCUMENT those sentences travel in rather than their text:
-//! this model is `restJson1`, which names a failure's error shape in the
-//! `x-amzn-errortype` response header, so the body of a failure carries that error
-//! shape's own modelled members and nothing else — in particular no shape discriminator,
-//! which belongs to the AWS JSON protocol family and is not a member any error shape of
-//! this model declares.
+//! this service names a failure's error shape in BOTH places a rendered JSON failure can
+//! name it — the `x-amzn-errortype` response header and the body's `__type`
+//! discriminator — with the same bare shape name in each, beside that error shape's own
+//! modelled members and nothing else.
 //!
 //! The harness (`emulator`, `post`, `Reply`, `create_a_policy`) is the one
 //! `application_lifecycle` drives every request of this crate's suites through: the
@@ -34,6 +33,7 @@
 use serde_json::{json, Value};
 
 use super::application_lifecycle::{create_a_policy, emulator, post, required_objectives, Reply, ACCOUNT, REGION};
+use service_com_amazonaws_resiliencehub_awsresiliencehub::service::error_type_locator::SHAPE_DISCRIMINATOR;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The `@pattern` of the `Arn` shape, transcribed from the model
@@ -730,17 +730,12 @@ async fn a_resource_already_in_the_template_is_refused_with_the_duplicate_confli
     );
 }
 
-/// The member an AWS JSON error envelope names its error shape in — the one this
-/// service's `restJson1` documents must NOT carry, because that protocol names the shape
-/// in `x-amzn-errortype` instead.
-const SHAPE_DISCRIMINATOR: &str = "__type";
-
 /// The modelled members of each error shape this service refuses with
 /// (`smithy_query(query="shape",shape="ResourceNotFoundException,ConflictException,\
 /// ValidationException")`): `ResourceNotFoundException` and `ConflictException` carry
 /// `message`, `resourceId` and `resourceType`; `ValidationException` carries `message`.
-/// NONE of them declares a shape-discriminator member, which is why a document carrying
-/// one is carrying something no client generated from this model can read.
+/// The shape DISCRIMINATOR is not among them — it belongs to the RESPONSE rather than to
+/// any modelled shape — so it is asserted separately, and nothing else may appear.
 fn modelled_members(error_class: &str) -> &'static [&'static str] {
     match error_class {
         "ResourceNotFoundException" | "ConflictException" => {
@@ -751,26 +746,21 @@ fn modelled_members(error_class: &str) -> &'static [&'static str] {
     }
 }
 
-/// A failure of this service names its error class in `x-amzn-errortype` and its body
-/// carries that error shape's own modelled members and NOTHING else — no shape
-/// discriminator, which is the AWS JSON family's way of naming the class and is not a
-/// member any shape of this `restJson1` model declares.
+/// A failure of this service names its error class in BOTH places a rendered JSON failure
+/// can name it — the `x-amzn-errortype` header and the body's `__type` discriminator, with
+/// the same bare shape name in each — and its body carries that discriminator beside the
+/// error shape's own modelled members and NOTHING else.
 ///
 /// The rows span what the rule generalises over: which operation answered, which error
 /// class it answered with (404 `ResourceNotFoundException`, 409 `ConflictException`, 400
 /// `ValidationException`), which kind of resource did not resolve (an application, a
-/// resiliency policy), and which member of the request did not (`appArn`, `policyArn`,
-/// `name`, `appVersion`).
-///
-/// ONE class of failure is outside the rows: a refusal the DISPATCH WALK renders from the
-/// framework's pre-dispatch envelope (an absent `@required` member, a value outside a
-/// modelled bound, an unauthenticated caller). That envelope is built inside the read-only
-/// framework and is reached by no seam a service owns, so what it writes is not this
-/// crate's to correct;
-/// `a_value_outside_a_modelled_pattern_is_refused_with_the_constraint_report` above covers
-/// its status, class and sentence.
+/// resiliency policy, a metrics export), which member of the request did not (`appArn`,
+/// `policyArn`, `metricsExportId`, `name`, `appVersion`), and WHICH LAYER rendered the
+/// failure: the modelled error an operation answered, and — the last row — the refusal the
+/// dispatch walk renders from the framework's pre-dispatch envelope before any handler
+/// runs, for a request leaving out a `@required` member.
 #[tokio::test]
-async fn an_error_document_carries_the_modelled_members_and_names_its_class_in_the_header() {
+async fn an_error_document_names_its_class_in_the_header_and_in_the_body() {
     let router = emulator();
     let unknown_app = unknown_app_arn("88888888-8888-4888-8888-888888888888");
     let unknown_policy = unknown_policy_arn("99999999-9999-4999-8999-999999999999");
@@ -779,7 +769,7 @@ async fn an_error_document_carries_the_modelled_members_and_names_its_class_in_t
     let taken = "error-document-app";
     let app_arn = create_an_app(&router, taken).await;
 
-    let rows: [(&str, &str, Value, u16, &str); 5] = [
+    let rows: [(&str, &str, Value, u16, &str); 7] = [
         (
             "DescribeApp of an appArn nothing is stored under",
             "/describe-app",
@@ -802,6 +792,13 @@ async fn an_error_document_carries_the_modelled_members_and_names_its_class_in_t
             "ResourceNotFoundException",
         ),
         (
+            "DescribeMetricsExport of a metricsExportId no export was started under",
+            "/describe-metrics-export",
+            json!({"metricsExportId": "77777777-7777-4777-8777-777777777777"}),
+            404,
+            "ResourceNotFoundException",
+        ),
+        (
             "CreateApp whose name another application already answers to",
             "/create-app",
             json!({"name": taken}),
@@ -819,6 +816,13 @@ async fn an_error_document_carries_the_modelled_members_and_names_its_class_in_t
             400,
             "ValidationException",
         ),
+        (
+            "DescribeApp leaving out the required appArn, refused before any handler ran",
+            "/describe-app",
+            json!({}),
+            400,
+            "ValidationException",
+        ),
     ];
 
     for (case, path, body, status, class) in rows {
@@ -832,18 +836,33 @@ async fn an_error_document_carries_the_modelled_members_and_names_its_class_in_t
                 refused.body
             )
         });
-        assert!(
-            !document.contains_key(SHAPE_DISCRIMINATOR),
-            "case {case:?}: a restJson1 error body carries no {SHAPE_DISCRIMINATOR:?} \
-             discriminator — the class travels in x-amzn-errortype — got {:?}",
-            refused.body
+        let named = document
+            .get(SHAPE_DISCRIMINATOR)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the body to name its class in \
+                     {SHAPE_DISCRIMINATOR:?}, got {:?}",
+                    refused.body
+                )
+            });
+        assert_eq!(
+            named, class,
+            "case {case:?}: expected the body's {SHAPE_DISCRIMINATOR:?} to name {class:?}, \
+             got {named:?}"
+        );
+        assert_eq!(
+            named, refused.error_code,
+            "case {case:?}: expected the body's {SHAPE_DISCRIMINATOR:?} and the error-type \
+             header to name one shape, got {named:?} and {:?}",
+            refused.error_code
         );
         let modelled = modelled_members(class);
         for member in document.keys() {
             assert!(
-                modelled.contains(&member.as_str()),
-                "case {case:?}: expected only {class}'s modelled members {modelled:?}, got \
-                 the member {member:?} ({:?})",
+                member == SHAPE_DISCRIMINATOR || modelled.contains(&member.as_str()),
+                "case {case:?}: expected {SHAPE_DISCRIMINATOR:?} and only {class}'s modelled \
+                 members {modelled:?}, got the member {member:?} ({:?})",
                 refused.body
             );
         }

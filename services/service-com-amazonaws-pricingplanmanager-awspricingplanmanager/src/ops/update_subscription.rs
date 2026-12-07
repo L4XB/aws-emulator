@@ -198,21 +198,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = crate::state::now();
         let mut store = state.lock();
         store.apply_due_changes(now);
-        let record = match store.resolve_for_mutation(&arn, &if_match) {
-            Ok(record) => record,
-            Err(crate::state::PreconditionFailure::NotFound) => {
-                return Err(UpdateSubscriptionErrorModeled::ResourceNotFoundException(
-                    crate::state::subscription_not_found(&arn),
+        // 404 for an ARN the store does not hold, 400 for an entity tag the service has
+        // not issued for it: the same two classes every mutator of a subscription answers
+        // a precondition failure with, so the choice between them is the one
+        // [`crate::state::PreconditionFailure::into_operation_error`] makes for all of
+        // them and this names only this operation's own two variants.
+        let record = store
+            .resolve_for_mutation(&arn, &if_match)
+            .map_err(|failure| {
+                failure.into_operation_error(
+                    &arn,
+                    &if_match,
+                    UpdateSubscriptionErrorModeled::ResourceNotFoundException,
+                    UpdateSubscriptionErrorModeled::ValidationException,
                 )
-                .into());
-            }
-            Err(crate::state::PreconditionFailure::ETagMismatch) => {
-                return Err(UpdateSubscriptionErrorModeled::ValidationException(
-                    crate::state::stale_etag(&if_match),
-                )
-                .into());
-            }
-        };
+            })?;
 
         // A change is made from a state this operation acts on: the model documents one
         // branch, about a subscription already in service and already billed — "Upgrades

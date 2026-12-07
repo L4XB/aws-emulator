@@ -522,6 +522,33 @@ pub enum PreconditionFailure {
     ETagMismatch,
 }
 
+impl PreconditionFailure {
+    /// This failure as the error channel of the operation that asked: `not_found` and
+    /// `validation` are that operation's own `ResourceNotFoundException` and
+    /// `ValidationException` constructors, handed the refusal the arm states about the `arn`
+    /// and the `if_match` the request carried ([`subscription_not_found`], [`stale_etag`]),
+    /// and the one the arm names is handed back.
+    ///
+    /// Which class each arm is answered with is ONE rule, the same for every operation that
+    /// resolves a subscription for a mutation ([`ComAmazonawsPricingplanmanagerAwspricingplanmanagerState::resolve_for_mutation`]),
+    /// so it is stated here rather than once per handler: an operation names only its own
+    /// two constructors, and an arm added to this enum, or a change of which class an arm
+    /// answers with, is made in a single place instead of having to be repeated in each
+    /// handler that could drift from it.
+    pub fn into_operation_error<Error>(
+        self,
+        arn: &str,
+        if_match: &str,
+        not_found: impl FnOnce(ResourceNotFoundException) -> Error,
+        validation: impl FnOnce(ValidationException) -> Error,
+    ) -> Error {
+        match self {
+            Self::NotFound => not_found(subscription_not_found(arn)),
+            Self::ETagMismatch => validation(stale_etag(if_match)),
+        }
+    }
+}
+
 /// How every operation that resolves a subscription ARN states an ARN that names nothing.
 ///
 /// `ResourceNotFoundException` is documented "The specified subscription was not found.

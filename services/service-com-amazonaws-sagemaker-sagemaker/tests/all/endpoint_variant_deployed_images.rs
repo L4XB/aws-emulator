@@ -191,9 +191,9 @@ fn authorization(service: &str) -> String {
 /// The repository an image reference names, as a registry client asks for it: the path after
 /// the authority the client DIALS, without the `:tag` or `@digest` of its last component.
 ///
-/// The authority a RESOLVED path carries is the address the image is published at, which is a
-/// rule of its own (`deployed_image_registry_is_served.rs` owns it); what the rows here compare
-/// is the repository and the digest, which name the image itself.
+/// The registry a RESOLVED path carries is the one the reference specified, which is a rule of
+/// its own (`deployed_image_registry_is_served.rs` owns it); what the rows here compare is the
+/// repository and the digest, which name the image itself.
 ///
 /// Written here independently of the service's own reading of a reference, so what the
 /// assertions compare against is not the code under test. The first component is the registry
@@ -464,9 +464,8 @@ async fn a_variant_reports_its_instance_count_and_the_images_of_the_model_it_hos
             digests.push(asserted_digest(case, entry, image));
         }
         // A reference that PINS a digest names the image by it, so the digest its resolved
-        // path carries is the one the reference wrote (the ADDRESS that path is published
-        // under is a rule of its own, asserted in
-        // `deployed_image_registry_is_served.rs`).
+        // path carries is the one the reference wrote (the REGISTRY that path carries is a
+        // rule of its own, asserted in `deployed_image_registry_is_served.rs`).
         for (entry, image) in reported.iter().zip(expected.iter()) {
             if let Some((_, pinned)) = image.split_once("@sha256:") {
                 let pinned = format!("sha256:{pinned}");

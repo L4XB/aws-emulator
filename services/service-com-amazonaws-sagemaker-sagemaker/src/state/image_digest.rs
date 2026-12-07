@@ -203,12 +203,18 @@ pub fn resolved_image_digest<Eng: Send + Sync + 'static>(
 ///
 /// `DeployedImage`'s own members state each part: `SpecifiedImage` is "The image path you
 /// specified when you created the model", `ResolvedImage` is "The specific digest path of the
-/// image hosted in this `ProductionVariant`" — the `registry/repository[@digest]` form of the
-/// same reference ([`super::image_at_digest`]), published in the registry this emulator serves
-/// that image's registry at ([`super::image_in_served_registry`]), because the registry
-/// component of that path is the address a client follows to the image — and `ResolutionTime`
-/// is "The date and time when the image path for the model resolved to the `ResolvedImage`"
+/// image hosted in this `ProductionVariant`" — and `DeployedImage` itself states the form that
+/// resolution takes: an image path given as `registry/repository[:tag]` "resolves to a path of
+/// the form `registry/repository[@digest]`", so the resolved path carries the registry and the
+/// repository of the path the caller specified, with the mutable tag replaced by the digest the
+/// image resolved to ([`super::image_at_digest`]) — and `ResolutionTime` is "The date and time
+/// when the image path for the model resolved to the `ResolvedImage`"
 /// (`smithy_query(query="shape",shape="DeployedImage")`).
+///
+/// So the only part of the value this emulator contributes is the DIGEST: the registry and the
+/// repository components are the caller's own, which is what lets a client that pins or audits
+/// a deployment compare the resolved path against the repository it asked for, and hand that
+/// path back to the registry holding it.
 ///
 /// Resolved on the WRITE path that records the reference, at the instant `at`, so every
 /// reader replays one resolution: an image pushed to the same tag afterwards does not change
@@ -221,10 +227,9 @@ pub fn deployed_image<Eng: Send + Sync + 'static>(
     at: ::std::time::SystemTime,
 ) -> crate::ops::types::DeployedImage {
     let digest = resolved_image_digest(engine, ctx, image);
-    let resolved = super::image_at_digest(image, &digest);
     crate::ops::types::DeployedImage {
         specified_image: Some(image.to_string()),
-        resolved_image: Some(super::image_in_served_registry(engine, ctx, &resolved)),
+        resolved_image: Some(super::image_at_digest(image, &digest)),
         resolution_time: Some(super::timestamp(at)),
     }
 }

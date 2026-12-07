@@ -59,7 +59,7 @@ fn image_path(registry: &str, region: &str, repository: &str) -> String {
 /// The repository an image reference names, as a registry client asks for it: the path after
 /// the authority the client DIALS, without the `:tag` or `@digest` of its last component.
 ///
-/// The authority a RESOLVED path carries is the address the image is published at, a rule of
+/// The registry a RESOLVED path carries is the one the reference specified, a rule of
 /// its own (`deployed_image_registry_is_served.rs` owns it); what this suite compares is the
 /// repository and the DIGEST, which name the image itself.
 ///
@@ -494,7 +494,7 @@ async fn every_reader_of_a_published_image_reports_the_same_digest() {
         );
 
         // And a hosted variant, which reports the same digest inside the resolved path (the
-        // ADDRESS that path is published under is a rule of its own, asserted in
+        // REGISTRY that path carries is a rule of its own, asserted in
         // `deployed_image_registry_is_served.rs`).
         let case = format!("{} read by a hosted variant", version.case);
         let model = format!("published-digest-shared-model-{index}");

@@ -204,8 +204,10 @@ struct Served {
     status: u16,
     /// The operation's own semantics, as the record's `readOnly`.
     read_only: bool,
-    /// Whether this answer is a SERVED call at all: a request refused before any handler
-    /// ran is recorded as nothing.
+    /// Whether this answer is a SERVED management call at all: a request refused before any
+    /// handler ran is recorded as nothing, and so is a call CloudTrail classes as a DATA
+    /// event, which reaches a trail's bucket instead of event history
+    /// ([`service_com_amazonaws_sfn_awsstepfunctions::service::data_events`]).
     recorded: bool,
     /// Whether the call ANSWERED response data for its record to carry: a reporting call,
     /// a refusal and an answer with no member in it (an output that declares none, or one
@@ -270,7 +272,8 @@ async fn every_served_call_is_recorded_as_a_management_event() {
 
     // The rows differ along what the rule generalises over: the KIND of call (create,
     // read, list, start, tag, settle a task), the RESOURCE it addresses, both OUTCOMES,
-    // and the two answers that are not served calls.
+    // and the three answers that are no management record (a data-plane call, a constraint
+    // refusal, a request naming no operation).
     let rows: Vec<Served> = vec![
         Served {
             case: "a read of a state machine",
@@ -322,15 +325,16 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             answers: false,
         },
         Served {
-            case: "a poll that hands a worker a task",
+            case: "a poll of an activity, which is a data event and no event history",
             operation: "GetActivityTask",
             body: json!({ "activityArn": activity, "workerName": "audited-worker" }),
             status: 200,
             read_only: false,
-            recorded: true,
-            // No execution of this activity is waiting, so the poll answers the empty
-            // result its model allows ("a taskToken with a null string"): no member at all,
-            // and so nothing of an answer to record.
+            // A worker's poll acts on the CONTENTS of the activity it names, so CloudTrail
+            // records it as a `Data` event: delivered into the bucket of each trail whose
+            // selectors admit it and into event history never (the crate's own
+            // `activity_poll_data_events` suite pins that delivery).
+            recorded: false,
             answers: false,
         },
         Served {

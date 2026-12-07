@@ -3,7 +3,7 @@
 //! This front door's AUDIT leg: every call it serves is recorded as an event of
 //! `states.amazonaws.com`, where CloudTrail reports it — a management event in the
 //! account's event history for the administration of its resources, and a DATA event of the
-//! machine a call ran for this service's synchronous data plane ([`super::data_events`]).
+//! resource a call reached into for this service's data plane ([`super::data_events`]).
 //!
 //! Every control-plane call of an account is a management event, which makes the recording
 //! a property of SERVING a call and not of any one operation — so it is not written per
@@ -277,6 +277,35 @@ macro_rules! audited {
     }};
 }
 
+/// Serve one operation of this service as a DATA event of the resource it acts on, as a
+/// call of the stated kind, delivered through `$delivery`.
+///
+/// The management counterpart is [`audited!`], and the one difference is WHERE the record
+/// goes ([`super::data_events`]). Each row is served behind the same refusal-wording
+/// wrapper every management row is served behind, because a data call is still a call of
+/// this service and nothing about how it words a refusal is its own; the wrapper names the
+/// operation whose input schema its clauses are collected against, since the delivering
+/// operation is no longer an `Operation` itself.
+macro_rules! audited_data_event {
+    (
+        $table:expr, $engine:expr, $delivery:expr,
+        $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
+    ) => {{
+        $(
+            $table.serves_data_event_behind(
+                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                $kind(),
+                $delivery,
+                |delivering, _pre_dispatch| {
+                    super::submitted_values::QuotingSubmittedValues::over::<
+                        crate::ops::$module::$operation<Eng>,
+                    >(delivering)
+                },
+            );
+        )*
+    }};
+}
+
 /// A call that only REPORTS state, as the rows of [`audited!`] name that kind.
 const fn reports() -> CallKind {
     CallKind::Reporting
@@ -305,12 +334,14 @@ const fn mutates() -> CallKind {
 /// settles, changes or removes something the account then holds — `GetActivityTask`
 /// included, since it is "used by workers to retrieve a task" and hands that task out,
 /// which no later poll can see again, and `TestState`, which "accepts the definition of a
-/// single state and executes it".
+/// single state and executes it". A data row states its kind the same way, in the same
+/// words.
 ///
-/// The CLASS per row is CloudTrail's: every row below is a management event except this
-/// service's synchronous data plane, which is served as a DATA event of the state machine it
-/// runs ([`super::data_events`]) — recorded in no event history and delivered only into the
-/// bucket of a trail whose selectors admit it.
+/// The CLASS per row is CloudTrail's: every row below is a management event except the two
+/// calls that reach into one resource's own contents — this service's synchronous data plane
+/// and a worker's poll of an activity — which are served as DATA events of the resource each
+/// one acts on ([`super::data_events`]): recorded in no event history and delivered only
+/// into the bucket of a trail whose selectors admit them.
 pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
     let recorder = Arc::new(StepFunctionsAudit::new(Arc::clone(engine)));
     let mut table = AuditedTable::new(recorder, JSON_ENVELOPE);
@@ -329,7 +360,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         describe_state_machine::DescribeStateMachine => reports,
         describe_state_machine_alias::DescribeStateMachineAlias => reports,
         describe_state_machine_for_execution::DescribeStateMachineForExecution => reports,
-        get_activity_task::GetActivityTask => mutates,
         get_execution_history::GetExecutionHistory => reports,
         list_activities::ListActivities => reports,
         list_executions::ListExecutions => reports,
@@ -353,25 +383,19 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         update_state_machine_alias::UpdateStateMachineAlias => mutates,
         validate_state_machine_definition::ValidateStateMachineDefinition => reports,
     );
-    // This service's synchronous DATA plane: the call that runs a state machine and answers
-    // the run's own data, which CloudTrail records as a data event of that machine rather
-    // than as a management event of the account. It is a WRITE, so its record carries
-    // `readOnly` false exactly as the asynchronous start's does; what differs is where the
-    // record goes (see [`super::data_events`]). Its refusals quote the submitted value
-    // exactly as every management row's do, through the same wrapper — a data call is still
-    // a call of this service, so nothing about how it words a refusal is its own.
-    let data_events = Arc::new(super::data_events::StateMachineDataEvents::new(Arc::clone(
+    // This service's DATA plane: the calls that reach into one resource's own contents and
+    // hand what they find to the caller — the synchronous run of a state machine, and a
+    // worker's poll of the work queued on an activity — which CloudTrail records as data
+    // events of that resource rather than as management events of the account. Both are
+    // WRITES, so each record carries `readOnly` false exactly as the asynchronous start's
+    // does; what differs is where the record goes (see [`super::data_events`]).
+    let data_events = Arc::new(super::data_events::StepFunctionsDataEvents::new(Arc::clone(
         engine,
     )));
-    table.serves_data_event_behind(
-        crate::ops::start_sync_execution::StartSyncExecution::new(Arc::clone(engine)),
-        CallKind::Mutating,
-        &data_events,
-        |delivering, _pre_dispatch| {
-            super::submitted_values::QuotingSubmittedValues::over::<
-                crate::ops::start_sync_execution::StartSyncExecution<Eng>,
-            >(delivering)
-        },
+    audited_data_event!(
+        table, engine, &data_events,
+        get_activity_task::GetActivityTask => mutates,
+        start_sync_execution::StartSyncExecution => mutates,
     );
     table.finish()
 }

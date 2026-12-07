@@ -450,6 +450,26 @@ impl ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
         self.retained_body_bytes
     }
 
+    /// Whether this store admits the trajectory `key` stands for: the ONE statement of
+    /// the store-bound admission rule, which BOTH creators of a trajectory record ask —
+    /// a sampling call capturing a first turn ([`Self::append_turn`]) and a `failed`
+    /// `CompleteRollout` sealing a rollout nothing sampled
+    /// ([`serve_rollout_trajectory`]'s [`MissingTrajectory::Create`] arm).
+    ///
+    /// A pair this store already holds is admitted however full the store is, because
+    /// serving it adds no record; a pair it holds NOTHING under consumes new capacity, so
+    /// it is admitted only while the store holds fewer than [`MAX_TRAJECTORIES`] and
+    /// otherwise answers the one refusal both creators report that bound with
+    /// ([`TrajectoryBoundReached`]). Asked before anything is written, so the call it
+    /// refuses leaves the store exactly as it was.
+    pub fn admits_trajectory(&self, key: &TrajectoryKey) -> Result<(), TrajectoryBoundReached> {
+        if self.trajectories.contains_key(key) || self.trajectories.len() < MAX_TRAJECTORIES {
+            Ok(())
+        } else {
+            Err(TrajectoryBoundReached)
+        }
+    }
+
     /// Capture one turn on the trajectory `request` names, creating the
     /// trajectory when this is its first turn, and answer what was served for
     /// it.
@@ -493,9 +513,10 @@ impl ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
         // keyed by the JOB that resolution identifies and the request's trajectory id
         // (`trajectory_key`), and created on that pair's first turn.
         let key = trajectory_key(request.job_arn, request.trajectory_id);
-        if !self.trajectories.contains_key(&key) && self.trajectories.len() >= MAX_TRAJECTORIES {
-            return Err(AppendRefusal::TrajectoryQuota.into());
-        }
+        // The store's ONE admission rule for a record it holds nothing under, asked here
+        // and by the sealing creator through the same accessor.
+        self.admits_trajectory(&key)
+            .map_err(|_bound| AppendRefusal::TrajectoryQuota)?;
         if let Some(existing) = self.trajectories.get(&key) {
             if existing.status != TrajectoryStatus::InProgress {
                 return Err(AppendRefusal::Sealed {
@@ -780,13 +801,36 @@ impl AppendRefusal {
 ///
 /// The ONE wording of that bound: a trajectory is created either by a sampling call
 /// capturing its first turn or by `CompleteRollout` sealing a rollout that was never
-/// sampled, and both are refused with this sentence when the store is full.
+/// sampled, and both are refused with this sentence when the store is full — because both
+/// ask the one admission rule
+/// ([`ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState::admits_trajectory`])
+/// and report what it answers them ([`TrajectoryBoundReached`]).
 #[must_use]
 pub fn trajectory_bound_message(trajectory_id: &str) -> String {
     format!(
         "This emulator already holds the maximum of {MAX_TRAJECTORIES} trajectories, so \
          trajectory {trajectory_id} cannot be created."
     )
+}
+
+/// What the store answers a creator asking to admit a pair it holds nothing under while it
+/// already holds [`MAX_TRAJECTORIES`]
+/// ([`ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState::admits_trajectory`]).
+///
+/// It carries nothing, because the bound is a property of the store and of no value the
+/// caller sent: all a creator needs of it is the sentence to report for the trajectory it
+/// could not create ([`Self::message`]) and which class of its own modelled errors reports
+/// it — the quota one, as both creators do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrajectoryBoundReached;
+
+impl TrajectoryBoundReached {
+    /// The sentence this bound is reported with for `trajectory_id`
+    /// ([`trajectory_bound_message`]).
+    #[must_use]
+    pub fn message(self, trajectory_id: &str) -> String {
+        trajectory_bound_message(trajectory_id)
+    }
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
@@ -1078,8 +1122,9 @@ impl RolloutRefusal {
 /// rollout ran, is refused with the sentence an id that was never sampled gets, while the
 /// call whose own effect establishes the trajectory's terminal status creates the record
 /// here, under the lock the transition is applied in, and is bounded by the store's own
-/// ceiling on trajectories ([`MAX_TRAJECTORIES`], reported as a quota through
-/// [`trajectory_bound_message`]). What is left to each of them is what genuinely differs:
+/// ceiling on trajectories (the one admission rule both creators of a trajectory ask,
+/// [`ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState::admits_trajectory`],
+/// reported as a quota). What is left to each of them is what genuinely differs:
 /// the modelled error constructor a refusal is reported through, the request checks that
 /// operation owns, and what it does to the trajectory once it has it.
 ///
@@ -1104,9 +1149,6 @@ where
     }
     let now = SystemTime::now();
     let mut guard = state.lock();
-    // How many trajectories the store holds, read before the entry below borrows it: a
-    // record is only ever ADDED to a store already at its ceiling.
-    let held_count = guard.trajectories.len();
     let trajectory = match missing {
         MissingTrajectory::Refuse => {
             let Some(trajectory) = guard.trajectory_mut(job_arn, trajectory_id) else {
@@ -1117,19 +1159,18 @@ where
             trajectory
         }
         MissingTrajectory::Create => {
-            // ONE lookup: only a VACANT pair consumes new capacity, so the store's ceiling
-            // is checked exactly where a record would be added.
-            match guard.trajectories.entry(trajectory_key(job_arn, trajectory_id)) {
-                ::std::collections::hash_map::Entry::Occupied(held) => held.into_mut(),
-                ::std::collections::hash_map::Entry::Vacant(_) if held_count >= MAX_TRAJECTORIES => {
-                    return Err(RolloutRefusal::quota(trajectory_bound_message(
-                        trajectory_id,
-                    )));
-                }
-                ::std::collections::hash_map::Entry::Vacant(free) => {
-                    free.insert(Trajectory::new(job_arn, trajectory_id, now))
-                }
-            }
+            let key = trajectory_key(job_arn, trajectory_id);
+            // The store's ONE admission rule for a record it holds nothing under, the
+            // same accessor the sampling creator asks: a pair the store already holds
+            // consumes no capacity, and the rule is applied before anything is written,
+            // so a refused mark leaves the store exactly as it was.
+            guard
+                .admits_trajectory(&key)
+                .map_err(|bound| RolloutRefusal::quota(bound.message(trajectory_id)))?;
+            guard
+                .trajectories
+                .entry(key)
+                .or_insert_with(|| Trajectory::new(job_arn, trajectory_id, now))
         }
     };
     Ok(apply(trajectory, now))

@@ -1942,3 +1942,150 @@ async fn the_turn_bound_is_reported_as_a_service_quota() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The store-bound admission rule, whichever call creates the trajectory
+// ---------------------------------------------------------------------------
+
+/// WHICH call creates the trajectory: the two sampling operations, whose first captured
+/// turn establishes the record, and the `failed` mark, which establishes a record for a
+/// rollout nothing ever sampled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Creator {
+    Sample,
+    StreamedSample,
+    FailedMark,
+}
+
+/// Drive one call of `creator` for `trajectory_id`, over the wire.
+async fn create_through(
+    router: &MultiServiceRouter,
+    creator: Creator,
+    arn: &str,
+    trajectory_id: &str,
+) -> Reply {
+    match creator {
+        Creator::Sample => {
+            sample(
+                router,
+                arn,
+                trajectory_id,
+                &chat_payload("a turn of a bounded store"),
+                false,
+            )
+            .await
+        }
+        Creator::StreamedSample => {
+            sample(
+                router,
+                arn,
+                trajectory_id,
+                &chat_payload("a streamed turn of a bounded store"),
+                true,
+            )
+            .await
+        }
+        Creator::FailedMark => {
+            complete_rollout(router, arn, trajectory_id, Some("failed"), "tok-bound").await
+        }
+    }
+}
+
+/// Seed `held` trajectories straight into the store, so a row about the store's ceiling
+/// costs inserts rather than ten thousand requests.
+fn seed_trajectories(engine: &engine::InMemoryEngine, arn: &str, held: usize) {
+    let store = engine.state::<ServiceState>();
+    let mut guard = store.lock();
+    let now = std::time::SystemTime::now();
+    for index in 0..held {
+        let id = format!("seeded-{index}");
+        guard.trajectories.insert(
+            state::trajectory_key(arn, &id),
+            state::Trajectory::new(arn, &id, now),
+        );
+    }
+}
+
+/// RULE: a trajectory record is admitted by ONE store-bound rule whichever call creates
+/// it — a pair the store already holds is served however full the store is, because
+/// serving it adds no record, while a pair the store holds nothing under is created only
+/// while the store holds fewer than the trajectories it keeps — so every creator of a
+/// trajectory (a sampling call capturing a first turn, in either framing, and a `failed`
+/// `CompleteRollout` sealing a rollout nothing sampled) admits the same calls and refuses
+/// the rest with the one store-bound sentence, as the modelled
+/// `ServiceQuotaExceededException`, with nothing written.
+#[tokio::test]
+async fn one_store_bound_admits_or_refuses_every_creator_of_a_trajectory_alike() {
+    let arn = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "bounded-run");
+    // Rows differ along WHICH creator the call is — the two copies the rule used to be
+    // written in, the sampling one in both framings — and along how much capacity the
+    // store has left: one record short of its ceiling, where the pair is created, and at
+    // the ceiling, where it is refused. The pair the store already holds is asked in
+    // every row, at a store that is full by then either way.
+    for creator in [Creator::Sample, Creator::StreamedSample, Creator::FailedMark] {
+        for (held, admitted) in [
+            (state::MAX_TRAJECTORIES - 1, true),
+            (state::MAX_TRAJECTORIES, false),
+        ] {
+            let case = format!("{creator:?} with {held} trajectories held");
+            let (engine, router) = mounted_service();
+            create_job(&engine, &arn);
+            seed_trajectories(&engine, &arn, held);
+
+            let reply = create_through(&router, creator, &arn, "fresh-pair").await;
+            if admitted {
+                assert_eq!(
+                    reply.status, 200,
+                    "case {case:?}: expected the creator to be served below the store bound, got \
+                     {} {:?} / {}",
+                    reply.status,
+                    reply.error_type,
+                    reply.text()
+                );
+            } else {
+                let expected = state::TrajectoryBoundReached.message("fresh-pair");
+                assert_eq!(
+                    (reply.status, reply.error_code(), reply.message()),
+                    (402, "ServiceQuotaExceededException".to_string(), expected.clone()),
+                    "case {case:?}: expected 402 ServiceQuotaExceededException {expected:?} at the \
+                     store bound, got {} {:?} / {}",
+                    reply.status,
+                    reply.error_type,
+                    reply.text()
+                );
+            }
+
+            // A pair the store already holds consumes no capacity, so the same creator is
+            // served for it with the store full.
+            let held_pair = create_through(&router, creator, &arn, "seeded-0").await;
+            assert_eq!(
+                held_pair.status, 200,
+                "case {case:?}: expected a creator of a pair the store already holds to be served \
+                 with the store full, got {} {:?} / {}",
+                held_pair.status,
+                held_pair.error_type,
+                held_pair.text()
+            );
+
+            // What the NEXT caller reads: the admitted pair is a record, the refused one
+            // is nothing, and neither call changed how many trajectories the store keeps
+            // beyond the one it admitted.
+            let store = engine.state::<ServiceState>();
+            let guard = store.lock();
+            assert_eq!(
+                (
+                    guard.trajectories.len(),
+                    guard.trajectory(&arn, "fresh-pair").is_some(),
+                    guard.trajectory(&arn, "seeded-0").is_some(),
+                ),
+                (state::MAX_TRAJECTORIES, admitted, true),
+                "case {case:?}: expected {} trajectories with the fresh pair {}, got {} \
+                 trajectories / fresh pair {:?}",
+                state::MAX_TRAJECTORIES,
+                if admitted { "created" } else { "absent" },
+                guard.trajectories.len(),
+                guard.trajectory(&arn, "fresh-pair"),
+            );
+        }
+    }
+}

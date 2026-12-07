@@ -12,7 +12,8 @@ use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_acmpca_acmprivateca::state::{
-    STATUS_DELETED, STATUS_DISABLED, STATUS_EXPIRED, STATUS_PENDING_CERTIFICATE,
+    invalid_next_token_message, STATUS_DELETED, STATUS_DISABLED, STATUS_EXPIRED,
+    STATUS_PENDING_CERTIFICATE,
 };
 
 use crate::delete_certificate_authority::force_status;
@@ -988,6 +989,213 @@ async fn a_write_to_a_soft_deleted_cas_grant_set_is_refused_with_the_restore_sen
                 && reported(&restored, PRINCIPAL, ACCOUNT).is_none(),
             "case {case:?}: after the restore the grant made must be held and the one revoked \
              must be gone, got {restored:?}"
+        );
+    }
+}
+
+/// A private CA holding one grant per entry of `source_accounts`, and its ARN.
+async fn ca_with_grants(emulator: &Emulator, case: &str, source_accounts: &[&str]) -> String {
+    let arn = certificate_authority(emulator, case).await;
+    for source_account in source_accounts {
+        emulator
+            .ok(
+                case,
+                "CreatePermission",
+                &grant(&arn, PRINCIPAL, Some(source_account), &ACTIONS),
+            )
+            .await;
+    }
+    arn
+}
+
+/// The `SourceAccount` of every grant a `ListPermissions` page reports, in page order.
+fn accounts_of(page: &Value, case: &str) -> Vec<String> {
+    permissions_of(page, case)
+        .iter()
+        .map(|permission| string(permission, "SourceAccount", case))
+        .collect()
+}
+
+/// Every grant a CA holds, in the listing's own order, read in one page.
+async fn grants_in_order(emulator: &Emulator, case: &str, arn: &str) -> Vec<String> {
+    let page = list_page(emulator, case, arn, None, None).await;
+    assert!(
+        page.get("NextToken").is_none(),
+        "case {case:?}: a page holding every grant carries no NextToken, got {page:?}"
+    );
+    accounts_of(&page, case)
+}
+
+/// The `NextToken` the first page of ONE grant over `arn` mints, with the grant that page
+/// reported.
+async fn cursor_of_first_page(emulator: &Emulator, case: &str, arn: &str) -> (String, String) {
+    let page = list_page(emulator, case, arn, Some(1), None).await;
+    let reported = accounts_of(&page, case);
+    assert_eq!(
+        reported.len(),
+        1,
+        "case {case:?}: a page of one reports one grant, got {reported:?}"
+    );
+    (
+        string(&page, "NextToken", case),
+        reported
+            .into_iter()
+            .next()
+            .expect("the page reported one grant"),
+    )
+}
+
+/// A `NextToken` resumes the ONE listing that minted it: the grants of the ONE private CA
+/// the page it was issued for was cut over, and nothing else.
+///
+/// The rows cross the direction a cursor is misapplied in with how much of the target's
+/// listing reading it as a cursor would cut: a CA whose every grant sorts BELOW the foreign
+/// cursor (which would answer an empty page — the single grant to the ACM principal is the
+/// usual shape of that), one whose leading grants sort below it (which would silently drop
+/// them), and one whose grants all sort above it (which would lose nothing yet still resume
+/// a listing the token was never issued for). A cursor of ANOTHER listing of the very same
+/// CA is the last row, because such a cursor names the pair (operation, CA), not the CA
+/// alone. Each is refused with the service's own sentence, and the listing it was handed to
+/// still reports every grant it holds and still resumes on its own cursor.
+#[tokio::test]
+async fn a_next_token_resumes_only_the_listing_of_the_ca_it_was_minted_over() {
+    let emulator = Emulator::new();
+    let case = "token-scope";
+
+    // Three CAs whose grants INTERLEAVE in the listing's order, so a cursor minted over one
+    // lands inside — or past the end of — another's grants rather than harmlessly before
+    // them.
+    let spread = ca_with_grants(
+        &emulator,
+        "token-scope-spread",
+        &["000000000002", "000000000004", "000000000006"],
+    )
+    .await;
+    let single = ca_with_grants(&emulator, "token-scope-single", &["000000000001"]).await;
+    let middle = ca_with_grants(
+        &emulator,
+        "token-scope-middle",
+        &["000000000003", "000000000005"],
+    )
+    .await;
+
+    // Two tags on one of those CAs, so ANOTHER listing of the SAME CA has a cursor of its
+    // own to hand to this one.
+    emulator
+        .ok(
+            case,
+            "TagCertificateAuthority",
+            &json!({
+                "CertificateAuthorityArn": spread,
+                "Tags": [{"Key": "alpha", "Value": "alpha"}, {"Key": "bravo", "Value": "bravo"}],
+            }),
+        )
+        .await;
+    let tag_page = emulator
+        .ok(
+            case,
+            "ListTags",
+            &json!({"CertificateAuthorityArn": spread, "MaxResults": 1}),
+        )
+        .await;
+    let tag_cursor = string(&tag_page, "NextToken", case);
+
+    let (spread_cursor, spread_first) =
+        cursor_of_first_page(&emulator, "the spread CA's own cursor", &spread).await;
+    let (middle_cursor, middle_first) =
+        cursor_of_first_page(&emulator, "the middle CA's own cursor", &middle).await;
+
+    let expected = invalid_next_token_message("ListPermissions");
+    let rows: [(&str, &str, &str); 5] = [
+        (
+            "a cursor of a CA whose grants all sort above the target's",
+            spread_cursor.as_str(),
+            single.as_str(),
+        ),
+        (
+            "a cursor of a CA whose grants interleave with the target's",
+            spread_cursor.as_str(),
+            middle.as_str(),
+        ),
+        (
+            "a cursor of a CA whose grants sort below the target's leading grant",
+            middle_cursor.as_str(),
+            spread.as_str(),
+        ),
+        (
+            "a cursor of a CA holding more grants than the target",
+            middle_cursor.as_str(),
+            single.as_str(),
+        ),
+        (
+            "a cursor of another listing of the very same CA",
+            tag_cursor.as_str(),
+            spread.as_str(),
+        ),
+    ];
+
+    for (row, token, target) in rows {
+        // Whatever the listing of the target CA reports before the misuse, it reports after.
+        let before = grants_in_order(&emulator, row, target).await;
+        let answer = emulator
+            .refused(
+                row,
+                "ListPermissions",
+                &json!({"CertificateAuthorityArn": target, "NextToken": token}),
+                "InvalidNextTokenException",
+            )
+            .await;
+        let message = error_message(&answer, row);
+        assert_eq!(
+            message, expected,
+            "case {row:?}: expected {expected:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(token),
+            "case {row:?}: the rejected token must not be echoed, got {message:?}"
+        );
+        for member in ["Permissions", "NextToken"] {
+            assert!(
+                answer.get(member).is_none(),
+                "case {row:?}: a refusal reports no page, got {answer:?}"
+            );
+        }
+        let after = grants_in_order(&emulator, row, target).await;
+        assert_eq!(
+            after, before,
+            "case {row:?}: the refusal must leave the listing reporting {before:?}, got {after:?}"
+        );
+    }
+
+    // A cursor over its OWN CA resumes that CA's grants where its first page stopped, and
+    // the two pages together are the whole listing.
+    for (row, arn, cursor, first) in [
+        (
+            "the spread CA resumed on its own cursor",
+            &spread,
+            &spread_cursor,
+            &spread_first,
+        ),
+        (
+            "the middle CA resumed on its own cursor",
+            &middle,
+            &middle_cursor,
+            &middle_first,
+        ),
+    ] {
+        let resumed = list_page(&emulator, row, arn, None, Some(cursor)).await;
+        let tail = accounts_of(&resumed, row);
+        assert!(
+            !tail.is_empty() && tail.iter().all(|account| account > first),
+            "case {row:?}: a cursor resumes the listing past {first:?}, got {tail:?}"
+        );
+        let mut walked = vec![first.clone()];
+        walked.extend(tail);
+        let whole = grants_in_order(&emulator, row, arn).await;
+        assert_eq!(
+            walked, whole,
+            "case {row:?}: the first page and its continuation are the whole listing {whole:?}, \
+             got {walked:?}"
         );
     }
 }

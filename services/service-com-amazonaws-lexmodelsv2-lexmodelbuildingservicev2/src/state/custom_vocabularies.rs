@@ -260,13 +260,19 @@ pub fn custom_vocabulary_phrase_exists_reason(phrase: &str) -> String {
 
 /// Why an entry of a batch CREATE could not be applied: more than one entry of the SAME
 /// request carries that phrase, the condition the modelled [`ERROR_CODE_DUPLICATE_INPUT`]
-/// names. A create entry carries no id, so what the request repeats is the entry itself.
+/// names. A create entry carries no id, so what the request repeats is the entry itself, and
+/// the clause states that the entry is one of those duplicates rather than describing the
+/// list that holds them.
+///
+/// The fixed text is `Failed to create resource with phrase: ` and ` because it is a
+/// duplicate input.`, and the only variable part is the entry the request carried
+/// ([`custom_vocabulary_created_entry_id`]), so the two conditions a batch CREATE words an
+/// entry with ([`custom_vocabulary_phrase_exists_reason`] being the other) differ in their
+/// trailing clause alone. It is NOT the clause a batch UPDATE states for the same modelled
+/// code ([`custom_vocabulary_item_repeated_reason`]): each batch words its own.
 #[must_use]
 pub fn custom_vocabulary_phrase_repeated_reason(phrase: &str) -> String {
-    custom_vocabulary_created_entry_reason(
-        phrase,
-        "because the input list contains a duplicate of this phrase.",
-    )
+    custom_vocabulary_created_entry_reason(phrase, "because it is a duplicate input.")
 }
 
 /// Why an entry of a batch UPDATE could not be applied: another item of the same vocabulary

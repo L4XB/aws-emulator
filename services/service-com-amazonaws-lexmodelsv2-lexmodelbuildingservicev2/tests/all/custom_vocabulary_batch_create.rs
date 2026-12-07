@@ -95,7 +95,7 @@ const ALREADY_EXISTS_CLAUSE: &str = "because it already exists.";
 
 /// The clause an entry whose phrase the request itself carries more than once is refused
 /// with.
-const DUPLICATE_CLAUSE: &str = "because the input list contains a duplicate of this phrase.";
+const DUPLICATE_CLAUSE: &str = "because it is a duplicate input.";
 
 /// Call `BatchCreateCustomVocabularyItem` with the entries `entries` names.
 async fn batch_create(

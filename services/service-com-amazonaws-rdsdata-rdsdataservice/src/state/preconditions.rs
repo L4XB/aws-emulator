@@ -242,6 +242,10 @@ pub async fn admit<Eng: Send + Sync + 'static>(
         cluster.require_database(database, &held)?;
     }
     require_a_transaction_id_of_the_resource(call)?;
+    // WHICH LOGIN this call authenticated as, read before the credentials are consumed: a
+    // transaction belongs to the login that opened it, and this is what a later call's
+    // credentials are compared by.
+    let login_identity = credentials.as_ref().map(Credentials::identity);
     Ok(Admitted {
         engine: super::EngineFamily::of_engine(
             cluster.as_ref().and_then(|cluster| cluster.engine.as_deref()),
@@ -265,6 +269,7 @@ pub async fn admit<Eng: Send + Sync + 'static>(
         // session. `None` where no secret answered, which leaves what a previous call
         // resolved alone.
         login: credentials.map(|credentials| credentials.username),
+        login_identity,
         // WHETHER the cluster can be rewound to a time it held the data of, which is what
         // decides whether the data a statement of this call commits is kept as a consistent
         // point of the cluster (`super::consistent_points`). `None` where no control plane
@@ -296,6 +301,12 @@ pub struct Admitted {
     /// the login was admitted against. It is what the engine reports as the session's own
     /// identity (`current_user`), and `None` where no secret answered.
     pub login: Option<String>,
+    /// WHICH LOGIN the call authenticated as, as a value that identifies the credentials
+    /// without holding them ([`Credentials::identity`]): a transaction belongs to the login
+    /// that opened it, so this is what a later call quoting its id is resolved against
+    /// ([`super::Cluster::require_the_transaction_of`]). `None` where no secret answered,
+    /// which says nothing about which login the call is.
+    pub login_identity: Option<String>,
     /// `BacktrackWindow`: the window the cluster keeps, which is what says whether it can be
     /// rewound to a time it held the data of — and so whether the data a statement commits
     /// is kept as a consistent point of the cluster ([`super::consistent_points`]). `None`
@@ -528,7 +539,7 @@ impl ClusterFacts {
             "Access denied for user '{}'@'{DATA_API_CLIENT_ADDRESS}' (using password: {}); \
              Error code: 1045; SQLState: 28000",
             credentials.username,
-            if credentials.has_password { "YES" } else { "NO" }
+            if credentials.has_password() { "YES" } else { "NO" }
         )))
     }
 
@@ -768,14 +779,53 @@ fn held_databases<Eng: Send + Sync + 'static>(
 }
 
 /// The credentials a secret holds, as the Data API reads them.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Credentials {
     /// The `username` entry of the secret's JSON document — required, because a secret
     /// without one holds no login ([`SECRET_WITHOUT_CREDENTIALS_MESSAGE`]).
     username: String,
-    /// Whether it carries a non-empty `password`, which is what the engine's diagnostic
-    /// reports as "using password".
-    has_password: bool,
+    /// The `password` entry, required for the same reason.
+    password: String,
+}
+
+/// Written by hand rather than derived: a password is a secret and no formatter writes it.
+impl ::std::fmt::Debug for Credentials {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("Credentials")
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Credentials {
+    /// Whether the secret carries a non-empty `password`, which is what the engine's
+    /// diagnostic reports as "using password".
+    fn has_password(&self) -> bool {
+        !self.password.is_empty()
+    }
+
+    /// WHICH LOGIN these credentials are, as a value that identifies them without holding
+    /// them.
+    ///
+    /// A transaction belongs to the login that opened it, so a later call's credentials
+    /// have to be comparable with the ones a stored transaction was opened with — and a
+    /// login is BOTH halves of the secret: the same user with another password is another
+    /// login, which is what makes the comparison a digest of the pair rather than of the
+    /// user name. Full-length SHA-256 from the maintained `sha2` crate, each part followed
+    /// by a NUL so two pairs whose concatenation coincides still differ, rather than this
+    /// tree's truncated opaque mixing ([`::service_common::stable_hex_id`]), whose own
+    /// documentation says nothing may decide on it.
+    fn identity(&self) -> String {
+        use ::sha2::{Digest, Sha256};
+
+        let mut digest = Sha256::new();
+        for part in [self.username.as_str(), self.password.as_str()] {
+            digest.update(part.as_bytes());
+            digest.update(b"\0");
+        }
+        ::hex::encode(digest.finalize())
+    }
 }
 
 /// The error codes that are the in-process TRANSPORT's own refusal rather than an answer
@@ -874,10 +924,7 @@ async fn retrieve_credentials(
             SECRET_WITHOUT_CREDENTIALS_MESSAGE.to_string(),
         ));
     };
-    Ok(Some(Credentials {
-        username,
-        has_password: !password.is_empty(),
-    }))
+    Ok(Some(Credentials { username, password }))
 }
 
 /// The Secrets Manager client a secret is retrieved through.
@@ -1109,14 +1156,14 @@ mod tests {
             resource_id: Some("cluster-DEMO".to_string()),
             backtrack_window: None,
         };
-        // (case, the secret's user, whether it carries a password, the refusal expected)
-        let rows: &[(&str, &str, bool, Option<&str>)] = &[
-            ("the cluster's own user", "admin", true, None),
-            ("the cluster's user with an empty password", "admin", false, None),
+        // (case, the secret's user, the password it carries, the refusal expected)
+        let rows: &[(&str, &str, &str, Option<&str>)] = &[
+            ("the cluster's own user", "admin", "ThePassw0rd!", None),
+            ("the cluster's user with an empty password", "admin", "", None),
             (
                 "another user",
                 "nobody",
-                true,
+                "ThePassw0rd!",
                 Some(
                     "Access denied for user 'nobody'@'127.0.0.1' (using password: YES); \
                      Error code: 1045; SQLState: 28000",
@@ -1125,7 +1172,7 @@ mod tests {
             (
                 "another user with an empty password",
                 "nobody",
-                false,
+                "",
                 Some(
                     "Access denied for user 'nobody'@'127.0.0.1' (using password: NO); \
                      Error code: 1045; SQLState: 28000",
@@ -1134,18 +1181,18 @@ mod tests {
             (
                 "the cluster's user in another case",
                 "ADMIN",
-                true,
+                "ThePassw0rd!",
                 Some(
                     "Access denied for user 'ADMIN'@'127.0.0.1' (using password: YES); \
                      Error code: 1045; SQLState: 28000",
                 ),
             ),
         ];
-        for (case, username, has_password, expected) in rows {
+        for (case, username, password, expected) in rows {
             let refused = cluster
                 .require_login(&Credentials {
                     username: (*username).to_string(),
-                    has_password: *has_password,
+                    password: (*password).to_string(),
                 })
                 .err()
                 .map(|refusal| refusal.message());
@@ -1166,7 +1213,7 @@ mod tests {
             unknown_user
                 .require_login(&Credentials {
                     username: "nobody".to_string(),
-                    has_password: true,
+                    password: "ThePassw0rd!".to_string(),
                 })
                 .is_ok(),
             "case a cluster naming no master user: expected the login admitted"

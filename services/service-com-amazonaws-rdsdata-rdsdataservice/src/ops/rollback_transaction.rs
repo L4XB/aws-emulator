@@ -186,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // secret and the identity are resolved before the transaction is looked up — a
         // caller naming a cluster it may not reach is told that, not told about its
         // transaction.
-        crate::state::preconditions::admit(
+        let admitted = crate::state::preconditions::admit(
             &*self.engine,
             ctx,
             &crate::state::preconditions::Call {
@@ -204,7 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(refused)?;
         // Dropping the transaction's database is engine-owned state under the
         // service lock, so it runs on the blocking pool under one wall clock.
-        crate::state::in_data_plane(move || rollback(&store, &input))
+        crate::state::in_data_plane(move || rollback(&store, &input, &admitted))
             .await
             .map_err(request_failed)
     }
@@ -258,13 +258,20 @@ fn refused(refusal: crate::state::preconditions::Refusal) -> RollbackTransaction
 }
 
 /// Discard the transaction's writes, inside the data plane.
+///
+/// `admitted` is what the precondition chain resolved about the call, which the transaction
+/// this rollback may end follows: a transaction belongs to the LOGIN that opened it.
 fn rollback(
     store: &crate::state::Store,
     input: &RollbackTransactionInput,
+    admitted: &crate::state::preconditions::Admitted,
 ) -> Result<RollbackTransactionOutput, crate::state::SqlError> {
     let mut state = store.lock();
     let cluster = state.cluster_mut(&input.resource_arn)?;
     cluster.expire_timed_out_transactions();
+    // A transaction belongs to the login it was opened with, so a rollback authenticating
+    // as another login discards nothing: the id it quotes is none of this call's.
+    cluster.require_the_transaction_of(&input.transaction_id, admitted.login_identity.as_deref())?;
     // The name the transaction was opened for, read before it is ended.
     let database = crate::state::database_key(
         cluster
@@ -298,12 +305,13 @@ fn rollback(
 
 /// Report a request that could not be served as the error this operation models
 /// for it. A `transactionId` this cluster has no open transaction for — one that
-/// was never opened, or one already committed, rolled back or timed out — is the
-/// modelled 404.
+/// was never opened, one already committed, rolled back or timed out, and one opened
+/// by another login — is the modelled 404.
 fn request_failed(error: crate::state::SqlError) -> RollbackTransactionError {
     let message = Some(error.message());
     match error {
-        crate::state::SqlError::TransactionNotFound(_) => {
+        crate::state::SqlError::TransactionNotFound(_)
+        | crate::state::SqlError::TransactionOfAnotherLogin(_) => {
             RollbackTransactionErrorModeled::TransactionNotFoundException(
                 TransactionNotFoundException { message },
             )

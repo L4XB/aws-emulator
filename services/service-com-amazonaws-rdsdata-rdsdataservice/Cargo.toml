@@ -83,6 +83,11 @@ aws-sdk-rds = { version = "1", default-features = false, features = ["rt-tokio",
 # these stores are read rather than called.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The digest a transaction's LOGIN is identified by: a transaction belongs to the
+# credentials that opened it, so the pair the secret carries is compared through this
+# maintained crate's SHA-256 rather than by keeping the password in this service's state
+# (`src/state/preconditions.rs`).
+sha2 = { workspace = true }
 # The SECRET a request names is Secrets Manager's resource, and its value is sealed under
 # the key the secret names — only its owner can open it. So it is RETRIEVED the way any
 # emulated service reaches another: the AWS SDK driven over the in-process callback.
@@ -95,7 +100,6 @@ emulator-core-build-support = { workspace = true }
 # Declares one module per `tests/all/<name>.rs`, so a new suite is picked up by being
 # there rather than by being listed.
 automod = { workspace = true }
-sha2 = { workspace = true }
 # The SAME SQL engine binding this crate's data plane runs on (see `[dependencies]`),
 # so `engine_release_floor` can read which engine release the workspace actually
 # linked rather than infer it from the lock file.

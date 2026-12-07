@@ -370,6 +370,12 @@ fn execute(
     // The transaction this statement is part of, read the way the handler read it: an
     // empty member names none.
     let transaction_id = crate::state::named_transaction(input.transaction_id.as_deref());
+    // A transaction belongs to the login it was opened with, so a statement authenticating
+    // as another login runs in none of its transactions: the id it quotes is none of this
+    // call's.
+    if let Some(transaction_id) = transaction_id {
+        cluster.require_the_transaction_of(transaction_id, admitted.login_identity.as_deref())?;
+    }
 
     // With a `transactionId` the statement runs inside that transaction, against
     // the database that transaction READS: everything committed on it, plus the
@@ -483,7 +489,8 @@ fn format_as_json(format: Option<&str>) -> bool {
 fn statement_failed(error: crate::state::SqlError) -> ExecuteStatementError {
     let message = Some(error.message());
     match error {
-        crate::state::SqlError::TransactionNotFound(_) => {
+        crate::state::SqlError::TransactionNotFound(_)
+        | crate::state::SqlError::TransactionOfAnotherLogin(_) => {
             ExecuteStatementErrorModeled::TransactionNotFoundException(
                 TransactionNotFoundException { message },
             )

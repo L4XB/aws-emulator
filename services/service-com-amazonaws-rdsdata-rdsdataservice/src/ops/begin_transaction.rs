@@ -269,13 +269,15 @@ fn begin(
     let cluster = state.cluster_mut(&input.resource_arn)?;
     cluster.resolved(admitted);
     cluster.expire_timed_out_transactions();
-    // The id is stored with the cluster, secret, database and schema it was opened
+    // The id is stored with the cluster, secret, login, database and schema it was opened
     // for, together with the copy of the database the transaction writes into — a
-    // returned id that is not stored would name nothing.
+    // returned id that is not stored would name nothing. The LOGIN is what a later call
+    // quoting the id is resolved against: the transaction is that login's.
     let transaction_id = crate::state::Transaction::open(
         cluster,
         &input.resource_arn,
         &input.secret_arn,
+        admitted.login_identity.as_deref(),
         input.database.as_ref(),
         input.schema.as_ref(),
     )?;

@@ -262,6 +262,9 @@ fn commit(
     let cluster = state.cluster_mut(&input.resource_arn)?;
     cluster.resolved(admitted);
     cluster.expire_timed_out_transactions();
+    // A transaction belongs to the login it was opened with, so a commit authenticating as
+    // another login ends nothing: the id it quotes is none of this call's.
+    cluster.require_the_transaction_of(&input.transaction_id, admitted.login_identity.as_deref())?;
     // The name the transaction's writes belong to, and the database ready to take them — the
     // one preparation every installation of a transaction's writes makes
     // (`Cluster::prepare_to_install_writes`): the destination slot is claimed through the
@@ -321,12 +324,13 @@ fn commit(
 
 /// Report a request that could not be served as the error this operation models
 /// for it. A `transactionId` this cluster has no open transaction for — one that
-/// was never opened, or one already committed, rolled back or timed out — is the
-/// modelled 404.
+/// was never opened, one already committed, rolled back or timed out, and one opened
+/// by another login — is the modelled 404.
 fn request_failed(error: crate::state::SqlError) -> CommitTransactionError {
     let message = Some(error.message());
     match error {
-        crate::state::SqlError::TransactionNotFound(_) => {
+        crate::state::SqlError::TransactionNotFound(_)
+        | crate::state::SqlError::TransactionOfAnotherLogin(_) => {
             CommitTransactionErrorModeled::TransactionNotFoundException(
                 TransactionNotFoundException { message },
             )

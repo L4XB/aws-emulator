@@ -22,6 +22,7 @@ impl Transaction {
         cluster: &mut Cluster,
         resource_arn: &str,
         secret_arn: &str,
+        login: Option<&str>,
         database: Option<&String>,
         schema: Option<&String>,
     ) -> Result<String, SqlError> {
@@ -47,6 +48,7 @@ impl Transaction {
                 id: id.clone(),
                 resource_arn: resource_arn.to_string(),
                 secret_arn: secret_arn.to_string(),
+                login: login.map(str::to_string),
                 database: database.cloned(),
                 schema: schema.cloned(),
                 created_at: now,
@@ -174,6 +176,14 @@ impl Transaction {
         let pending = self.pending.take().ok_or_else(|| {
             SqlError::TransactionNotFound(self.end_cause().unwrap_or(TransactionEnd::Terminated))
         })?;
+        // The statements it wrote go with the copy they wrote into, exactly as they do for
+        // the two other ways a transaction ends ([`Self::commit_in_place`],
+        // [`Self::end_if_the_clock_has`]): the caller installs or drops that copy, so
+        // nothing can replay them any more. What the cluster keeps for a transaction that
+        // ended is its id and when it ended — up to [`MAX_TERMINAL_TRANSACTIONS`] records
+        // and for [`TERMINAL_TRANSACTION_MEMORY`] — and not the statement text of a
+        // transaction nobody can commit.
+        self.writes.clear();
         self.ended = Some(Ended {
             at: SystemTime::now(),
             cause: TransactionEnd::Terminated,

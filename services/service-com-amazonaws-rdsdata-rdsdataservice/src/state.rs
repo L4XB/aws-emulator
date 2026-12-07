@@ -571,6 +571,23 @@ pub const TRANSACTION_NOT_RUNNING_MESSAGE: &str =
 pub const TRANSACTION_IDLE_MESSAGE: &str =
     "INVALID_ARGUMENT: Transaction error: transaction has been terminated due to an idleness";
 
+/// What the service tells a caller whose `transactionId` names a transaction of ANOTHER
+/// login.
+///
+/// A transaction is opened on a resource AND with a login, and it is that pair a later
+/// call's id is resolved against, so a call authenticating with other credentials has no
+/// transaction of that id to run in or to end. That is NOT a transaction that stopped
+/// running ([`TRANSACTION_NOT_RUNNING_MESSAGE`]): the id was never one of this call's, so
+/// what the caller is told is that it was not found.
+///
+/// Fixed text around the id the REQUEST quoted, which is its only variable part.
+///
+/// Fixed text around the id the REQUEST quoted, which is its only variable part.
+#[must_use]
+pub fn transaction_not_found_message(transaction_id: &str) -> String {
+    format!("The transaction id {transaction_id} wasn't found")
+}
+
 /// Why a transaction is no longer RUNNING — the one thing that distinguishes the refusals
 /// of its `transactionId`, which all carry `TransactionNotFoundException`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1176,6 +1193,44 @@ impl Cluster {
             .values()
             .filter(|transaction| transaction.is_terminal())
             .count()
+    }
+
+    /// Refuse a `transactionId` that is not a transaction of the LOGIN this call
+    /// authenticates as.
+    ///
+    /// A transaction belongs to the resource it was opened on and to the login it was
+    /// opened with — the user name AND password the secret carries
+    /// ([`Transaction::login`]) — and every later call that quotes its id authenticates as
+    /// a login of its own: a call presenting other credentials is another login, whose
+    /// transactions this id is none of, whichever secret carries them. So the id is
+    /// answered as one that was NOT FOUND ([`transaction_not_found_message`]) rather than
+    /// as a transaction that stopped running, and nothing of the call is carried out — the
+    /// transaction stays exactly as it was, open to the login that opened it.
+    ///
+    /// An id this cluster holds NO record for is left to the lookup that follows, where an
+    /// id no transaction answers to is reported for a transaction that ended
+    /// ([`Self::open_transaction_mut`]): nothing is known about the login of a transaction
+    /// the cluster does not remember. A login NOTHING answered about — either the call's or
+    /// the stored transaction's — decides nothing either, for the reason the precondition
+    /// chain gives: an unresolved secret admits the call rather than refusing it.
+    pub fn require_the_transaction_of(
+        &self,
+        transaction_id: &str,
+        login: Option<&str>,
+    ) -> Result<(), SqlError> {
+        let Some(login) = login else {
+            return Ok(());
+        };
+        let opened_by = self
+            .transactions
+            .get(transaction_id)
+            .and_then(|transaction| transaction.login.as_deref());
+        match opened_by {
+            Some(opened_by) if opened_by != login => Err(SqlError::TransactionOfAnotherLogin(
+                transaction_id.to_string(),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// The OPEN transaction `transaction_id` names.
@@ -3181,6 +3236,12 @@ pub struct Transaction {
     pub id: String,
     pub resource_arn: String,
     pub secret_arn: String,
+    /// WHICH LOGIN opened this transaction, as the value that identifies those credentials
+    /// without holding them (`preconditions::Admitted::login_identity`): the transaction
+    /// belongs to that login, so a later call quoting its id is resolved against it
+    /// ([`Cluster::require_the_transaction_of`]). `None` for a transaction opened while no
+    /// Secrets Manager answered, which says nothing about the login that opened it.
+    pub login: Option<String>,
     pub database: Option<String>,
     pub schema: Option<String>,
     pub created_at: SystemTime,
@@ -3646,6 +3707,11 @@ pub enum SqlError {
     /// transaction the service abandoned for inactivity from one a previous call ended,
     /// since both are the modelled `TransactionNotFoundException`.
     TransactionNotFound(TransactionEnd),
+    /// The request quoted a `transactionId` this cluster holds a transaction for that was
+    /// opened with ANOTHER login, so no transaction of that id answers to this call
+    /// ([`Cluster::require_the_transaction_of`]). Carries the id the request quoted, which
+    /// the sentence names.
+    TransactionOfAnotherLogin(String),
     /// The request itself is wrong in a way the model's own constraints do not
     /// express.
     InvalidRequest(String),
@@ -3713,6 +3779,9 @@ impl SqlError {
             | Self::InvalidRequest(message)
             | Self::Capacity(message) => message.clone(),
             Self::TransactionNotFound(end) => end.sentence().to_string(),
+            Self::TransactionOfAnotherLogin(transaction_id) => {
+                transaction_not_found_message(transaction_id)
+            }
             Self::Timeout => format!(
                 "the statement did not finish within {} seconds",
                 STATEMENT_TIME_BUDGET.as_secs()

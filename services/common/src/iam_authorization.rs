@@ -122,12 +122,19 @@
 //! `${?}` and `${$}` are IAM's three escapes and stand for the single characters they
 //! name, which is what keeps a `$` that opens no variable matched literally.
 //!
-//! A variable the request carries no single value for cannot be substituted, and an
-//! element carrying it therefore matches nothing: the statement is read as UNDECIDED, the
-//! same fail-closed reading a condition over an unknown key gets — it grants nothing while
-//! a `Deny` carrying it still refuses. That is deliberately stricter than reading such an
-//! element as a plain non-match: a refusal is never weakened on a value this evaluation
-//! could not establish.
+//! A variable the request carries no single value for stands for nothing, and which of the
+//! two reasons it carries none is what the reading turns on — the same distinction a
+//! `Condition` over a key with no value turns on ([`Request::published`]):
+//!
+//! * the request MODELS the key and carries no value for it, so there really is no value
+//!   for the variable to stand for. The element then states a value that does not exist, so
+//!   nothing can match it and no comparison against it is satisfied: the statement does not
+//!   apply, whichever effect it states. Nothing is guessed here — the request itself
+//!   answered that the key has no value;
+//! * the request does not model the key, so whether it has a value is unknown here. The
+//!   statement is read as UNDECIDED, the fail-closed reading a condition over an unknown key
+//!   gets: it grants nothing while a `Deny` carrying it still refuses, because a refusal is
+//!   never weakened on a value this evaluation could not establish.
 
 /// The string condition operators this evaluator decides. Everything else leaves the
 /// statement undecided (see the module
@@ -1483,16 +1490,35 @@ pub fn policy_variable_keys(value: &str) -> Vec<&str> {
     keys
 }
 
+/// What one value a statement STATES — a `Resource` element's value, a condition clause's
+/// value — means once its policy variables are substituted from the request's context.
+///
+/// The three answers are the three things a variable can turn out to stand for, and they are
+/// read differently (see the module docs): a value, nothing at all, or nothing this
+/// evaluation knows.
+#[derive(Debug, Clone)]
+enum Substituted {
+    /// Every variable the value names had one value in the request's context: the text to
+    /// match, which is what the statement states.
+    Matched(Expanded),
+    /// A variable names a key the request MODELS and carries no single value for, so it
+    /// stands for nothing: the value names NO value at all, which nothing matches and no
+    /// comparison is satisfied against.
+    Nothing,
+    /// A variable names a key the request does not model, so whether it has a value is
+    /// unknown here — the fail-closed case.
+    Unknown,
+}
+
 /// `value` with every policy variable it names substituted from the request's condition
-/// context, or `None` when one of them has no single value there — an element this
-/// evaluation cannot match at all (see the module docs).
+/// context (see the module docs for what a variable that stands for nothing means).
 ///
 /// The text around a variable keeps its wildcards; the text a variable contributes does
 /// not acquire any. A `${` that is never closed opens no variable, so what follows it is
 /// matched as the pattern text it is.
-fn expand(value: &str, request: &Request<'_>) -> Option<Expanded> {
+fn expand(value: &str, request: &Request<'_>) -> Substituted {
     if !value.contains(VARIABLE_OPEN) {
-        return Some(Expanded::literal(value));
+        return Substituted::Matched(Expanded::literal(value));
     }
     let mut glyphs: Vec<(char, bool)> = Vec::with_capacity(value.len());
     let mut rest = value;
@@ -1501,7 +1527,7 @@ fn expand(value: &str, request: &Request<'_>) -> Option<Expanded> {
         let opened = &rest[at + VARIABLE_OPEN.len()..];
         let Some(end) = opened.find('}') else {
             push_pattern(&mut glyphs, &rest[at..]);
-            return Some(Expanded { glyphs });
+            return Substituted::Matched(Expanded { glyphs });
         };
         let name = &opened[..end];
         rest = &opened[end + 1..];
@@ -1512,39 +1538,48 @@ fn expand(value: &str, request: &Request<'_>) -> Option<Expanded> {
             continue;
         }
         // The key's value as text: a `*` or `?` inside it is that character.
-        glyphs.extend(
-            single_value(request, name)?
-                .chars()
-                .map(|glyph| (glyph, false)),
-        );
+        match single_value(request, name) {
+            Ok(text) => glyphs.extend(text.chars().map(|glyph| (glyph, false))),
+            Err(stands_for) => return stands_for,
+        }
         // Substitution is the one thing that makes an element LONGER than the document it
         // was read from, so the bound every document is already held to is taken over the
-        // expanded element too: one past it is read as matching nothing, exactly as a
-        // document past [`MAX_POLICY_BYTES`] is read as stating nothing. The matcher's
-        // cost is the product of the pattern's length and the value's, which is what this
-        // keeps bounded however many variables an element names.
+        // expanded element too: one past it names no value, exactly as a document past
+        // [`MAX_POLICY_BYTES`] states nothing. The matcher's cost is the product of the
+        // pattern's length and the value's, which is what this keeps bounded however many
+        // variables an element names.
         if glyphs.len() > MAX_POLICY_BYTES {
-            return None;
+            return Substituted::Nothing;
         }
     }
     push_pattern(&mut glyphs, rest);
-    Some(Expanded { glyphs })
+    Substituted::Matched(Expanded { glyphs })
 }
 
 /// The ONE value the request's context carries for `key`, compared the same
-/// case-insensitive way a condition clause's key is.
+/// case-insensitive way a condition clause's key is — or, when it carries none, what a
+/// variable naming the key therefore stands for.
 ///
-/// `None` for a key the context carries no value for — nothing to substitute — and for one
-/// it carries several, since a multi-valued key names no single text a variable could
-/// stand for.
-fn single_value<'a>(request: &Request<'a>, key: &str) -> Option<&'a str> {
+/// A key the context carries SEVERAL values for names no single text a variable could stand
+/// for, and that is the request's own answer about the key rather than something unknown, so
+/// it stands for nothing. A key the context carries NO value for stands for nothing when the
+/// request MODELS it — absence is then the request's answer — and is unknown otherwise, which
+/// is the distinction every other reading of an absent key here turns on
+/// ([`Request::published`]).
+fn single_value<'a>(request: &Request<'a>, key: &str) -> Result<&'a str, Substituted> {
     let mut values = request
         .context
         .iter()
         .filter(|(known, _)| known.eq_ignore_ascii_case(key))
         .map(|(_, value)| value.as_str());
-    let only = values.next()?;
-    values.next().is_none().then_some(only)
+    match (values.next(), values.next()) {
+        (Some(only), None) => Ok(only),
+        (Some(_), Some(_)) => Err(Substituted::Nothing),
+        (None, _) => Err(match publishes(request, key) {
+            true => Substituted::Nothing,
+            false => Substituted::Unknown,
+        }),
+    }
 }
 
 /// What one SET of documents decides about the request, and which of their statements
@@ -1684,7 +1719,7 @@ fn collect_applying(
             continue;
         }
         // Whether the statement is about the request at all. An element naming a policy
-        // variable the request has no value for cannot be matched, which leaves this
+        // variable the request does not model cannot be matched, which leaves this
         // undecided — read fail-closed in both directions, exactly as an undecidable
         // condition clause is below.
         match covers(entry, request, flavor) {
@@ -1747,9 +1782,11 @@ fn names_action(statement: &::serde_json::Value, action: &str) -> bool {
 /// Whether the statement's `Resource`/`NotResource` element covers the requested resource.
 ///
 /// Each value is read with its policy variables substituted ([`expand`]), so one document
-/// scopes a grant per caller. `None` when a value names a variable the request carries no
-/// value for AND no other value settles the element: that element matches nothing this
-/// evaluation can establish, which is neither a match nor a miss.
+/// scopes a grant per caller. A value whose variable stands for nothing names no resource at
+/// all, so the statement is about no request this evaluation is asked about; `None` when a
+/// value names a variable the request does not model AND no other value settles the element:
+/// that element matches nothing this evaluation can establish, which is neither a match nor
+/// a miss.
 fn names_resource(
     statement: &::serde_json::Value,
     request: &Request<'_>,
@@ -1758,20 +1795,30 @@ fn names_resource(
     match element(statement, "Resource", "NotResource") {
         Some((values, negated)) => {
             let mut hit = false;
-            let mut unexpanded = false;
+            let mut names_nothing = false;
+            let mut unknown = false;
             for value in values {
                 match expand(value, request) {
-                    Some(pattern) => hit = hit || pattern.matches(request.resource, true),
-                    None => unexpanded = true,
+                    Substituted::Matched(pattern) => {
+                        hit = hit || pattern.matches(request.resource, true);
+                    }
+                    Substituted::Nothing => names_nothing = true,
+                    Substituted::Unknown => unknown = true,
                 }
             }
             // A value that DOES match settles the element whichever spelling it is: the
             // resource is among the values (so `Resource` covers it and `NotResource` does
-            // not), whatever an unsubstitutable sibling value would have said.
+            // not), whatever a sibling value naming no resource would have said.
             if hit {
                 return Some(!negated);
             }
-            (!unexpanded).then_some(negated)
+            // A value naming a variable that stands for nothing states a resource that does
+            // not exist, so the statement is about nothing — which is a decided answer,
+            // because the request itself said the key has no value.
+            if names_nothing {
+                return Some(false);
+            }
+            (!unknown).then_some(negated)
         }
         // An identity-based statement must name the resources it covers. A
         // resource-based one is attached to the resource, so leaving the element out
@@ -1868,6 +1915,12 @@ fn principal_values(value: &::serde_json::Value) -> Option<Vec<&str>> {
 /// a clause HOLDS, so a grant written `…IfExists` applies to a request that carries no value
 /// for the key while the same grant without the suffix does not.
 ///
+/// A clause's own VALUES may be written with policy variables, and the same distinction
+/// decides them: a variable naming a key the request models and carries no single value for
+/// stands for nothing, so the clause states no value to compare and does NOT hold — the
+/// statement does not apply — while one naming a key the request does not model leaves the
+/// clause undecided (see the module docs).
+///
 /// A key the request carries SEVERAL values for (the session tag keys of an STS mint,
 /// say) is decided only under one of the set qualifiers, and then by IAM's own rule for
 /// the empty set: `ForAllValues:` "returns true if there are no request values" while
@@ -1947,18 +2000,36 @@ fn conditions_hold(
                 continue;
             }
             // A clause's own VALUES may name policy variables, substituted from this same
-            // context the way a `Resource` element's are. A value naming a variable the
-            // request carries no value for cannot be compared at all, which leaves the
-            // statement undecided.
-            let Some(patterns) = expected
-                .iter()
-                .map(|value| expand(value, request))
-                .collect::<Option<Vec<Expanded>>>()
-            else {
+            // context the way a `Resource` element's are.
+            let mut patterns: Vec<Expanded> = Vec::with_capacity(expected.len());
+            let mut names_nothing = false;
+            let mut unknown = false;
+            for value in &expected {
+                match expand(value, request) {
+                    Substituted::Matched(pattern) => patterns.push(pattern),
+                    Substituted::Nothing => names_nothing = true,
+                    Substituted::Unknown => unknown = true,
+                }
+            }
+            // A value naming a variable the request does not model cannot be compared at
+            // all, which leaves the statement undecided.
+            if unknown {
                 required.note(key, &actual);
                 decidable = false;
                 continue;
-            };
+            }
+            // A value naming a variable that stands for nothing states NO value, so the
+            // comparison the clause asks for cannot be made: the clause does not hold and
+            // the statement does not apply, whichever effect it states. Unlike a `Resource`
+            // element, where a value that matches settles the element on its own, a clause
+            // is settled by its whole value set — a negated operator holds exactly where
+            // every value it states fails to match — so one value that states nothing
+            // leaves the clause unsatisfied rather than dropping out of the set.
+            if names_nothing {
+                required.note(key, &actual);
+                held = false;
+                continue;
+            }
             let decided = if actual.is_empty() {
                 // A key the request MODELS and carries no value for is one the request
                 // really does not carry, which IAM compares nothing against: what its
@@ -3191,6 +3262,182 @@ mod tests {
                  [\"arn:aws:iam::000000000000:user/${aws:PrincipalTag/absent}\",\
                  \"arn:aws:iam::000000000000:user/${aws:username}\"]}",
                 Decision::Allowed,
+            ),
+        ];
+        for (case, statements, expected) in rows {
+            let reached = decide(statements);
+            assert_eq!(
+                reached, *expected,
+                "case {case:?}: expected {expected:?}, got {reached:?}"
+            );
+        }
+    }
+
+    /// The condition keys the policy-variable rows below DECLARE as modelled: a request
+    /// publishing them answers that it carries no value for one, rather than leaving its
+    /// absence an open question.
+    const PUBLISHED: &[&str] = &["aws:PrincipalTag/", "aws:ResourceOrgID", "aws:PrincipalOrgID"];
+
+    /// RULE: a policy variable stands for the value the request carries for the key it
+    /// names; where the request MODELS that key and carries no single value for it, the
+    /// variable stands for nothing, so the statement states a value that does not exist and
+    /// does not apply — whichever effect it states — while a variable naming a key the
+    /// request does not model leaves the statement undecided, which grants nothing and keeps
+    /// a refusal.
+    #[test]
+    fn a_variable_standing_for_nothing_makes_its_statement_apply_to_nothing() {
+        // One `Allow` of the action, so a row about a `Deny` is refused by that `Deny`
+        // alone, and rows about an `Allow` carry it conditioned instead.
+        let grant = "{\"Effect\":\"Allow\",\"Action\":\"iam:ListAccessKeys\",\"Resource\":\"*\"}";
+        let decide = |statements: &str| {
+            let context = caller_context();
+            let held = principals();
+            let request = Request::new("iam:ListAccessKeys", CALLER, &held)
+                .with_context(&context)
+                .with_published_keys(PUBLISHED);
+            identity_decision(
+                &[format!("{{\"Version\":\"2012-10-17\",\"Statement\":[{statements}]}}")],
+                &request,
+            )
+        };
+
+        // The rows differ along what the rule generalises over: which key the variable
+        // names and whether the request models it, which element carries the variable (a
+        // `Condition` value, a `Resource`, a `NotResource`), the operator family and its
+        // polarity, the effect the statement states, and whether the clause states the
+        // variable alone or beside a literal.
+        let rows: &[(&str, String, Decision)] = &[
+            (
+                "a deny conditioned on a modelled key compared with a variable for another",
+                format!(
+                    "{grant},{{\"Effect\":\"Deny\",\"Action\":\"iam:ListAccessKeys\",\
+                     \"Resource\":\"*\",\"Condition\":{{\"StringNotEquals\":\
+                     {{\"aws:PrincipalOrgID\":\"${{aws:ResourceOrgID}}\"}}}}}}"
+                ),
+                Decision::Allowed,
+            ),
+            (
+                "the same comparison written the other way round",
+                format!(
+                    "{grant},{{\"Effect\":\"Deny\",\"Action\":\"iam:ListAccessKeys\",\
+                     \"Resource\":\"*\",\"Condition\":{{\"StringNotEquals\":\
+                     {{\"aws:ResourceOrgID\":\"${{aws:PrincipalOrgID}}\"}}}}}}"
+                ),
+                Decision::Allowed,
+            ),
+            (
+                "a deny whose positive comparison names such a variable",
+                format!(
+                    "{grant},{{\"Effect\":\"Deny\",\"Action\":\"iam:ListAccessKeys\",\
+                     \"Resource\":\"*\",\"Condition\":{{\"StringEquals\":\
+                     {{\"aws:PrincipalTag/team\":\"${{aws:PrincipalTag/absent}}\"}}}}}}"
+                ),
+                Decision::Allowed,
+            ),
+            (
+                "a deny pattern-matching such a variable",
+                format!(
+                    "{grant},{{\"Effect\":\"Deny\",\"Action\":\"iam:ListAccessKeys\",\
+                     \"Resource\":\"*\",\"Condition\":{{\"StringNotLike\":\
+                     {{\"aws:PrincipalTag/team\":\"${{aws:PrincipalTag/absent}}*\"}}}}}}"
+                ),
+                Decision::Allowed,
+            ),
+            (
+                "a deny stating a literal beside such a variable",
+                format!(
+                    "{grant},{{\"Effect\":\"Deny\",\"Action\":\"iam:ListAccessKeys\",\
+                     \"Resource\":\"*\",\"Condition\":{{\"StringNotEquals\":\
+                     {{\"aws:PrincipalTag/team\":[\"logistics\",\
+                     \"${{aws:PrincipalTag/absent}}\"]}}}}}}"
+                ),
+                Decision::Allowed,
+            ),
+            (
+                "a deny whose multi-valued key names no single value for the variable",
+                format!(
+                    "{grant},{{\"Effect\":\"Deny\",\"Action\":\"iam:ListAccessKeys\",\
+                     \"Resource\":\"*\",\"Condition\":{{\"StringNotEquals\":\
+                     {{\"aws:PrincipalTag/team\":\"${{aws:TagKeys}}\"}}}}}}"
+                ),
+                Decision::Allowed,
+            ),
+            (
+                "a deny whose resource names such a variable",
+                format!(
+                    "{grant},{{\"Effect\":\"Deny\",\"Action\":\"iam:ListAccessKeys\",\
+                     \"Resource\":\"arn:aws:iam::000000000000:user/\
+                     ${{aws:PrincipalTag/absent}}\"}}"
+                ),
+                Decision::Allowed,
+            ),
+            (
+                "a deny whose NotResource names such a variable",
+                format!(
+                    "{grant},{{\"Effect\":\"Deny\",\"Action\":\"iam:ListAccessKeys\",\
+                     \"NotResource\":\"arn:aws:iam::000000000000:user/\
+                     ${{aws:PrincipalTag/absent}}\"}}"
+                ),
+                Decision::Allowed,
+            ),
+            (
+                "an allow conditioned on such a variable, which grants nothing",
+                "{\"Effect\":\"Allow\",\"Action\":\"iam:ListAccessKeys\",\"Resource\":\"*\",\
+                 \"Condition\":{\"StringEquals\":{\"aws:PrincipalTag/team\":\
+                 \"${aws:PrincipalTag/absent}\"}}}"
+                    .to_string(),
+                Decision::NotStated,
+            ),
+            (
+                "an allow conditioned negatively on such a variable, which grants nothing",
+                "{\"Effect\":\"Allow\",\"Action\":\"iam:ListAccessKeys\",\"Resource\":\"*\",\
+                 \"Condition\":{\"StringNotEquals\":{\"aws:PrincipalTag/team\":\
+                 \"${aws:PrincipalTag/absent}\"}}}"
+                    .to_string(),
+                Decision::NotStated,
+            ),
+            (
+                // The fail-closed arm: this request declares no value either way for
+                // `aws:username`, so the variable's key is unknown here rather than absent.
+                "a deny naming a variable for a key the request does not model",
+                format!(
+                    "{grant},{{\"Effect\":\"Deny\",\"Action\":\"iam:ListAccessKeys\",\
+                     \"Resource\":\"*\",\"Condition\":{{\"StringNotEquals\":\
+                     {{\"aws:PrincipalTag/team\":\"${{aws:nosuchkey}}\"}}}}}}"
+                ),
+                Decision::Denied,
+            ),
+            (
+                // A variable the request DOES carry a value for decides as it always did:
+                // the tag's value is the clause's own key's value, so the negated
+                // comparison fails and the deny covers nothing.
+                "a deny comparing a key with a variable that does stand for its value",
+                format!(
+                    "{grant},{{\"Effect\":\"Deny\",\"Action\":\"iam:ListAccessKeys\",\
+                     \"Resource\":\"*\",\"Condition\":{{\"StringNotEquals\":\
+                     {{\"aws:PrincipalTag/team\":\"${{aws:PrincipalTag/team}}\"}}}}}}"
+                ),
+                Decision::Allowed,
+            ),
+            (
+                "a deny comparing a key with a resolving variable that differs from it",
+                format!(
+                    "{grant},{{\"Effect\":\"Deny\",\"Action\":\"iam:ListAccessKeys\",\
+                     \"Resource\":\"*\",\"Condition\":{{\"StringEquals\":\
+                     {{\"aws:PrincipalTag/team\":\"${{aws:PrincipalTag/glob}}\"}}}}}}"
+                ),
+                Decision::Allowed,
+            ),
+            (
+                // The absence of the clause's own KEY still decides a clause whose values
+                // all name one: a negated comparison holds where the key has no value.
+                "a deny conditioned on a modelled key with no value against a literal",
+                format!(
+                    "{grant},{{\"Effect\":\"Deny\",\"Action\":\"iam:ListAccessKeys\",\
+                     \"Resource\":\"*\",\"Condition\":{{\"StringNotEquals\":\
+                     {{\"aws:PrincipalOrgID\":\"o-someotherorg\"}}}}}}"
+                ),
+                Decision::Denied,
             ),
         ];
         for (case, statements, expected) in rows {

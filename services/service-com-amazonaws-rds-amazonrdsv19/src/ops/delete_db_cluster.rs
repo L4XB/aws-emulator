@@ -557,6 +557,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and `DeleteDBClusterAutomatedBackup` reclaims.
         if let Some(backup) = retained {
             store.retain_cluster_automated_backup(backup);
+        } else if answered.has_automated_backup() {
+            // A delete that was NOT asked to keep them removes "automated backups immediately
+            // after the DB cluster is deleted", so this Region held the backups of that
+            // cluster's resource id and holds them no more — which is what a later
+            // `DeleteDBClusterAutomatedBackup` naming that id is refused about, rather than as
+            // an id the Region never held a backup under.
+            store.forget_cluster_automated_backup(&region, &answered.resource_id);
         }
         // A Multi-AZ DB cluster's members are terminated with it, as the operation
         // documents; each reports `deleting` and is removed by the same clock.

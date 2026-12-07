@@ -7,15 +7,19 @@
 //! this test target has, as a real awsQuery form POST carrying the SigV4 credential scope the
 //! router keys on, and every assertion reads the XML the emulator answered with.
 //!
-//! The rule under test: the `DBClusterAutomatedBackupNotFoundFault` this operation answers is
-//! ONE fixed sentence around ONE variable part — the `DbClusterResourceId` the request
-//! carried, reproduced as the request wrote it — whatever form that value takes and whatever
-//! left it unresolvable, while the refusal stays HTTP 404 under the fault code the model binds
-//! (smithy_query operation DeleteDBClusterAutomatedBackup: `DbClusterResourceId` String
-//! required, with no length or pattern constraint on it; `DBClusterAutomatedBackupNotFoundFault`
-//! httpError 404 / awsQueryError DBClusterAutomatedBackupNotFoundFault). The model carries no
-//! message template for the fault, so the sentence itself is recorded behavior; the status and
-//! the code are modeled.
+//! The rule under test: the `DBClusterAutomatedBackupNotFoundFault` this operation answers is a
+//! FIXED sentence around ONE variable part — the `DbClusterResourceId` the request carried,
+//! reproduced as the request wrote it — whatever form that value takes, while the refusal stays
+//! HTTP 404 under the fault code the model binds (smithy_query operation
+//! DeleteDBClusterAutomatedBackup: `DbClusterResourceId` String required, with no length or
+//! pattern constraint on it; `DBClusterAutomatedBackupNotFoundFault` httpError 404 /
+//! awsQueryError DBClusterAutomatedBackupNotFoundFault). The model carries no message template
+//! for the fault, so the sentence itself is recorded behavior; the status and the code are
+//! modeled. WHICH fixed text it is follows from the CONDITION, since the status and the code
+//! are the same for both: an id this Region never held cluster automated backups under reads
+//! [`unknown_sentence`], and one whose backups it held and holds no more reads
+//! [`removed_sentence`] — the discrimination the sibling suite
+//! `crate::db_cluster_automated_backup_refusal_wording` spans.
 //!
 //! The rows span what the rule generalises over: the FORM of the value (the published
 //! `cluster-`-prefixed resource id, a lowercase one, one with another prefix, the automated
@@ -44,17 +48,31 @@ pub(crate) const NOT_FOUND: &str = "DBClusterAutomatedBackupNotFoundFault";
 /// The account id every generated emulator presents, which the ARNs below are built against.
 const ACCOUNT: &str = "000000000000";
 
-/// The FIXED text of that sentence: everything before the one value it names.
-const FIXED_TEXT: &str =
+/// The FIXED text of the sentence for a `DbClusterResourceId` this Region has never held
+/// cluster automated backups under: everything before the one value it names.
+const UNKNOWN_FIXED_TEXT: &str =
     "The DB cluster automated backups weren't found for the following DB cluster resource id: ";
 
-/// The sentence Amazon RDS answers this call's not-found fault with, around the one value the
-/// request carried: fixed text, then that value, then the terminating period.
+/// The FIXED text of the sentence for a `DbClusterResourceId` whose cluster automated backups
+/// this Region HELD and holds no more — the backups the caller asked about are gone.
+const REMOVED_FIXED_TEXT: &str = "The DB cluster automated backups weren't found for: ";
+
+/// The sentence Amazon RDS answers this call's not-found fault with for an id this Region never
+/// held cluster automated backups under, around the one value the request carried: fixed text,
+/// then that value, then the terminating period.
 ///
 /// `pub(crate)` for the reason [`NOT_FOUND`] is: one reading of the sentence for every suite of
 /// this test target that asserts it.
-pub(crate) fn expected_sentence(named: &str) -> String {
-    format!("{FIXED_TEXT}{named}.")
+pub(crate) fn unknown_sentence(named: &str) -> String {
+    format!("{UNKNOWN_FIXED_TEXT}{named}.")
+}
+
+/// The sentence it answers for an id whose cluster automated backups this Region HELD and holds
+/// no more: the other fixed text around the same variable part, and no terminating period.
+///
+/// `pub(crate)` for the reason [`unknown_sentence`] is.
+pub(crate) fn removed_sentence(named: &str) -> String {
+    format!("{REMOVED_FIXED_TEXT}{named}")
 }
 
 /// `arn:aws:rds:<region>:<account>:cluster-auto-backup:<DbClusterResourceId>` — the ARN form
@@ -68,8 +86,8 @@ pub(crate) fn backup_arn(region: &str, resource_id: &str) -> String {
     format!("arn:aws:rds:{region}:{ACCOUNT}:cluster-auto-backup:{resource_id}")
 }
 
-/// The values one `DeleteDBClusterAutomatedBackup` request can carry that this Region has no
-/// backup for, differing along the FORM of the value.
+/// The values one `DeleteDBClusterAutomatedBackup` request can carry that this Region has never
+/// held a cluster automated backup under, differing along the FORM of the value.
 fn unresolvable_values() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -116,7 +134,6 @@ async fn the_not_found_refusal_names_the_resource_id_the_request_carried() {
     // are taken off it. Read out of the RESPONSES and only then compared, so the sentence is
     // judged as a template: one fixed text for every row, whatever the row sent.
     let mut fixed_texts: BTreeSet<String> = BTreeSet::new();
-
     for (case, sent) in unresolvable_values() {
         let refused = expect_error(
             case,
@@ -140,7 +157,8 @@ async fn the_not_found_refusal_names_the_resource_id_the_request_carried() {
     }
 
     // ONE fixed text for every row — a sentence worded per value, or one that names no value at
-    // all, leaves more than one here — and that text is the one Amazon RDS words this fault with.
+    // all, leaves more than one here — and that text is the one Amazon RDS words this fault with
+    // for an id it never held backups under.
     assert_eq!(
         fixed_texts.len(),
         1,
@@ -148,7 +166,7 @@ async fn the_not_found_refusal_names_the_resource_id_the_request_carried() {
     );
     assert_eq!(
         fixed_texts.first().map(String::as_str),
-        Some(FIXED_TEXT),
+        Some(UNKNOWN_FIXED_TEXT),
         "expected the sentence Amazon RDS words this fault with, got {fixed_texts:?}"
     );
 }
@@ -201,13 +219,13 @@ async fn the_refused_value_reaches_the_wire_escaped_and_decodes_back_to_the_sent
     let message = text(&refused, "Message");
     assert_eq!(
         message,
-        expected_sentence(METACHARACTER_VALUE),
+        unknown_sentence(METACHARACTER_VALUE),
         "case {CASE:?}: expected the sentence naming the value as sent, got {message:?}"
     );
 }
 
 #[tokio::test]
-async fn a_backup_of_another_region_and_one_already_reclaimed_read_the_same_sentence() {
+async fn a_backup_of_another_region_and_one_already_reclaimed_read_their_own_sentence() {
     const CASE: &str = "a retained cluster automated backup reclaimed once";
     const IDENTIFIER: &str = "emu-cabns-source";
     // Another Region of the published AWS region-id form, whose store holds no backup at
@@ -307,7 +325,7 @@ async fn a_backup_of_another_region_and_one_already_reclaimed_read_the_same_sent
     );
     assert_eq!(
         text(&refused, "Message"),
-        expected_sentence(&resource_id),
+        unknown_sentence(&resource_id),
         "case {CASE:?}: a refusal in another Region names the id it was given: {refused}"
     );
     // That refusal took nothing: the backup is still reported where it lives.
@@ -342,7 +360,8 @@ async fn a_backup_of_another_region_and_one_already_reclaimed_read_the_same_sent
         "case {CASE:?}: the delete answers the backup it removed: {removed}"
     );
     // ...and every later delete, in whichever of the two spellings it names the gone backup
-    // by, reads the same sentence around the value THAT request sent.
+    // by, reads the sentence for backups this Region HELD and holds no more, around the value
+    // THAT request sent — never the sentence for an id it never held any under.
     for named in [
         resource_id.clone(),
         backup_arn(REGION, &resource_id),
@@ -361,8 +380,9 @@ async fn a_backup_of_another_region_and_one_already_reclaimed_read_the_same_sent
         );
         assert_eq!(
             text(&refused, "Message"),
-            expected_sentence(&named),
-            "case {CASE:?}: the repeat delete of {named:?} names what it sent: {refused}"
+            removed_sentence(&named),
+            "case {CASE:?}: the repeat delete of {named:?} names what it sent, as backups that \
+             are gone: {refused}"
         );
     }
 }

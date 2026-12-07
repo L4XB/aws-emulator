@@ -979,19 +979,33 @@ pub fn delete_automated_backup_not_found_message(named: &str) -> String {
     format!("Automated backups could not be found for: {named}")
 }
 
-/// How `DeleteDBClusterAutomatedBackup` words `DBClusterAutomatedBackupNotFoundFault`: a
-/// statement about the automated backups of ONE source DB cluster, naming the value the
-/// request's `DbClusterResourceId` carried and could not be resolved to a backup.
+/// How `DeleteDBClusterAutomatedBackup` words `DBClusterAutomatedBackupNotFoundFault` for a
+/// `DbClusterResourceId` whose cluster automated backup the Region HELD and holds no more:
+/// the backups the caller asked about were there and are gone.
 ///
 /// The model carries no message TEMPLATE for the fault — its shape documentation is the
 /// error-class statement alone — so the sentence Amazon RDS answers THIS call with is the
 /// requirement: the fixed text around the one variable part, which is the member as the
 /// REQUEST wrote it, in either of the two spellings the operation accepts ("the
 /// DbClusterResourceId value of the source DB cluster or the Amazon Resource Name (ARN) of the
-/// automated backups"), never the form the lookup folded it to. Worded apart from the REPORT's
-/// sentence below for the reason [`describe_automated_backup_not_found_message`] gives: two
-/// operations answer this one fault and each is worded as that operation answers it.
-pub fn delete_cluster_automated_backup_not_found_message(named: &str) -> String {
+/// automated backups"), never the form the lookup folded it to.
+///
+/// One fault, two conditions, two sentences: the status and the code are the same for both, so
+/// the MESSAGE is the whole of what tells a caller a backup it legitimately held is gone from
+/// an id this Region never held one under
+/// ([`delete_cluster_automated_backup_unknown_message`]). Both are worded apart from the
+/// REPORT's sentence below for the reason [`describe_automated_backup_not_found_message`]
+/// gives: two operations answer this one fault and each is worded as that operation answers
+/// it.
+pub fn delete_cluster_automated_backup_removed_message(named: &str) -> String {
+    format!("The DB cluster automated backups weren't found for: {named}")
+}
+
+/// How `DeleteDBClusterAutomatedBackup` words the same fault for a `DbClusterResourceId` this
+/// Region has never held a cluster automated backup under — one that names no DB cluster of
+/// the Region at all; see [`delete_cluster_automated_backup_removed_message`] for the other
+/// condition and for where the variable part comes from.
+pub fn delete_cluster_automated_backup_unknown_message(named: &str) -> String {
     format!(
         "The DB cluster automated backups weren't found for the following DB cluster resource \
          id: {named}."

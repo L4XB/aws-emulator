@@ -198,18 +198,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that resolves to no backup at all is the modelled not-found fault, worded as Amazon
         // RDS words it for THIS call: the sentence names the `DbClusterResourceId` the request
         // carried — as the request wrote it, which is the value a caller matching the refusal
-        // against what it sent reads back
-        // ([`crate::state::delete_cluster_automated_backup_not_found_message`]); the REPORT
+        // against what it sent reads back — and WHICH sentence follows from whether this
+        // Region ever held the backups the id names. Both conditions share the status and the
+        // code, so the message is the only thing that tells a caller whose backup is gone
+        // ([`crate::state::delete_cluster_automated_backup_removed_message`]) from one naming
+        // an id the Region never held a backup under
+        // ([`crate::state::delete_cluster_automated_backup_unknown_message`]). The REPORT
         // words the same fault about the cluster it was narrowed to.
         let Some(removed) = store.remove_retained_cluster_backup(&region, &requested) else {
+            let message = match store.once_held_cluster_automated_backup(&region, &requested) {
+                true => crate::state::delete_cluster_automated_backup_removed_message(
+                    &input.db_cluster_resource_id,
+                ),
+                false => crate::state::delete_cluster_automated_backup_unknown_message(
+                    &input.db_cluster_resource_id,
+                ),
+            };
             return Err(
                 DeleteDBClusterAutomatedBackupErrorModeled::DBClusterAutomatedBackupNotFoundFault(
                     DBClusterAutomatedBackupNotFoundFault {
-                        message: Some(
-                            crate::state::delete_cluster_automated_backup_not_found_message(
-                                &input.db_cluster_resource_id,
-                            ),
-                        ),
+                        message: Some(message),
                     },
                 )
                 .into(),

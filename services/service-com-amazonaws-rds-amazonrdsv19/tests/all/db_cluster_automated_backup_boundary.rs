@@ -31,7 +31,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_automated_backup_not_found_sentence::{
-    backup_arn, expected_sentence, NOT_FOUND,
+    backup_arn, removed_sentence, unknown_sentence, NOT_FOUND,
 };
 use crate::db_instances::{
     call, emulator, expect_error, expect_ok, optional_text, subtrees, text, texts, REGION,
@@ -225,14 +225,16 @@ async fn a_deleted_clusters_retained_automated_backup_appears_and_is_then_reclai
         };
         if !retains {
             // A delete that was not asked to keep the backup leaves nothing for the report to
-            // find, and nothing for the reclamation to take.
+            // find, and nothing for the reclamation to take — and because this region HELD
+            // that cluster's backups, the reclamation is refused the sentence for backups
+            // that are gone rather than the one for an id it never held any under.
             expect_error(
                 row.case,
                 read_backup(&router, &resource_id).await,
                 404,
                 NOT_FOUND,
             );
-            expect_error(
+            let refused = expect_error(
                 row.case,
                 call(
                     &router,
@@ -242,6 +244,13 @@ async fn a_deleted_clusters_retained_automated_backup_appears_and_is_then_reclai
                 .await,
                 404,
                 NOT_FOUND,
+            );
+            assert_eq!(
+                text(&refused, "Message"),
+                removed_sentence(&named),
+                "case {:?}: the backups this region held and removed are refused the gone \
+                 sentence: {refused}",
+                row.case
             );
             continue;
         }
@@ -367,12 +376,13 @@ async fn a_deleted_clusters_retained_automated_backup_appears_and_is_then_reclai
             NOT_FOUND,
         );
         // The refusal names the `DbClusterResourceId` the request carried, in whichever of the
-        // two spellings this row named the backup by.
+        // two spellings this row named the backup by, and words it as backups that WERE here:
+        // this region held them and the delete above removed them.
         assert_eq!(
             text(&refused, "Message"),
-            expected_sentence(&named),
-            "case {:?}: the repeat delete is refused the sentence Amazon RDS words for this \
-             call: {refused}",
+            removed_sentence(&named),
+            "case {:?}: the repeat delete is refused the sentence Amazon RDS words for backups \
+             that are gone: {refused}",
             row.case
         );
     }
@@ -435,7 +445,7 @@ async fn the_backup_of_a_cluster_that_is_still_here_is_not_this_deletes_to_take(
     );
     assert_eq!(
         text(&refused, "Message"),
-        expected_sentence(NEVER_ALLOCATED),
+        unknown_sentence(NEVER_ALLOCATED),
         "case {:?}: the refusal names the resource id it could not resolve: {refused}",
         row.case
     );

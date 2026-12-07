@@ -35,6 +35,17 @@ pub const DB_CLUSTER_AUTOMATED_BACKUP_STATUS_RETAINED: &str = "retained";
 /// grows without end.
 pub const RETAINED_CLUSTER_BACKUP_QUOTA_PER_REGION: usize = DB_CLUSTER_QUOTA_PER_REGION;
 
+/// How many `DbClusterResourceId`s one Region remembers having HELD a cluster automated
+/// backup for after it holds that backup no more
+/// ([`ComAmazonawsRdsAmazonrdsv19State::forget_cluster_automated_backup`]).
+///
+/// A Region retires more clusters over its life than it holds backups of at once, so the
+/// bound is not the retained-backup quota itself but that quota's worth of clusters retired
+/// many times over; once it is reached the OLDEST id a Region remembers makes way for the
+/// newest, so what a caller stores here cannot grow without end.
+pub const FORGOTTEN_CLUSTER_BACKUP_IDS_PER_REGION: usize =
+    RETAINED_CLUSTER_BACKUP_QUOTA_PER_REGION * 16;
+
 /// A RETAINED cluster automated backup: the properties of a DB cluster that has been deleted
 /// with `DeleteAutomatedBackups` turned off, kept after the cluster itself is gone.
 ///
@@ -292,6 +303,10 @@ impl ComAmazonawsRdsAmazonrdsv19State {
 
     /// Remove that backup, answering the record removed: what
     /// `DeleteDBClusterAutomatedBackup` does, after which the backup reads as gone.
+    ///
+    /// The id the removed record was keyed by stays one this Region KNOWS it held a backup
+    /// for ([`Self::forget_cluster_automated_backup`]), which is what a later call naming
+    /// the same id is refused about.
     pub fn remove_retained_cluster_backup(
         &mut self,
         region: &str,
@@ -300,6 +315,55 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         let key = self
             .retained_cluster_backup_named(region, resource_id)
             .map(|backup| (region.to_string(), backup.resource_id.clone()))?;
-        self.db_cluster_automated_backups.remove(&key)
+        let removed = self.db_cluster_automated_backups.remove(&key)?;
+        self.forget_cluster_automated_backup(region, &removed.resource_id);
+        Some(removed)
+    }
+
+    /// Record that `region` HELD the cluster automated backup of `resource_id` and holds it
+    /// no more: what every path that stops holding one does — the reclamation above, and a
+    /// `DeleteDBCluster` that was not asked to keep the backup of a cluster that had one.
+    ///
+    /// A resource id is "unique to an Amazon Web Services Region" and is never minted twice,
+    /// so this record only ever grows more certain: the id named a cluster of this Region
+    /// whose backup is gone, which is a different answer to give than for an id the Region
+    /// never held a backup under at all
+    /// ([`Self::once_held_cluster_automated_backup`]). Bounded by
+    /// [`FORGOTTEN_CLUSTER_BACKUP_IDS_PER_REGION`]: the oldest id the Region remembers makes
+    /// way for this one.
+    pub fn forget_cluster_automated_backup(&mut self, region: &str, resource_id: &str) {
+        let mint = self.next_mint();
+        self.forgotten_cluster_automated_backups
+            .insert((region.to_string(), resource_id.to_string()), mint);
+        let mut remembered = self.forgotten_cluster_backup_ids_in(region);
+        if remembered.len() <= FORGOTTEN_CLUSTER_BACKUP_IDS_PER_REGION {
+            return;
+        }
+        remembered.sort_by_key(|(_, mint)| *mint);
+        let excess = remembered.len() - FORGOTTEN_CLUSTER_BACKUP_IDS_PER_REGION;
+        for (resource_id, _) in remembered.into_iter().take(excess) {
+            self.forgotten_cluster_automated_backups
+                .remove(&(region.to_string(), resource_id));
+        }
+    }
+
+    /// Whether `region` HELD the cluster automated backup of `resource_id` and holds it no
+    /// more; see [`Self::forget_cluster_automated_backup`]. "This parameter isn't
+    /// case-sensitive."
+    pub fn once_held_cluster_automated_backup(&self, region: &str, resource_id: &str) -> bool {
+        self.forgotten_cluster_backup_ids_in(region)
+            .into_iter()
+            .any(|(remembered, _)| remembered.eq_ignore_ascii_case(resource_id))
+    }
+
+    /// The ids `region` remembers holding a cluster automated backup for, each with the mint
+    /// it stopped being held at: one Region's ordered range, bounded by
+    /// [`FORGOTTEN_CLUSTER_BACKUP_IDS_PER_REGION`].
+    fn forgotten_cluster_backup_ids_in(&self, region: &str) -> Vec<(String, u64)> {
+        self.forgotten_cluster_automated_backups
+            .range((region.to_string(), String::new())..)
+            .take_while(|((stored, _), _)| stored == region)
+            .map(|((_, resource_id), mint)| (resource_id.clone(), *mint))
+            .collect()
     }
 }

@@ -586,6 +586,12 @@ pub struct ComAmazonawsRdsAmazonrdsv19State {
     /// cluster records themselves ([`DbClusterRecord::automated_backup_to_wire`]), so a
     /// cluster and its automated backup cannot disagree.
     pub db_cluster_automated_backups: BTreeMap<RegionalKey, RetainedClusterBackupRecord>,
+    /// The `DbClusterResourceId`s whose cluster automated backup a region HELD and holds no
+    /// more, by `(region, DbClusterResourceId)`, each with the mint it stopped being held at
+    /// — what tells a backup that is GONE from an id a region never knew
+    /// ([`Self::forget_cluster_automated_backup`]). Bounded by
+    /// [`FORGOTTEN_CLUSTER_BACKUP_IDS_PER_REGION`] per region and [`MAX_REGIONS`] regions.
+    pub forgotten_cluster_automated_backups: BTreeMap<RegionalKey, u64>,
     /// The automated backups REPLICATED INTO a Region from a DB instance of another one, by
     /// `(destination region, DbiResourceId)` — the id of the source instance, so one source
     /// instance has one record per destination Region. Ordered, so
@@ -2368,6 +2374,9 @@ impl ComAmazonawsRdsAmazonrdsv19State {
             // A retained CLUSTER automated backup outlives the cluster it was taken of, for
             // the same reason as the instance one above.
             .chain(self.db_cluster_automated_backups.keys())
+            // An id whose backup a region no longer holds outlives every record of its
+            // cluster, so its region is counted here as well.
+            .chain(self.forgotten_cluster_automated_backups.keys())
             .chain(self.db_cluster_snapshots.keys())
             .chain(self.db_clusters.keys())
             .chain(self.db_cluster_endpoints.keys())

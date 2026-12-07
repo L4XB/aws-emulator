@@ -104,8 +104,8 @@ pub struct TargetSubscription {
     pub rules: HashSet<String>,
 }
 
-/// One target of a region as a listing reports it: the address, the `TargetType` a rule of
-/// the region subscribes it with, and the address's account-wide status.
+/// One target of the account as a listing reports it: the address, a `TargetType` a rule
+/// of the account subscribes it with, and the address's account-wide status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegisteredTarget<'a> {
     pub address: &'a str,
@@ -512,20 +512,22 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
         ordered
     }
 
-    /// Every target subscription a rule of THIS REGION holds — the address, the
+    /// Every target subscription a rule of the ACCOUNT holds — the address, the
     /// `TargetType` that rule subscribed it with and the address's account-wide status —
     /// in the stable registration order page tokens resume in.
     ///
     /// One per subscribed (address, type) pair, because that pair is what a
-    /// `TargetSummary` reports: an address several rules of the region subscribe with the
-    /// same type is ONE target of the listing, and one they subscribe with different types
-    /// is one target per type, each reported with the type a rule of this region actually
-    /// holds it under.
+    /// `TargetSummary` reports: an address several rules subscribe with the same type is
+    /// ONE target of the listing, and one they subscribe with different types is one
+    /// target per type, each reported with the type a rule actually holds it under.
     ///
-    /// A target listing is served by a regional endpoint, like every other listing this
-    /// service answers, so a subscription only rules of another region hold is not among
-    /// them.
-    pub fn targets_in_region_order(&self, region: &str) -> Vec<RegisteredTarget<'_>> {
+    /// A target is an ACCOUNT-wide resource here: the registry is keyed by address alone
+    /// and every path that resolves an address's associations — the count that refuses a
+    /// delete, the unsubscribe-all that performs one — spans the whole account, so the one
+    /// operation that reports the registry spans it too and answers the same at every
+    /// regional endpoint of the account. Only a resource whose identity carries a region
+    /// (a notification rule, through its ARN) is narrowed to the request's region.
+    pub fn targets_in_account_order(&self) -> Vec<RegisteredTarget<'_>> {
         let mut ordered: Vec<RegisteredTarget<'_>> = self
             .targets
             .iter()
@@ -538,11 +540,10 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
                     })
             })
             .filter(|(_, _, _, subscription)| {
-                subscription.rules.iter().any(|arn| {
-                    self.rules
-                        .get(arn)
-                        .is_some_and(|rule| rule.region == region)
-                })
+                subscription
+                    .rules
+                    .iter()
+                    .any(|arn| self.rules.contains_key(arn.as_str()))
             })
             .map(|(address, entry, target_type, subscription)| RegisteredTarget {
                 address: address.as_str(),

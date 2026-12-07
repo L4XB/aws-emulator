@@ -1251,7 +1251,8 @@ async fn a_cross_region_subscribe_replay_is_refused_exactly_as_the_tokenless_req
              against {plain}"
         );
 
-        // The refused endpoint holds nothing new: no rule, and not the address either.
+        // The refused endpoint holds nothing new: no rule, and its own rule carries no
+        // target.
         let (status, described_here) = emulator
             .post_in(
                 case.other,
@@ -1277,6 +1278,28 @@ async fn a_cross_region_subscribe_replay_is_refused_exactly_as_the_tokenless_req
             "case {label:?}: {} must still hold only its own rule, got {listed_here}",
             case.other
         );
+        let (status, described_other) = emulator
+            .post_in(
+                case.other,
+                "/describeNotificationRule",
+                &json!({ "Arn": arn_other }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: the rule of {} must still be described, got {status} with \
+             {described_other}",
+            case.other
+        );
+        let addresses_here = target_addresses_of(&described_other);
+        assert!(
+            addresses_here.is_empty(),
+            "case {label:?}: nothing was attached in {}, got {addresses_here:?}",
+            case.other
+        );
+        // The target registry is keyed by the address alone, so the listing at that
+        // endpoint reports the account's one subscription — the one the accepted call in
+        // `first` wrote, and not a second one the refused calls would have added.
         let (status, targets_here) = emulator
             .post_in(case.other, "/listTargets", &json!({}))
             .await;
@@ -1284,11 +1307,12 @@ async fn a_cross_region_subscribe_replay_is_refused_exactly_as_the_tokenless_req
             status, 200,
             "case {label:?}: expected 200 from /listTargets, got {status} with {targets_here}"
         );
-        let addresses_here = target_addresses_of(&targets_here);
-        assert!(
-            !addresses_here.contains(&address),
-            "case {label:?}: nothing was attached in {}, got {addresses_here:?}",
-            case.other
+        assert_eq!(
+            target_addresses_of(&targets_here),
+            vec![address.clone()],
+            "case {label:?}: the account holds exactly the subscription {} wrote, got \
+             {targets_here}",
+            case.first
         );
 
         // And the region that does hold the rule still answers the replay with it, once.
@@ -2622,7 +2646,7 @@ async fn sorted_rule_addresses(emulator: &Emulator, case: &str, rule_arn: &str) 
     addresses
 }
 
-/// The addresses the region's target registry reports, sorted for the same reason.
+/// The addresses the account's target registry reports, sorted for the same reason.
 async fn sorted_registry_addresses(emulator: &Emulator, case: &str) -> Vec<String> {
     let listed = emulator.ok(case, "/listTargets", &json!({})).await;
     let mut addresses = target_addresses_of(&listed);

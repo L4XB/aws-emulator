@@ -13,12 +13,13 @@
 //!   exactly once;
 //! * `MaxResults` outside its modelled range, a `NextToken` this service did not mint,
 //!   an oversized filter list and a filter name the enum does not list are refused;
-//! * a listing is served by a regional endpoint, so it names only the targets the rules
-//!   of its own region subscribe to;
+//! * the target registry is keyed by the address alone, so the listing names the targets
+//!   of the whole ACCOUNT and answers the same at every regional endpoint — including the
+//!   endpoint a `DeleteTarget` refuses at, which lists the target it refuses to delete;
 //! * unsubscribing the last rule from an address drops the target from the listing;
 //! * an address several rules subscribe with DIFFERENT types is reported under each type
-//!   a rule of the region holds it under, and under no other, so the listing agrees with
-//!   every subscribing rule's describe and no call changes another rule's subscription;
+//!   a rule holds it under, and under no other, so the listing agrees with every
+//!   subscribing rule's describe and no call changes another rule's subscription;
 //! * `Subscribe` associating an address another rule already holds adds the calling rule's
 //!   own subscription and restates no other rule's type.
 //!
@@ -170,7 +171,7 @@ fn addresses_of(body: &Value) -> Vec<String> {
         .collect()
 }
 
-/// RULE: a listing reports every target the region's rules subscribe to, each ONCE, with
+/// RULE: a listing reports every target the account's rules subscribe to, each ONCE, with
 /// the address and type it was subscribed with and the status the registry holds for it —
 /// however many rules share the address.
 ///
@@ -486,44 +487,148 @@ async fn a_request_outside_the_modelled_shape_is_refused() {
     }
 }
 
-/// RULE: a listing is served by a regional endpoint, so it names only the targets the
-/// rules of its own region subscribe to.
+/// RULE: the target registry is keyed by address alone and every path that resolves an
+/// address's associations spans the whole account, so the listing that reports the registry
+/// names every target of the ACCOUNT and answers the same at every regional endpoint —
+/// including one whose own region holds no rule at all.
 #[tokio::test]
-async fn each_region_lists_only_its_own_targets() {
+async fn every_regional_endpoint_lists_the_whole_accounts_targets() {
     let emulator = Emulator::new();
 
-    // The rows differ in the region and in how many targets it holds.
+    // The rows differ in the region the subscribing rules live in and in how many targets
+    // each of those regions holds.
     let regions = [("us-east-1", 2usize), ("eu-west-1", 1), ("ap-south-1", 3)];
-    let mut expected: Vec<(&str, Vec<String>)> = Vec::new();
+    let mut expected: Vec<String> = Vec::new();
     for (region, count) in regions {
         let seeded = seed_targets(&emulator, region, "regional", count).await;
-        expected.push((
-            region,
-            seeded
-                .iter()
-                .map(|target| target.address.clone())
-                .collect(),
-        ));
+        expected.extend(seeded.iter().map(|target| target.address.clone()));
     }
 
-    for (region, addresses) in &expected {
+    // The endpoints the listing is asked at: each region that holds rules, and two that
+    // hold none — the account's registry is what every one of them reports.
+    for region in ["us-east-1", "eu-west-1", "ap-south-1", "us-west-2", "ca-central-1"] {
         let served: Vec<String> = list_all(&emulator, region, region, &json!({}))
             .await
             .into_iter()
             .map(|(address, _, _)| address)
             .collect();
         assert_eq!(
-            &served, addresses,
-            "case {region:?}: a region lists exactly its own targets, got {served:?}"
+            served, expected,
+            "case {region:?}: every endpoint lists the account's targets in registration \
+             order, expected {expected:?}, got {served:?}"
         );
     }
 
-    // And a region that holds no rule at all holds no target.
-    let served = list_all(&emulator, "an unused region", "us-west-2", &json!({})).await;
-    assert!(
-        served.is_empty(),
-        "case \"an unused region\": expected no targets, got {served:?}"
+    // Paging and filtering are account-wide at such an endpoint too: a filter on an
+    // address only another region's rule subscribes finds it.
+    let only_elsewhere = &expected[expected.len() - 1];
+    let filtered = list_all(
+        &emulator,
+        "a filter at an endpoint holding no rule",
+        "ca-central-1",
+        &json!({
+            "MaxResults": 1,
+            "Filters": [{ "Name": "TARGET_ADDRESS", "Value": only_elsewhere }],
+        }),
+    )
+    .await;
+    assert_eq!(
+        filtered
+            .iter()
+            .map(|(address, _, _)| address.clone())
+            .collect::<Vec<String>>(),
+        vec![only_elsewhere.clone()],
+        "case \"a filter at an endpoint holding no rule\": expected {only_elsewhere:?}, got \
+         {filtered:?}"
     );
+}
+
+/// RULE: one endpoint may not both report that a target does not exist and refuse to delete
+/// it as being in use — the registry a `DeleteTarget` counts associations in across the
+/// whole account is the registry `ListTargets` reports, so a target the delete refuses is
+/// among the targets the same endpoint lists.
+///
+/// The rows differ in which region's rules subscribe the address and how many of them do,
+/// and the endpoint asking is a region holding no rule of its own in every row.
+#[tokio::test]
+async fn a_target_a_delete_refuses_is_listed_by_the_same_endpoint() {
+    // (case, the regions whose rules subscribe the one address)
+    let rows: [(&str, &[&str]); 4] = [
+        ("one other region subscribes", &["us-east-1"]),
+        ("two other regions subscribe", &["us-east-1", "eu-west-1"]),
+        (
+            "three other regions subscribe",
+            &["us-east-1", "eu-west-1", "ap-south-1"],
+        ),
+        ("two rules of one other region subscribe", &["eu-west-1", "eu-west-1"]),
+    ];
+    // The endpoint asking: a region none of the subscribing rules lives in.
+    let asking = "ca-central-1";
+
+    for (case, subscribing) in rows {
+        let emulator = Emulator::new();
+        for (index, region) in subscribing.iter().enumerate() {
+            rule_subscribing(
+                &emulator,
+                case,
+                region,
+                &format!("cross-{index}"),
+                TARGET_TYPES[0],
+                SHARED,
+            )
+            .await;
+        }
+
+        let listed = list_all(&emulator, case, asking, &json!({})).await;
+        assert_eq!(
+            listed,
+            vec![(
+                SHARED.to_string(),
+                TARGET_TYPES[0].to_string(),
+                "ACTIVE".to_string()
+            )],
+            "case {case:?}: the account's target must be listed at {asking:?}, got {listed:?}"
+        );
+
+        // The delete at that same endpoint refuses, counting every subscribing rule of the
+        // account — exactly the associations the listing above reports a target for.
+        let (status, refused) = emulator
+            .post_in(
+                asking,
+                "/deleteTarget",
+                &json!({ "TargetAddress": SHARED }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a target rules still subscribe is refused, got {status} with \
+             {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {case:?}: got {refused}"
+        );
+
+        // And the forced delete, which drops the account's associations, takes the target
+        // out of the listing that reported it.
+        let (status, forced) = emulator
+            .post_in(
+                asking,
+                "/deleteTarget",
+                &json!({ "TargetAddress": SHARED, "ForceUnsubscribeAll": true }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the forced delete must succeed, got {status} with {forced}"
+        );
+        let listed = list_all(&emulator, case, asking, &json!({})).await;
+        assert!(
+            listed.is_empty(),
+            "case {case:?}: the deleted target leaves the listing, got {listed:?}"
+        );
+    }
 }
 
 /// RULE: the registry holds a target while at least one rule subscribes to its address,
@@ -659,7 +764,7 @@ async fn listing_twice_reports_the_same_targets() {
 // One address, several rules, DIFFERENT types: `Target$TargetType` is a free string
 // (`^[A-Za-z]+$`, no enum), so two rules of one region may subscribe one address with two
 // types. The suites below pin that a listing reports one summary per (address, type)
-// subscription the region's rules hold — so every type it reports is one a rule holds the
+// subscription the account's rules hold — so every type it reports is one a rule holds the
 // address under, the `TARGET_TYPE` filter finds the address under each of them, and a call
 // that writes or drops ONE rule's subscription leaves the others exactly as they were.
 // ---------------------------------------------------------------------------------------
@@ -746,8 +851,8 @@ async fn described_type(emulator: &Emulator, case: &str, arn: &str, address: &st
     string(found, "TargetType")
 }
 
-/// RULE: a listing reports one summary per (address, type) subscription the region's rules
-/// hold, so a shared address is reported under every type its rules subscribe it with and
+/// RULE: a listing reports one summary per (address, type) subscription the account's
+/// rules hold, so a shared address is reported under every type its rules subscribe it with and
 /// under no other — whatever order and however many rules those subscriptions arrive in —
 /// and every rule's describe reports the type that rule itself subscribed.
 ///
@@ -1037,40 +1142,35 @@ async fn re_subscribing_moves_only_the_calling_rules_subscription() {
     }
 }
 
-/// RULE: a subscription is reported only where a rule of the request's own region holds
-/// it, even when rules of two regions subscribe the SAME address with different types.
+/// RULE: a subscription is reported under every type a rule of the ACCOUNT holds the
+/// address with, whatever region each of those rules lives in, so every endpoint reports
+/// the same set of types for one address.
 #[tokio::test]
-async fn each_region_reports_only_the_types_its_own_rules_subscribe() {
+async fn every_region_reports_every_type_the_accounts_rules_subscribe() {
     let emulator = Emulator::new();
     let case = "one address, two regions, two types";
-    // Deliberately the same address string in both regions: the registry is account-wide,
-    // so only the region of the subscribing rule may decide what a listing reports.
+    // Deliberately the same address string in both regions: the registry is keyed by the
+    // address alone, so the region of the subscribing rule decides nothing here.
     rule_subscribing(&emulator, case, "us-east-1", "east", TARGET_TYPES[0], SHARED).await;
     rule_subscribing(&emulator, case, "eu-west-1", "west", TARGET_TYPES[1], SHARED).await;
 
-    for (region, target_type) in [
-        ("us-east-1", TARGET_TYPES[0]),
-        ("eu-west-1", TARGET_TYPES[1]),
-    ] {
+    let both: BTreeSet<String> = [TARGET_TYPES[0].to_string(), TARGET_TYPES[1].to_string()]
+        .into_iter()
+        .collect();
+    // The two regions that hold a subscribing rule, and one that holds none.
+    for region in ["us-east-1", "eu-west-1", "ap-south-1"] {
         let listed = list_all(&emulator, case, region, &json!({})).await;
         assert_eq!(
-            listed,
-            vec![(
-                SHARED.to_string(),
-                target_type.to_string(),
-                "ACTIVE".to_string()
-            )],
-            "case {case:?} / {region:?}: a region reports its own rule's type only, got \
-             {listed:?}"
+            types_for(&listed, SHARED),
+            both,
+            "case {case:?} / {region:?}: expected the address under {both:?}, got {listed:?}"
+        );
+        assert_eq!(
+            listed.len(),
+            both.len(),
+            "case {case:?} / {region:?}: one summary per subscribed type, got {listed:?}"
         );
     }
-
-    // A region with no rule at all reports nothing for the address.
-    let listed = list_all(&emulator, case, "ap-south-1", &json!({})).await;
-    assert!(
-        listed.is_empty(),
-        "case {case:?}: an unused region reports no target, got {listed:?}"
-    );
 }
 
 /// RULE: the `TargetType` an address is subscribed with belongs to the subscribing RULE, so

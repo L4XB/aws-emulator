@@ -3,15 +3,20 @@
 //! @op ListTargets
 //!
 //! Lists the notification rule targets [`crate::state`]'s account-wide target registry
-//! holds for the request's region — a target exists for the account while at least one
-//! rule subscribes to its address, and is reported with that address, the type the
-//! region's rules subscribe it with and its `TargetStatus` — honouring `Filters` (OR
-//! within one filter name, AND across names, as the member documents), `MaxResults` and
-//! the opaque `NextToken` the previous page ended with.
+//! holds — a target exists for the account while at least one rule subscribes to its
+//! address, and is reported with that address, a type a rule of the account subscribes it
+//! with and its `TargetStatus` — honouring `Filters` (OR within one filter name, AND
+//! across names, as the member documents), `MaxResults` and the opaque `NextToken` the
+//! previous page ended with.
 //!
-//! Every type reported is one a rule of the region holds the address under, and the
-//! registry keeps the subscriptions apart by type, so a listing reports the same type for
-//! an address as the describe of each rule that subscribed it.
+//! The registry is keyed by address alone and every path that resolves an address's
+//! associations spans the whole account, so this listing does too and answers the same at
+//! every regional endpoint of the account — "the notification rule targets for an Amazon
+//! Web Services account", as the operation documents itself.
+//!
+//! Every type reported is one a rule holds the address under, and the registry keeps the
+//! subscriptions apart by type, so a listing reports the same type for an address as the
+//! describe of each rule that subscribed it.
 //!
 //! ---
 //!
@@ -133,11 +138,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state as st;
 
-        let region = st::request_region(ctx.parts());
         let filters = input.filters.clone().unwrap_or_default();
         // Check and collapse the request's filters ONCE, before the store lock is taken:
         // the bound on how many a request may carry, the filter names this operation's
@@ -178,7 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         let matching: Vec<(u64, TargetSummary)> = store
-            .targets_in_region_order(&region)
+            .targets_in_account_order()
             .into_iter()
             .filter(|target| target.sequence >= start)
             .filter(|target| {

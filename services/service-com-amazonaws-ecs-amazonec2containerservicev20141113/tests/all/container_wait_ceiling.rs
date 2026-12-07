@@ -5,13 +5,15 @@
 //! RULE under test: **a wait a container's program names is spent — the program has not ended
 //! while one of its waits is outstanding, so neither has the container — but the wall clock one
 //! wait may spend on the caller's own seconds is bounded by this emulator and never by the
-//! request: the bound is ORDERED by the seconds the wait named, never below the span this
-//! emulator gives a standalone task's work (`state::CONTAINER_WORK_SPAN`), never above a cap
-//! stated in those spans, and never above the wait itself.** That is what lets a client observe
-//! such a task `RUNNING` and still reach the verdict behind it — the task's terminal status, the
-//! dependents held until the container ends, the next job an AWS Batch queue admits once this
-//! one releases the capacity or the consumable quantity it holds — inside a budget of its own,
-//! for SEVERAL such containers run one after another and not only for the first.
+//! request: the bound is ORDERED by the seconds the wait named, never below the window a client
+//! WATCHING what the container holds samples that hold over (several spans of
+//! `state::CONTAINER_WORK_SPAN`), never above a cap stated in those spans, and never above the
+//! wait itself.** That is what lets a client observe such a task `RUNNING` — and read the
+//! quantity, the slot or the capacity it is holding over several reads of its own — and still
+//! reach the verdict behind it: the task's terminal status, the dependents held until the
+//! container ends, the next job an AWS Batch queue admits once this one releases the capacity or
+//! the consumable quantity it holds, inside a budget of its own, for SEVERAL such containers run
+//! one after another and not only for the first.
 //!
 //! The reading itself is `state::wait_ceiling`, which is a pure function of the seconds the wait
 //! named, so this suite asserts it directly: the end-to-end consequences are pinned where the
@@ -22,9 +24,10 @@
 //! serialised client this bound exists for).
 //!
 //! The rows span what the rule generalises over: a wait SHORTER than the work span, one exactly
-//! at it, one just above it, the tens-of-seconds band a batch workload is written in, and one
-//! far beyond the cap — plus the two invariants over a sweep of the whole range (never longer
-//! than the wait named, never longer than the cap, and never shorter for a longer wait).
+//! at it, one just above it, one just under the floor and one at it, the tens-of-seconds band a
+//! batch workload is written in, and one far beyond the cap — plus the two invariants over a
+//! sweep of the whole range (never longer than the wait named, never longer than the cap, and
+//! never shorter for a longer wait).
 
 use std::time::Duration;
 
@@ -32,11 +35,13 @@ use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
     wait_ceiling, CONTAINER_WORK_SPAN,
 };
 
-/// The cap the reading holds every wait under: the documented number of work spans.
+/// The cap the reading holds every wait under, and the floor it holds every wait above: the
+/// documented numbers of work spans.
 ///
-/// Written out here rather than imported, so a change to the cap is a change this suite reports
+/// Written out here rather than imported, so a change to either is a change this suite reports
 /// instead of one it follows.
 const CAP_WORK_SPANS: u32 = 10;
+const FLOOR_WORK_SPANS: u32 = 6;
 
 /// One row: the seconds a wait names, and the wall clock the reading gives it.
 struct Row {
@@ -48,8 +53,8 @@ struct Row {
 }
 
 /// The table. The expectations are computed from the documented reading — a third of the seconds
-/// named, held between one work span and the cap, and never above the wait itself — not read
-/// back off the implementation.
+/// named, held between the window a watching client samples a hold over and the cap, and never
+/// above the wait itself — not read back off the implementation.
 const ROWS: &[Row] = &[
     Row {
         // A wait of nothing is no wait: there is nothing to bound.
@@ -70,33 +75,51 @@ const ROWS: &[Row] = &[
         spends_millis: 3_000,
     },
     Row {
-        // Above the floor but below three work spans: still the floor, never more than the wait.
+        // Still under the floor, so still spent in full.
         case: "a wait of six seconds",
         stated_millis: 6_000,
-        spends_millis: 3_000,
+        spends_millis: 6_000,
+    },
+    Row {
+        // Just under the floor: spent in full, because the floor is never a stretch.
+        case: "a wait a second under the floor",
+        stated_millis: 17_000,
+        spends_millis: 17_000,
+    },
+    Row {
+        // Exactly at the floor, where the two readings meet.
+        case: "a wait of exactly the floor",
+        stated_millis: 18_000,
+        spends_millis: 18_000,
     },
     Row {
         case: "a wait of thirty seconds",
         stated_millis: 30_000,
-        spends_millis: 10_000,
+        spends_millis: 18_000,
     },
     Row {
-        // The band a dwelling batch workload is written in. The seconds are divisible by the
-        // divisor, so the expectation is an exact number of milliseconds rather than a
-        // repeating one.
+        // The band a dwelling batch workload is written in: a third of these seconds is still
+        // inside the window a client watching the hold samples it over, so the floor decides.
         case: "a wait of forty-two seconds",
         stated_millis: 42_000,
-        spends_millis: 14_000,
+        spends_millis: 18_000,
     },
     Row {
         case: "a wait of forty-five seconds",
         stated_millis: 45_000,
-        spends_millis: 15_000,
+        spends_millis: 18_000,
     },
     Row {
+        // Past the floor, where a third of the seconds named decides again. The seconds are
+        // divisible by the divisor, so the expectation is an exact number of milliseconds.
         case: "a wait of a minute",
         stated_millis: 60_000,
         spends_millis: 20_000,
+    },
+    Row {
+        case: "a wait of seventy-five seconds",
+        stated_millis: 75_000,
+        spends_millis: 25_000,
     },
     Row {
         // At the cap: three times the cap in seconds named.
@@ -122,11 +145,11 @@ const ROWS: &[Row] = &[
 ];
 
 /// RULE: the wall clock one named wait may spend is this emulator's reading of the seconds it
-/// named — ordered by them, floored at a standalone task's work span, capped, and never above
-/// the wait itself.
+/// named — ordered by them, floored at the window a watching client samples the hold over,
+/// capped, and never above the wait itself.
 #[test]
 fn one_named_wait_spends_the_span_this_emulator_reads_its_seconds_as() {
-    let floor = CONTAINER_WORK_SPAN;
+    let floor = CONTAINER_WORK_SPAN * FLOOR_WORK_SPANS;
     let cap = CONTAINER_WORK_SPAN * CAP_WORK_SPANS;
     for row in ROWS {
         let case = row.case;
@@ -150,7 +173,7 @@ fn one_named_wait_spends_the_span_this_emulator_reads_its_seconds_as() {
         );
         assert!(
             spends >= floor.min(stated),
-            "case {case:?}: a wait at or above one work span spends at least {floor:?}, got \
+            "case {case:?}: a wait at or above the floor spends at least {floor:?}, got \
              {spends:?}"
         );
     }

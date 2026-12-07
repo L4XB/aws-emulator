@@ -10,8 +10,8 @@
 //! and never by the request. For a container occupying a container instance's capacity that
 //! bound is stated in the PERIODS that capacity is reported over
 //! (`state::PUBLISH_INTERVAL`, the cadence Amazon ECS publishes a cluster's reservation of it
-//! at), never below the span this emulator gives a standalone task's work
-//! (`state::CONTAINER_WORK_SPAN`), never above the wait itself, and never NARROWER than the
+//! at), never below the window a client WATCHING the hold samples it over (several spans of
+//! `state::CONTAINER_WORK_SPAN`), never above the wait itself, and never NARROWER than the
 //! reading a container holding no host's capacity takes (`state::wait_ceiling`).** That is what
 //! lets a client reading the capacity — the host's `remainingResources`, the share of the
 //! cluster's registered resources the tasks placed on it reserve, the reservation of the
@@ -34,11 +34,13 @@ use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
     hosted_capacity_wait_ceiling, wait_ceiling, CONTAINER_WORK_SPAN, PUBLISH_INTERVAL,
 };
 
-/// How many published periods the longest such wait may spend.
+/// How many published periods the longest such wait may spend, and how many work spans the
+/// window a watching client samples a hold over is.
 ///
-/// Written out here rather than imported, so a change to the cap is a change this suite reports
+/// Written out here rather than imported, so a change to either is a change this suite reports
 /// instead of one it follows.
 const CAP_PERIODS: u32 = 5;
+const FLOOR_WORK_SPANS: u32 = 6;
 
 /// One row of the reading table: the seconds a wait names, and the wall clock one wait of it
 /// may spend in a container that is occupying a container instance's capacity.
@@ -49,10 +51,10 @@ struct Reading {
 }
 
 /// The table. Its expectations are computed from the documented reading — a third of the
-/// seconds named, held between one work span (`state::CONTAINER_WORK_SPAN`, 3 s) and
-/// [`CAP_PERIODS`] publish periods of the series the capacity is reported on
-/// (`state::PUBLISH_INTERVAL`, 60 s), and never above the wait itself — rather than read back
-/// off the implementation.
+/// seconds named, held between the window a watching client samples a hold over
+/// ([`FLOOR_WORK_SPANS`] spans of `state::CONTAINER_WORK_SPAN`, 18 s) and [`CAP_PERIODS`]
+/// publish periods of the series the capacity is reported on (`state::PUBLISH_INTERVAL`, 60 s),
+/// and never above the wait itself — rather than read back off the implementation.
 const READINGS: &[Reading] = &[
     Reading {
         case: "a wait of no seconds at all",
@@ -72,14 +74,15 @@ const READINGS: &[Reading] = &[
         spends_millis: 3_000,
     },
     Reading {
+        // Still under the floor, so still spent in full.
         case: "a wait of six seconds",
         stated_millis: 6_000,
-        spends_millis: 3_000,
+        spends_millis: 6_000,
     },
     Reading {
         case: "a wait of thirty seconds",
         stated_millis: 30_000,
-        spends_millis: 10_000,
+        spends_millis: 18_000,
     },
     Reading {
         // Past the span a container holding no host's capacity is given: a client reading the
@@ -117,12 +120,12 @@ const READINGS: &[Reading] = &[
 ];
 
 /// RULE: the wall clock ONE wait of a container occupying a container instance's capacity may
-/// spend is ordered by the seconds it named, floored at one work span, capped in the periods
-/// that capacity is published over, and never above the wait itself — and never NARROWER than
-/// the span a container holding no host's capacity is given.
+/// spend is ordered by the seconds it named, floored at the window a watching client samples the
+/// hold over, capped in the periods that capacity is published over, and never above the wait
+/// itself — and never NARROWER than the span a container holding no host's capacity is given.
 #[test]
 fn one_wait_of_a_hosted_container_spends_the_span_the_published_period_bounds() {
-    let floor = CONTAINER_WORK_SPAN;
+    let floor = CONTAINER_WORK_SPAN * FLOOR_WORK_SPANS;
     let cap = PUBLISH_INTERVAL * CAP_PERIODS;
     for row in READINGS {
         let case = row.case;
@@ -141,7 +144,7 @@ fn one_wait_of_a_hosted_container_spends_the_span_the_published_period_bounds() 
         );
         assert!(
             spends >= floor.min(stated),
-            "case {case:?}: a wait at or above one work span spends at least {floor:?}, got \
+            "case {case:?}: a wait at or above the floor spends at least {floor:?}, got \
              {spends:?}"
         );
         assert!(

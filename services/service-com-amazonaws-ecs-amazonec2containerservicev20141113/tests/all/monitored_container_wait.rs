@@ -76,9 +76,10 @@ const RETRIES: i64 = 1;
 ///
 /// It is stated LONGER than the span this emulator holds the boundary row's unmonitored named
 /// wait for — the reading a container occupying a container instance's capacity takes of it
-/// (`state::hosted_capacity_wait_ceiling`, a third of the seconds named) — so a container that
-/// reports the verdict this period suppressed is a container that was still up long after an
-/// unmonitored one would have been read past its wait.
+/// (`state::hosted_capacity_wait_ceiling`, which holds a wait of a minute to the window a
+/// watching client samples a hold over) — so a container that reports the verdict this period
+/// suppressed is a container that was still up long after an unmonitored one would have been
+/// read past its wait.
 const START_PERIOD_SECONDS: i64 = 30;
 
 /// `Container$healthStatus` members this suite names, spelled out rather than imported so a wrong

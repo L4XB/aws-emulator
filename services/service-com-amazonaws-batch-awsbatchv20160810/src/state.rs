@@ -1592,9 +1592,10 @@ pub struct Job {
     /// How long the WORK this job's container program declares STATES it takes, in
     /// milliseconds, and `None` while that has not been read ([`attempt_work`]).
     ///
-    /// Internal bookkeeping, not a modelled member: it is read only for a job that states a
-    /// `timeout.attemptDurationSeconds`, and it is what decides whether that attempt
-    /// finished inside the duration the request allowed it.
+    /// Internal bookkeeping, not a modelled member: it is read for every job whose container
+    /// declares a program, and it decides both how long that job's attempt is RUNNING its
+    /// work and — for a job that states a `timeout.attemptDurationSeconds` — whether the
+    /// attempt finished inside the duration the request allowed it.
     pub work_stated_millis: Option<i64>,
 }
 
@@ -3468,14 +3469,25 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                                 Some(self.end_job_attempt(id, status, Some(&reason), due).into())
                             }
                             Some(_) => {
+                                // The duration the work STATES is part of what the run is: it
+                                // is how long the container's program is still there to be
+                                // doing it ([`attempt_work`]), so a job whose program has not
+                                // been read for that duration yet waits here until it has
+                                // been — exactly as it waits for the program to be performed
+                                // above — and the span an attempt is RUNNING never depends on
+                                // which pass read it.
+                                if self.awaits_its_work_account(id) {
+                                    return None;
+                                }
                                 self.start_running_job(id, due);
                                 Some(Advanced::Moved)
                             }
                         }
                     }
-                    // The program the container is running comes to its end one span after
-                    // it started, and the status it exited with is the status the job ends
-                    // on ([`container_run`]).
+                    // The program the container is running comes to its end once the work it
+                    // declares is done — the duration that work STATES, under this emulator's
+                    // own ceiling ([`attempt_work`]) — and the status it exited with is the
+                    // status the job ends on ([`container_run`]).
                     JOB_RUNNING => {
                         // The attempt's own end is what ends this job: the work its program
                         // states outlasts the time the `timeout` allows one attempt, so the
@@ -3508,6 +3520,20 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                                 reason: container_lost_its_task_reason(),
                             }
                         });
+                        // The work the container's program declares is work this attempt is
+                        // STILL DOING, so the attempt has not finished for as long as that
+                        // work states it takes ([`attempt_work`]): the job is reported
+                        // `RUNNING` — where its container is running the program it declared —
+                        // until that instant, which is what keeps everything the job HOLDS
+                        // while it runs in use for the interval its work lasts. An attempt
+                        // whose work states nothing has nothing to wait for and ends here.
+                        if let Some(ends_at) = self
+                            .stated_work_ends_at(id)
+                            .filter(|ends_at| *ends_at > now)
+                        {
+                            self.set_job_due_bounded_by_attempt_deadline(id, ends_at);
+                            return None;
+                        }
                         Some(self.end_running_job(id, &run, due).into())
                     }
                     _ => None,

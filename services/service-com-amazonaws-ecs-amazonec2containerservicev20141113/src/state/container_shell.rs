@@ -313,19 +313,17 @@ const EXIT_SUCCESS: i32 = 0;
 /// * one span of this emulator's clock for every [`WAIT_DIVISOR`] the wait named, so a program
 ///   written to be there for longer is there for longer — which is what a client that places
 ///   such a container to hold a slot, a licence seat or a queue's turn depends on;
-/// * never less than the span this emulator gives a standalone task's work
-///   ([`CONTAINER_WORK_SPAN`]) — so such a task is observed `RUNNING` exactly as every other
-///   one is — and never more than the wait itself, because a wait of a second costs a second;
-/// * never more than [`WAIT_CEILING_WORK_SPANS`] of that span, so a wait of an hour cannot put
-///   a number in a request in charge of how long every client of this emulator waits. A client
-///   whose own work is SERIALISED behind a handful of such containers — one per unit of a
-///   scarce resource — reaches all of their verdicts inside one budget of its own, which a
-///   ceiling of tens of seconds apiece would spend on the first one or two. The cap is stated
-///   in work spans so that it is comfortably WIDER than the window a client watching such a
-///   container occupy capacity samples it over: a client reads the resource again every few
-///   seconds and judges the one it placed from several of those reads, so a cap it could reach
-///   inside that window would report the container gone while the client was still watching it
-///   hold its slot.
+/// * never less than the window a client WATCHING what the container holds samples it over
+///   ([`wait_floor`]) — such a client judges the hold from SEVERAL reads a few seconds apart,
+///   so a wait that ran out inside that window would report the container gone while the
+///   client was still watching it hold what it holds, which is the same reading the cap below
+///   is chosen against — and never more than the wait itself, because a wait of a second costs
+///   a second;
+/// * never more than [`WAIT_CEILING_WORK_SPANS`] of a standalone task's work span, so a wait of
+///   an hour cannot put a number in a request in charge of how long every client of this
+///   emulator waits. A client whose own work is SERIALISED behind a handful of such containers
+///   — one per unit of a scarce resource — reaches all of their verdicts inside one budget of
+///   its own, which a ceiling of minutes apiece would spend on the first one or two.
 ///
 /// It bounds the wall clock ONE wait spends, not what the program then does: past the ceiling
 /// the program carries on from the wait, to its next step or to its own end, so what the
@@ -372,15 +370,49 @@ pub fn hosted_capacity_wait_ceiling(stated: Duration) -> Duration {
 }
 
 /// The reading both ceilings share: one span of this emulator's clock for every
-/// [`WAIT_DIVISOR`] the wait named, never below [`CONTAINER_WORK_SPAN`], never above `cap`,
-/// and never above the wait itself.
+/// [`WAIT_DIVISOR`] the wait named, never below the window a watching client samples the hold
+/// over ([`wait_floor`], itself never above `cap`), never above `cap`, and never above the wait
+/// itself.
 fn wait_ceiling_capped(stated: Duration, cap: Duration) -> Duration {
-    stated.min((stated / WAIT_DIVISOR).clamp(CONTAINER_WORK_SPAN, cap))
+    stated.min((stated / WAIT_DIVISOR).clamp(wait_floor().min(cap), cap))
+}
+
+/// The window a client WATCHING what a waiting container holds samples it over, which is the
+/// floor under both ceilings ([`wait_ceiling_capped`]).
+///
+/// EMULATOR-CHOSEN, and chosen against that client rather than against the request: what such a
+/// client reads is the hold itself — the quantity of a consumable resource in use, the vCPUs a
+/// compute environment has left, the slot its own turn is behind — and it judges the hold from
+/// SEVERAL reads a few seconds apart rather than from one, because one read cannot tell a hold
+/// from a coincidence. So the shortest window it can reach a verdict over is several of this
+/// emulator's own clock spans ([`WAIT_FLOOR_WORK_SPANS`] of [`CONTAINER_WORK_SPAN`]), and a
+/// wait that ran out inside it would report the container gone — and everything it held free —
+/// while the client was still watching it hold them.
+///
+/// It is a FLOOR under the ordered reading and never a stretch of the wait itself: a wait that
+/// names less than this costs exactly what it names ([`wait_ceiling_capped`] takes the lesser
+/// of the two), so a program of brief waits is not held up by it.
+fn wait_floor() -> Duration {
+    CONTAINER_WORK_SPAN.saturating_mul(WAIT_FLOOR_WORK_SPANS)
 }
 
 /// How many seconds a wait must name for this emulator to spend one of its own on it
 /// ([`wait_ceiling`]).
 const WAIT_DIVISOR: u32 = 3;
+
+/// How many spans of a standalone task's work the window a watching client samples a hold over
+/// is ([`wait_floor`]).
+///
+/// SIX, which is the SMALLEST number of them that covers such a client's own sampling: a client
+/// polling at AWS's own cadence reads again every few seconds — one work span is that "few
+/// seconds" ([`CONTAINER_WORK_SPAN`]) — and it takes SEVERAL of those reads, half a dozen in the
+/// shape this emulator is driven in, before it judges what it saw. So the window is six of them,
+/// and a floor below six would put the whole tens-of-seconds band a dwelling workload is written
+/// in back inside it: a third of forty seconds is thirteen, which is fewer reads than such a
+/// client has taken when it looks at what it placed. It is not raised beyond that either, because
+/// every one of those spans is wall clock a client serialised behind such a container pays
+/// ([`WAIT_CEILING_WORK_SPANS`] bounds the other end of the same reading).
+const WAIT_FLOOR_WORK_SPANS: u32 = 6;
 
 /// How many spans of a standalone task's work the longest wait may spend ([`wait_ceiling`]).
 const WAIT_CEILING_WORK_SPANS: u32 = 10;

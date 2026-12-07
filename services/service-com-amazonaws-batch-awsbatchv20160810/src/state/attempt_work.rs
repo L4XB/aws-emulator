@@ -23,19 +23,28 @@
 //! long the work the request declared takes: the answer is the duration that program STATES.
 //!
 //! That duration is read here, once per job, from the job's own effective container program
-//! ([`stated_work_millis`]) — and only for a job that states an
-//! `attemptDurationSeconds` at all, because nothing else in this service asks the question.
+//! ([`stated_work_millis`]), for every job whose container this service holds a program of.
 //! The reading PERFORMS no work of the job: it keeps no output, takes no exit status, opens no
 //! log stream and is reported nowhere; what the job reports of its run is the one performance
 //! of it, wherever that happens. It is CPU-bound, so it is taken off the request worker with
 //! this store's lock released, exactly as performing a container's program is
 //! ([`settle_attempt_work_accounts`]).
 //!
-//! The comparison is then pure: an attempt whose work states more than its
-//! `attemptDurationSeconds` allows did not finish in time, whatever instant anybody looked at
-//! it ([`ComAmazonawsBatchAwsbatchv20160810State::attempt_outlasted_its_timeout`]), and an
-//! attempt inside its allowance is left to whatever its work comes to. A job that states no
-//! timeout is never asked about at all.
+//! Two questions are asked of it, which is why it is read for every such job:
+//!
+//! * whether the attempt FINISHED IN TIME. The comparison is pure: an attempt whose work
+//!   states more than its `attemptDurationSeconds` allows did not finish in time, whatever
+//!   instant anybody looked at it
+//!   ([`ComAmazonawsBatchAwsbatchv20160810State::attempt_outlasted_its_timeout`]), and an
+//!   attempt inside its allowance is left to whatever its work comes to. A job that states no
+//!   timeout is never asked this at all.
+//! * how long the attempt is RUNNING. `JobStatus$RUNNING` is where "the job is in the
+//!   `RUNNING` state" — its container is running the program it declared — so an attempt
+//!   whose program states work to do is one that has not finished for as long as that work
+//!   states it takes, and the job is reported `RUNNING` until then
+//!   ([`ComAmazonawsBatchAwsbatchv20160810State::stated_work_ends_at`]). An attempt whose
+//!   program states no work has nothing to wait for and ends on the span the transition
+//!   itself takes.
 
 use super::*;
 
@@ -46,6 +55,44 @@ use super::*;
 /// above the longest `attemptDurationSeconds` a job carries in practice, so the comparison
 /// above is decided by the request's own allowance and not by this ceiling.
 pub const MAX_STATED_WORK_SECONDS: u64 = 86_400;
+
+/// How long an attempt whose work STATES a duration is RUN for, at most — in milliseconds.
+///
+/// THIS SPAN IS THE EMULATOR'S, for the same reason its sibling on the attempt this service
+/// TERMINATES is ([`super::attempt_timeout::TERMINATED_ATTEMPT_RUNS_FOR_MILLIS`]): the work
+/// itself is performed in compressed time, so the duration it states is reached in compressed
+/// time too, and an emulator that waited out the seconds a caller's program names would hold
+/// every client that polls `JobStatus` for as long as that request's own words.
+///
+/// What it is sized by is OBSERVABILITY: `JobStatus$RUNNING` is the status a client polls for
+/// before it attaches to a job's run, and what the job HOLDS while it is there — the quantity
+/// of a consumable resource ([`super::consumable_claims`]), the vCPUs of its compute
+/// environment ([`super::compute_capacity`]) — is in use for exactly that interval, so an
+/// attempt doing declared work has to be readable in `RUNNING` rather than between two of a
+/// client's reads. It is this emulator's own transient span, several times the span one
+/// transition of this service takes ([`JOB_PHASE_MILLIS`]).
+///
+/// It is DELIBERATELY shorter than the window a client watching a hold over the WIRE judges it
+/// over, and this is the one place in this crate where that distinction matters, so it is worth
+/// stating what makes the two different:
+///
+/// * this span bounds the run of a job placed on capacity that could take NO Amazon ECS task
+///   ([`super::ecs_task`] decides which jobs those are): there is no task for a client to read,
+///   nothing of the run is answered by another service, and such jobs are SERIALISED behind one
+///   another on that capacity — a queue with one slot or one consumable unit runs them one at a
+///   time — so a client must reach every one of their verdicts inside one budget of its own;
+/// * the run of a job whose container an Amazon ECS task performs is bounded by THAT service's
+///   own reading of the wait its program names, which is floored at the window a watching client
+///   samples a hold over (`state::wait_ceiling` there), because that is the path a client reads a
+///   task, its capacity and the quantity it holds on.
+///
+/// So a client that judges a hold from several reads of the wire judges it on the task path, and
+/// a job this service performs itself still occupies the work it declared rather than collapsing
+/// into the transition that placed it.
+///
+/// A program stating LESS than this runs for the duration it states, so the run is the work's
+/// and this span is only its ceiling.
+pub const STATED_WORK_RUNS_FOR_MILLIS: i64 = 3_000;
 
 /// How many programs ONE drain reads the stated duration of.
 ///
@@ -122,14 +169,47 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     }
 
     /// Whether `job` is one whose work this service still has to read the duration of: a live
-    /// job that states an attempt allowance and has not been read yet.
+    /// job whose container this store holds a program of and whose duration has not been read
+    /// yet.
+    ///
+    /// Every such job is asked, because the duration decides how long its attempt is RUNNING
+    /// ([`Self::stated_work_ends_at`]) and not only whether an attempt that states an
+    /// allowance outlasted it. A job this store holds no container for declares no program, so
+    /// there is no duration to read and none is ever waited for.
     ///
     /// Asked of the record alone, so the list of such jobs and the question the clock pump
     /// asks cannot disagree and asking costs nothing but a read.
     fn awaits_a_work_account(job: &Job) -> bool {
         !is_terminal_status(&job.status)
             && job.work_stated_millis.is_none()
-            && Self::attempt_allowance_millis(job).is_some()
+            && job.container.is_some()
+    }
+
+    /// Whether the duration `id`'s work states has still to be read, which is what a job on its
+    /// way into `RUNNING` waits for.
+    pub(super) fn awaits_its_work_account(&self, id: &str) -> bool {
+        self.jobs.get(id).is_some_and(Self::awaits_a_work_account)
+    }
+
+    /// The instant the work `id`'s attempt is RUNNING comes to its end: the attempt's own start
+    /// plus the duration that work states, under [`STATED_WORK_RUNS_FOR_MILLIS`].
+    ///
+    /// `None` for an attempt whose work states no duration at all — there is nothing for the
+    /// job to be running, so it ends on the span the transition takes — for one whose duration
+    /// has not been read yet, and for a job whose attempt has not STARTED, which has no instant
+    /// to measure from. Measured from the attempt that is still OPEN where there is one, so a
+    /// retried job's new attempt runs the work over again rather than inheriting the first
+    /// one's end ([`super::job_retries`]).
+    pub(super) fn stated_work_ends_at(&self, id: &str) -> Option<i64> {
+        let job = self.jobs.get(id)?;
+        let stated = job.work_stated_millis.filter(|stated| *stated > 0)?;
+        let started_at = job
+            .attempts
+            .last()
+            .filter(|attempt| attempt.ended_at.is_none())
+            .and_then(|attempt| attempt.started_at)
+            .or(job.started_at)?;
+        Some(started_at.saturating_add(stated.min(STATED_WORK_RUNS_FOR_MILLIS)))
     }
 
     /// The jobs whose work this service still has to read the duration of, with the program

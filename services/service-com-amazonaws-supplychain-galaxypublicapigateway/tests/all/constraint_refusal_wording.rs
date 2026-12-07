@@ -31,10 +31,12 @@
 //! scaffold: the refusal happens at the boundary, before any handler runs.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_supplychain_galaxypublicapigateway::ops::types::DATA_INTEGRATION_EVENT_TYPE_VALUES;
+use service_com_amazonaws_supplychain_galaxypublicapigateway::state::INSTANCE_STATE_ACTIVE;
 use service_com_amazonaws_supplychain_galaxypublicapigateway::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1594,6 +1596,501 @@ async fn inside_a_live_instance_a_name_each_shape_admits_is_never_refused_about_
             !message.contains(&format!("'{member}'")),
             "case {operation:?}: a name the shape admits must not be refused about the label, \
              got {status} with {body}"
+        );
+    }
+}
+
+/// The `@pattern` of `InstanceName`, the shape both instance writes bind their
+/// `instanceName` member to, exactly as the model declares it
+/// (`smithy_query(query="shape", shape="InstanceName", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`).
+/// Its leading `(?!…)` is a negative LOOK-AHEAD.
+const INSTANCE_NAME_PATTERN: &str = "^(?![ _ʼ'%-])[a-zA-Z0-9 _ʼ'%-]{0,62}[a-zA-Z0-9]$";
+
+/// The published maximum length of `InstanceName`, from the same source.
+const INSTANCE_NAME_MAX_LENGTH: usize = 63;
+
+/// The `@pattern` of `InstanceWebAppDnsDomain`, the shape `CreateInstance$webAppDnsDomain`
+/// binds (the same query with `shape="InstanceWebAppDnsDomain"`): a second expression
+/// carrying a look-ahead, and one that states its own minimum length because the shape
+/// declares no `@length` at all.
+const WEB_APP_DNS_DOMAIN_PATTERN: &str = "^(?![-])[a-zA-Z0-9-]{1,62}[a-zA-Z0-9]$";
+
+/// The `@pattern` of `InstanceDescription`, the shape both instance writes bind their
+/// `instanceDescription` member to (the same query with `shape="InstanceDescription"`): an
+/// expression with no look-around, so the boundary walk applies it — the control that one
+/// member's clause does not depend on which walk measured it.
+const INSTANCE_DESCRIPTION_PATTERN: &str = "^([a-zA-Z0-9., _ʼ'%-]){0,500}$";
+
+/// The requirement clause a value outside `pattern` fails, quoting the expression as this
+/// service publishes it.
+fn pattern_requirement(pattern: &str) -> String {
+    format!(
+        "Member must satisfy regular expression pattern: {}",
+        published(pattern)
+    )
+}
+
+/// AWS's envelope over TWO clauses.
+fn two_errors(first: &str, second: &str) -> String {
+    format!("2 validation errors detected: {first}; {second}")
+}
+
+/// How long a poll waiting for the clock-owed `Initializing` -> `Active` transition may keep
+/// looking. GENEROUS: the poll waits for a CONDITION the emulator reaches, so the deadline is
+/// only there to end a test that can never satisfy it, never a budget the host has to beat.
+const ACTIVATION_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long a poll loop waits between looks.
+const ACTIVATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Look again until `id` reports `Active` — the state a mutation of an instance is served in
+/// — or until [`ACTIVATION_DEADLINE`].
+async fn poll_until_active(emulator: &Emulator, case: &str, id: &str) {
+    let deadline = Instant::now() + ACTIVATION_DEADLINE;
+    loop {
+        let (status, body) = emulator
+            .send("GET", &format!("/api/instance/{id}"), None)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetInstance expected 200, got {status} with {body}"
+        );
+        if body["instance"]["state"].as_str() == Some(INSTANCE_STATE_ACTIVE) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the instance never became Active, last answer {body}"
+        );
+        tokio::time::sleep(ACTIVATION_POLL_INTERVAL).await;
+    }
+}
+
+/// The `instanceName` values the modelled expression REFUSES, one row per form it refuses
+/// them for: a first character the look-ahead reserves, a last character the class does not
+/// close on, a character the class excludes anywhere, and the empty value the expression's
+/// own minimum refuses.
+fn instance_names_outside_the_expression() -> Vec<(&'static str, String)> {
+    vec![
+        ("a leading space", " leading space".to_string()),
+        ("a leading underscore", "_leading".to_string()),
+        ("a leading percent sign", "%leading".to_string()),
+        ("a leading hyphen", "-leading".to_string()),
+        ("a leading apostrophe", "'leading".to_string()),
+        (
+            "a leading modifier-letter apostrophe",
+            "ʼleading".to_string(),
+        ),
+        ("a trailing space", "trailing ".to_string()),
+        ("a trailing hyphen", "trailing-".to_string()),
+        ("a trailing underscore", "trailing_".to_string()),
+        ("a path separator the class excludes", "bad/name".to_string()),
+        (
+            // A dot is inside `InstanceDescription`'s class and outside this one, which is
+            // why each member is held to its OWN expression.
+            "a dot the name's class excludes",
+            "dotted.name".to_string(),
+        ),
+        ("an exclamation mark", "bad name!".to_string()),
+        ("a tab", "tab\tname".to_string()),
+        ("a non-ASCII letter", "naïve".to_string()),
+        (
+            "the empty value, which the expression's own minimum refuses",
+            String::new(),
+        ),
+    ]
+}
+
+/// The `webAppDnsDomain` values the modelled expression REFUSES, spanning the same forms for
+/// the second member that carries a look-ahead.
+fn web_app_dns_domains_outside_the_expression() -> Vec<(&'static str, String)> {
+    vec![
+        ("a leading hyphen", "-leading".to_string()),
+        ("a trailing hyphen", "trailing-".to_string()),
+        (
+            "a one-character label, below the minimum the expression states",
+            "a".to_string(),
+        ),
+        ("an underscore the class excludes", "under_score".to_string()),
+        ("a dot the class excludes", "dotted.label".to_string()),
+        ("the empty value", String::new()),
+    ]
+}
+
+/// RULE: a member's modelled `@pattern` is a requirement about the REQUEST — a value the
+/// expression does not admit is refused `ValidationException` (HTTP 400) whose clause names
+/// that member and quotes the expression as the service publishes it — and that holds for
+/// every expression the model declares, including one carrying look-around, which no
+/// character grammar can state on its own.
+///
+/// The rows cross the two operations that bind such a member, the two members that carry such
+/// an expression, and the forms each expression refuses; the description rows are the control
+/// that a clause about one member reads the same whichever walk measured it, and the
+/// two-clause rows that one request breaking two requirements is ONE counted refusal.
+#[tokio::test]
+async fn a_members_look_around_expression_is_applied_to_every_request() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    let update_path = format!("/api/instance/{instance_id}");
+    let name_clause = clause("instanceName", &pattern_requirement(INSTANCE_NAME_PATTERN));
+    let domain_clause = clause(
+        "webAppDnsDomain",
+        &pattern_requirement(WEB_APP_DNS_DOMAIN_PATTERN),
+    );
+    let description_clause = clause(
+        "instanceDescription",
+        &pattern_requirement(INSTANCE_DESCRIPTION_PATTERN),
+    );
+    let name_too_long = "n".repeat(INSTANCE_NAME_MAX_LENGTH + 1);
+
+    // (case, method, path, request body, the whole message the refusal must carry).
+    let mut rows: Vec<(String, &str, String, Value, String)> = Vec::new();
+    for (form, name) in instance_names_outside_the_expression() {
+        // The same value, on each operation that binds the member: the requirement belongs
+        // to the member rather than to either handler.
+        rows.push((
+            format!("CreateInstance with {form}"),
+            "POST",
+            "/api/instance".to_string(),
+            json!({ "instanceName": name }),
+            one_error(&name_clause),
+        ));
+        rows.push((
+            format!("UpdateInstance with {form}"),
+            "PATCH",
+            update_path.clone(),
+            json!({ "instanceName": name }),
+            one_error(&name_clause),
+        ));
+    }
+    for (form, domain) in web_app_dns_domains_outside_the_expression() {
+        rows.push((
+            format!("CreateInstance with a webAppDnsDomain carrying {form}"),
+            "POST",
+            "/api/instance".to_string(),
+            json!({ "webAppDnsDomain": domain }),
+            one_error(&domain_clause),
+        ));
+    }
+    rows.extend([
+        (
+            // Past the member's `@length` maximum AND outside its expression: the walk's own
+            // clause and the one it could not see, stated together and counted once.
+            "CreateInstance with a name one character past the modelled maximum".to_string(),
+            "POST",
+            "/api/instance".to_string(),
+            json!({ "instanceName": name_too_long }),
+            two_errors(
+                &clause(
+                    "instanceName",
+                    &format!(
+                        "Member must have length less than or equal to {INSTANCE_NAME_MAX_LENGTH}"
+                    ),
+                ),
+                &name_clause,
+            ),
+        ),
+        (
+            "UpdateInstance with a name one character past the modelled maximum".to_string(),
+            "PATCH",
+            update_path.clone(),
+            json!({ "instanceName": name_too_long }),
+            two_errors(
+                &clause(
+                    "instanceName",
+                    &format!(
+                        "Member must have length less than or equal to {INSTANCE_NAME_MAX_LENGTH}"
+                    ),
+                ),
+                &name_clause,
+            ),
+        ),
+        (
+            // Two members, each with its own expression: the clauses are stated in the order
+            // the input shape declares the members.
+            "CreateInstance with a name and a label the expressions both refuse".to_string(),
+            "POST",
+            "/api/instance".to_string(),
+            json!({ "instanceName": "_leading", "webAppDnsDomain": "-leading" }),
+            two_errors(&name_clause, &domain_clause),
+        ),
+        (
+            // The description's expression carries no look-around, so the boundary applies
+            // it: a request breaking one of each is still one refusal stating both clauses.
+            "CreateInstance with a name and a description the expressions both refuse"
+                .to_string(),
+            "POST",
+            "/api/instance".to_string(),
+            json!({ "instanceName": "_leading", "instanceDescription": "bad/description" }),
+            two_errors(&name_clause, &description_clause),
+        ),
+        (
+            "CreateInstance with a description alone outside its expression".to_string(),
+            "POST",
+            "/api/instance".to_string(),
+            json!({ "instanceDescription": "bad/description" }),
+            one_error(&description_clause),
+        ),
+        (
+            "UpdateInstance with a description alone outside its expression".to_string(),
+            "PATCH",
+            update_path.clone(),
+            json!({ "instanceDescription": "bad/description" }),
+            one_error(&description_clause),
+        ),
+    ]);
+
+    for (case, method, path, body, expected) in rows {
+        let (status, error_type, response) =
+            emulator.send_detailed(method, &path, Some(body)).await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status} with {response}"
+        );
+        assert!(
+            error_type.contains("ValidationException"),
+            "case {case:?}: expected an x-amzn-errortype naming ValidationException, got \
+             {error_type:?}"
+        );
+        let message = error_message(&response);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+    }
+
+    // Nothing above was served: the store still holds exactly the one instance the setup
+    // created, and that instance carries no name.
+    let (status, body) = emulator.send("GET", "/api/instance?maxResults=20", None).await;
+    assert_eq!(
+        status, 200,
+        "case after the refusals: ListInstances expected 200, got {status} with {body}"
+    );
+    let listed = body["instances"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case after the refusals: no instances member in {body}"));
+    assert_eq!(
+        listed.len(),
+        1,
+        "case after the refusals: a refused write must create nothing, got {body}"
+    );
+    assert_eq!(
+        listed[0]["instanceName"].as_str(),
+        None,
+        "case after the refusals: a refused write must store nothing, got {body}"
+    );
+}
+
+/// RULE, the control for the one above: a value the modelled expression ADMITS is served and
+/// persisted, so the recovered requirement refuses exactly what the model refuses and nothing
+/// more.
+///
+/// One row per form the expression admits — the shortest value, a value at the published
+/// maximum, and each character the class admits inside a value — read back through
+/// `GetInstance` rather than trusted from the write's own answer.
+#[tokio::test]
+async fn a_value_the_look_around_expression_admits_is_served_and_persisted() {
+    let emulator = Emulator::new();
+    let longest_name = "n".repeat(INSTANCE_NAME_MAX_LENGTH);
+    let admitted_names: Vec<(&str, &str)> = vec![
+        ("a single letter", "a"),
+        ("a single digit", "7"),
+        ("letters, digits and an inner hyphen", "orders-2026"),
+        ("an inner space", "demo instance"),
+        ("an inner underscore", "demo_instance"),
+        ("an inner percent sign", "100% fresh"),
+        ("an inner apostrophe", "o'connor supply"),
+        ("an inner modifier-letter apostrophe", "oʼconnor supply"),
+        ("the longest name the shape admits", longest_name.as_str()),
+    ];
+    for (case, name) in admitted_names {
+        let (status, body) = emulator
+            .send("POST", "/api/instance", Some(json!({ "instanceName": name })))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateInstance expected 200, got {status} with {body}"
+        );
+        let id = body["instance"]["instanceId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no instanceId in {body}"))
+            .to_string();
+        let (status, stored) = emulator
+            .send("GET", &format!("/api/instance/{id}"), None)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetInstance expected 200, got {status} with {stored}"
+        );
+        assert_eq!(
+            stored["instance"]["instanceName"].as_str(),
+            Some(name),
+            "case {case:?}: the stored name must be the one the request carried, got {stored}"
+        );
+    }
+
+    let longest_label = format!("{}z", "l".repeat(62));
+    let admitted_labels: Vec<(&str, &str)> = vec![
+        ("the shortest label the expression admits", "a1"),
+        ("an inner hyphen", "demo-two-parts"),
+        ("mixed case and digits", "MixedCase9"),
+        ("the longest label the expression admits", longest_label.as_str()),
+    ];
+    for (case, label) in admitted_labels {
+        let (status, body) = emulator
+            .send(
+                "POST",
+                "/api/instance",
+                Some(json!({ "webAppDnsDomain": label })),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateInstance expected 200, got {status} with {body}"
+        );
+        assert_eq!(
+            body["instance"]["webAppDnsDomain"].as_str(),
+            Some(label),
+            "case {case:?}: the requested label must be reported, got {body}"
+        );
+    }
+
+    // The same control through `UpdateInstance`: a rename to a name the expression admits is
+    // served and read back.
+    let (status, body) = emulator
+        .send(
+            "POST",
+            "/api/instance",
+            Some(json!({ "instanceName": "rename source" })),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case rename: CreateInstance expected 200, got {status} with {body}"
+    );
+    let id = body["instance"]["instanceId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case rename: no instanceId in {body}"))
+        .to_string();
+    poll_until_active(&emulator, "rename", &id).await;
+    let (status, body) = emulator
+        .send(
+            "PATCH",
+            &format!("/api/instance/{id}"),
+            Some(json!({ "instanceName": "renamed 100% ok" })),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case rename: UpdateInstance expected 200, got {status} with {body}"
+    );
+    let (status, stored) = emulator
+        .send("GET", &format!("/api/instance/{id}"), None)
+        .await;
+    assert_eq!(
+        status, 200,
+        "case rename: GetInstance expected 200, got {status} with {stored}"
+    );
+    assert_eq!(
+        stored["instance"]["instanceName"].as_str(),
+        Some("renamed 100% ok"),
+        "case rename: GetInstance must show the persisted name, got {stored}"
+    );
+}
+
+/// RULE: the expression is applied to the REQUEST, so it is applied before any state this
+/// service holds is consulted — a value outside it is refused about its own member whatever
+/// the addressed instance is, and the stored record is left exactly as it was.
+#[tokio::test]
+async fn a_look_around_expression_is_applied_before_the_store_is_consulted() {
+    let emulator = Emulator::new();
+    let name_clause = clause("instanceName", &pattern_requirement(INSTANCE_NAME_PATTERN));
+
+    // An instance this account does not hold: the lookup that would answer not-found never
+    // happens, because the request itself is outside the model.
+    let (status, _, body) = emulator
+        .send_detailed(
+            "PATCH",
+            &format!("/api/instance/{UNKNOWN_INSTANCE}"),
+            Some(json!({ "instanceName": " leading space" })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "ValidationException"),
+        "case an unknown instance: expected the constraint refusal, got {status} with {body}"
+    );
+    assert_eq!(
+        error_message(&body),
+        one_error(&name_clause),
+        "case an unknown instance: expected the instanceName clause, got {body}"
+    );
+
+    // An instance that exists and is not yet `Active`: the state gate never speaks either,
+    // and the clause is the same one.
+    let created = emulator.given_instance().await;
+    let (status, _, body) = emulator
+        .send_detailed(
+            "PATCH",
+            &format!("/api/instance/{created}"),
+            Some(json!({ "instanceName": "trailing-" })),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "ValidationException"),
+        "case a live instance: expected the constraint refusal, got {status} with {body}"
+    );
+    assert_eq!(
+        error_message(&body),
+        one_error(&name_clause),
+        "case a live instance: expected the instanceName clause, got {body}"
+    );
+
+    // And the stored record is untouched: a rename the expression refuses leaves the name the
+    // instance already carried.
+    let (status, body) = emulator
+        .send(
+            "POST",
+            "/api/instance",
+            Some(json!({ "instanceName": "state gate" })),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case the stored name: CreateInstance expected 200, got {status} with {body}"
+    );
+    let id = body["instance"]["instanceId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case the stored name: no instanceId in {body}"))
+        .to_string();
+    poll_until_active(&emulator, "the stored name", &id).await;
+    for refused in ["%taken over", "bad/name", ""] {
+        let (status, body) = emulator
+            .send(
+                "PATCH",
+                &format!("/api/instance/{id}"),
+                Some(json!({ "instanceName": refused })),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case the stored name ({refused:?}): expected 400, got {status} with {body}"
+        );
+        let (status, stored) = emulator
+            .send("GET", &format!("/api/instance/{id}"), None)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case the stored name ({refused:?}): GetInstance expected 200, got {status} with \
+             {stored}"
+        );
+        assert_eq!(
+            stored["instance"]["instanceName"].as_str(),
+            Some("state gate"),
+            "case the stored name ({refused:?}): a refused rename must store nothing, got \
+             {stored}"
         );
     }
 }

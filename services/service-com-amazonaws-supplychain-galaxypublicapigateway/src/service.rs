@@ -41,7 +41,7 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -59,6 +59,10 @@ pub mod authorization;
 /// such a name is held to once it has been taken.
 pub(crate) mod instance_authorization;
 
+/// The modelled `@pattern`s the framework's boundary declares and cannot apply, applied to
+/// the request before any handler runs.
+mod modelled_patterns;
+
 /// The `com-amazonaws-supplychain-galaxypublicapigateway` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -66,6 +70,11 @@ pub(crate) mod instance_authorization;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The same operations the generated entry holds, each served behind the layer that
+    /// applies the modelled `@pattern`s the boundary validator declares and cannot apply
+    /// ([`modelled_patterns`]). Keyed by the routing key the protocol resolves, exactly as
+    /// the generated table is, and built once here rather than per request.
+    applying_every_modelled_pattern: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -74,6 +83,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
+            applying_every_modelled_pattern:
+                modelled_patterns::applying_every_modelled_pattern(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -101,12 +112,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the key is the one the generated table's own protocol resolves,
+        // and the operation it names is the one served — wrapped so that a request breaking
+        // a modelled `@pattern` the boundary validator declares and cannot apply is refused
+        // before the handler runs ([`modelled_patterns`]). A key the model does not name
+        // resolves to `None` here exactly as it does in the generated table, so the router's
+        // routing-error path is unchanged.
+        let key = self
+            .entry
+            .wire_protocol(req)
+            .protocol()
+            .routing_key(req)
+            .ok()?;
+        self.applying_every_modelled_pattern.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

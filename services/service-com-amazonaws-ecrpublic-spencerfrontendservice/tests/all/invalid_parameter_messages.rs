@@ -26,10 +26,12 @@ const REPOSITORY_NAME_MIN: usize = 2;
 const REPOSITORY_NAME_MAX: usize = 205;
 
 /// The expression `RepositoryName`'s `@pattern` fails against, as the refusal reports it:
-/// the registry naming grammar exactly as the model spells it, anchors aside
-/// (`smithy_query(query="shape", shape="RepositoryName")`).
+/// the registry naming grammar the model spells
+/// (`smithy_query(query="shape", shape="RepositoryName")`) with its anchors dropped and its
+/// slash written bare, which is how this service states an expression (see
+/// `invalid_parameter_template.rs`).
 const REPOSITORY_NAME_EXPRESSION: &str =
-    r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*";
+    r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*";
 
 /// `RepositoryDescription`'s modelled maximum (`@length(0..1024)`), reached through
 /// `CreateRepository.catalogData.description`.

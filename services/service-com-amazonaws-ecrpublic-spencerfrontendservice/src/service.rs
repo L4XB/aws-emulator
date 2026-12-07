@@ -81,8 +81,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// validating walk found the value outside of — so they are reproduced from the violation
 /// here rather than written out per member or per operation, with one substitution each
 /// side: the service states some members under the path IT publishes rather than the wire
-/// member name ([`published_path`]), and states the expression IT publishes for a
-/// constrained string rather than the model's `@pattern` source ([`published_expression`]).
+/// member name ([`published_path`]), and states a `@pattern` the way the service writes an
+/// expression rather than the way the model spells it ([`as_stated`]).
 /// The rejected value is left out because the service does not state it: a `policyText` is
 /// modelled up to 10 KiB and an `imageManifest` up to 4 MiB, so echoing one back makes an
 /// error body as large as the request that caused it.
@@ -115,10 +115,7 @@ fn clause(violation: &Violation) -> String {
         // naming the expression a value has to satisfy, which is the form the recorded
         // refusal carries. Deliberate — do not "align" it with the arms around it.
         ViolationKind::Pattern(pattern) => {
-            format!(
-                "must satisfy regular expression '{}'",
-                published_expression(pattern)
-            )
+            format!("must satisfy regular expression '{}'", as_stated(pattern))
         }
         ViolationKind::EnumValue(allowed) => {
             format!("Member must satisfy enum value set: [{}]", allowed.join(", "))
@@ -188,30 +185,48 @@ fn element_parameter(path: &str) -> Option<&'static str> {
         .map(|(_, published)| *published)
 }
 
-/// The expressions ECR Public publishes for its constrained strings, keyed by the model's
-/// own `@pattern` source for that string.
+/// A `@pattern` expression as ECR Public's OWN validation states it, which differs from the
+/// way the model spells the same expression in two ways — both of them about spelling,
+/// neither about what the expression matches:
 ///
-/// A pattern refusal states the rule a value has to satisfy, and the service states it in
-/// the form IT publishes: the registry's own expression over the separators a repository
-/// name's segments may carry, which is not the model's non-capturing-group `@pattern`
-/// source (`smithy_query(query="shape", shape="RepositoryName")`). Only the MESSAGE is
-/// stated from this table — what a value is admitted by stays the model's pattern, which is
-/// what the validating walk applies. Keyed on the constraint rather than on a member, so
-/// every member targeting that string — a repository name on any operation, and the entries
-/// of a repository-name list — states the one published rule.
-const PUBLISHED_EXPRESSIONS: &[(&str, &str)] = &[(
-    "^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$",
-    r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*",
-)];
-
-/// The expression a `@pattern` failure states: the one the service publishes for that
-/// constraint when it publishes one, else the model's own expression without the anchors
-/// (see [`unanchored`]).
-fn published_expression(pattern: &str) -> &str {
-    PUBLISHED_EXPRESSIONS
-        .iter()
-        .find(|(source, _)| *source == pattern)
-        .map_or_else(|| unanchored(pattern), |(_, published)| *published)
+/// * the `^` / `$` the model anchors with are dropped ([`unanchored`]): the service states
+///   the expression a value has to satisfy, not the anchoring that makes the match total;
+/// * a `/` carries no backslash. A slash is not a regular-expression metacharacter, so
+///   `\/` and `/` match the same character and the service states the bare one. Every
+///   other escape is kept — `\.`, `\w` and `\\` included — because dropping one WOULD
+///   change what the expression matches.
+///
+/// Keyed on NOTHING: this is a rendering of whatever expression the violating member
+/// declares, so every member of every operation — a repository name on a writer, an entry
+/// of a reader's name list, an upload id, a layer digest, a registry alias, a publisher
+/// report id — is stated by the one rule, and no expression is written out per member.
+/// What a value is ADMITTED by is untouched: the validating walk keeps applying the model's
+/// `@pattern` as written.
+///
+/// (Same rule, and the same reasoning, as the sibling ECR service's own `as_stated`;
+/// neither service's private helper is reachable from the other.)
+fn as_stated(pattern: &str) -> String {
+    let body = unanchored(pattern);
+    let mut stated = String::with_capacity(body.len());
+    let mut characters = body.chars();
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            stated.push(character);
+            continue;
+        }
+        match characters.next() {
+            // The one escape that is not part of the expression the service states.
+            Some('/') => stated.push('/'),
+            // Every other escape is: keep the pair exactly as the model spells it.
+            Some(escaped) => {
+                stated.push('\\');
+                stated.push(escaped);
+            }
+            // A trailing backslash escapes nothing; it stands as it is.
+            None => stated.push('\\'),
+        }
+    }
+    stated
 }
 
 /// A `@pattern` expression without the anchors a model may spell it with: AWS states the
@@ -258,7 +273,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 // the asset is read in. A GET (or a HEAD, which asks what that asset is)
                 // of exactly that path is therefore claimed here, so the logo is
                 // reachable at the URL this service reported; every other path still
-                // needs the routing key above.
+                // needs the routing key above. What this claim does and does NOT open up
+                // is set out at [`Service::override_routing_error`] below, which is where
+                // the claimed request is answered.
                 (parts.method == http::Method::GET || parts.method == http::Method::HEAD)
                     && crate::state::logo_asset_route(&parts.uri.to_string()).is_some()
             }
@@ -283,7 +300,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // API request.") — the one client-input error every operation in this model
         // declares; the model carries no `ValidationException` at all. So a request the
         // framework refuses before a handler runs (an absent `repositoryName`, a name
-        // outside 2..205 or `^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$`,
+        // outside 2..205 or the naming grammar `RepositoryName` declares,
         // a `catalogData.description` over 1024, a `policyText` over 10240, a
         // `maxResults` outside 1..1000, an `imageIds` list longer than 100, a
         // `displayName` longer than 100) is reworded to that code, and its message to the
@@ -333,6 +350,32 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // authenticates anything, so an anonymous GET reaches the asset the same way it
         // does on AWS.
         //
+        // WHY THIS ONE PLANE IS ANONYMOUS, and how narrow that is:
+        //
+        // * it is the asset plane of a PUBLIC registry's gallery. The client that fetches a
+        //   `logoUrl` is a browser `<img>`, a gallery preview or a publish pipeline holding
+        //   the URL — it carries no credential scope and no target field, so a plane that
+        //   demanded a signature would serve nobody and the published `logoUrl` would name
+        //   an address no client can read;
+        // * the plane has an ADDRESS OF ITS OWN, opened on demand rather than bolted onto
+        //   the signed endpoint: the first catalog write that publishes a payload opens a
+        //   core-owned listener for it (`state::logo_socket`, same bind interface, caps,
+        //   deadlines and teardown as every other emulated data plane), and the URL that
+        //   write mints names THAT listener. This seam answers the same path when a fetch
+        //   arrives at the front door because one route decides both addresses' answers, and
+        //   because an emulator that can open no listener of its own publishes the endpoint
+        //   the write arrived at instead;
+        // * the path is NOT a key into the store. An asset resolves only in the registry
+        //   that stored it, under the repository that published it, and under its own
+        //   content digest — the asset id IS the sha256 of exactly those bytes
+        //   (`state::logo_asset`) — so a path naming a registry, a repository or an asset
+        //   this store did not publish resolves to nothing rather than to whatever the
+        //   store happens to hold, and no value a caller can choose widens what is read;
+        // * nothing else is reachable through it: only `GET` and `HEAD`, only a path of that
+        //   one minted shape, and only stored asset bytes. Every modelled operation, every
+        //   other path and every other method keeps the signed front door and the
+        //   framework's own authentication, and this service verifies no signature itself.
+        //
         // Every other unrouted request keeps the protocol-correct default for this
         // service's envelope (awsJson -> 404) — including a path of this shape that names
         // no stored asset, so nothing is answered for a logo this registry does not hold.
@@ -362,6 +405,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // catalog write replaced, or a repository that does not exist. Nothing is
         // invented for an asset that is not there.
         let status = if logo.is_some() { 200u16 } else { 404 };
+        // The only request this service answers with no operation behind it, so also the
+        // only one with no operation-level record: what was addressed and what was answered
+        // are recorded here. Metadata only — the asset's bytes are never logged.
+        ::tracing::debug!(
+            method = req.method(),
+            registry_id,
+            repository_name,
+            asset_id,
+            status,
+            "answered a published repository logo asset"
+        );
         let body = match (&logo, body_wanted) {
             (Some(logo), true) => logo.bytes.clone(),
             _ => Vec::new(),

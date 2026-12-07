@@ -20,6 +20,16 @@
 //! fail (a length floor and ceiling, a pattern, a numeric range, an absent required
 //! member, a collection's entry count), at the top level and nested inside a list
 //! element, over several operations.
+//!
+//! The `@pattern` half of that template carries a rule of its own, pinned over every
+//! pattern-constrained value class this model declares
+//! ([`the_expression_a_pattern_clause_states_is_the_model_s_without_its_anchors_or_a_slash_escape`]):
+//! the expression a clause quotes is the member's modelled expression as the SERVICE writes
+//! it — without the `^` / `$` the model anchors with, and with a `/` written bare, since a
+//! slash is not a regular-expression metacharacter and `\/` matches the same character —
+//! while every other escape stays, because dropping one would change what the expression
+//! matches. Which values are ADMITTED is untouched by how the expression is stated, which
+//! the last test here drives from both sides.
 
 use serde_json::{json, Value};
 
@@ -53,10 +63,11 @@ async fn refusal_message(operation: &str, body: Value, case: &str) -> String {
 #[tokio::test]
 async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
     // The expression a `RepositoryName` pattern failure states: the modelled naming
-    // grammar exactly as the model spells it, anchors aside
-    // (`smithy_query(query="shape", shape="RepositoryName")`).
+    // grammar (`smithy_query(query="shape", shape="RepositoryName")`) with its anchors
+    // dropped and its slash written bare, which is how this service states an expression
+    // (pinned over every pattern-constrained class below).
     let repository_pattern =
-        r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*";
+        r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*";
 
     // (case, operation, request, the ONE clause the message must be)
     let rows: Vec<(&str, &str, Value, String)> = vec![
@@ -354,7 +365,7 @@ async fn a_request_refusing_two_members_states_one_clause_for_each() {
             &format!(
                 "must satisfy regular expression \
                  '{}'",
-                r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*"
+                r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*"
             ),
         ),
         clause(
@@ -372,4 +383,229 @@ async fn a_request_refusing_two_members_states_one_clause_for_each() {
         stated, expected_refs,
         "case {case:?}: expected one clause per refused member, got {actual:?}"
     );
+}
+
+/// The `@pattern` each value class this model constrains declares, as the MODEL spells it.
+/// Source: `smithy_query(query="shape", shape="RepositoryName,UploadId,LayerDigest,\
+/// RegistryAliasName,PublisherReportId,RegistryId")` — the six constrained classes this
+/// model carries, and the only ones a `@pattern` clause can be stated for.
+const REPOSITORY_NAME_PATTERN: &str =
+    r"^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$";
+const UPLOAD_ID_PATTERN: &str =
+    "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
+const LAYER_DIGEST_PATTERN: &str = "^[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+$";
+const REGISTRY_ALIAS_PATTERN: &str = r"^[a-z][a-z0-9]+(?:[._-][a-z0-9]+)*$";
+const PUBLISHER_REPORT_ID_PATTERN: &str = "^[a-z0-9]+$";
+const REGISTRY_ID_PATTERN: &str = "^[0-9]{12}$";
+
+/// Each of those classes paired with the expression a refusal states for it: the model's
+/// own expression with the `^` / `$` dropped and `\/` written as the bare `/` it matches,
+/// every other escape kept (`\.` stays in the naming grammar, and the registry alias keeps
+/// its non-capturing group).
+const PATTERN_CLASSES: [(&str, &str); 6] = [
+    (
+        REPOSITORY_NAME_PATTERN,
+        r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*",
+    ),
+    (
+        UPLOAD_ID_PATTERN,
+        "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+    ),
+    (LAYER_DIGEST_PATTERN, "[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+"),
+    (
+        REGISTRY_ALIAS_PATTERN,
+        r"[a-z][a-z0-9]+(?:[._-][a-z0-9]+)*",
+    ),
+    (PUBLISHER_REPORT_ID_PATTERN, "[a-z0-9]+"),
+    (REGISTRY_ID_PATTERN, "[0-9]{12}"),
+];
+
+/// The expression a clause states for the class the model spells `modelled`.
+fn stated_expression(modelled: &str) -> &'static str {
+    PATTERN_CLASSES
+        .iter()
+        .find(|(source, _)| *source == modelled)
+        .map(|(_, stated)| *stated)
+        .unwrap_or_else(|| panic!("{modelled:?} is one of the classes the model constrains"))
+}
+
+/// The requirement a `@pattern` clause states for that class.
+fn pattern_requirement(modelled: &str) -> String {
+    format!(
+        "must satisfy regular expression '{}'",
+        stated_expression(modelled)
+    )
+}
+
+#[tokio::test]
+async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_anchors_or_a_slash_escape(
+) {
+    // (case, operation, request, the member the clause names, the class it fails)
+    // One row per pattern-constrained class, and for the one class several members target,
+    // one row per KIND of member carrying it: a writer's, a reader's, and an entry of a
+    // reader's list. Every other member of each request is well formed, so each message is
+    // the one clause.
+    let rows: Vec<(&str, &str, Value, &str, &str)> = vec![
+        (
+            "a repository name on a writer",
+            "CreateRepository",
+            json!({"repositoryName": "Invalid_Name!!probe"}),
+            "repositoryName",
+            REPOSITORY_NAME_PATTERN,
+        ),
+        (
+            "a repository name on a reader",
+            "DescribeImages",
+            json!({"repositoryName": "UPPER/name"}),
+            "repositoryName",
+            REPOSITORY_NAME_PATTERN,
+        ),
+        (
+            "an entry of a reader's name list",
+            "DescribeRepositories",
+            json!({"repositoryNames": ["Bad!Name"]}),
+            "repositoryName",
+            REPOSITORY_NAME_PATTERN,
+        ),
+        (
+            "an upload id",
+            "CompleteLayerUpload",
+            json!({
+                "repositoryName": "team/app",
+                "uploadId": "not-an-upload-id",
+                "layerDigests": ["sha256:0123456789abcdef"],
+            }),
+            "uploadId",
+            UPLOAD_ID_PATTERN,
+        ),
+        (
+            "a layer digest inside the list that carries it",
+            "CompleteLayerUpload",
+            json!({
+                "repositoryName": "team/app",
+                "uploadId": "0123abcd-4567-89ef-0123-456789abcdef",
+                "layerDigests": ["not-a-digest"],
+            }),
+            "layerDigests.1.member",
+            LAYER_DIGEST_PATTERN,
+        ),
+        (
+            "a registry alias",
+            "DescribeEntitledImages",
+            json!({"registryAlias": "Bad_Alias", "repositoryName": "team/app"}),
+            "registryAlias",
+            REGISTRY_ALIAS_PATTERN,
+        ),
+        (
+            "a publisher report id",
+            "GetDownloadUrlForPublisherReport",
+            json!({"reportId": "NOT-A-REPORT"}),
+            "reportId",
+            PUBLISHER_REPORT_ID_PATTERN,
+        ),
+        (
+            "a registry id",
+            "DescribeRepositories",
+            json!({"registryId": "not-an-account"}),
+            "registryId",
+            REGISTRY_ID_PATTERN,
+        ),
+    ];
+
+    for (case, operation, body, member, modelled) in rows {
+        let actual = refusal_message(operation, body, case).await;
+        let expected = clause(member, &pattern_requirement(modelled));
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+        // The model's own spelling of the expression — its anchors, and the backslash it
+        // writes before the slash — is what must NOT reach the wire.
+        assert!(
+            !actual.contains(modelled),
+            "case {case:?}: the clause must not quote the model's own spelling \
+             {modelled:?}, got {actual:?}"
+        );
+        assert!(
+            !actual.contains(r"\/"),
+            "case {case:?}: a slash in the stated expression carries no backslash, got \
+             {actual:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn how_the_expression_is_stated_does_not_change_which_names_are_admitted() {
+    let router = service();
+
+    // The forms the modelled naming grammar admits, differing along the separator between
+    // two runs and along how many namespacing slashes the name carries
+    // (`smithy_query(query="shape", shape="RepositoryName")`).
+    let admitted = [
+        ("the shortest run", "ab"),
+        ("a dot separator", "a.b"),
+        ("an underscore separator", "a_b"),
+        ("a double underscore separator", "a__b"),
+        ("a run of hyphens", "a--b"),
+        ("one namespacing slash", "team/app"),
+        ("two namespacing slashes", "team/sub/app"),
+        ("every separator form at once", "a1/b2.c3_d4__e5--f6"),
+    ];
+    for (case, name) in admitted {
+        let created = call(&router, "CreateRepository", json!({"repositoryName": name})).await;
+        assert_eq!(
+            created.0, 200,
+            "case {case:?}: expected the modelled pattern to admit {name:?}, got {} with {}",
+            created.0, created.1
+        );
+        let (status, listed) = call(
+            &router,
+            "DescribeRepositories",
+            json!({"repositoryNames": [name]}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the created repository to be readable, got {status} \
+             with {listed}"
+        );
+        let read_back: Vec<&str> = listed["repositories"]
+            .as_array()
+            .map(|repositories| {
+                repositories
+                    .iter()
+                    .filter_map(|repository| repository["repositoryName"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            read_back,
+            vec![name],
+            "case {case:?}: expected {name:?} to read back, got {listed}"
+        );
+    }
+
+    // The ways a name falls outside that grammar: a character no run admits, a separator
+    // with no run beside it, and a separator form the grammar does not carry. Each one
+    // keeps being refused with the pattern clause, which is what says the rendering changed
+    // the MESSAGE and not the check.
+    let outside = [
+        ("an upper-case letter", "UPPER"),
+        ("a character outside the runs", "invalid_name!!probe"),
+        ("a leading separator", "-lead"),
+        ("a trailing separator", "trail-"),
+        ("two dots between runs", "a..b"),
+        ("an empty namespace segment", "team//app"),
+    ];
+    for (case, name) in outside {
+        let actual = refusal_message("CreateRepository", json!({"repositoryName": name}), case).await;
+        let expected = clause(
+            "repositoryName",
+            &pattern_requirement(REPOSITORY_NAME_PATTERN),
+        );
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {name:?} to stay refused as {expected:?}, got {actual:?}"
+        );
+    }
 }

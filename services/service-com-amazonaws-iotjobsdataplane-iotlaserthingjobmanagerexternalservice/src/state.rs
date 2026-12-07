@@ -86,6 +86,22 @@ pub fn not_found_message(job_id: &str, thing_name: &str) -> String {
     format!("Job {job_id} not found for {thing_name}")
 }
 
+/// The fixed message this plane refuses a replayed idempotency token with, as its
+/// `ConflictException` (HTTP 409) carries it: the service states that the token the
+/// request carried is one it still remembers and nothing else — not the token, not the
+/// execution the token holds, not which request member differed — so the whole sentence
+/// is fixed text and not a template.
+///
+/// The RULE it words is the token member's own
+/// (`smithy_query(query="doc", shape="StartCommandExecutionRequest",
+/// member="clientToken")`): "if you retry the request using the same token but
+/// different parameters, an HTTP 409 conflict occurs". The conflict is about the
+/// token's lifetime — the remembered token has not expired yet — which is why the
+/// sentence names no member: the execution the token already holds is reported in the
+/// error's own `resourceId` member instead.
+pub const CLIENT_TOKEN_CONFLICT_MESSAGE: &str =
+    "Client token was previously used and hasn't been expired yet.";
+
 /// The fixed message a request-level refusal of `executionNumber` carries, as the
 /// modelled `InvalidRequestException` (HTTP 400) states it: it names the member that is
 /// out of range and nothing else, so no part of it comes from the request or from the

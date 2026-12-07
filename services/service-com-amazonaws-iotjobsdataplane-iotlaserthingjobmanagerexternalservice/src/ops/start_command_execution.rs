@@ -13,7 +13,9 @@
 //! call can have changed: `clientToken` makes the call idempotent, so the same token
 //! with the same parameters returns the same `executionId` and creates nothing, and
 //! the same token with different parameters is a 409 `ConflictException` (the token
-//! member's own documented rule). A retry of a request this service already completed
+//! member's own documented rule) stating that the token is one the service still
+//! remembers (`crate::state::CLIENT_TOKEN_CONFLICT_MESSAGE`) and naming the execution
+//! it holds in `resourceId`. A retry of a request this service already completed
 //! completes the same way, whatever has happened to the command or to the device's
 //! quota since.
 //!
@@ -544,10 +546,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 return Err(StartCommandExecutionErrorModeled::ConflictException(
                     ConflictException {
-                        message: Some(
-                            "clientToken was already used for a request with different parameters"
-                                .to_string(),
-                        ),
+                        message: Some(crate::state::CLIENT_TOKEN_CONFLICT_MESSAGE.to_string()),
                         resource_id: Some(started.execution_id.clone()),
                     },
                 )

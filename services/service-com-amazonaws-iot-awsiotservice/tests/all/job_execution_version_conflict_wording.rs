@@ -237,6 +237,25 @@ async fn seed(emulator: &Emulator, thing: &str, job_id: &str, version: i64) {
     });
 }
 
+/// The ONE member of a reported execution the clock moves on its own:
+/// `approximateSecondsBeforeTimedOut` is "the estimated number of seconds that remain
+/// before the job execution status will be changed to TIMED_OUT", so it counts DOWN from
+/// the armed timer as the wall clock advances and two reads of an execution nothing wrote
+/// to report different values whenever a second boundary falls between them.
+const COUNTDOWN_MEMBER: &str = "approximateSecondsBeforeTimedOut";
+
+/// A described execution with that countdown taken out: what two reads of an execution
+/// nothing wrote to must agree on, whatever the host's speed. The countdown itself is
+/// asserted on its own terms (non-increasing, still inside the armed span) rather than for
+/// equality, which would make the assertion one about elapsed time.
+fn execution_without_the_countdown(reply: &Reply) -> Value {
+    let mut body = reply.body.clone();
+    if let Some(execution) = body.get_mut("execution").and_then(Value::as_object_mut) {
+        execution.remove(COUNTDOWN_MEMBER);
+    }
+    body
+}
+
 /// The longest `thingName` the model admits: `CancelJobExecution$thingName` targets
 /// `ThingName`, declared with length 1..128.
 const MAX_THING_NAME_LEN: usize = 128;
@@ -389,10 +408,22 @@ async fn a_stale_expected_version_is_refused_in_one_fixed_sentence() {
         // queued at the version it stood at, with the pairs it already held.
         let still = emulator.describe(thing, job_id).await;
         assert_eq!(
-            (still.status, still.body.clone()),
-            (before.status, before.body.clone()),
+            (still.status, execution_without_the_countdown(&still)),
+            (before.status, execution_without_the_countdown(&before)),
             "case {label:?}: a refused cancel must change nothing, got {:?}",
             still.body
+        );
+        // The armed timer is untouched too: what the two reads report of it is the same
+        // countdown seen later, so it never counts UP and never leaves the span the seed
+        // armed.
+        let armed = (
+            before.member(COUNTDOWN_MEMBER).as_i64(),
+            still.member(COUNTDOWN_MEMBER).as_i64(),
+        );
+        assert!(
+            matches!(armed, (Some(first), Some(second)) if second <= first && second > 0),
+            "case {label:?}: the refused cancel must leave the armed timer counting down, got \
+             {armed:?}"
         );
         assert_eq!(
             still.member("status").as_str(),

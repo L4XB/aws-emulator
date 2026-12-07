@@ -10,7 +10,9 @@
 //! so it completes with the `executionId` the first call minted, creates no second
 //! execution and consumes no slot, whatever has happened to that state since. Only
 //! the request's OWN values are judged ahead of the index, which is why the same
-//! token with DIFFERENT values is still the token's modelled conflict.
+//! token with DIFFERENT values is still the token's modelled conflict — answered with
+//! the service's own statement about the remembered token, whose text carries nothing
+//! of the request.
 //!
 //! The refusals themselves are unchanged for a request that is NOT such a replay:
 //! every row drives the identical request under a FRESH token and asserts the status,
@@ -420,39 +422,122 @@ async fn a_client_token_replay_outlives_every_change_to_the_state_around_it() {
     }
 }
 
+/// The whole sentence this plane refuses a remembered `clientToken` with, spelled out
+/// here from the error class rather than read back from the crate, so the suite pins
+/// the text a fleet-control client reads.
+///
+/// It is about the TOKEN's own lifetime — the token the request carried is one the
+/// service still remembers — and interpolates NOTHING: not the token, not the
+/// execution it holds, not which request member differed. Which is why every row of
+/// the table below, whatever it varies, expects this one string. What the request
+/// does carry into the answer is the error's `resourceId`, the execution the token
+/// already committed.
+const TOKEN_CONFLICT: &str = "Client token was previously used and hasn't been expired yet.";
+
+/// One conflict row: the token the two calls share, and how the retry differs from the
+/// call that committed it.
+struct Conflict {
+    case: &'static str,
+    /// The token both calls carry, varied in form and length across the rows because
+    /// the sentence quotes none of it.
+    client_token: &'static str,
+    /// The device the RETRY targets, where it is not the device of the first call —
+    /// `targetArn` is one of the values the token covers.
+    retry_thing: Option<&'static str>,
+    parameters: Option<Value>,
+    execution_timeout_seconds: Option<i64>,
+}
+
+/// The `parameters` the call that commits each row's token carries.
+fn committed_parameters() -> Value {
+    json!({"waitSeconds": {"S": "5"}})
+}
+
+/// The rows, spanning what the rule generalises over: WHICH of the values the token
+/// covers differs on the retry (a parameter's value, a parameter's value TYPE, a
+/// parameter added, `parameters` dropped altogether, `executionTimeoutSeconds` changed
+/// or dropped, a different target device) and what FORM the shared token takes
+/// (`ClientRequestTokenV2` is modelled `length 1..64`, `pattern ^[\x21-\x7E]+$`: a
+/// single character, punctuation only, and a token at the modelled maximum).
+fn conflict_rows() -> Vec<Conflict> {
+    vec![
+        Conflict {
+            case: "a different parameter value",
+            client_token: "one-token",
+            retry_thing: None,
+            parameters: Some(json!({"waitSeconds": {"S": "9"}})),
+            execution_timeout_seconds: Some(60),
+        },
+        Conflict {
+            case: "no parameters at all",
+            client_token: "a",
+            retry_thing: None,
+            parameters: None,
+            execution_timeout_seconds: Some(60),
+        },
+        Conflict {
+            case: "a different executionTimeoutSeconds",
+            client_token: "~!@#$%^&*()_+",
+            retry_thing: None,
+            parameters: Some(committed_parameters()),
+            execution_timeout_seconds: Some(61),
+        },
+        Conflict {
+            case: "no executionTimeoutSeconds at all",
+            client_token: "retry.token-4",
+            retry_thing: None,
+            parameters: Some(committed_parameters()),
+            execution_timeout_seconds: None,
+        },
+        Conflict {
+            case: "one parameter added beside the committed one",
+            client_token: "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+            retry_thing: None,
+            parameters: Some(json!({"waitSeconds": {"S": "5"}, "mode": {"S": "deep"}})),
+            execution_timeout_seconds: Some(60),
+        },
+        Conflict {
+            case: "the same parameter under a different value type",
+            client_token: "T-6",
+            retry_thing: None,
+            parameters: Some(json!({"waitSeconds": {"L": 5}})),
+            execution_timeout_seconds: Some(60),
+        },
+        Conflict {
+            case: "the identical request against a different device",
+            client_token: "token-7",
+            retry_thing: Some("laser-elsewhere"),
+            parameters: Some(committed_parameters()),
+            execution_timeout_seconds: Some(60),
+        },
+    ]
+}
+
 /// RULE, the other half: what is judged ahead of the index is the request's OWN
 /// values, so a token reused for a request that differs in any of them is the token
 /// member's documented 409 conflict — including after the state around the caller
-/// changed, where the conflict is still about the token and not about that state.
+/// changed, where the conflict is still about the token and not about that state. That
+/// conflict is worded by the service as a statement about the token the index still
+/// holds ([`TOKEN_CONFLICT`]), identical for every value that differs and every form
+/// the token takes, and it names the execution the token committed in `resourceId`.
 #[tokio::test]
 async fn a_reused_token_with_different_values_is_the_tokens_conflict() {
-    // (case, the retry's parameters, the retry's executionTimeoutSeconds) — one row
-    // per request member the token covers.
-    let rows: [(&str, Option<Value>, Option<i64>); 3] = [
-        (
-            "different parameters",
-            Some(json!({"waitSeconds": {"S": "9"}})),
-            Some(60),
-        ),
-        ("no parameters at all", None, Some(60)),
-        (
-            "a different executionTimeoutSeconds",
-            Some(json!({"waitSeconds": {"S": "5"}})),
-            Some(61),
-        ),
-    ];
-    let first_parameters = json!({"waitSeconds": {"S": "5"}});
-
-    for (case, parameters, execution_timeout_seconds) in rows {
+    for row in conflict_rows() {
+        let Conflict {
+            case,
+            client_token,
+            retry_thing,
+            ref parameters,
+            execution_timeout_seconds,
+        } = row;
         let emulator = Emulator::new();
         let thing = "laser-conflict";
-        let token = "one-token";
         let (status, first) = emulator
             .start(
                 thing,
                 &Request {
-                    client_token: Some(token),
-                    parameters: Some(first_parameters.clone()),
+                    client_token: Some(client_token),
+                    parameters: Some(committed_parameters()),
                     execution_timeout_seconds: Some(60),
                 },
             )
@@ -465,12 +550,13 @@ async fn a_reused_token_with_different_values_is_the_tokens_conflict() {
 
         emulator.deprecate_the_command();
 
+        let retry_target = retry_thing.unwrap_or(thing);
         let (status, body) = emulator
             .start(
-                thing,
+                retry_target,
                 &Request {
-                    client_token: Some(token),
-                    parameters,
+                    client_token: Some(client_token),
+                    parameters: parameters.clone(),
                     execution_timeout_seconds,
                 },
             )
@@ -486,6 +572,12 @@ async fn a_reused_token_with_different_values_is_the_tokens_conflict() {
             "case {case:?}: expected ConflictException, got {body}"
         );
         assert_eq!(
+            error_message(&body),
+            TOKEN_CONFLICT,
+            "case {case:?}: expected the message {TOKEN_CONFLICT:?}, got {:?}",
+            error_message(&body)
+        );
+        assert_eq!(
             body["resourceId"].as_str().unwrap_or_default(),
             committed,
             "case {case:?}: the conflict must name the execution the token holds, got {body}"
@@ -495,5 +587,12 @@ async fn a_reused_token_with_different_values_is_the_tokens_conflict() {
             1,
             "case {case:?}: the conflicting retry must create nothing, got {body}"
         );
+        if let Some(other) = retry_thing {
+            assert_eq!(
+                emulator.queued(other).await,
+                0,
+                "case {case:?}: the conflicting retry must queue nothing on {other}, got {body}"
+            );
+        }
     }
 }

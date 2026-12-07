@@ -111,6 +111,13 @@ pub use lineage::*;
 mod lineage_nodes;
 pub use lineage_nodes::*;
 
+/// The graph QUERY over those nodes: the traversal a match states, the entity a reached node
+/// is reported as, and the attributes a filter addresses on it. A concern of its own, so it
+/// lives in its own module beside this one; everything it declares is re-exported here, so a
+/// handler reaches it as `crate::state::…` like the rest of the store.
+mod graph_query;
+pub use graph_query::*;
+
 /// Data sources: the record one import of technical metadata into a project keeps, the
 /// statuses the clock owes it and the view a listing reports it with. A concern of its
 /// own, so it lives in its own module beside this one; everything it declares is

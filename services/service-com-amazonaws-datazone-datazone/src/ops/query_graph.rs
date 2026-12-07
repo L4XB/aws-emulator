@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op QueryGraph
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `QueryGraph`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`QueryGraph::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Queries the entities of a domain's GRAPH store: the match states the root entity to start
+//! from and the lineage relation to follow from it, and the answer is the entities that walk
+//! reached — the nodes a processed lineage event built (`crate::state::graph_traversal`),
+//! each reported as the `lineageNode` member of a `ResultItem`.
 //!
 //! ## Shape of an operation
 //!
@@ -144,6 +140,18 @@ impl<Eng> QueryGraph<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50 on
+/// `MaxResults`, smithy_query operation="QueryGraph"). A request naming no `maxResults` gets
+/// the top of the range.
+///
+/// A value OUTSIDE the range never reaches this handler — the generated boundary validator
+/// refuses it against the modelled `@range` first — so the clamp below is not a live defence
+/// against `maxResults=0`; it is what lets the page token be computed from `page_size - 1`
+/// without that subtraction ever underflowing.
+const MIN_MAX_RESULTS: usize = 1;
+/// The top of that same range, which is also the page size a request naming none gets.
+const MAX_MAX_RESULTS: usize = 50;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for QueryGraph<Eng>
 {
@@ -161,18 +169,215 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `QueryGraph` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(QueryGraphErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("QueryGraph"))
+        use crate::state::{
+            clause_matches_attributes, decode_page_token, encode_page_token,
+            filter_clause_depth, graph_entity_attributes, graph_page_key, graph_page_key_parts,
+            graph_traversal, lineage_node_item, now_ms, unknown_filter_operator,
+            DEFAULT_GRAPH_PATH_LENGTH, MAX_FILTER_CLAUSE_DEPTH, MAX_GRAPH_PATH_LENGTH,
+            MIN_GRAPH_PATH_LENGTH,
+        };
+        let _ = ctx;
+
+        // The query is a pair of clauses (`match` is exactly 2 long, which the request walk
+        // has already enforced): the ENTITY to start traversal from and the RELATION to
+        // follow from it. A pair naming two of one kind states no traversal at all, so it is
+        // refused as bad input rather than answered with an empty graph.
+        let mut root: Option<&EntityPattern> = None;
+        let mut relation: Option<&RelationPattern> = None;
+        for clause in &input.r#match {
+            let taken = match clause {
+                MatchClause::entityPattern(pattern) => root.replace(pattern).is_some(),
+                MatchClause::relationPattern(pattern) => relation.replace(pattern).is_some(),
+            };
+            if taken {
+                return Err(validation(MATCH_CLAUSE_PAIR_MESSAGE.to_string()));
+            }
+        }
+        let (Some(root), Some(relation)) = (root, relation) else {
+            return Err(validation(MATCH_CLAUSE_PAIR_MESSAGE.to_string()));
+        };
+
+        // `entityType`, `relationType` and `relationDirection` target enum SHAPES, whose
+        // member sets the request walk does not check, so the members the model declares are
+        // checked here rather than taken: an entity kind this graph store holds nothing of,
+        // a relation it does not model and a direction that is no direction are all bad
+        // input, and this operation models `ValidationException` for exactly that.
+        for (member, named, known) in [
+            (
+                "match entityPattern.entityType",
+                root.entity_type.as_str(),
+                GRAPH_ENTITY_TYPE_VALUES,
+            ),
+            (
+                "match relationPattern.relationType",
+                relation.relation_type.as_str(),
+                RELATION_TYPE_VALUES,
+            ),
+            (
+                "match relationPattern.relationDirection",
+                relation.relation_direction.as_str(),
+                RELATION_DIRECTION_VALUES,
+            ),
+        ] {
+            if !known.contains(&named) {
+                return Err(validation(format!(
+                    "{member} must be one of {}",
+                    known.join(", ")
+                )));
+            }
+        }
+        // `maxPathLength` is "the number of hops to query", bounded by the model at 1..5; a
+        // relation pattern naming none asks for the entity's own relations
+        // ([`DEFAULT_GRAPH_PATH_LENGTH`]). The bound is checked here as well as by the
+        // request walk, because it is declared on the MEMBER rather than on its target
+        // shape.
+        let max_path_length = match relation.max_path_length {
+            Some(hops) => usize::try_from(hops)
+                .ok()
+                .filter(|hops| (MIN_GRAPH_PATH_LENGTH..=MAX_GRAPH_PATH_LENGTH).contains(hops))
+                .ok_or_else(|| {
+                    validation(format!(
+                        "match relationPattern.maxPathLength must be between \
+                         {MIN_GRAPH_PATH_LENGTH} and {MAX_GRAPH_PATH_LENGTH}"
+                    ))
+                })?,
+            None => DEFAULT_GRAPH_PATH_LENGTH,
+        };
+        // A filter clause tree is walked to evaluate it, so one nested deeper than this
+        // service walks is refused before anything walks it; then a filter whose operator
+        // names no `FilterOperator` member asks nothing answerable, so the whole query is
+        // refused rather than quietly answered as if the clause had been equality. The same
+        // two refusals this service's inventory search makes, from the same checks.
+        if let Some(clause) = root.filters.as_ref() {
+            if filter_clause_depth(clause, MAX_FILTER_CLAUSE_DEPTH) > MAX_FILTER_CLAUSE_DEPTH {
+                return Err(validation(format!(
+                    "match entityPattern.filters nests clauses more than \
+                     {MAX_FILTER_CLAUSE_DEPTH} deep"
+                )));
+            }
+            if let Some(unknown) = unknown_filter_operator(clause) {
+                return Err(validation(format!(
+                    "match entityPattern.filters names the operator {unknown}, which must be \
+                     one of {}",
+                    FILTER_OPERATOR_VALUES.join(", ")
+                )));
+            }
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            QueryGraphErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise what the clock already
+        // owed at this instant — here, the graph the events whose processing has finished
+        // contribute. The query itself records nothing.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler looks anything up: a DataZone
+        // permission is held on a domain, so a caller holds none on an identifier this store
+        // serves no domain for, and the query is denied before any pagination token is
+        // decoded or any entity resolved.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(QueryGraphErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: crate::state::not_permitted_message(Self::NAME),
+            })
+            .into());
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled length,
+        // so it is refused HERE — by the handler, after authorization — and not by the
+        // validation stage. It carries the key the previous page ended on, and the refusal is
+        // the one wording every paginated operation of this service answers.
+        let resume_after: Option<String> = match input.next_token.as_deref() {
+            Some(token) => Some(
+                decode_page_token(token)
+                    .filter(|key| graph_page_key_parts(key).is_some())
+                    .ok_or_else(|| {
+                        validation(crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string())
+                    })?,
+            ),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+
+        // What is left for the lookup is a domain on its way out, which no longer holds its
+        // graph. This operation models no `ResourceNotFoundException`, so that is refused as
+        // bad input naming the member to fix rather than answered as a domain with an empty
+        // graph.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            validation(format!(
+                "domainIdentifier {} does not identify a domain",
+                input.domain_identifier
+            ))
+        })?;
+
+        // The walk the match states, in the order it reached the entities, and then the
+        // entities of it the filters keep. The key of each is the position it takes in that
+        // order, which is what a page's token carries — so the next page resumes exactly
+        // after the entity this one ended on however the graph has grown in between.
+        let matched: Vec<(String, LineageNodeItem)> = graph_traversal(
+            domain,
+            &root.identifier,
+            &relation.relation_direction,
+            max_path_length,
+        )
+        .into_iter()
+        .filter(|hit| match root.filters.as_ref() {
+            Some(clause) => {
+                let (text, numbers) = graph_entity_attributes(hit.node, hit.version);
+                clause_matches_attributes(&text, &numbers, clause)
+            }
+            None => true,
+        })
+        .map(|hit| (graph_page_key(&hit), lineage_node_item(hit.node, hit.version)))
+        .collect();
+
+        // Resume AFTER the key the previous page ended on — located by comparison, so an
+        // entity the graph gained between two pages cannot make the next page skip or repeat
+        // a different one.
+        let start = match resume_after.as_deref() {
+            Some(after) => matched.partition_point(|(key, _)| key.as_str() <= after),
+            None => 0,
+        };
+        let remaining = &matched[start..];
+        let items: Vec<ResultItem> = remaining
+            .iter()
+            .take(page_size)
+            .map(|(_, item)| ResultItem::lineageNode(item.clone()))
+            .collect();
+        // A token only when an entity is left over, and it names the key this page ended on.
+        let next_token = remaining
+            .get(page_size)
+            .and(remaining.get(page_size - 1))
+            .map(|(key, _)| encode_page_token(key));
+
+        Ok(QueryGraphOutput {
+            items: Some(items),
+            next_token,
+        })
     }
+}
+
+/// The `ValidationException` message a query whose `match` is not one entity pattern and one
+/// relation pattern is refused with.
+///
+/// A match states WHERE to start and WHAT to follow — one `entityPattern` whose `identifier`
+/// is "the root entity to start traversal from" and one `relationPattern` describing "the
+/// query's relational traversal" (smithy_query query="doc" shape="EntityPattern"
+/// member="identifier", shape="RelationPattern") — so a pair that names two of one kind
+/// states no traversal and names the members to fix.
+const MATCH_CLAUSE_PAIR_MESSAGE: &str =
+    "match must name one entityPattern, the root entity to start traversal from, and one \
+     relationPattern, the relation to traverse";
+
+/// A bad request this operation's model has no more specific error for: the 400
+/// `ValidationException` it does model, worded with the member to fix.
+fn validation(message: String) -> QueryGraphError {
+    QueryGraphErrorModeled::ValidationException(ValidationException { message }).into()
 }

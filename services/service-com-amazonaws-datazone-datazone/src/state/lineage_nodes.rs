@@ -8,8 +8,14 @@
 //! the run itself, and the datasets that run read and wrote
 //! ([`super::RunEventSummary`]). PROCESSING that event is what turns the report into the
 //! graph the lineage operations serve — one node per thing the event names, carrying the
-//! neighbours the event states: the datasets a run READ are upstream of it, and the ones it
+//! neighbours the event states: the datasets a job READ are upstream of it, and the ones it
 //! WROTE are downstream of it.
+//!
+//! The graph a traversal walks is `datasets -> job -> datasets`: a DATASET's lineage
+//! neighbour is the JOB that read or wrote it, not the one run of that job that happened to
+//! do so, so a dataset a job has run over a thousand times still has that one job beside it.
+//! A RUN reports the datasets of that run itself, which is what makes one version of a run
+//! node differ from the next, and is why a run is not between the datasets it touched.
 //!
 //! A node is VERSIONED by the instant of the event that touched it: a later event naming
 //! the same thing adds another version rather than replacing the node, and that sequence of
@@ -165,6 +171,19 @@ impl LineageNode {
         }
     }
 
+    /// This node as the graph store holds it NOW: its newest version, the one a later event
+    /// naming the node added last.
+    ///
+    /// A node's versions are its history, and the last of them is what it currently states —
+    /// its edges included, since each version carries the neighbours the ones before it
+    /// stated ([`Self::record_version`]). The one place a reader resolves "the node as it
+    /// stands" from, so a graph query and a node read cannot disagree about it. `None` only
+    /// for a node no event has contributed a version to.
+    #[must_use]
+    pub fn latest_version(&self) -> Option<&LineageNodeVersion> {
+        self.versions.values().next_back()
+    }
+
     /// Record `version` on this node, and re-apply [`MAX_LINEAGE_NODE_VERSIONS`].
     ///
     /// The graph a version reports is what was known about this node AT that instant, so it
@@ -234,13 +253,13 @@ pub struct LineageNodeVersion {
     /// completed, which is what the version reports as its `updatedAt`.
     pub recorded_at_ms: i64,
     pub recorded_by: String,
-    /// The nodes this one is downstream OF at this version: for a dataset the run wrote,
-    /// the run that wrote it and the job that run belongs to; for the run and the job, the
-    /// datasets the run read.
+    /// The nodes this one is downstream OF at this version: for a dataset a job wrote, the
+    /// JOB that wrote it; for the job and for each run of it, the datasets that read side
+    /// names.
     pub upstream_node_ids: Vec<String>,
     /// The nodes this one is upstream OF at this version: the mirror of
-    /// [`Self::upstream_node_ids`], so every edge the event states appears on both of its
-    /// ends.
+    /// [`Self::upstream_node_ids`] — a dataset a job read names that job, and the job and its
+    /// runs name the datasets they wrote.
     pub downstream_node_ids: Vec<String>,
     /// The `OpenLineageRunState` the event stated, when it stated one (smithy_query
     /// shape="OpenLineageRunState"): the state the run had reached at this instant, which
@@ -313,10 +332,10 @@ impl PlannedLineageNode {
 /// The nodes and the edges ONE processed run event contributes.
 ///
 /// The event reports that a run of a job read some datasets and wrote others, so the graph
-/// it states is `inputs -> run -> outputs` together with `inputs -> job -> outputs`: the
-/// run did the reading and the writing, and the job it belongs to is what reads and writes
-/// them. Every edge is recorded on both of its ends, so a traversal from either side of it
-/// finds the other.
+/// it states is `inputs -> job -> outputs`, walkable from either end: the edges between the
+/// datasets and the job are recorded on both of their ends. The RUN reports those same
+/// datasets as what THAT execution read and wrote, which is its own record of the run rather
+/// than a step of the path between two datasets.
 #[derive(Debug, Clone)]
 pub struct LineageNodePlan {
     pub inputs: Vec<PlannedLineageNode>,
@@ -520,30 +539,37 @@ pub fn record_lineage_nodes(
         resolved.push((planned, id));
     }
 
+    // The ends of the edges the event states: the datasets the run READ and the ones it
+    // WROTE. The lineage relation runs between the DATA — the data a run wrote came from the
+    // data it read, so the datasets it read are upstream of the ones it wrote — while the
+    // job and the run that did the reading and writing are the nodes that say HOW, each
+    // reporting the datasets of its own side.
     // The ends of the edges the event states: the datasets the run read, the ones it wrote,
-    // and the pair (the run, and the job it belongs to) that did the reading and writing.
+    // and the JOB that read and wrote them. A dataset's lineage neighbour is the JOB rather
+    // than the one run of it that happened to touch the dataset, so a dataset a job has run
+    // over many times still has that one job beside it, and the path between two datasets is
+    // one hop of job however often the job has run.
     let input_ids = resolved_ids(&resolved, &plan.inputs);
     let output_ids = resolved_ids(&resolved, &plan.outputs);
-    let run_ids = resolved_ids(
-        &resolved,
-        &[plan.job.clone(), plan.job_run.clone()],
-    );
+    let job_ids = resolved_ids(&resolved, std::slice::from_ref(&plan.job));
 
     for (planned, id) in &resolved {
         let is_input = plan.inputs.iter().any(|input| input.same_as(planned));
         let is_output = plan.outputs.iter().any(|output| output.same_as(planned));
         let is_run = plan.job.same_as(planned) || plan.job_run.same_as(planned);
 
-        // A dataset the run WROTE is downstream of the run that wrote it; one the run READ
-        // is upstream of it; and the run and its job sit between the two sides. A dataset
-        // an event lists on both sides has neighbours on both.
+        // A dataset the job WROTE is downstream of that job; one it READ is upstream of it;
+        // and the job, with each run of it, reports the datasets that were read and written —
+        // a run's own record of what that one execution did, which is what makes one version
+        // of a run node differ from the next. A dataset an event lists on both sides has
+        // neighbours on both.
         let mut upstream: Vec<String> = Vec::new();
         let mut downstream: Vec<String> = Vec::new();
         if is_output {
-            upstream.extend(run_ids.iter().cloned());
+            upstream.extend(job_ids.iter().cloned());
         }
         if is_input {
-            downstream.extend(run_ids.iter().cloned());
+            downstream.extend(job_ids.iter().cloned());
         }
         if is_run {
             upstream.extend(input_ids.iter().cloned());

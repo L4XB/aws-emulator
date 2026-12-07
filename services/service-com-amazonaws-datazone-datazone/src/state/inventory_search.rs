@@ -432,23 +432,47 @@ fn put(entry: &mut InventoryEntry, attribute: &'static str, value: Option<String
 /// filter types can be mixed to any depth.
 #[must_use]
 pub fn clause_matches(entry: &InventoryEntry, clause: &FilterClause) -> bool {
+    clause_matches_attributes(&entry.text, &entry.numbers, clause)
+}
+
+/// Whether `clause` keeps a record holding the text attributes `text` and the numeric
+/// attributes `numbers`.
+///
+/// The one evaluation of a filter clause tree this service has: the inventory search applies
+/// it to an entry's own attributes ([`clause_matches`]) and a graph query to the attributes
+/// of a reached entity ([`super::graph_entity_attributes`]), so what `EQ`, an ordering and
+/// `TEXT_SEARCH` mean cannot drift between the two.
+#[must_use]
+pub fn clause_matches_attributes(
+    text: &BTreeMap<&'static str, Vec<String>>,
+    numbers: &BTreeMap<&'static str, i64>,
+    clause: &FilterClause,
+) -> bool {
     match clause {
-        FilterClause::Filter(filter) => filter_matches(entry, filter),
-        FilterClause::And(clauses) => clauses.iter().all(|c| clause_matches(entry, c)),
-        FilterClause::Or(clauses) => clauses.iter().any(|c| clause_matches(entry, c)),
+        FilterClause::Filter(filter) => filter_matches(text, numbers, filter),
+        FilterClause::And(clauses) => clauses
+            .iter()
+            .all(|c| clause_matches_attributes(text, numbers, c)),
+        FilterClause::Or(clauses) => clauses
+            .iter()
+            .any(|c| clause_matches_attributes(text, numbers, c)),
     }
 }
 
-/// Whether one filter keeps `entry`.
+/// Whether one filter keeps a record holding these attributes.
 ///
-/// A filter carrying an `intValue` is a comparison against the entry's NUMERIC attribute
+/// A filter carrying an `intValue` is a comparison against the record's NUMERIC attribute
 /// of that name ("To filter on an indexed numeric attribute … provide a filter using the
 /// intValue parameter", smithy_query query="doc" shape="Search"); otherwise the filter's
-/// `value` is compared against the entry's text attribute — as a containment test under
+/// `value` is compared against the text attribute — as a containment test under
 /// `TEXT_SEARCH`, and as an ordering of the stored value against the requested one under
-/// every other operator. An attribute the entry holds no value for keeps nothing: there is
+/// every other operator. An attribute the record holds no value for keeps nothing: there is
 /// no value of it to satisfy the filter.
-fn filter_matches(entry: &InventoryEntry, filter: &Filter) -> bool {
+fn filter_matches(
+    text: &BTreeMap<&'static str, Vec<String>>,
+    numbers: &BTreeMap<&'static str, i64>,
+    filter: &Filter,
+) -> bool {
     let attribute = filter.attribute.as_str();
     let operator = if filter.operator.is_empty() {
         FILTER_OPERATOR_EQ
@@ -456,13 +480,12 @@ fn filter_matches(entry: &InventoryEntry, filter: &Filter) -> bool {
         filter.operator.as_str()
     };
     if let Some(wanted) = filter.int_value {
-        return entry
-            .numbers
+        return numbers
             .get(attribute)
             .is_some_and(|held| satisfies(held.cmp(&wanted), operator));
     }
     let wanted = filter.value.as_deref().unwrap_or_default();
-    let Some(held) = entry.text.get(attribute) else {
+    let Some(held) = text.get(attribute) else {
         return false;
     };
     held.iter().any(|value| {

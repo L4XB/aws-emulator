@@ -47,6 +47,13 @@ pub(in crate::state) fn drs_quotas() -> Vec<QuotaRow> {
             300.0,
         ),
         drs_plane("L-05AFA8C6", "Max source servers in all Jobs", 500.0),
+        // The JOB planes of one source server and of one job: the jobs a single source
+        // server may be carried by at once, and the source servers one job may carry — the
+        // fan-out an orchestrator batches against — beside the launch actions one resource
+        // may hold.
+        drs_plane("L-DD6D028C", "Max concurrent Jobs per source server", 1.0),
+        drs_plane("L-B827C881", "Max source servers in a single Job", 100.0),
+        drs_plane("L-0588D03B", "Max number of launch actions per resource", 200.0),
         // The SOURCE-NETWORK plane of the account, which AWS publishes as adjustable, and
         // the launch-configuration-template plane beside it.
         drs_plane(

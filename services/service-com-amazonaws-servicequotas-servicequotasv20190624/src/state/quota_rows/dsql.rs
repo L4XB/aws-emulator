@@ -83,12 +83,22 @@ pub(in crate::state) fn dsql_quotas() -> Vec<QuotaRow> {
                 "The maximum capacity (in GB) for an Aurora DSQL cluster. This quota \
                  applies to both single-Region and multi-Region clusters.",
             ),
-        // The MULTI-REGION CLUSTER plane of the account: counted account-wide per Region
-        // rather than on one cluster, so it publishes no resource context, and metered by
-        // its own `AWS/Usage` series. Its own published sentence is not among the data
-        // available here, so the row carries none rather than one worded here.
+        // The CLUSTER planes of the account, counted account-wide per Region rather than on
+        // one cluster, so neither publishes a resource context, and each metered by its own
+        // `AWS/Usage` series: the single-Region clusters a caller may hold active — the
+        // plane a client checks before creating one — and the multi-Region clusters beside
+        // them. Each carries the sentence AWS publishes under its own code, so the two
+        // cluster planes are told apart by their text as well as by their series.
+        quota("Single-Region clusters", 20.0)
+            .code("L-B3A4E51E")
+            .metric(dsql_resource_count("SingleRegionClusterCount"))
+            .describe(
+                "The maximum number of active clusters allowed per account in a given \
+                 region.",
+            ),
         quota("Multi-Region clusters", 5.0)
             .code("L-DCF93F11")
-            .metric(dsql_resource_count("MultiRegionClusterCount")),
+            .metric(dsql_resource_count("MultiRegionClusterCount"))
+            .describe("The maximum number of multi region clusters allowed per account."),
     ]
 }

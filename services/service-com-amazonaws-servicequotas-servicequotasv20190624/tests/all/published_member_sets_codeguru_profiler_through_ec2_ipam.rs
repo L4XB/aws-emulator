@@ -167,13 +167,42 @@ const ROWS: &[Row] = &[
         "The maximum number of revisions that can be published to a product in a single \
          AWS Marketplace Catalog API ChangeSet of type addRevisions.",
     ),
-    row("dataexchange", "L-D05CF9CD", "Products per data set", 100.0),
+    row("dataexchange", "L-D05CF9CD", "Products per data set", 100.0)
+        .describe("The maximum number of products that can contain a given data set."),
     row(
         "dataexchange",
         "L-D470FF0C",
         "AWS Lake Formation data permission assets per revision",
         20.0,
+    )
+    .describe(
+        "The maximum number of AWS Lake Formation data permission assets that a single \
+         revision can contain.",
     ),
+    row(
+        "dataexchange",
+        "L-426BE746",
+        "Concurrent in progress jobs to import assets from an AWS Lake Formation tag policy",
+        5.0,
+    )
+    .fixed()
+    .describe(
+        "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS state) \
+         to import assets from an AWS Lake Formation tag policy.",
+    ),
+    row(
+        "dataexchange",
+        "L-307F71B5",
+        "Concurrent in progress jobs to import assets from Amazon S3",
+        10.0,
+    )
+    .fixed()
+    .describe(
+        "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS state) \
+         to import assets from Amazon S3.",
+    ),
+    row("dataexchange", "L-375806A0", "Revisions per data set", 10_000.0)
+        .describe("The maximum number of revisions that a single data set can contain."),
     // Data Pipeline: the two UTF-8 byte-size planes of one class, each worded with that
     // class's sentence around its own part of a definition, and the retry and scheduling
     // floors whose own sentences this catalog cannot cite.
@@ -206,21 +235,51 @@ const ROWS: &[Row] = &[
         "Minimum delay between retry attempts in minutes",
         2.0,
     )
-    .fixed(),
+    .fixed()
+    .describe("The minimum delay between retry attempts in minutes."),
     row(
         "datapipeline",
         "L-6F30EEA5",
         "Retries of a pipeline activity per task",
         5.0,
     )
-    .fixed(),
+    .fixed()
+    .describe("The maximum number of retries of a pipeline activity per task."),
     row(
         "datapipeline",
         "L-8BA2F77F",
         "Minimum scheduling interval in minutes",
         15.0,
     )
-    .fixed(),
+    .fixed()
+    .describe("The minimum scheduling interval in minutes."),
+    row(
+        "datapipeline",
+        "L-F826FAFA",
+        "Number of pipelines you can create",
+        100.0,
+    )
+    .describe("The maximum number of pipelines that you can create."),
+    row("datapipeline", "L-3CF04A5A", "Number of fields per object", 50.0)
+        .fixed()
+        .describe("The maximum number of fields per object."),
+    row(
+        "datapipeline",
+        "L-1DC02F93",
+        "Number of roll-ups into a single object",
+        32.0,
+    )
+    .fixed()
+    .describe("The maximum number of roll-ups into a single object."),
+    row(
+        "datapipeline",
+        "L-D6EAA5E9",
+        "Rate of creation of an instance from an object",
+        1.0,
+    )
+    .fixed()
+    .period(5, "MINUTE")
+    .describe("The rate of creation of an instance from an object per 5 minutes."),
     // DataSync: a RATE measured in gigabits over a one-second window, beside two plain
     // counts — one of them the largest value in this table.
     row("datasync", "L-1FEC79AD", "Throughput per task", 10.0)
@@ -252,19 +311,24 @@ const ROWS: &[Row] = &[
         "Test run timeout per device in minutes",
         150.0,
     )
-    .fixed(),
+    .fixed()
+    .describe("The maximum length of an automation test run per device in minutes."),
     row(
         "devicefarm",
         "L-BEA71E6C",
         "Remote access session length in minutes",
         150.0,
     )
-    .fixed(),
+    .fixed()
+    .describe("The maximum length of a remote access session per device in minutes."),
     row(
         "devicefarm",
         "L-F73D98D4",
         "Concurrency for remote access on metered devices",
         2.0,
+    )
+    .describe(
+        "The maximum number of concurrent metered devices running remote access sessions.",
     ),
     // Application Discovery Service: the longest published sentence in this table, which
     // states what a client can do on reaching the quota, beside the agent-fleet planes.
@@ -283,15 +347,40 @@ const ROWS: &[Row] = &[
         "Active agents sending data to the service",
         1_000.0,
     )
-    .fixed(),
+    .fixed()
+    .describe("The maximum number of active agents sending data to the service."),
     row(
         "discovery",
         "L-5BC4442B",
         "Inactive agents heartbeating but not collecting data",
         10_000.0,
     )
+    .fixed()
+    .describe("The maximum number of inactive agents heartbeating but not collecting data."),
+    row("discovery", "L-B88D303A", "Servers per application", 400.0)
+        .fixed()
+        .describe(
+            "The maximum number of servers that can be associated with a single \
+             application.",
+        ),
+    row("discovery", "L-EC09FB9C", "Tags per server", 30.0)
+        .fixed()
+        .describe("The maximum number of tags for a single server."),
+    row(
+        "discovery",
+        "L-9031D934",
+        "Imported server records per account",
+        25_000.0,
+    )
+    .fixed()
+    .describe("The maximum number of imported server records per account."),
+    row(
+        "discovery",
+        "L-D0845C33",
+        "Deletions of import records per day",
+        25_000.0,
+    )
     .fixed(),
-    row("discovery", "L-B88D303A", "Servers per application", 400.0).fixed(),
     // Data Lifecycle Manager: two counted planes, each worded with its own sentence.
     row("dlm", "L-5407D8DA", "Policies per Region", 100.0)
         .describe("The maximum number of policies per Region."),
@@ -335,6 +424,25 @@ const ROWS: &[Row] = &[
     )
     .fixed()
     .describe("Max number of launch configuration templates per AWS account"),
+    row("drs", "L-B827C881", "Max source servers in a single Job", 100.0)
+        .fixed()
+        .describe("Max source servers in a single Job"),
+    row(
+        "drs",
+        "L-DD6D028C",
+        "Max concurrent Jobs per source server",
+        1.0,
+    )
+    .fixed()
+    .describe("Max concurrent Jobs per source server"),
+    row(
+        "drs",
+        "L-0588D03B",
+        "Max number of launch actions per resource",
+        200.0,
+    )
+    .fixed()
+    .describe("Max number of launch actions per resource"),
     // Aurora DSQL: the metered rows of this table — two counted on ONE cluster, each with
     // its own `AWS/Usage` series and the resource plane it applies at, and the
     // multi-Region cluster count of the account, metered but counted account-wide.
@@ -354,7 +462,13 @@ const ROWS: &[Row] = &[
              to both single-Region and multi-Region clusters.",
         ),
     row("dsql", "L-DCF93F11", "Multi-Region clusters", 5.0)
-        .metered(resource_count("AuroraDSQL", "MultiRegionClusterCount")),
+        .metered(resource_count("AuroraDSQL", "MultiRegionClusterCount"))
+        .describe("The maximum number of multi region clusters allowed per account."),
+    row("dsql", "L-B3A4E51E", "Single-Region clusters", 20.0)
+        .metered(resource_count("AuroraDSQL", "SingleRegionClusterCount"))
+        .describe(
+            "The maximum number of active clusters allowed per account in a given region.",
+        ),
     // IP Address Manager: the two described planes of the IPv4 space and the pool nesting
     // depth, beside the CIDR, pool and block-size planes a client sizing IPAM reads.
     row("ec2-ipam", "L-E9C7F47C", "Max IPv4 Contig Blocks", 2.0).describe(
@@ -363,10 +477,31 @@ const ROWS: &[Row] = &[
     ),
     row("ec2-ipam", "L-047C0565", "IPAM pool depth", 10.0)
         .describe("The maximum depth of pools in IPAM."),
-    row("ec2-ipam", "L-0BC051D6", "CIDRs per IPAM pool", 50.0),
-    row("ec2-ipam", "L-7319AFC3", "Pools per IPAM scope", 50.0),
-    row("ec2-ipam", "L-9661390E", "Max IPv4 Contig Block Size", 28.0).fixed(),
-    row("ec2-ipam", "L-67900804", "Max IPv6 Contig Block Size", 52.0).fixed(),
+    row("ec2-ipam", "L-0BC051D6", "CIDRs per IPAM pool", 50.0)
+        .describe("The maximum number of CIDRs you can provision to an IPAM pool."),
+    row("ec2-ipam", "L-7319AFC3", "Pools per IPAM scope", 50.0)
+        .describe("The maximum number of pools you can have in a scope in IPAM."),
+    row("ec2-ipam", "L-9661390E", "Max IPv4 Contig Block Size", 28.0)
+        .fixed()
+        .describe(
+            "The maximum size of IPv4 contiguous blocks that you can allocate in this \
+             region.",
+        ),
+    row("ec2-ipam", "L-67900804", "Max IPv6 Contig Block Size", 52.0)
+        .fixed()
+        .describe(
+            "The maximum size of IPv6 contiguous blocks that you can allocate in this \
+             region.",
+        ),
+    row("ec2-ipam", "L-F493CFD2", "Scopes per IPAM", 5.0)
+        .describe("The maximum number of scopes you can have per IPAM."),
+    row(
+        "ec2-ipam",
+        "L-037D1B6C",
+        "Resource discovery associations per IPAM",
+        5.0,
+    ),
+    row("ec2-ipam", "L-F8B4A9E6", "IPAMs per Region", 1.0).fixed(),
 ];
 
 /// The member set `row` publishes, as the wire renders it.

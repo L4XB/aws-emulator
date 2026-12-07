@@ -35,18 +35,44 @@ pub(in crate::state) fn ec2_ipam_quotas() -> Vec<QuotaRow> {
             .code("L-047C0565")
             .describe("The maximum depth of pools in IPAM."),
         // The CIDR plane of ONE pool and the pool plane of ONE scope, both published as
-        // adjustable: the two planes a client nesting pools and allocating CIDRs reads.
-        quota("CIDRs per IPAM pool", 50.0).code("L-0BC051D6"),
-        quota("Pools per IPAM scope", 50.0).code("L-7319AFC3"),
+        // adjustable: the two planes a client nesting pools and allocating CIDRs reads,
+        // each with the sentence AWS publishes under its own code — worded around what the
+        // plane bounds (the CIDRs provisioned to a pool, the pools held in a scope).
+        quota("CIDRs per IPAM pool", 50.0)
+            .code("L-0BC051D6")
+            .describe("The maximum number of CIDRs you can provision to an IPAM pool."),
+        quota("Pools per IPAM scope", 50.0)
+            .code("L-7319AFC3")
+            .describe("The maximum number of pools you can have in a scope in IPAM."),
         // The contiguous-BLOCK SIZE planes of the two address families: the prefix length
-        // one allocation may be, published as NOT adjustable. These are sizes rather than
-        // counts, so neither carries the counted sentence of the IPv4 block row above, and
-        // neither row's own published sentence is among the data available here.
+        // one allocation may be, published as NOT adjustable. These are SIZES rather than
+        // counts, and each carries the sentence AWS publishes under its own code, worded
+        // around the size of the blocks of its own address family.
         quota("Max IPv4 Contig Block Size", 28.0)
             .code("L-9661390E")
-            .fixed(),
+            .fixed()
+            .describe(
+                "The maximum size of IPv4 contiguous blocks that you can allocate in this \
+                 region.",
+            ),
         quota("Max IPv6 Contig Block Size", 52.0)
             .code("L-67900804")
-            .fixed(),
+            .fixed()
+            .describe(
+                "The maximum size of IPv6 contiguous blocks that you can allocate in this \
+                 region.",
+            ),
+        // The planes of ONE IPAM and of the Region it is created in: the scopes an IPAM
+        // admits and the resource-discovery associations it may hold, both published as
+        // adjustable, beside the IPAMs a Region admits at all, which AWS publishes as NOT
+        // adjustable. Only the scope row's own published sentence is among the data
+        // available here, so the other two carry none rather than one worded here — this
+        // service words each sentence around the plane the quota bounds, so no template
+        // taken from the scope row states the other two.
+        quota("Scopes per IPAM", 5.0)
+            .code("L-F493CFD2")
+            .describe("The maximum number of scopes you can have per IPAM."),
+        quota("Resource discovery associations per IPAM", 5.0).code("L-037D1B6C"),
+        quota("IPAMs per Region", 1.0).code("L-F8B4A9E6").fixed(),
     ]
 }

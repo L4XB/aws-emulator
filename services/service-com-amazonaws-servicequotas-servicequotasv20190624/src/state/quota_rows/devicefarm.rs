@@ -35,16 +35,28 @@ pub(in crate::state) fn devicefarm_quotas() -> Vec<QuotaRow> {
             ),
         // The remote-access planes of the metered device pool, and the per-device run
         // timeout: the concurrency AWS publishes as adjustable, the two durations in
-        // minutes as NOT adjustable. None of their own published sentences is among the
-        // data available here, so each carries none rather than one worded here — the
-        // concurrency sentence of the automation plane above names the automation tests it
-        // is published for and states nothing about remote access.
+        // minutes as NOT adjustable. Each carries the sentence AWS publishes under its own
+        // code — the two duration rows word the LENGTH of a run and of a session, which is
+        // why neither borrows the counted concurrency sentence above, and the remote-access
+        // concurrency words the devices running remote access sessions rather than
+        // automation tests.
         quota("Test run timeout per device in minutes", 150.0)
             .code("L-4FE0AE8D")
-            .fixed(),
+            .fixed()
+            .describe(
+                "The maximum length of an automation test run per device in minutes.",
+            ),
         quota("Remote access session length in minutes", 150.0)
             .code("L-BEA71E6C")
-            .fixed(),
-        quota("Concurrency for remote access on metered devices", 2.0).code("L-F73D98D4"),
+            .fixed()
+            .describe(
+                "The maximum length of a remote access session per device in minutes.",
+            ),
+        quota("Concurrency for remote access on metered devices", 2.0)
+            .code("L-F73D98D4")
+            .describe(
+                "The maximum number of concurrent metered devices running remote access \
+                 sessions.",
+            ),
     ]
 }

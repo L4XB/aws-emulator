@@ -32,10 +32,12 @@ fn utf8_bytes_plane(code: &str, part: &str, bytes: f64) -> QuotaRow {
 /// its adjustability.
 ///
 /// Every row is published under the `L-` code AWS mints for it, with the members that
-/// listing states for it. The other quotas that listing carries — the ones under a code
-/// whose published name and limit no source available here states — are left to the
-/// default-quota-set gap rather than published under a guessed fact, the way
-/// [`super::access_analyzer_quotas`] leaves the rest of that service's catalog.
+/// listing states for it — the `Period` of the one plane this service publishes as a RATE
+/// included, since without it a client cannot tell a rate from a plain count. The other
+/// quotas that listing carries — the ones under a code whose published name and limit no
+/// source available here states — are left to the default-quota-set gap rather than
+/// published under a guessed fact, the way [`super::access_analyzer_quotas`] leaves the
+/// rest of that service's catalog.
 pub(in crate::state) fn datapipeline_quotas() -> Vec<QuotaRow> {
     vec![
         // The FIELD-size planes of a pipeline definition, counted in UTF-8 bytes: one per
@@ -49,20 +51,52 @@ pub(in crate::state) fn datapipeline_quotas() -> Vec<QuotaRow> {
         quota("Number of active instances per object", 5.0)
             .code("L-38666D85")
             .describe("The maximum number of active instances per object."),
+        // The PIPELINE plane of the account: how many pipelines a caller may create, which
+        // AWS publishes as adjustable, with the sentence the recorded listing states under
+        // its code.
+        quota("Number of pipelines you can create", 100.0)
+            .code("L-F826FAFA")
+            .describe("The maximum number of pipelines that you can create."),
+        // The STRUCTURE planes of one pipeline object: the fields it may carry and the
+        // roll-ups it may gather, both published as NOT adjustable the way this service
+        // publishes the other structural planes of a definition (the byte-size class
+        // above), and both with the counted sentence the recorded listing states under
+        // their own codes. The field count is the figure AWS's published Data Pipeline
+        // limits state for that same plane.
+        quota("Number of fields per object", 50.0)
+            .code("L-3CF04A5A")
+            .fixed()
+            .describe("The maximum number of fields per object."),
+        quota("Number of roll-ups into a single object", 32.0)
+            .code("L-1DC02F93")
+            .fixed()
+            .describe("The maximum number of roll-ups into a single object."),
+        // The one plane this service publishes as a RATE: the instances one object may be
+        // instantiated into per window. The window is part of the quota — the name states
+        // the plane but not the five minutes it is counted over — and its own published
+        // sentence names that window too.
+        quota("Rate of creation of an instance from an object", 1.0)
+            .code("L-D6EAA5E9")
+            .fixed()
+            .period(5, "MINUTE")
+            .describe("The rate of creation of an instance from an object per 5 minutes."),
         // The RETRY and SCHEDULING floors this service publishes beside its size planes:
         // the delay it waits between two attempts, the attempts one task makes, and the
         // shortest interval a pipeline may be scheduled at. All three are published as NOT
         // adjustable and unitless — each name states its own measure, in minutes where the
-        // plane is a duration — and none of their own published sentences is among the data
-        // available here, so each carries none rather than one worded here.
+        // plane is a duration — and each carries the sentence AWS publishes under its own
+        // code, worded around the floor it states rather than a count.
         quota("Minimum delay between retry attempts in minutes", 2.0)
             .code("L-FB27F190")
-            .fixed(),
+            .fixed()
+            .describe("The minimum delay between retry attempts in minutes."),
         quota("Retries of a pipeline activity per task", 5.0)
             .code("L-6F30EEA5")
-            .fixed(),
+            .fixed()
+            .describe("The maximum number of retries of a pipeline activity per task."),
         quota("Minimum scheduling interval in minutes", 15.0)
             .code("L-8BA2F77F")
-            .fixed(),
+            .fixed()
+            .describe("The minimum scheduling interval in minutes."),
     ]
 }

@@ -16,11 +16,12 @@
 //! The table spans the class rather than one recorded row: seven `ServiceCode` values;
 //! units `Gigabits`, `Gigabytes` and the unitless `None`; values from 1 to 25 000 000;
 //! rows published both ways round on `Adjustable`; rows whose sentence is a full
-//! paragraph, rows whose sentence is the quota's own name again, and rows AWS publishes
+//! paragraph, rows whose sentence is the quota's own name again, and a row AWS publishes
 //! no citable sentence for; rows with no window beside rows measured over a one-second
-//! rate window and over the five-minute window a resource count is published at; rows
-//! metered through three different `AWS/Usage` series and rows metered through none; and
-//! rows counted on a RESOURCE plane beside rows counted for the account.
+//! rate window, over the five-minute window a rate of instantiation is published over and
+//! over the window a resource count is published at; rows metered through three different
+//! `AWS/Usage` series and rows metered through none; and rows counted on a RESOURCE plane
+//! beside rows counted for the account.
 //!
 //! SOURCE for every expectation: the recorded `ListAWSDefaultServiceQuotas` response of
 //! each of these service codes — AWS's published default-quota data for the code (what
@@ -124,7 +125,7 @@ const ROWS: &[Row] = &[
         100.0,
         "None",
         true,
-        None,
+        Some("The maximum number of products that can contain a given data set."),
     ),
     row(
         "dataexchange",
@@ -133,7 +134,46 @@ const ROWS: &[Row] = &[
         20.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum number of AWS Lake Formation data permission assets that a single \
+             revision can contain.",
+        ),
+    ),
+    // The two import-job concurrency planes, published as fixed like the data-grant job
+    // kind, and the revision plane of a data set of ANY kind — a different plane, and a
+    // different limit, from the Amazon S3 data access data set's revisions above.
+    row(
+        "dataexchange",
+        "L-426BE746",
+        "Concurrent in progress jobs to import assets from an AWS Lake Formation tag policy",
+        5.0,
+        "None",
+        false,
+        Some(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to import assets from an AWS Lake Formation tag policy.",
+        ),
+    ),
+    row(
+        "dataexchange",
+        "L-307F71B5",
+        "Concurrent in progress jobs to import assets from Amazon S3",
+        10.0,
+        "None",
+        false,
+        Some(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to import assets from Amazon S3.",
+        ),
+    ),
+    row(
+        "dataexchange",
+        "L-375806A0",
+        "Revisions per data set",
+        10_000.0,
+        "None",
+        true,
+        Some("The maximum number of revisions that a single data set can contain."),
     ),
     row(
         "dataexchange",
@@ -176,7 +216,7 @@ const ROWS: &[Row] = &[
         5.0,
         "None",
         false,
-        None,
+        Some("The maximum number of retries of a pipeline activity per task."),
     ),
     row(
         "datapipeline",
@@ -185,7 +225,7 @@ const ROWS: &[Row] = &[
         15.0,
         "None",
         false,
-        None,
+        Some("The minimum scheduling interval in minutes."),
     ),
     row(
         "datapipeline",
@@ -203,8 +243,51 @@ const ROWS: &[Row] = &[
         2.0,
         "None",
         false,
-        None,
+        Some("The minimum delay between retry attempts in minutes."),
     ),
+    // The pipeline plane of the account — the one Data Pipeline plane AWS publishes as
+    // adjustable beside the active-instance plane — the two structural planes of one
+    // object, and the one plane this service publishes as a RATE, whose window is part of
+    // the quota rather than of its name.
+    row(
+        "datapipeline",
+        "L-F826FAFA",
+        "Number of pipelines you can create",
+        100.0,
+        "None",
+        true,
+        Some("The maximum number of pipelines that you can create."),
+    ),
+    row(
+        "datapipeline",
+        "L-3CF04A5A",
+        "Number of fields per object",
+        50.0,
+        "None",
+        false,
+        Some("The maximum number of fields per object."),
+    ),
+    row(
+        "datapipeline",
+        "L-1DC02F93",
+        "Number of roll-ups into a single object",
+        32.0,
+        "None",
+        false,
+        Some("The maximum number of roll-ups into a single object."),
+    ),
+    Row {
+        period: Some((5, "MINUTE")),
+        ..row(
+            "datapipeline",
+            "L-D6EAA5E9",
+            "Rate of creation of an instance from an object",
+            1.0,
+            "None",
+            false,
+            Some("The rate of creation of an instance from an object per 5 minutes."),
+        )
+    },
     // DataSync's throughput plane is a RATE: gigabits over a one-second window, so the row
     // publishes the window its own name does not state. Its two counts publish none.
     Row {
@@ -249,7 +332,7 @@ const ROWS: &[Row] = &[
         150.0,
         "None",
         false,
-        None,
+        Some("The maximum length of an automation test run per device in minutes."),
     ),
     row(
         "devicefarm",
@@ -276,7 +359,7 @@ const ROWS: &[Row] = &[
         150.0,
         "None",
         false,
-        None,
+        Some("The maximum length of a remote access session per device in minutes."),
     ),
     row(
         "devicefarm",
@@ -285,7 +368,10 @@ const ROWS: &[Row] = &[
         2.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum number of concurrent metered devices running remote access \
+             sessions.",
+        ),
     ),
     // Application Discovery Service publishes the two agent planes of an account under
     // two codes, and words its application-plane sentence as a whole paragraph — the
@@ -297,7 +383,7 @@ const ROWS: &[Row] = &[
         10_000.0,
         "None",
         false,
-        None,
+        Some("The maximum number of inactive agents heartbeating but not collecting data."),
     ),
     row(
         "discovery",
@@ -306,13 +392,45 @@ const ROWS: &[Row] = &[
         1_000.0,
         "None",
         false,
-        None,
+        Some("The maximum number of active agents sending data to the service."),
     ),
     row(
         "discovery",
         "L-B88D303A",
         "Servers per application",
         400.0,
+        "None",
+        false,
+        Some(
+            "The maximum number of servers that can be associated with a single \
+             application.",
+        ),
+    ),
+    // The tag plane of ONE server, and the import planes of the account: the server records
+    // it may hold imported and the import records it may delete in a day.
+    row(
+        "discovery",
+        "L-EC09FB9C",
+        "Tags per server",
+        30.0,
+        "None",
+        false,
+        Some("The maximum number of tags for a single server."),
+    ),
+    row(
+        "discovery",
+        "L-9031D934",
+        "Imported server records per account",
+        25_000.0,
+        "None",
+        false,
+        Some("The maximum number of imported server records per account."),
+    ),
+    row(
+        "discovery",
+        "L-D0845C33",
+        "Deletions of import records per day",
+        25_000.0,
         "None",
         false,
         None,
@@ -397,6 +515,35 @@ const ROWS: &[Row] = &[
         true,
         Some("Max Total source servers Per AWS Account"),
     ),
+    // The job planes of one source server and of one job, and the launch actions of one
+    // resource: the fan-out an orchestrator batches source servers against.
+    row(
+        "drs",
+        "L-B827C881",
+        "Max source servers in a single Job",
+        100.0,
+        "None",
+        false,
+        Some("Max source servers in a single Job"),
+    ),
+    row(
+        "drs",
+        "L-DD6D028C",
+        "Max concurrent Jobs per source server",
+        1.0,
+        "None",
+        false,
+        Some("Max concurrent Jobs per source server"),
+    ),
+    row(
+        "drs",
+        "L-0588D03B",
+        "Max number of launch actions per resource",
+        200.0,
+        "None",
+        false,
+        Some("Max number of launch actions per resource"),
+    ),
     // Aurora DSQL is the metered service of this table: each of its rows publishes the
     // `AWS/Usage` resource count its usage is read from, over the five-minute window those
     // counts are published at. The two per-cluster planes also publish the cluster
@@ -446,7 +593,23 @@ const ROWS: &[Row] = &[
             5.0,
             "None",
             true,
-            None,
+            Some("The maximum number of multi region clusters allowed per account."),
+        )
+    },
+    Row {
+        period: Some((5, "MINUTE")),
+        metric: Some(resource_count("AuroraDSQL", "SingleRegionClusterCount")),
+        ..row(
+            "dsql",
+            "L-B3A4E51E",
+            "Single-Region clusters",
+            20.0,
+            "None",
+            true,
+            Some(
+                "The maximum number of active clusters allowed per account in a given \
+                 region.",
+            ),
         )
     },
 ];

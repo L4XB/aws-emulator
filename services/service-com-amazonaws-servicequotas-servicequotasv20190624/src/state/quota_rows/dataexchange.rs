@@ -52,11 +52,53 @@ pub(in crate::state) fn dataexchange_quotas() -> Vec<QuotaRow> {
                 "The maximum number of revisions that can be published to a product in a \
                  single AWS Marketplace Catalog API ChangeSet of type addRevisions.",
             ),
+        // The CONCURRENCY planes of the two IMPORT job kinds whose published facts this
+        // catalog can cite — the assets a job imports from an AWS Lake Formation tag policy
+        // and the assets it imports from Amazon S3 — each published as NOT adjustable, the
+        // way this service publishes its job-concurrency class, and each with the sentence
+        // the recorded listing states under its own code: this service words the class
+        // around the job status that counts towards the plane and the source the assets come
+        // from.
+        quota(
+            "Concurrent in progress jobs to import assets from an AWS Lake Formation tag policy",
+            5.0,
+        )
+        .code("L-426BE746")
+        .fixed()
+        .describe(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to import assets from an AWS Lake Formation tag policy.",
+        ),
+        quota(
+            "Concurrent in progress jobs to import assets from Amazon S3",
+            10.0,
+        )
+        .code("L-307F71B5")
+        .fixed()
+        .describe(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to import assets from Amazon S3.",
+        ),
+        // The REVISION plane of ONE data set of any kind, which AWS publishes as adjustable:
+        // a different plane from the revisions of an Amazon S3 data access data set above,
+        // so it is published under its own code with its own limit and its own sentence, as
+        // the recorded listing states them.
+        quota("Revisions per data set", 10_000.0)
+            .code("L-375806A0")
+            .describe("The maximum number of revisions that a single data set can contain."),
         // The PRODUCT plane of one data set, and the Lake Formation data-permission ASSET
-        // plane of one revision: plain counts, both published as adjustable. Neither row's
-        // own published sentence is among the data available here, so each carries none.
-        quota("Products per data set", 100.0).code("L-D05CF9CD"),
+        // plane of one revision: plain counts, both published as adjustable, each with the
+        // sentence AWS publishes under its own code — worded around the plane the quota is
+        // counted on (the products one data set may appear in, the assets one revision may
+        // contain).
+        quota("Products per data set", 100.0)
+            .code("L-D05CF9CD")
+            .describe("The maximum number of products that can contain a given data set."),
         quota("AWS Lake Formation data permission assets per revision", 20.0)
-            .code("L-D470FF0C"),
+            .code("L-D470FF0C")
+            .describe(
+                "The maximum number of AWS Lake Formation data permission assets that a \
+                 single revision can contain.",
+            ),
     ]
 }

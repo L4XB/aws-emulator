@@ -281,6 +281,18 @@ impl ShellSession {
         }
     }
 
+    /// EVERY filesystem mounted into the tree this session works over, as
+    /// `(mount point, what that mount reports)` — what a program that has to reach one of those
+    /// filesystems THROUGH ITS OWNER asks ([`ProgramFiles::mounts`]).
+    ///
+    /// A session whose tree is its OWN takes no mount, so it reports none.
+    pub(super) fn tree_mounts(&self) -> Vec<(String, ShellMountFacts)> {
+        self.volume
+            .as_ref()
+            .map(ShellVolume::mounted_file_systems)
+            .unwrap_or_default()
+    }
+
     /// The names directly under the DIRECTORY `directory` of the tree this session works
     /// over (its root for the empty path), each once and in path order.
     ///

@@ -274,7 +274,8 @@ fn file_system_resource(region: &str, file_system_id: &str) -> String {
 /// reading of one mount and a different one for another file system, which is what a program
 /// asking whether a path is a mount point compares. Never zero: that is the device the
 /// environment's own storage reports.
-fn device_of(file_system_id: &str) -> u64 {
+#[must_use]
+pub fn device_of(file_system_id: &str) -> u64 {
     // FNV-1a over the id, which is a hash of its bytes and nothing more.
     let mut hashed: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in file_system_id.as_bytes() {

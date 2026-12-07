@@ -125,7 +125,14 @@ const USAGE_FAILURE: i32 = 2;
 /// so what a program comes to is the same on an idle host and on a loaded one. What the run may
 /// take of THIS host is bounded beside it ([`HOST_CEILING`]), and what every program of one
 /// REQUEST may take between them is bounded above both ([`ProgramAllowance`]).
-const RUN_CEILING: Duration = Duration::from_secs(5);
+///
+/// It has to cover a program that WAITS FOR ANOTHER NODE: a script delivered to two nodes of a
+/// shared filesystem exchanges barrier files through it, so each node's program sits in a poll
+/// loop until the peer's own delivery reaches the same point — a wait of the run's own time,
+/// spent whether the peer is quick or slow. Held well inside what the programs of ONE request
+/// may take of this host between them ([`MAX_HOST_TIME_PER_REQUEST`]), so one program still
+/// cannot hold a thread of this process for longer than this emulator allows.
+const RUN_CEILING: Duration = Duration::from_secs(20);
 
 /// How far ONE reading of the run's clock moves it, sized so the whole step budget
 /// ([`MAX_STEPS`]) spends well under [`RUN_CEILING`] — which leaves a program that computes
@@ -376,21 +383,94 @@ pub struct GuestInterpreter {
     /// for a machine this emulator can sign no call for, whose programs then report every
     /// call as one that was not made.
     aws: Option<AwsAccess>,
+    /// The NETWORK FILE SYSTEMS this machine can have mounted, as the data plane that serves
+    /// them reads them — `None` for an emulator with no such data plane beside the machine.
+    ///
+    /// A program of a machine reads and writes the machine's own storage, which the run is
+    /// handed before a line of it is read and hands back afterwards
+    /// ([`super::guest_machine_files`]). A file of a MOUNTED filesystem is not the machine's
+    /// storage: it is the one tree every client of that filesystem shares, so what another
+    /// machine writes into it while this program runs is a file this program reads — which a
+    /// copy handed over at the start cannot be. Those paths are therefore served LIVE, out of
+    /// the filesystem itself, for exactly as long as the program runs.
+    exports: Option<::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::NfsClient>,
 }
 
 /// The Python interpreter for the guest of a managed node, as the programs its environment
 /// provides — spending from `allowance`, which is the REQUEST's and is shared by every guest
 /// session that request performs, and making the AWS calls of the programs it runs through
 /// `aws`, which is the MACHINE's own seam.
+///
+/// `exports` is the network-filesystem data plane beside this machine, which is what serves a
+/// path of a filesystem the machine has MOUNTED to the program live
+/// ([`GuestInterpreter::exports`]).
 #[must_use]
 pub fn interpreter_programs(
     allowance: &Arc<ProgramAllowance>,
     aws: Option<AwsAccess>,
+    exports: Option<::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::NfsClient>,
 ) -> Box<dyn EnvironmentPrograms> {
     Box::new(GuestInterpreter {
         allowance: Arc::clone(allowance),
         aws,
+        exports,
     })
+}
+
+/// The filesystems the machine has MOUNTED that this interpreter serves LIVE to a program,
+/// read off the session's own mount table.
+///
+/// Each mount of the session names what was mounted, exactly as the command that made it wrote
+/// it ([`::service_common::posix_shell_volume::MountFacts::source`]), so the data plane that
+/// served that mount resolves the FILE SYSTEM back from the same name it answered the mount
+/// at — and a mount it answers for none of (another data plane's, a local device) is left to
+/// the machine's own storage. The handle each one carries is the shared tree, never a copy.
+fn mounted_file_systems(
+    exports: Option<
+        &::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::NfsClient,
+    >,
+    files: &dyn ProgramFiles,
+) -> Vec<::service_com_amazonaws_lambda_awsgirapiservice::state::FileSystemMount> {
+    let Some(exports) = exports else {
+        return Vec::new();
+    };
+    let mut mounted = Vec::new();
+    for (point, facts) in files.mounts() {
+        let Some((server, export_path)) =
+            ::service_common::posix_shell_mounts::mount_source(&facts.source)
+        else {
+            continue;
+        };
+        let Some(exported) = exports.exported_file_system(&server) else {
+            continue;
+        };
+        mounted.push(
+            ::service_com_amazonaws_lambda_awsgirapiservice::state::FileSystemMount {
+                local_mount_path: point,
+                device: ::service_com_amazonaws_lambda_awsgirapiservice::state::device_of(
+                    &exported.file_system_id,
+                ),
+                file_system_id: exported.file_system_id,
+                // A machine mounts the FILE SYSTEM, not an access point of it, so nothing
+                // enforces an identity or a root directory other than the one the mount
+                // itself was rooted at, and the mount is as writable as the mount command
+                // made it.
+                access_point_id: String::new(),
+                root_directory: export_path,
+                uid: None,
+                gid: None,
+                secondary_gids: Vec::new(),
+                root_creation: None,
+                // ... and the mount is as writable as the mount COMMAND made it: a filesystem
+                // mounted read-only is read-only to the program too, which is the same reading
+                // the session's own commands take of those options
+                // (`::service_common::posix_shell_volume::ShellVolume::is_read_only`).
+                writable: !::service_common::posix_shell_mounts::is_read_only(&facts.options),
+                files: exported.files,
+            },
+        );
+    }
+    mounted
 }
 
 impl EnvironmentPrograms for GuestInterpreter {
@@ -449,12 +529,14 @@ impl EnvironmentPrograms for GuestInterpreter {
             // that storage afterwards ([`super::guest_machine_files`]).
             Invocation::Program { event } => {
                 let held = held_by_the_machine(files);
+                let file_systems = mounted_file_systems(self.exports.as_ref(), files);
                 let ran = performed(
                     name,
                     &with_the_machines_files(event, &held),
                     invocation.environment,
                     &self.allowance,
                     self.aws.clone(),
+                    &file_systems,
                 );
                 keep_what_was_left(files, &ran.left);
                 ran.streams
@@ -740,6 +822,7 @@ fn performed(
     environment: &BTreeMap<String, String>,
     allowance: &Arc<ProgramAllowance>,
     aws: Option<AwsAccess>,
+    file_systems: &[::service_com_amazonaws_lambda_awsgirapiservice::state::FileSystemMount],
 ) -> Ran {
     // ONE of this process's places first, so a request that waits for one is charged the wait
     // whether or not it goes on to run a program.
@@ -768,6 +851,10 @@ fn performed(
     }
     let event = event.to_string();
     let environment = environment.clone();
+    // The filesystems the machine has MOUNTED, which the program's own filesystem calls are
+    // served out of for the paths that lie on them ([`GuestInterpreter::exports`]): the shared
+    // trees themselves, so they cross onto the run's thread as handles and not as copies.
+    let file_systems = file_systems.to_vec();
     // The thread answers through this, so the command can give up on a run without giving up
     // the thread: a run this emulator stopped waiting for keeps its permit until it ends.
     let (sender, receiver) = ::std::sync::mpsc::sync_channel(1);
@@ -817,15 +904,25 @@ fn performed(
                         // It is no Lambda durable execution's run either, so it takes no step
                         // of one and checkpoints nothing onto one.
                         durable: None,
-                        // And it mounts no Amazon EFS file system: the one filesystem this
-                        // program reaches is the MACHINE's own, served at that machine's root
-                        // ([`super::guest_machine_files`]).
-                        file_systems: &[],
+                        // And it mounts no Amazon EFS file system as a FUNCTION does — but the
+                        // MACHINE may have mounted one, and a path of a filesystem the machine
+                        // mounted is that filesystem's own rather than the machine's storage,
+                        // so it is served live out of the one tree every client of it shares
+                        // ([`GuestInterpreter::exports`]). Every other path is the machine's
+                        // own, served at its root ([`super::guest_machine_files`]).
+                        file_systems: &file_systems,
                     },
                     // The clock the run's own span is read against: one the RUN drives, a tick
                     // per traced event it delivers and the waits it asks for, stating beside it
                     // what the run may take of THIS host.
-                    &Clock::driven(CLOCK_TICK).within(HOST_CEILING),
+                    //
+                    // A wait the program asks for REALLY passes ([`Clock::waiting`]): a program
+                    // of a guest is observed WHILE IT IS IN FLIGHT by whatever runs beside it —
+                    // the program a command delivered to another node of the same shared
+                    // filesystem, which the two exchange barrier files through — so a wait
+                    // spent on the run's own clock alone would be a wait nothing else could
+                    // make progress during.
+                    &Clock::driven(CLOCK_TICK).within(HOST_CEILING).waiting(),
                     // The run's writable storage is the MACHINE's own, served at its root: the
                     // files the program opens are the machine's, at the paths the commands of
                     // the same script name them by ([`super::guest_machine_files`]).

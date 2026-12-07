@@ -77,9 +77,10 @@ pub struct GuestAgent {
 /// the packages the agents' documented installation procedure installs first: `ruby`, the
 /// runtime the CodeDeploy agent is written for, and `wget`, the downloader that fetches its
 /// installer ("install ruby and wget", the CodeDeploy user guide's Amazon Linux instructions).
-/// Beside those, the FILE-SYSTEM utilities ([`FILE_SYSTEM_UTILITIES`]), which the documented
-/// procedure for mounting a managed file system installs before it mounts one. A name that is
-/// not one of these is a package this guest has nothing for.
+/// Beside those, the FILE-SYSTEM utilities ([`FILE_SYSTEM_UTILITIES`]) and the NFS CLIENT
+/// ([`NFS_CLIENT_PACKAGE`], under both of the names the two distribution families carry it
+/// as), which the documented procedure for mounting a managed file system installs before it
+/// mounts one. A name that is not one of these is a package this guest has nothing for.
 pub const GUEST_AGENT_PACKAGES: &[GuestAgent] = &[
     GuestAgent {
         name: "codedeploy-agent",
@@ -117,6 +118,18 @@ pub const GUEST_AGENT_PACKAGES: &[GuestAgent] = &[
         shipped: &[],
         directories: &[],
     },
+    GuestAgent {
+        name: NFS_CLIENT_PACKAGE,
+        unit: false,
+        shipped: NFS_CLIENT_SHIPPED_FILES,
+        directories: &[],
+    },
+    GuestAgent {
+        name: NFS_CLIENT_PACKAGE_DEBIAN,
+        unit: false,
+        shipped: NFS_CLIENT_SHIPPED_FILES,
+        directories: &[],
+    },
 ];
 
 /// The package that ships the MOUNT HELPERS for the managed file systems of this account —
@@ -128,6 +141,39 @@ pub const GUEST_AGENT_PACKAGES: &[GuestAgent] = &[
 /// supplies to this guest, so what installing the package leaves on the machine is the record
 /// that it is installed.
 pub const FILE_SYSTEM_UTILITIES: &str = "amazon-efs-utils";
+
+/// The package that ships the NFS CLIENT of the machine — the mount helpers the kernel's
+/// `mount` calls for an NFS filesystem — which the documented procedure for mounting a network
+/// filesystem installs before it mounts one: "sudo dnf -y install nfs-utils" (Amazon EFS User
+/// Guide, "Installing the NFS client"), under the name the RPM family's distributions carry it
+/// as.
+pub const NFS_CLIENT_PACKAGE: &str = "nfs-utils";
+
+/// The same package under the name the Debian family's distributions carry it as
+/// (`nfs-common`), which is what that family's documented procedure installs.
+pub const NFS_CLIENT_PACKAGE_DEBIAN: &str = "nfs-common";
+
+/// The mount HELPERS that package ships on the machine's storage: `mount.nfs`, `mount.nfs4`
+/// and the two unmount helpers beside them, at both of the path spellings a machine of the
+/// Amazon Linux family holds them under — the distribution's `/sbin` is its `/usr/sbin`, so a
+/// documented check written against either path finds the program.
+///
+/// Each one is the ARTIFACT's identity rather than its program text, the way every other
+/// package of this guest ships its programs ([`GuestAgent::shipped`]): what a mount of a
+/// network filesystem DOES is performed by the client programs the service that owns the
+/// filesystem supplies to this guest, so what installing the package leaves on the machine is
+/// the helper's own file — which is what the documented procedure's own `test -e
+/// /sbin/mount.nfs4` asks about.
+pub const NFS_CLIENT_SHIPPED_FILES: &[(&str, &str)] = &[
+    ("/sbin/mount.nfs", "# mount.nfs (nfs-utils)\n"),
+    ("/sbin/mount.nfs4", "# mount.nfs4 (nfs-utils)\n"),
+    ("/sbin/umount.nfs", "# umount.nfs (nfs-utils)\n"),
+    ("/sbin/umount.nfs4", "# umount.nfs4 (nfs-utils)\n"),
+    ("/usr/sbin/mount.nfs", "# mount.nfs (nfs-utils)\n"),
+    ("/usr/sbin/mount.nfs4", "# mount.nfs4 (nfs-utils)\n"),
+    ("/usr/sbin/umount.nfs", "# umount.nfs (nfs-utils)\n"),
+    ("/usr/sbin/umount.nfs4", "# umount.nfs4 (nfs-utils)\n"),
+];
 
 /// The agent of the CodeDeploy family, whose unit the gate in front of every EC2 deployment
 /// asks about.
@@ -379,7 +425,7 @@ pub fn mode_changed(
     for path in paths {
         let held = machine_path(path);
         let held = held.as_deref().unwrap_or_default();
-        if files.read(held).is_none() && files.entries_in(held).is_empty() {
+        if !files.holds(held) {
             errors.push(format!(
                 "chmod: cannot access '{path}': No such file or directory"
             ));

@@ -49,7 +49,7 @@
 use ::serde_json::{json, Value};
 use ::service_com_amazonaws_efs_magnolioapiservice_v20150201::state as efs;
 use ::service_common::posix_shell_volume::{
-    parent_path, resolved_path, EntryKind, ShellVolume,
+    parent_path, resolved_path, EntryKind, LinkOutcome, ShellVolume,
 };
 
 use crate::state::FileSystemMount;
@@ -299,6 +299,7 @@ impl GuestFileSystems {
             "rmdir" => self.rmdir(&path),
             "remove" => self.remove(&path),
             "rename" => self.rename(&path, request["target"].as_str().unwrap_or_default()),
+            "link" => self.link(&path, request["target"].as_str().unwrap_or_default()),
             "statvfs" => self.statvfs(&path),
             _ => refused("unreachable"),
         };
@@ -428,7 +429,53 @@ impl GuestFileSystems {
             "uid": uid,
             "gid": gid,
             "mode": mode,
+            // The file's own identity and how many NAMES it has, both the file system's: two
+            // names of one file ([`::service_common::posix_shell_volume::ShellVolume::link`])
+            // report one number and a link count of two, which is what a program comparing two
+            // paths reads.
+            "inode": self.held(path, |files, inside| files.inode_of(inside)).unwrap_or(0),
+            "links": self
+                .held(path, |files, inside| files.link_count(inside))
+                .unwrap_or(1)
+                .max(1),
         } })
+    }
+
+    /// Make `target` another NAME for the file at `path` — a hard link, which both names are a
+    /// name of one file afterwards.
+    fn link(&mut self, path: &str, target: &str) -> Value {
+        let Some(target) = resolved_path(target) else {
+            return refused("unreachable");
+        };
+        // Both names have to be names in ONE file system, which for these mounts means the
+        // same mount: a pair spanning two is the cross-device link it is, which is decided
+        // BEFORE whether the filesystem may be written at all.
+        let Some(mount) = self.mounted(path) else {
+            return refused("unreachable");
+        };
+        let Some(into) = self.mounted(&target) else {
+            return refused("cross_device");
+        };
+        if mount.path != into.path {
+            return refused("cross_device");
+        }
+        if !self.may_write(path) || !self.may_write(&target) {
+            return refused("read_only");
+        }
+        let inside = mount.inside(&target);
+        let made = self
+            .held_mut(path, |files, from| files.link(from, &inside))
+            .unwrap_or(LinkOutcome::Refused);
+        match made {
+            LinkOutcome::Linked => json!({ "ok": true }),
+            LinkOutcome::Absent => refused("absent"),
+            LinkOutcome::Exists => refused("exists"),
+            LinkOutcome::IsADirectory => refused("is_a_directory"),
+            LinkOutcome::CrossDevice => refused("cross_device"),
+            LinkOutcome::ReadOnly => refused("read_only"),
+            LinkOutcome::NoSpace => refused("no_space"),
+            LinkOutcome::Refused => refused("invalid"),
+        }
     }
 
     /// The names the directory at `path` holds.
@@ -932,7 +979,7 @@ _EFS_SERVED = (
     "lseek", "fstat", "fstatvfs", "statvfs", "ftruncate", "truncate", "fsync", "fdatasync",
     "mkdir", "rmdir", "unlink", "remove", "rename", "replace", "utime", "chmod", "readlink",
     "pread", "pwrite", "dup", "dup2", "closerange", "get_blocking", "set_blocking",
-    "get_inheritable", "set_inheritable", "lockf", "posix_fallocate",
+    "get_inheritable", "set_inheritable", "lockf", "posix_fallocate", "link",
 )
 
 
@@ -1030,6 +1077,7 @@ def _efs_serve():
     os.remove = _efs_unlink
     os.rename = _efs_rename
     os.replace = _efs_rename
+    os.link = _efs_link
     os.utime = _efs_utime
     os.chmod = _efs_chmod
     os.readlink = _efs_readlink
@@ -1147,11 +1195,13 @@ def _efs_stat_result(resolved, entry):
     return os.stat_result(
         (
             _efs_mode(resolved, entry),
-            _efs_inode(resolved),
+            # The FILE's own identity and how many names it has, both as the file system
+            # reports them: two names of one file report one number and a count of two.
+            int(entry.get("inode") or _efs_inode(resolved)),
             # The DEVICE the filesystem reports: a mount of its own, which is what tells a
             # program the mount point is one rather than part of the directory above it.
             int(entry.get("device") or 0),
-            1,
+            int(entry.get("links") or 1),
             _EFS_SANDBOX_UID if uid is None else int(uid),
             _EFS_SANDBOX_GID if gid is None else int(gid),
             size,
@@ -1728,6 +1778,32 @@ def _efs_rename(source, target, *, src_dir_fd=None, dst_dir_fd=None):
     return None
 
 
+def _efs_link(source, target, *, src_dir_fd=None, dst_dir_fd=None, follow_symlinks=True):
+    """Make `target` another NAME for the file at `source`, inside one of these mounts.
+
+    "The link() function shall create a new link (directory entry) for the existing file"
+    (POSIX.1 `link`): afterwards both names are names of ONE file, so a reading of either
+    reports the same `st_ino` and an `st_nlink` of two, and taking one away leaves the other
+    with the file.
+    """
+    from_path = _mount_resolved(source)
+    to_path = _mount_resolved(target)
+    if not _efs_governs(from_path) and not _efs_governs(to_path):
+        return _EFS_BELOW["link"](
+            source,
+            target,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+            follow_symlinks=follow_symlinks,
+        )
+    if from_path is None or to_path is None:
+        raise OSError(errno.EINVAL, "Invalid argument")
+    if not _efs_governs(from_path) or not _efs_governs(to_path):
+        raise OSError(errno.EXDEV, "Invalid cross-device link", to_path)
+    _efs_answered({"op": "link", "path": from_path, "target": to_path}, from_path)
+    return None
+
+
 def _efs_utime(path, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
     """Set when an entry of one of these mounts was last written."""
     resolved = _mount_resolved(path)
@@ -1970,7 +2046,7 @@ pub(super) use file_system_source;
 
 #[cfg(test)]
 mod tests {
-    use super::{GuestFileSystems, BLOCK_SIZE};
+    use super::{encoded, GuestFileSystems, BLOCK_SIZE};
     use crate::state::FileSystemMount;
     use ::serde_json::{json, Value};
 
@@ -2189,6 +2265,103 @@ mod tests {
             (json!("directory"), json!(7001), json!(7002), json!(0o750)),
             "the root directory carries what the access point's CreationInfo states, got {stat}"
         );
+    }
+
+    /// RULE: "the link() function shall create a new link (directory entry) for the existing
+    /// file" (POSIX.1 `link`), so a `link` of this filesystem leaves TWO NAMES of one file: both
+    /// report the file's own number and a link count of two, a write through either is what the
+    /// other reads, and taking one away leaves the other with the file. The refusals are the
+    /// filesystem's own, and a pair spanning two mounts is no link at all.
+    #[test]
+    fn a_link_makes_two_names_of_one_file_of_the_mount() {
+        let files = super::efs::MountedFileSystem::empty_for_tests();
+        let other = super::efs::MountedFileSystem::empty_for_tests();
+        let mut systems = GuestFileSystems::attach(&[
+            mount("/mnt/data", "/", true, &files),
+            mount("/mnt/other", "/", true, &other),
+        ]);
+        for path in ["/mnt/data/note.txt", "/mnt/data/taken"] {
+            let wrote = asked(
+                &mut systems,
+                &json!({"op": "write", "path": path, "bytes": encoded(b"held")}),
+            );
+            assert_eq!(wrote, json!({"ok": true}), "the file must be written, got {wrote}");
+        }
+        let made = asked(
+            &mut systems,
+            &json!({"op": "link", "path": "/mnt/data/note.txt", "target": "/mnt/data/also"}),
+        );
+        assert_eq!(made, json!({"ok": true}), "the link is made, got {made}");
+        let first = asked(&mut systems, &json!({"op": "stat", "path": "/mnt/data/note.txt"}));
+        let second = asked(&mut systems, &json!({"op": "stat", "path": "/mnt/data/also"}));
+        assert_eq!(
+            first["entry"]["inode"], second["entry"]["inode"],
+            "two names of one file report one number, got {first} and {second}"
+        );
+        assert_eq!(
+            (first["entry"]["links"].clone(), second["entry"]["links"].clone()),
+            (json!(2), json!(2)),
+            "both names report a link count of two, got {first} and {second}"
+        );
+        // A write through ONE name is a write to the FILE.
+        let wrote = asked(
+            &mut systems,
+            &json!({"op": "write", "path": "/mnt/data/also", "bytes": encoded(b"changed")}),
+        );
+        assert_eq!(wrote, json!({"ok": true}), "the write must happen, got {wrote}");
+        let read = asked(&mut systems, &json!({"op": "read", "path": "/mnt/data/note.txt"}));
+        assert_eq!(
+            held(&read),
+            Some(b"changed".to_vec()),
+            "a write through one name is what the other reads, got {read}"
+        );
+        // ... and taking one name away leaves the other with the file.
+        let removed = asked(&mut systems, &json!({"op": "remove", "path": "/mnt/data/also"}));
+        assert_eq!(removed, json!({"ok": true}), "the name is removed, got {removed}");
+        let left = asked(&mut systems, &json!({"op": "stat", "path": "/mnt/data/note.txt"}));
+        assert_eq!(
+            left["entry"]["links"],
+            json!(1),
+            "a file down to one name reports one, got {left}"
+        );
+        let read = asked(&mut systems, &json!({"op": "read", "path": "/mnt/data/note.txt"}));
+        assert_eq!(
+            held(&read),
+            Some(b"changed".to_vec()),
+            "the surviving name keeps the file, got {read}"
+        );
+
+        // (case, the link asked for, the refusal)
+        let rows = [
+            (
+                "a name the filesystem already holds",
+                json!({"op": "link", "path": "/mnt/data/note.txt", "target": "/mnt/data/taken"}),
+                "exists",
+            ),
+            (
+                "a source the filesystem holds nothing at",
+                json!({"op": "link", "path": "/mnt/data/absent", "target": "/mnt/data/new"}),
+                "absent",
+            ),
+            (
+                "a pair spanning two filesystems",
+                json!({"op": "link", "path": "/mnt/data/note.txt", "target": "/mnt/other/new"}),
+                "cross_device",
+            ),
+            (
+                "a destination on no mount of this environment",
+                json!({"op": "link", "path": "/mnt/data/note.txt", "target": "/tmp/new"}),
+                "cross_device",
+            ),
+        ];
+        for (case, request, expected) in rows {
+            let answered = asked(&mut systems, &request);
+            assert_eq!(
+                answered,
+                json!({ "refused": expected }),
+                "case {case:?}: expected the refusal {expected:?}, got {answered}"
+            );
+        }
     }
 
     /// RULE: a function whose role may not write has the file system mounted READ-ONLY — every

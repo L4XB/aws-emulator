@@ -348,7 +348,7 @@ pub use file_system_attachment::{absent_access_point_refusal, unreachable_file_s
 /// re-exported for the same reason: a handler names it as `crate::state::…`.
 pub mod file_system_mounts;
 pub use file_system_mounts::{
-    mount_failure_message, mounted_file_systems, FileSystemMount, MountDenied,
+    device_of, mount_failure_message, mounted_file_systems, FileSystemMount, MountDenied,
 };
 
 /// The attachment itself — the elastic network interfaces Lambda stands up in the account's

@@ -97,6 +97,14 @@ const SUCCESS: i32 = 0;
 /// none of.
 const NO_SUCH_PACKAGE: i32 = 1;
 
+/// What a package manager of the Amazon Linux family writes on standard ERROR for an argument
+/// it could not resolve to a package, before the name it could not resolve: "Error: Unable to
+/// find a match: <spec>", the diagnostic that says the install did not happen.
+const NO_MATCH_DIAGNOSTIC: &str = "Error: Unable to find a match: ";
+
+/// What it writes there for an install that named no package at all.
+const NO_PACKAGES_NAMED_DIAGNOSTIC: &str = "Error: Need to pass a list of pkgs to install";
+
 /// The status the init system's control program exits with for a unit this machine does not
 /// have.
 const NO_SUCH_UNIT: i32 = 5;
@@ -382,8 +390,15 @@ impl GuestServices {
     }
 
     /// Install the packages `arguments` names, as a package manager invocation.
-    fn install(&self, packages: &[&str], files: &mut dyn ProgramFiles) -> ProgramOutcome {
+    ///
+    /// What it could not do is reported on standard ERROR and what it did on standard output:
+    /// "the standard error … shall be used only for diagnostic messages" (POSIX.1 Shell &
+    /// Utilities, STDERR), so a package manager asked for a package it cannot resolve says so
+    /// on the stream a script's `>/dev/null` does not take with it — which is the whole of
+    /// what a client reading a failed invocation has to go on.
+    fn install(&self, packages: &[&str], files: &mut dyn ProgramFiles) -> ProgramStreams {
         let mut output: Vec<String> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
         let mut status = SUCCESS;
         for name in packages {
             let Some(package) = package_named(name) else {
@@ -408,8 +423,10 @@ impl GuestServices {
                     continue;
                 }
                 // A package this guest has none of installs nothing, and the manager reports
-                // it the way one reports a name it cannot resolve.
+                // it the way one reports a name it cannot resolve: the line it writes about
+                // the argument, and the DIAGNOSTIC that says the invocation failed.
                 output.push(format!("No package {name} available."));
+                errors.push(format!("{NO_MATCH_DIAGNOSTIC}{name}"));
                 status = NO_SUCH_PACKAGE;
                 continue;
             };
@@ -428,9 +445,14 @@ impl GuestServices {
             output.push(format!("Installed: {}", package.name));
         }
         if packages.is_empty() {
+            errors.push(NO_PACKAGES_NAMED_DIAGNOSTIC.to_string());
             status = NO_SUCH_PACKAGE;
         }
-        ProgramOutcome { status, output }
+        ProgramStreams {
+            status,
+            output,
+            errors,
+        }
     }
 
     /// Remove the packages `packages` names: what they had listening stops with them.
@@ -1254,7 +1276,7 @@ impl GuestEnvironment {
     ) -> ProgramStreams {
         let (subcommand, packages, _) = invocation(arguments);
         match subcommand.unwrap_or_default() {
-            "install" | "reinstall" | "localinstall" => written(self.services.install(&packages, files)),
+            "install" | "reinstall" | "localinstall" => self.services.install(&packages, files),
             "remove" | "erase" | "autoremove" => written(self.services.remove(&packages)),
             // A manager asked to refresh its view of what it could install changes nothing
             // about this guest: every package it has is installed by name above.

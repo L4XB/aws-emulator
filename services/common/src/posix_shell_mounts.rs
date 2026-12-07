@@ -44,6 +44,21 @@ pub const MOUNT_FAILURE: i32 = 32;
 /// read-write unless something says otherwise, which is the default `mount` applies.
 pub const DEFAULT_MOUNT_OPTIONS: &str = "rw";
 
+/// Whether `options` \u2014 the comma-separated list a mount was made with, as the command wrote it
+/// \u2014 mount the filesystem READ-ONLY: "mount the filesystem read-only" is what `ro` asks for
+/// (`mount(8)`, FILESYSTEM-INDEPENDENT MOUNT OPTIONS), and `rw` is what asks for the opposite.
+///
+/// The ONE reading of that option in this workspace, beside the grammar of the command that
+/// carries it: a component that has to say what a mount LETS a program do reads it here rather
+/// than looking for the word itself.
+#[must_use]
+pub fn is_read_only(options: &str) -> bool {
+    options
+        .split(',')
+        .map(str::trim)
+        .any(|option| option == "ro")
+}
+
 /// The export path a source names when it carries none at all, which is the file system's own
 /// root — the path `<server>:` names.
 pub const EXPORT_ROOT: &str = "/";

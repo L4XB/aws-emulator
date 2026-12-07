@@ -456,14 +456,19 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
     // over with the ask, because the name Amazon EFS publishes for a file system resolves to
     // the mount target of the resolving client's own zone.
     let node = node_placement(engine, instance_id);
-    let nfs = ::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::nfs_client_programs(
-        engine,
-        now,
+    let placement =
         ::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::ClientPlacement {
             vpc_id: node.vpc_id.as_deref(),
             availability_zone_name: node.availability_zone_name.as_deref(),
-        },
+        };
+    let exports = ::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::nfs_client(
+        engine, now, placement,
     );
+    let nfs = exports
+        .clone()
+        .map(|client| -> Box<dyn ::service_common::posix_shell_session::EnvironmentPrograms> {
+            Box::new(client)
+        });
     // ... and the file-system client of S3 Files, read the same way and for the same reason: a
     // script that mounts one of ITS file systems names the file system itself or the address
     // its mount target reports, and both are that service's facts. It is asked BEFORE the NFS
@@ -491,6 +496,10 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
         machine
             .as_ref()
             .and_then(|machine| machine.sdk_access(ctx, region)),
+        // ... with the network filesystems of the node's own VPC beside it, so a path of a
+        // filesystem the machine MOUNTED is served to the program out of that filesystem
+        // itself rather than out of a copy of the machine's storage.
+        exports,
     ));
     let command_line = machine.as_ref().and_then(|machine| {
         super::guest_aws_cli::aws_cli_programs(

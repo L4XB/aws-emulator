@@ -73,9 +73,12 @@
 use std::time::SystemTime;
 
 use ::service_common::posix_shell_mounts::{
-    is_mount_program, is_unmount_program, MountInvocation, MOUNT_FAILURE, SUCCESS,
+    is_mount_program, is_unmount_program, MountInvocation, MOUNT_FAILURE, MOUNT_PROGRAM, SUCCESS,
+    UNMOUNT_PROGRAM,
 };
-use ::service_common::posix_shell_session::{EnvironmentPrograms, ProgramFiles, ProgramOutcome};
+use ::service_common::posix_shell_session::{
+    EnvironmentPrograms, ProgramFiles, ProgramOutcome, ProgramStreams,
+};
 use ::service_common::posix_shell_volume::MountFacts;
 
 use super::{service_state, MountedFileSystem, LIFE_CYCLE_AVAILABLE};
@@ -286,9 +289,38 @@ impl EnvironmentPrograms for NfsClient {
         arguments: &[String],
         files: &mut dyn ProgramFiles,
     ) -> Option<ProgramOutcome> {
-        // Which program the command names, and whether its helper is one of this data plane's,
-        // is the shared reading's
-        // ([`::service_common::posix_shell_mounts::is_mount_program`]).
+        // What the programs below answer carries BOTH streams, so this form reports only the
+        // status and the output: the whole answer is [`Self::run_invocation`]'s.
+        self.performed(name, arguments, files)
+            .map(|streams| ProgramOutcome {
+                status: streams.status,
+                output: streams.output,
+            })
+    }
+
+    /// The whole of what one of these programs answered, both streams apart: a mount that was
+    /// not made is a FAILURE, and a failure a program explains ([`MountDiagnostic`]).
+    fn run_invocation(
+        &self,
+        invocation: &::service_common::posix_shell_session::ProgramInvocation<'_>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramStreams> {
+        self.performed(invocation.name, invocation.arguments, files)
+    }
+}
+
+impl NfsClient {
+    /// What this client's program `name` answers for `arguments`, on both of its streams —
+    /// `None` for a name that is none of its programs, or an invocation it performs nothing of.
+    ///
+    /// Which program the command names, and whether its helper is one of this data plane's, is
+    /// the shared reading's ([`::service_common::posix_shell_mounts::is_mount_program`]).
+    fn performed(
+        &self,
+        name: &str,
+        arguments: &[String],
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramStreams> {
         if is_mount_program(name, SERVED_MOUNT_TYPES) {
             return self.mounted(arguments, files);
         }
@@ -308,22 +340,28 @@ impl NfsClient {
     /// made, and [`MOUNT_FAILURE`] for one that was not — nothing answers NFS at that address
     /// from where this machine stands, the file system exports no such path, or the machine
     /// has no directory to mount it over.
+    ///
+    /// A mount that was NOT made says why, on standard error: "the standard error … shall be
+    /// used only for diagnostic messages" (POSIX.1 Shell & Utilities, STDERR), and the mount
+    /// command's own diagnostic is the whole of what a client whose script aborted under
+    /// `set -e` has to tell a missing package from an unreachable server
+    /// ([`MountDiagnostic`]).
     fn mounted(
         &self,
         arguments: &[String],
         files: &mut dyn ProgramFiles,
-    ) -> Option<ProgramOutcome> {
+    ) -> Option<ProgramStreams> {
         let invocation = mount_invocation(arguments)?;
         let (named, export_path) = nfs_source(&invocation.source)?;
-        let failed = Some(ProgramOutcome {
-            status: MOUNT_FAILURE,
-            output: Vec::new(),
-        });
+        let helper = mount_helper_name(invocation.file_system_type.as_deref());
         // The source has to name a server an export of this client's own VPC answers as: that
         // is what "the NFS server is reachable at the mount target's address from inside the
         // VPC" means, and nothing else answers ([`Self::export_at`] states which names do).
         let Some(export) = self.export_at(&named) else {
-            return failed;
+            return Some(failed_mount(MountDiagnostic::Unreachable {
+                helper,
+                server: named,
+            }));
         };
         let facts = MountFacts {
             file_system_type: NFS4_FILE_SYSTEM_TYPE.to_string(),
@@ -332,14 +370,28 @@ impl NfsClient {
             options: invocation.mount_options(),
         };
         let Some(tree) = export.files.mounted_tree(&export_path, facts) else {
-            return failed;
+            return Some(failed_mount(MountDiagnostic::NotExported {
+                helper,
+                source: invocation.source.clone(),
+            }));
         };
-        if !files.mount(&invocation.target, tree) {
-            return failed;
+        // The SERVER's side of the mount: a path the file system does not hold is a path it
+        // exports none of, which the server is what refuses.
+        if !tree.can_be_mounted() {
+            return Some(failed_mount(MountDiagnostic::NotExported {
+                helper,
+                source: invocation.source.clone(),
+            }));
         }
-        Some(ProgramOutcome {
+        if !files.mount(&invocation.target, tree) {
+            return Some(failed_mount(MountDiagnostic::NoMountPoint {
+                target: invocation.target.clone(),
+            }));
+        }
+        Some(ProgramStreams {
             status: SUCCESS,
             output: Vec::new(),
+            errors: Vec::new(),
         })
     }
 
@@ -402,6 +454,32 @@ impl NfsClient {
             )
         })
     }
+
+    /// The FILE SYSTEM behind the export `named` names: its id and the one tree every client
+    /// that mounted it shares.
+    ///
+    /// What a component that has already MOUNTED this data plane into a machine's tree reads
+    /// to reach the same files a second way — a program of that machine whose own filesystem
+    /// calls are served by this process rather than by the session's tree. It is the SHARED
+    /// handle, never a copy, so what one reader of it writes every other reader sees.
+    #[must_use]
+    pub fn exported_file_system(&self, named: &str) -> Option<ExportedFileSystem> {
+        self.export_at(named)
+            .map(|export| ExportedFileSystem {
+                file_system_id: export.served.file_system_id.clone(),
+                files: export.files.clone(),
+            })
+    }
+}
+
+/// One file system this data plane serves, as a client that reached it names it: the file
+/// system's id and the shared handle onto its files ([`NfsClient::exported_file_system`]).
+#[derive(Debug, Clone)]
+pub struct ExportedFileSystem {
+    /// `FileSystemDescription$FileSystemId` of the file system behind the export.
+    pub file_system_id: String,
+    /// Its files, shared with every other client that mounted it.
+    pub files: MountedFileSystem,
 }
 
 /// Perform `umount`: take the filesystem mounted at the target away again, leaving the
@@ -409,18 +487,84 @@ impl NfsClient {
 ///
 /// `None` for an invocation this program performs nothing of; otherwise success for a
 /// filesystem that was mounted there and [`MOUNT_FAILURE`] for a target nothing was — which is
-/// what `umount` answers for a path that is not a mount point.
-fn unmounted(arguments: &[String], files: &mut dyn ProgramFiles) -> Option<ProgramOutcome> {
+/// what `umount` answers for a path that is not a mount point, with the diagnostic it writes
+/// about it.
+fn unmounted(arguments: &[String], files: &mut dyn ProgramFiles) -> Option<ProgramStreams> {
     let target = unmount_target(arguments)?;
-    let status = if files.unmount(&target) {
-        SUCCESS
-    } else {
-        MOUNT_FAILURE
-    };
-    Some(ProgramOutcome {
-        status,
+    if files.unmount(&target) {
+        return Some(ProgramStreams {
+            status: SUCCESS,
+            output: Vec::new(),
+            errors: Vec::new(),
+        });
+    }
+    Some(ProgramStreams {
+        status: MOUNT_FAILURE,
         output: Vec::new(),
+        errors: vec![format!("{UNMOUNT_PROGRAM}: {target}: not mounted.")],
     })
+}
+
+/// Why a mount was not made, as the program that could not make it writes it.
+///
+/// Each wording is the one the program itself writes: the kernel's `mount` reports a mount
+/// point it has none of, and the HELPER it calls for an NFS filesystem reports the server —
+/// prefixing its diagnostics with its own name, as `mount.nfs`/`mount.nfs4` do.
+#[derive(Debug)]
+enum MountDiagnostic {
+    /// Nothing answers as the server the source named, from where this machine stands: a NAME
+    /// nothing of this client's VPC publishes resolves to no address at all, and an ADDRESS
+    /// nothing answers at is a server the mount cannot reach.
+    Unreachable { helper: &'static str, server: String },
+    /// The server answers, and exports no such path.
+    NotExported { helper: &'static str, source: String },
+    /// The machine has no directory to mount the filesystem over.
+    NoMountPoint { target: String },
+}
+
+impl MountDiagnostic {
+    /// The line the program writes on standard error for this failure.
+    fn line(&self) -> String {
+        match self {
+            Self::Unreachable { helper, server } => {
+                if server.parse::<::std::net::IpAddr>().is_ok() {
+                    // An address needs no name resolved, so what the mount runs out of is the
+                    // time it waits for the server to answer.
+                    format!("{helper}: Connection timed out")
+                } else {
+                    format!("{helper}: Failed to resolve server {server}: Name or service not known")
+                }
+            }
+            Self::NotExported { helper, source } => format!(
+                "{helper}: mounting {source} failed, reason given by server: No such file or \
+                 directory"
+            ),
+            Self::NoMountPoint { target } => {
+                format!("{MOUNT_PROGRAM}: {target}: mount point does not exist.")
+            }
+        }
+    }
+}
+
+/// The mount that was not made, as the two streams the program answered on.
+fn failed_mount(diagnostic: MountDiagnostic) -> ProgramStreams {
+    ProgramStreams {
+        status: MOUNT_FAILURE,
+        output: Vec::new(),
+        errors: vec![diagnostic.line()],
+    }
+}
+
+/// The HELPER the kernel's `mount` calls for the filesystem type a command named, which is the
+/// program whose own name prefixes the diagnostics about the server (`mount.nfs4: …`).
+///
+/// A command that named no type at all is one `mount` reads the type off the source for, which
+/// for a `<server>:<path>` source is the NFS client's own default helper.
+fn mount_helper_name(file_system_type: Option<&str>) -> &'static str {
+    match file_system_type {
+        Some(named) if named.eq_ignore_ascii_case(NFS4_FILE_SYSTEM_TYPE) => "mount.nfs4",
+        _ => "mount.nfs",
+    }
 }
 
 /// One invocation of `mount` this program performs, as the ONE reading of a `mount(8)`

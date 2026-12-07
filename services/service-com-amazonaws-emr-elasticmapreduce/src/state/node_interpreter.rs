@@ -48,8 +48,10 @@ use ::service_common::posix_shell_session::EnvironmentPrograms;
 /// It is given NO AWS SDK seam: a program of such a command is handed no credential of the
 /// cluster's own here, so one that calls AWS reports the call as one that was not made — the
 /// position every program of this session was in before that seam existed, and what the change
-/// that gives a cluster's nodes their instance profile can give them.
+/// that gives a cluster's nodes their instance profile can give them. Nor any network
+/// filesystem: a cluster node of this emulator mounts none, so every path its programs name is
+/// a path of the node's own storage.
 #[must_use]
 pub fn node_python_interpreter() -> Box<dyn EnvironmentPrograms> {
-    interpreter_programs(&ProgramAllowance::for_one_request(), None)
+    interpreter_programs(&ProgramAllowance::for_one_request(), None, None)
 }

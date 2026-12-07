@@ -147,14 +147,15 @@ pub const DATAGRAM_PATH_PREFIX: &str = "/dev/udp/";
 
 /// The address the resolved `path` names, for a path under [`DATAGRAM_PATH_PREFIX`] that names
 /// a host and a port — and `None` for every other path, including one under that prefix whose
-/// last segment is no port number at all.
+/// last segment is no port number at all, and one naming a destination the machine's own
+/// network carries nothing to ([`carried_destination`]).
 #[must_use]
 pub fn datagram_address(path: &str) -> Option<(String, u16)> {
     let (host, port) = path.strip_prefix(DATAGRAM_PATH_PREFIX)?.split_once('/')?;
     if host.is_empty() || port.contains('/') {
         return None;
     }
-    Some((host.to_string(), port.parse().ok()?))
+    carried_destination(host, port.parse().ok()?)
 }
 
 /// The prefix of the paths a shell opens a STREAM socket for rather than a file: a redirection
@@ -162,16 +163,87 @@ pub fn datagram_address(path: &str) -> Option<(String, u16)> {
 /// machine asks whether something there accepts one.
 pub const STREAM_PATH_PREFIX: &str = "/dev/tcp/";
 
+/// How many bytes ONE write to a datagram address hands the stack behind it.
+///
+/// The emulator's own bound, not a limit of the protocol: what a program of a machine writes is
+/// caller-supplied text, so how much of it one write can hand another component is bounded here.
+/// Far above the one line every documented "send a value from inside the instance" invocation
+/// carries, and below the largest payload a single datagram is ever written with.
+const MAX_DATAGRAM_BYTES: usize = 64 * 1024;
+
 /// The address the resolved `path` names, for a path under [`STREAM_PATH_PREFIX`] that names a
 /// host and a port — and `None` for every other path, including one under that prefix whose
-/// last segment is no port number at all.
+/// last segment is no port number at all, and one naming a destination the machine's own
+/// network carries nothing to ([`carried_destination`]).
 #[must_use]
 pub fn stream_address(path: &str) -> Option<(String, u16)> {
     let (host, port) = path.strip_prefix(STREAM_PATH_PREFIX)?.split_once('/')?;
     if host.is_empty() || port.contains('/') {
         return None;
     }
-    Some((host.to_string(), port.parse().ok()?))
+    carried_destination(host, port.parse().ok()?)
+}
+
+/// The destination `host` and `port` name, for the destinations a machine's own network carries
+/// anything to at all — and `None` for every other, which leaves the redirection naming them a
+/// FILE of this tree rather than an address.
+///
+/// The bound is this module's, stated here rather than left to whichever stack a tree was given:
+/// what a program of a machine writes is text the caller supplied, so the destinations a path of
+/// it can name have to be decided where the path is read. Denied here, before any stack is
+/// asked:
+///
+/// * the LINK-LOCAL blocks (`169.254.0.0/16` and `fe80::/10`), which is where the address a
+///   machine reads its own identity and its role's credentials at lies — reached inside a guest
+///   through the metadata client its own programs are given, never as a socket a redirection
+///   opens;
+/// * every address that names no single host to carry anything to: the unspecified address, the
+///   broadcast address, a multicast group, and the blocks reserved for documentation and
+///   benchmarking;
+/// * a port of ZERO, which names no service at all.
+///
+/// What is left is the machine's own loopback and the addresses of the account's own network,
+/// which is the whole of what the stack behind these paths carries: that stack is the emulator's
+/// own in-process network ([`StreamSink`], [`DatagramSink`] — "nothing here opens a socket,
+/// resolves a name or reaches the host"), it answers out of the account's own interfaces, and
+/// no socket of this host is opened for any destination, permitted or not.
+#[must_use]
+pub fn carried_destination(host: &str, port: u16) -> Option<(String, u16)> {
+    if port == 0 {
+        return None;
+    }
+    let named = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if named.is_empty() {
+        return None;
+    }
+    if let Ok(address) = named.parse::<::std::net::IpAddr>() {
+        if !carries_to(address) {
+            return None;
+        }
+    }
+    Some((host.to_string(), port))
+}
+
+/// Whether the account's own network carries anything to `address` ([`carried_destination`]).
+fn carries_to(address: ::std::net::IpAddr) -> bool {
+    match address {
+        ::std::net::IpAddr::V4(address) => {
+            !address.is_link_local()
+                && !address.is_unspecified()
+                && !address.is_broadcast()
+                && !address.is_multicast()
+                && !address.is_documentation()
+                // The benchmarking block (198.18.0.0/15), which names no host either.
+                && !matches!(address.octets(), [198, 18..=19, _, _])
+        }
+        ::std::net::IpAddr::V6(address) => {
+            // `fe80::/10`, the whole link-local block and not just its first segment.
+            let link_local = address.segments().first().is_some_and(
+                |first| first & 0xffc0 == 0xfe80,
+            );
+            !link_local && !address.is_unspecified() && !address.is_multicast()
+        }
+    }
 }
 
 /// Whether a CONNECTION a program of this machine opens is made: the machine's own network
@@ -475,6 +547,17 @@ pub struct ShellVolume {
     modified: BTreeMap<String, SystemTime>,
     /// How many bytes the files come to, kept as they are written rather than recomputed.
     held_bytes: usize,
+    /// The paths that are NAMES OF ONE FILE, by the number that file is identified by: a HARD
+    /// LINK is a second name for one file ([`ShellVolume::link`]), so the names of one file
+    /// carry one number and report how many of them there are, and taking one name away leaves
+    /// the others with the file.
+    ///
+    /// A path that is not in here is a file of ONE name, whose number follows from the path
+    /// itself ([`ShellVolume::inode_of`]).
+    links: BTreeMap<String, u64>,
+    /// The next number a [`ShellVolume::link`] hands out, counted up from one so that two
+    /// files of this tree never carry the same.
+    next_link_number: u64,
     /// The filesystems of other components mounted into this tree, DEEPEST mount point
     /// first, so a path lands in the deepest mount that holds it — which is how a mount
     /// inside another mount's directory shadows it.
@@ -502,6 +585,51 @@ impl Default for ShellVolume {
 
 /// The directory every tree has, which every absolute path is resolved against.
 pub const ROOT: &str = "/";
+
+/// Where the kernel publishes the MOUNT TABLE of a machine: "/proc/mounts … is a list of all
+/// filesystems currently mounted" (`proc(5)`), reached under the process's own directory as
+/// well, which is where that path really leads.
+pub const MOUNT_TABLE_PATH: &str = "/proc/mounts";
+
+/// See [`MOUNT_TABLE_PATH`].
+pub const PROCESS_MOUNT_TABLE_PATH: &str = "/proc/self/mounts";
+
+/// Where it publishes the DETAILED table beside it: "/proc/[pid]/mountinfo … contains
+/// information about mount points in the process's mount namespace" (`proc(5)`), whose row
+/// carries the path inside the filesystem the mount point shows as well as the filesystem's
+/// type — which is how a program tells a mount of a filesystem from a bind mount of a
+/// directory.
+pub const DETAILED_MOUNT_TABLE_PATH: &str = "/proc/self/mountinfo";
+
+/// The first mount id a row of that detailed table carries, which is also the parent id every
+/// row names: the mounts of this tree are mounts of the machine's own root filesystem.
+const MOUNT_TABLE_FIRST_ID: usize = 1;
+
+/// Where the numbers of files of ONE NAME lie ([`ShellVolume::inode_of`]): the top half of the
+/// range, so a number derived from a path can never be one a hard link handed out.
+const SINGLE_NAME_NUMBERS: u64 = 0x8000_0000_0000_0000;
+
+/// What a filesystem did about a [`ShellVolume::link`] — the link, or the refusal that stopped
+/// it, each of which the caller reports as the operating system reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkOutcome {
+    /// The new name is a name of the file now.
+    Linked,
+    /// Nothing is held at the path the link was to be made FROM.
+    Absent,
+    /// Something is held at the path the link was to be made AT already.
+    Exists,
+    /// A directory, which is no file to make another name for.
+    IsADirectory,
+    /// The two names are names in two different filesystems.
+    CrossDevice,
+    /// The filesystem the link would be made in is mounted read-only.
+    ReadOnly,
+    /// The filesystem has no room left for another name.
+    NoSpace,
+    /// A path this tree does not accept at all.
+    Refused,
+}
 
 /// `path` with the empty, `.` and `..` segments a path may carry resolved, as a process
 /// resolves an ABSOLUTE path — and `None` for a path that is not absolute at all, which a
@@ -613,6 +741,8 @@ impl ShellVolume {
             devices: BTreeMap::new(),
             modified: BTreeMap::from([(ROOT.to_string(), SystemTime::now())]),
             held_bytes: 0,
+            links: BTreeMap::new(),
+            next_link_number: 1,
             mounts: Vec::new(),
             datagrams: None,
             streams: None,
@@ -691,6 +821,7 @@ impl ShellVolume {
                 .cmp(&left.point.len())
                 .then_with(|| left.point.cmp(&right.point))
         });
+        self.publish_mount_table();
         true
     }
 
@@ -705,7 +836,64 @@ impl ShellVolume {
         };
         let held = self.mounts.len();
         self.mounts.retain(|mount| mount.point != point);
-        self.mounts.len() < held
+        let unmounted = self.mounts.len() < held;
+        if unmounted {
+            self.publish_mount_table();
+        }
+        unmounted
+    }
+
+    /// Publish this tree's MOUNT TABLE where the kernel publishes one
+    /// ([`MOUNT_TABLE_PATHS`]), so a program reads which filesystem a path is on the way every
+    /// program reads it.
+    ///
+    /// "/proc/mounts … is a list of all filesystems currently mounted" (`proc(5)`), one row per
+    /// filesystem: what was mounted, where, its type, the options it was mounted with, and the
+    /// two numbers the kernel closes a row with. It is rewritten at the two moments the table
+    /// changes — a mount and an unmount — so a program that mounts a filesystem and then asks
+    /// what it mounted reads the mount it just made.
+    ///
+    /// A table the component holding this tree PUBLISHED itself is left exactly as it is: such a
+    /// table is sealed, and what that component states about its own filesystems is more than
+    /// this tree knows. Only the filesystems MOUNTED INTO this tree are rows here — the storage
+    /// the tree itself is is the machine's own fact, held by whoever owns the machine.
+    fn publish_mount_table(&mut self) {
+        let mut rendered = String::new();
+        let mut detailed = String::new();
+        for (ordinal, mount) in self.mounts.iter().enumerate() {
+            let facts = mount.tree.facts();
+            rendered.push_str(&format!(
+                "{} {} {} {} 0 0\n",
+                facts.source, mount.point, facts.file_system_type, facts.options
+            ));
+            // The DETAILED table's own row: its two ids, the device it is on, the path INSIDE
+            // the filesystem the mount point shows — which is what tells a mount of a whole
+            // filesystem from one rooted deeper — the mount point, the options, the separator,
+            // then the type, what was mounted and the options again.
+            let number = ordinal.saturating_add(MOUNT_TABLE_FIRST_ID);
+            detailed.push_str(&format!(
+                "{number} {MOUNT_TABLE_FIRST_ID} 0:{number} {} {} {} - {} {} {}\n",
+                mount.tree.root,
+                mount.point,
+                facts.options,
+                facts.file_system_type,
+                facts.source,
+                facts.options,
+            ));
+        }
+        for (path, contents) in [
+            (MOUNT_TABLE_PATH, &rendered),
+            (PROCESS_MOUNT_TABLE_PATH, &rendered),
+            (DETAILED_MOUNT_TABLE_PATH, &detailed),
+        ] {
+            if self.sealed.contains(path) {
+                continue;
+            }
+            if let Some(parent) = Self::parent_of(path) {
+                self.make_directories(&parent);
+            }
+            self.write_resolved(path, contents.as_bytes(), false);
+        }
     }
 
     /// What is mounted AT `path` exactly, and `None` for a path that is not a mount point of
@@ -717,6 +905,20 @@ impl ShellVolume {
             .iter()
             .find(|mount| mount.point == resolved)
             .map(|mount| mount.tree.facts())
+    }
+
+    /// EVERY filesystem mounted into this tree, as `(mount point, what that mount reports)`,
+    /// in the order the mounts are held in — deepest mount point first.
+    ///
+    /// What a component that has to reach a mounted filesystem THROUGH ITS OWNER asks: the
+    /// mount point says where a path of it lies, and what the mount reports says what was
+    /// mounted there, which is how the owner of the filesystem resolves it back.
+    #[must_use]
+    pub fn mounted_file_systems(&self) -> Vec<(String, MountFacts)> {
+        self.mounts
+            .iter()
+            .map(|mount| (mount.point.clone(), mount.tree.facts().clone()))
+            .collect()
     }
 
     /// What filesystem the resolved `path` lies ON — the deepest mount holding it — and
@@ -1129,7 +1331,12 @@ impl ShellVolume {
         if let Some(sink) = self.datagrams.clone() {
             if let Some((host, port)) = datagram_address(&resolved) {
                 // A datagram carries the TEXT of those bytes, which is what the stack this
-                // tree was given takes.
+                // tree was given takes — and no more of them than one datagram carries
+                // ([`MAX_DATAGRAM_BYTES`]), so what one write hands that stack is bounded
+                // whatever the program wrote.
+                if contents.len() > MAX_DATAGRAM_BYTES {
+                    return false;
+                }
                 return sink.send(&host, port, &String::from_utf8_lossy(contents));
             }
         }
@@ -1157,12 +1364,30 @@ impl ShellVolume {
         if !self.write_resolved(&resolved, contents, append) {
             return false;
         }
+        // A write through ONE name of a hard link is a write to the FILE, so every other name
+        // of it reads what was written ([`Self::link`]).
+        self.mirror_to_other_names(&resolved);
         // The write the tree has just taken, reported to whoever holds this filesystem — a
         // PROGRAM's write, which is what such a component learns about: the files the service
         // itself seeds into the tree ([`Self::put_file`], [`Self::seal_file`]) are its own
         // already.
         self.report_written(&resolved);
         true
+    }
+
+    /// Copy what the file at `resolved` holds onto the OTHER names of that same file, so a
+    /// write through one name is what a read through any of them answers.
+    fn mirror_to_other_names(&mut self, resolved: &str) {
+        let others = self.other_names_of(resolved);
+        if others.is_empty() {
+            return;
+        }
+        let Some(contents) = self.files.get(resolved).cloned() else {
+            return;
+        };
+        for name in others {
+            self.write_resolved(&name, &contents, false);
+        }
     }
 
     /// Report the write of `resolved` to the tree's sink, for a tree whose owner gave it one.
@@ -1287,6 +1512,9 @@ impl ShellVolume {
                 self.modified.remove(&resolved);
                 self.owners.remove(&resolved);
                 self.modes.remove(&resolved);
+                // One NAME of the file is gone: the others keep the file, which is what
+                // unlinking one of a hard link's names does ([`Self::link`]).
+                self.forget_link(&resolved);
                 self.record_parent_written(&resolved);
                 // The removal the tree has just made, reported to whoever holds this
                 // filesystem, exactly as a write is ([`Self::report_written`]).
@@ -1296,6 +1524,173 @@ impl ShellVolume {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Make `new` another NAME for the file `existing` names — a HARD LINK — answering what the
+    /// filesystem did about it.
+    ///
+    /// "The link() function shall create a new link (directory entry) for the existing file"
+    /// (POSIX.1 `link`), so afterwards both names are names of ONE file: both report the same
+    /// number ([`Self::inode_of`]) and a link count of two ([`Self::link_count`]), a write
+    /// through either is what the other reads, and taking one away leaves the other with the
+    /// file. The refusals are the filesystem's own: a name already held, a source that is no
+    /// file of this tree, a directory, and a path this tree will not take a file at.
+    pub fn link(&mut self, existing: &str, new: &str) -> LinkOutcome {
+        let (Some(from), Some(to)) = (self.resolve(existing), self.resolve(new)) else {
+            return LinkOutcome::Refused;
+        };
+        if self.is_read_only(&to) {
+            return LinkOutcome::ReadOnly;
+        }
+        // A link across filesystems is not a link at all: both names have to be names in the
+        // SAME filesystem, so a pair this tree holds in one mount is that filesystem's own
+        // link to make and a pair spanning two is refused.
+        let from_mount = self.mount_point_of(&from);
+        let to_mount = self.mount_point_of(&to);
+        if from_mount != to_mount {
+            return LinkOutcome::CrossDevice;
+        }
+        // The pair lies inside a MOUNTED filesystem: the link is that filesystem's own to
+        // make, between the two paths inside it the two names resolve to.
+        let to_inside = self.mount_relative(&to, to_mount.as_deref());
+        if let Some(made) = self.in_mount_mut(&from, |files, inside| files.link(inside, &to_inside))
+        {
+            return made;
+        }
+        if self.directories.contains(&from) {
+            return LinkOutcome::IsADirectory;
+        }
+        if self.exists(&to) {
+            return LinkOutcome::Exists;
+        }
+        let Some(contents) = self.files.get(&from).cloned() else {
+            return LinkOutcome::Absent;
+        };
+        if Self::parent_of(&to).is_some_and(|parent| !self.directories.contains(&parent)) {
+            return LinkOutcome::Absent;
+        }
+        if !self.write_resolved(&to, &contents, false) {
+            return LinkOutcome::NoSpace;
+        }
+        // The two names now carry ONE number, so a reading of either reports one file.
+        let number = match self.links.get(&from) {
+            Some(held) => *held,
+            None => {
+                let minted = self.next_link_number;
+                self.next_link_number = self.next_link_number.saturating_add(1);
+                self.links.insert(from.clone(), minted);
+                minted
+            }
+        };
+        self.links.insert(to.clone(), number);
+        if let Some(owner) = self.owners.get(&from).copied() {
+            self.owners.insert(to.clone(), owner);
+        }
+        if let Some(mode) = self.modes.get(&from).copied() {
+            self.modes.insert(to.clone(), mode);
+        }
+        self.report_written(&to);
+        LinkOutcome::Linked
+    }
+
+    /// The number the file at `path` is identified by — what a reading of it reports as the
+    /// file's own identity, so two names of ONE file report the same number and two files never
+    /// do.
+    ///
+    /// The names of a hard link carry the number the link was made under
+    /// ([`Self::link`]); a file of one name carries one derived from that path, in a range of
+    /// its own, so it is the same number at every reading of it without the tree having to keep
+    /// one for every file it holds.
+    #[must_use]
+    pub fn inode_of(&self, path: &str) -> u64 {
+        let Some(resolved) = self.resolve(path) else {
+            return 0;
+        };
+        if let Some(number) = self
+            .in_mount(&resolved, |files, inside| files.inode_of(inside))
+        {
+            return number;
+        }
+        if let Some(held) = self.links.get(&resolved) {
+            return *held;
+        }
+        // Mixed through the ONE stable mixing this crate has ([`crate::stable_hex_id`], SHA-256
+        // from the maintained digest crate), held in the range above the numbers a link hands
+        // out so the two can never meet.
+        let digits = crate::stable_hex_id(&[resolved.as_str()]);
+        let hashed = u64::from_str_radix(&digits, 16).unwrap_or_default();
+        SINGLE_NAME_NUMBERS | (hashed % SINGLE_NAME_NUMBERS)
+    }
+
+    /// How many NAMES the file at `path` has — `st_nlink`, which is one for a file nothing has
+    /// linked and one more for every hard link made to it.
+    #[must_use]
+    pub fn link_count(&self, path: &str) -> usize {
+        let Some(resolved) = self.resolve(path) else {
+            return 0;
+        };
+        if let Some(count) = self
+            .in_mount(&resolved, |files, inside| files.link_count(inside))
+        {
+            return count;
+        }
+        match self.links.get(&resolved) {
+            Some(number) => self.links.values().filter(|held| *held == number).count(),
+            None => usize::from(self.exists(&resolved)),
+        }
+    }
+
+    /// Take `resolved` out of the link group it was in, dropping a group that is down to one
+    /// name: a file of one name carries no group at all ([`Self::inode_of`]).
+    fn forget_link(&mut self, resolved: &str) {
+        let Some(number) = self.links.remove(resolved) else {
+            return;
+        };
+        let left: Vec<String> = self
+            .links
+            .iter()
+            .filter(|(_, held)| **held == number)
+            .map(|(path, _)| path.clone())
+            .collect();
+        if left.len() <= 1 {
+            for path in left {
+                self.links.remove(&path);
+            }
+        }
+    }
+
+    /// The names of the file at `resolved` OTHER than `resolved` itself — the other names of
+    /// its hard link, which a write through this one is a write to as well.
+    fn other_names_of(&self, resolved: &str) -> Vec<String> {
+        let Some(number) = self.links.get(resolved) else {
+            return Vec::new();
+        };
+        self.links
+            .iter()
+            .filter(|(path, held)| *held == number && path.as_str() != resolved)
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    /// The mount point of the filesystem the resolved `path` lies on, and `None` for a path on
+    /// this tree's own storage.
+    fn mount_point_of(&self, path: &str) -> Option<String> {
+        self.mounts
+            .iter()
+            .find(|mount| mount.holds(path))
+            .map(|mount| mount.point.clone())
+    }
+
+    /// The path INSIDE the filesystem mounted at `point` that the resolved `path` names, for a
+    /// caller that has already resolved both — `path` itself where there is no mount.
+    fn mount_relative(&self, path: &str, point: Option<&str>) -> String {
+        let Some(point) = point else {
+            return path.to_string();
+        };
+        match self.mounts.iter().find(|mount| mount.point == point) {
+            Some(mount) => mount.source_of(path),
+            None => path.to_string(),
         }
     }
 
@@ -1488,7 +1883,193 @@ impl ShellVolume {
 
 #[cfg(test)]
 mod tests {
-    use super::{EntryKind, ShellVolume, VolumeLimits, ROOT};
+    use super::{EntryKind, LinkOutcome, ShellVolume, VolumeLimits, ROOT};
+
+    /// A tree holding one file at `/held` of two bytes, for the hard-link cases below.
+    fn with_a_file() -> ShellVolume {
+        let mut volume = ShellVolume::default();
+        assert!(volume.write("/held", "v1", false), "the file must be written");
+        volume
+    }
+
+    /// RULE: "the link() function shall create a new link (directory entry) for the existing
+    /// file" (POSIX.1 `link`) — so afterwards both names are names of ONE file: both report the
+    /// same number, both report a link count of two, a write through either is what the other
+    /// reads, and taking one away leaves the other with the file.
+    #[test]
+    fn a_hard_link_makes_two_names_of_one_file() {
+        let mut volume = with_a_file();
+        assert_eq!(
+            volume.link("/held", "/also"),
+            LinkOutcome::Linked,
+            "a link to a file of this tree is made"
+        );
+        assert_eq!(
+            volume.inode_of("/held"),
+            volume.inode_of("/also"),
+            "two names of one file report one number, got {} and {}",
+            volume.inode_of("/held"),
+            volume.inode_of("/also")
+        );
+        for name in ["/held", "/also"] {
+            assert_eq!(
+                volume.link_count(name),
+                2,
+                "case {name:?}: a file with two names reports two, got {}",
+                volume.link_count(name)
+            );
+            assert_eq!(
+                volume.read(name).as_deref(),
+                Some("v1"),
+                "case {name:?}: both names read the file"
+            );
+        }
+        // A write through ONE name is a write to the FILE.
+        assert!(volume.write("/also", "v2", false), "the write must happen");
+        assert_eq!(
+            volume.read("/held").as_deref(),
+            Some("v2"),
+            "a write through one name is what the other reads"
+        );
+        // ... and taking one name away leaves the other with the file.
+        assert!(volume.remove_file("/also"), "the name must be removed");
+        assert_eq!(
+            volume.read("/held").as_deref(),
+            Some("v2"),
+            "the surviving name keeps the file"
+        );
+        assert_eq!(
+            volume.link_count("/held"),
+            1,
+            "a file down to one name reports one, got {}",
+            volume.link_count("/held")
+        );
+    }
+
+    /// RULE: a file of ONE name reports a number of its own — the same number at every reading
+    /// of it, and never the number of another file or of a link.
+    #[test]
+    fn a_file_of_one_name_reports_a_number_of_its_own() {
+        let mut volume = with_a_file();
+        assert!(volume.write("/other", "x", false), "the second file");
+        assert_eq!(
+            volume.inode_of("/held"),
+            volume.inode_of("/held"),
+            "two readings of one path report one number"
+        );
+        assert_ne!(
+            volume.inode_of("/held"),
+            volume.inode_of("/other"),
+            "two files never report the same number"
+        );
+        assert_eq!(
+            volume.link_count("/held"),
+            1,
+            "a file nothing has linked has one name"
+        );
+        assert_eq!(
+            volume.link_count("/never-made"),
+            0,
+            "a path holding nothing has no name at all"
+        );
+        // A LINKED file's number comes from the link rather than from the path, so the two
+        // ranges can never meet.
+        assert!(volume.write("/a", "x", false), "a file to link");
+        assert_eq!(volume.link("/a", "/b"), LinkOutcome::Linked, "the link is made");
+        assert_ne!(
+            volume.inode_of("/a"),
+            volume.inode_of("/held"),
+            "a linked file's number is not a path's"
+        );
+    }
+
+    /// RULE: the refusals of a link are the filesystem's own — a name already held, a source
+    /// that is no file of this tree, a directory, and a path this tree does not accept.
+    #[test]
+    fn a_link_that_cannot_be_made_is_refused_as_the_filesystem_refuses_it() {
+        let mut volume = with_a_file();
+        assert!(volume.make_directories("/dir"), "the directory must be made");
+        assert!(volume.write("/taken", "x", false), "the held name");
+        // (case, from, to, the outcome)
+        let rows = [
+            ("a name already held", "/held", "/taken", LinkOutcome::Exists),
+            ("a source holding nothing", "/never-made", "/new", LinkOutcome::Absent),
+            ("a directory", "/dir", "/new", LinkOutcome::IsADirectory),
+            (
+                "a destination whose directory the tree has none of",
+                "/held",
+                "/no-such-directory/new",
+                LinkOutcome::Absent,
+            ),
+            ("a relative source", "held", "/new", LinkOutcome::Refused),
+            ("a relative destination", "/held", "new", LinkOutcome::Refused),
+        ];
+        for (case, from, to, expected) in rows {
+            let outcome = volume.link(from, to);
+            assert_eq!(
+                outcome, expected,
+                "case {case:?}: expected {expected:?}, got {outcome:?}"
+            );
+            assert_eq!(
+                volume.link_count("/held"),
+                1,
+                "case {case:?}: a link that was not made left the file with one name"
+            );
+        }
+    }
+
+    /// RULE: a path names a DESTINATION only where the machine's own network carries something
+    /// to it: the link-local block (where a machine's own identity and its role's credentials
+    /// are read, through the metadata client its programs are given rather than a socket) and a
+    /// port of zero are carried nowhere, so such a path is a FILE of this tree and not an
+    /// address.
+    #[test]
+    fn a_path_names_only_a_destination_this_network_carries_something_to() {
+        /// One row: the case, the path written, and the destination it names.
+        type Row = (&'static str, &'static str, Option<(&'static str, u16)>);
+        let rows: &[Row] = &[
+            (
+                "a port of the machine itself",
+                "/dev/tcp/127.0.0.1/8080",
+                Some(("127.0.0.1", 8080)),
+            ),
+            (
+                "a private address of the account",
+                "/dev/tcp/10.0.1.7/80",
+                Some(("10.0.1.7", 80)),
+            ),
+            (
+                "a name of the account",
+                "/dev/tcp/ip-10-0-1-7.ec2.internal/80",
+                Some(("ip-10-0-1-7.ec2.internal", 80)),
+            ),
+            ("the link-local block", "/dev/tcp/169.254.0.1/80", None),
+            ("its metadata address", "/dev/tcp/169.254.169.1/80", None),
+            ("the IPv6 link-local block", "/dev/tcp/fe80::1/80", None),
+            ("the rest of that block", "/dev/tcp/feb0::1/80", None),
+            ("a multicast group", "/dev/tcp/224.0.0.1/80", None),
+            ("the unspecified address", "/dev/tcp/0.0.0.0/80", None),
+            ("the broadcast address", "/dev/tcp/255.255.255.255/80", None),
+            ("the documentation block", "/dev/tcp/203.0.113.9/80", None),
+            ("a port of zero", "/dev/tcp/10.0.1.7/0", None),
+            ("no port at all", "/dev/tcp/10.0.1.7", None),
+            ("a path of this tree", "/var/tmp/held", None),
+        ];
+        for (case, path, expected) in rows {
+            let named = super::stream_address(path);
+            let expected = expected.map(|(host, port)| (host.to_string(), port));
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected {path:?} to name {expected:?}, got {named:?}"
+            );
+            // The datagram prefix is read the same way, over the same destinations.
+            let sent = super::datagram_address(&path.replace("/dev/tcp/", "/dev/udp/"));
+            assert_eq!(
+                sent, expected,
+                "case {case:?}: the datagram form must name {expected:?}, got {sent:?}"
+            );
+        }
+    }
 
     /// RULE: a path is resolved the way a machine resolves one — absolute, with empty, `.`
     /// and `..` segments resolved and `..` above the root staying at the root — and a

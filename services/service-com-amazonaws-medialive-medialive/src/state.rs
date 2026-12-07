@@ -386,7 +386,6 @@ pub mod managed_monitor_templates;
 pub use managed_monitor_templates::{
     is_published_id, listing_parts, published_groups, published_resource_message,
     published_templates, service_owned_arn, ListingParts, PublishedWriteRefusal,
-    FIRST_GROUP_PUBLISHED_AT_MILLIS,
 };
 
 /// The multiplex slice: its record, its bounds, its refusals, the store's

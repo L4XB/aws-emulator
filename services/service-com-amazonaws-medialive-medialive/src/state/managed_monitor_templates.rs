@@ -47,13 +47,15 @@
 //! * A template's `MetricName` is a metric the service named by its
 //!   `TargetResourceType` publishes to CloudWatch, which is what
 //!   `MetricName` requires ("Must be compatible with targetResourceType").
-//! * The ids are the CATALOG's: a published group is published under the id the
-//!   service assigns it, in the `aws-` form the `Id` member documents, and the
-//!   ids below are the ones the recordings of this catalog disclose (see
-//!   [`PublishedGroup::id`]). A published TEMPLATE's id is still assigned here,
-//!   in catalog order, because no recording discloses which published template
-//!   each of the service's template ids names — so an id names the same
-//!   published template on every call and in every process.
+//! * The ids are the CATALOG's: a published resource is published under the id
+//!   the service assigns it, in the `aws-` form the `Id` member documents, and
+//!   that id is carried with the entry rather than computed from where the entry
+//!   sits in this table (see [`PublishedGroup::id`] and
+//!   [`PublishedTemplate::id`]), so it keeps naming the same published resource
+//!   when the catalog gains or loses an entry elsewhere. The ids of the entries
+//!   the recordings of this catalog identify are the service's own; the rest are
+//!   this catalog's fixed assignments, because no recording discloses which
+//!   published template each remaining service id names.
 //! * The alarm settings (period, evaluation periods, datapoints, threshold,
 //!   missing-data treatment) and the prose of a template's `Description` are
 //!   likewise CHOSEN, as the [`super::offerings`] catalog's prices are: no AWS
@@ -80,26 +82,13 @@ use std::time::{Duration, SystemTime};
 
 use super::{CloudWatchAlarmTemplateGroupRecord, CloudWatchAlarmTemplateRecord};
 
-/// The instant the catalog publishes the FIRST group of [`CATALOG`] at, in
-/// milliseconds since the Unix epoch — 2024-04-09T16:15:25.342Z, the published
-/// instant the recordings of this catalog report for the group they disclose it
-/// for (`AWS-CloudFrontGeneralWorkflows`). This is ONE group's instant, not the
-/// catalog's: each published group carries its own
-/// ([`PublishedGroup::published_at_millis`]), and the other rows are written as
-/// offsets from this one, which keeps the whole catalog inside one publication
-/// window while no two groups share an instant.
-///
-/// FIXED, and deliberately not the instant the account's store came up: these
-/// records are not created by anything this process does, so a value taken from
-/// the local clock would make one published entry report a different `CreatedAt`
-/// on every run. Milliseconds rather than seconds because `__timestampIso8601`
-/// carries `@timestampFormat("date-time")`, which reports an instant to
-/// sub-second precision, and a published instant is reported exactly as the
-/// catalog holds it.
-pub const FIRST_GROUP_PUBLISHED_AT_MILLIS: u64 = 1_712_679_325_342;
-
 /// A published instant, in milliseconds since the Unix epoch, as a
 /// [`SystemTime`].
+///
+/// Milliseconds rather than seconds because `__timestampIso8601` carries
+/// `@timestampFormat("date-time")`, which reports an instant to sub-second
+/// precision, and a published instant is reported exactly as the catalog holds
+/// it.
 fn published_at(millis: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_millis(millis)
 }
@@ -119,13 +108,6 @@ pub fn service_owned_arn(region: &str, resource: &str) -> String {
 /// The prefix every published id carries, as the `Id` members document it
 /// ("AWS provided template groups have ids that start with `aws-`").
 const PUBLISHED_ID_PREFIX: &str = super::template_scope::AWS_PROVIDED_ID_PREFIX;
-
-/// The id of the published template at `position` in the catalog's template
-/// sequence, counting from one — in the digit range of its own that keeps the
-/// group and template id spaces apart, as the account's own mints do.
-fn template_id(position: usize) -> String {
-    format!("{PUBLISHED_ID_PREFIX}{:07}", 2_000_000 + position)
-}
 
 /// Whether `id` names a resource of this published catalog rather than one the
 /// account created.
@@ -229,6 +211,23 @@ pub fn published_resource_message(resource_type: &str, identifier: &str) -> Stri
 /// [`CloudWatchAlarmTemplateRecord`].
 #[derive(Debug, Clone, Copy)]
 pub struct PublishedTemplate {
+    /// The `Id` the service publishes this template under, in the `aws-` form
+    /// the `Id` member documents for a published resource ("AWS provided
+    /// templates have ids that start with `aws-`") — the prefix and seven
+    /// digits, which is all `__stringMin7Max11PatternAws097` admits.
+    ///
+    /// Carried with the ROW, exactly as a published group's id is, and never
+    /// computed from where the row sits in [`CATALOG`]: a published id is opaque
+    /// data the service assigns to that one entry, which a client pins a
+    /// template by (an alarm set attached to a signal map, infrastructure that
+    /// records the ARN built from it), so it has to keep naming the same
+    /// published template when the catalog gains or loses an entry elsewhere.
+    /// The ids of the entries the recordings of this catalog identify are the
+    /// ids the service publishes THOSE entries under; the rest are this
+    /// catalog's own fixed assignments, as its alarm settings are (see the
+    /// module docs), because no recording discloses which published template
+    /// each remaining service id names.
+    pub id: &'static str,
     /// The `CloudWatchAlarmTemplateTargetResourceType` the template generates
     /// alarms for, spelled as the model declares it.
     pub target_resource_type: &'static str,
@@ -274,14 +273,16 @@ pub struct PublishedGroup {
     /// templates inside it report as their `CreatedAt` and `ModifiedAt` — in
     /// milliseconds since the Unix epoch.
     ///
-    /// Carried per group rather than once for the catalog: each published group
-    /// was published at its own instant, so each reports its own, and a client
-    /// that orders or filters the catalog by `CreatedAt` tells the groups apart.
-    /// The instant of the group the recordings of this catalog disclose one for
-    /// is that instant ([`FIRST_GROUP_PUBLISHED_AT_MILLIS`]); the rest are CHOSEN,
-    /// as this catalog's alarm settings are — no recording discloses them — each
-    /// a fixed offset inside the same publication window, written as that offset
-    /// so the table shows at a glance that no two groups share an instant.
+    /// Carried per group rather than once for the catalog, and written as the
+    /// absolute instant it is rather than as a distance from another group's:
+    /// each published group was published at its own instant, so each reports
+    /// its own, and a client that orders or filters the catalog by `CreatedAt`
+    /// tells the groups apart. The instants the recordings of this catalog
+    /// disclose are those groups' published instants; the rest are CHOSEN, as
+    /// this catalog's alarm settings are — no recording discloses them — each a
+    /// fixed instant inside the publication window the disclosed ones evidence,
+    /// which spans the months the catalog was published over rather than one
+    /// minute, and no two groups share one.
     pub published_at_millis: u64,
     pub templates: &'static [PublishedTemplate],
 }
@@ -425,9 +426,12 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-1160891",
         name: "AWS-CloudFrontGeneralWorkflows",
-        published_at_millis: FIRST_GROUP_PUBLISHED_AT_MILLIS,
+        // 2024-04-09T16:15:25.342Z, the instant the recordings of this catalog
+        // report this group's `createdAt` as.
+        published_at_millis: 1_712_679_325_342,
         templates: &[
             PublishedTemplate {
+                id: "aws-0418274",
                 target_resource_type: target_resource_type::CLOUDFRONT_DISTRIBUTION,
                 metric_name: "4xxErrorRate",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -439,6 +443,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-7205513",
                 target_resource_type: target_resource_type::CLOUDFRONT_DISTRIBUTION,
                 metric_name: "5xxErrorRate",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -454,9 +459,10 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-4336130",
         name: "AWS-MediaConnectArqProtocolWorkflows",
-        published_at_millis: FIRST_GROUP_PUBLISHED_AT_MILLIS + 12_481,
+        published_at_millis: 1_724_173_552_311,
         templates: &[
             PublishedTemplate {
+                id: "aws-2964180",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourceNotRecoveredPackets",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -468,6 +474,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-5831027",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourceRoundTripTime",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -479,6 +486,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-0672941",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourceDisconnects",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -490,6 +498,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-8140356",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourcePacketLossPercent",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -501,6 +510,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-3507698",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourceConnected",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -516,9 +526,10 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-2587288",
         name: "AWS-MediaConnectCdiJpegxsWorkflows",
-        published_at_millis: FIRST_GROUP_PUBLISHED_AT_MILLIS + 24_903,
+        published_at_millis: 1_727_884_099_620,
         templates: &[
             PublishedTemplate {
+                id: "aws-6218473",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourcePacketLossPercent",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -530,6 +541,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-1093562",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourceConnected",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -541,6 +553,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::BREACHING,
             },
             PublishedTemplate {
+                id: "aws-9471205",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourceBitRate",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -556,9 +569,10 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-5128237",
         name: "AWS-MediaConnectInputFailoverWorkflows",
-        published_at_millis: FIRST_GROUP_PUBLISHED_AT_MILLIS + 37_264,
+        published_at_millis: 1_731_611_578_443,
         templates: &[
             PublishedTemplate {
+                id: "aws-0735914",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "FailoverSwitches",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -570,6 +584,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-4602158",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourceConnected",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -581,6 +596,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::BREACHING,
             },
             PublishedTemplate {
+                id: "aws-7318940",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourcePacketLossPercent",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -592,6 +608,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-2184637",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourceNotRecoveredPackets",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -603,6 +620,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-5940713",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourceBitRate",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -614,6 +632,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::BREACHING,
             },
             PublishedTemplate {
+                id: "aws-8276054",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourceDisconnects",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -629,9 +648,10 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-3414886",
         name: "AWS-MediaConnectRtpWorkflows",
-        published_at_millis: FIRST_GROUP_PUBLISHED_AT_MILLIS + 49_852,
+        published_at_millis: 1_724_173_594_078,
         templates: &[
             PublishedTemplate {
+                id: "aws-1627083",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourceNotRecoveredPackets",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -643,6 +663,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-6835421",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourceTSSyncLoss",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -654,6 +675,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-3092756",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourceContinuityCounter",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -665,6 +687,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-9514028",
                 target_resource_type: target_resource_type::MEDIACONNECT_FLOW,
                 metric_name: "SourcePacketLossPercent",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -680,9 +703,10 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-4237617",
         name: "AWS-MediaLiveMultiplexWorkflows",
-        published_at_millis: FIRST_GROUP_PUBLISHED_AT_MILLIS + 62_117,
+        published_at_millis: 1_736_268_011_236,
         templates: &[
             PublishedTemplate {
+                id: "aws-0869312",
                 target_resource_type: target_resource_type::MEDIALIVE_MULTIPLEX,
                 metric_name: "ActiveAlerts",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -694,6 +718,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-4175903",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "ChannelInputErrorSeconds",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -705,6 +730,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-7042861",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "InputLossSeconds",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -716,6 +742,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-2538170",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "DroppedFrames",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -727,6 +754,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-6391427",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "FillMsec",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -738,6 +766,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-9803154",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "PrimaryInputActive",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -749,6 +778,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::BREACHING,
             },
             PublishedTemplate {
+                id: "aws-1456279",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "InputVideoFrameRate",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -760,6 +790,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::BREACHING,
             },
             PublishedTemplate {
+                id: "aws-5287046",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "SvqTime",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -775,9 +806,10 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-5775786",
         name: "AWS-MediaLiveToMediaPackageWorkflows",
-        published_at_millis: FIRST_GROUP_PUBLISHED_AT_MILLIS + 74_589,
+        published_at_millis: 1_712_679_281_905,
         templates: &[
             PublishedTemplate {
+                id: "aws-3728195",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "Output4xxErrors",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -789,6 +821,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-8064532",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "Output5xxErrors",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -800,6 +833,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-1935274",
                 target_resource_type: target_resource_type::MEDIAPACKAGE_CHANNEL,
                 metric_name: "IngressResponseTime",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -811,6 +845,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-6480913",
                 target_resource_type: target_resource_type::MEDIAPACKAGE_ORIGIN_ENDPOINT,
                 metric_name: "EgressResponseTime",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -821,11 +856,15 @@ pub const CATALOG: &[PublishedGroup] = &[
                 threshold: 1000.0,
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
+            // One of the two published templates a recording of the catalog
+            // identifies: its published id, and the metric, period and statistic
+            // it reports, are carried as that recording reports them.
             PublishedTemplate {
+                id: "aws-0563153",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "InputLossSeconds",
                 comparison_operator: comparison_operator::GREATER_THAN,
-                statistic: statistic::SUM,
+                statistic: statistic::MAXIMUM,
                 period: 60,
                 evaluation_periods: 1,
                 datapoints_to_alarm: 1,
@@ -833,6 +872,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-9247608",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "ActiveAlerts",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -844,6 +884,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-2609475",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "DroppedFrames",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -855,6 +896,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-7153860",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "FillMsec",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -866,6 +908,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-4318592",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "PrimaryInputActive",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -877,6 +920,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::BREACHING,
             },
             PublishedTemplate {
+                id: "aws-8795031",
                 target_resource_type: target_resource_type::MEDIAPACKAGE_CHANNEL,
                 metric_name: "IngressRequestCount",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -888,6 +932,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-3064728",
                 target_resource_type: target_resource_type::MEDIAPACKAGE_ORIGIN_ENDPOINT,
                 metric_name: "EgressRequestCount",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -903,9 +948,12 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-1484347",
         name: "AWS-MediaLiveUdpAndRtmpWorkflows",
-        published_at_millis: FIRST_GROUP_PUBLISHED_AT_MILLIS + 86_932,
+        // 2024-04-09T16:13:16.138Z, the instant the recordings of this catalog
+        // report this group's `createdAt` as.
+        published_at_millis: 1_712_679_196_138,
         templates: &[
             PublishedTemplate {
+                id: "aws-5612309",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "ActiveAlerts",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -917,6 +965,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-0948176",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "InputVideoFrameRate",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -928,6 +977,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::BREACHING,
             },
             PublishedTemplate {
+                id: "aws-7523614",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "FillMsec",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -939,6 +989,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-2870439",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "DroppedFrames",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -949,9 +1000,11 @@ pub const CATALOG: &[PublishedGroup] = &[
                 threshold: 0.0,
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
-            // The one published template of this group a recording of the
-            // catalog discloses the settings of, carried as it reports them.
+            // One of the two published templates a recording of the catalog
+            // identifies: its published id and every setting that recording
+            // reports are carried as it reports them.
             PublishedTemplate {
+                id: "aws-0253256",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "ChannelInputErrorSeconds",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -963,6 +1016,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::MISSING,
             },
             PublishedTemplate {
+                id: "aws-6107382",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "InputLossSeconds",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -974,6 +1028,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-9385017",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "PrimaryInputActive",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -985,6 +1040,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::BREACHING,
             },
             PublishedTemplate {
+                id: "aws-1702948",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "SvqTime",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -996,6 +1052,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-4836150",
                 target_resource_type: target_resource_type::MEDIALIVE_CHANNEL,
                 metric_name: "NetworkOut",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -1011,9 +1068,10 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-2520023",
         name: "AWS-MediaPackageGeneralWorkflows",
-        published_at_millis: FIRST_GROUP_PUBLISHED_AT_MILLIS + 99_304,
+        published_at_millis: 1_718_115_727_864,
         templates: &[
             PublishedTemplate {
+                id: "aws-8521064",
                 target_resource_type: target_resource_type::MEDIAPACKAGE_CHANNEL,
                 metric_name: "IngressResponseTime",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -1025,6 +1083,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-3917246",
                 target_resource_type: target_resource_type::MEDIAPACKAGE_ORIGIN_ENDPOINT,
                 metric_name: "EgressRequestCount",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -1036,6 +1095,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-0684593",
                 target_resource_type: target_resource_type::MEDIAPACKAGE_ORIGIN_ENDPOINT,
                 metric_name: "EgressResponseTime",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -1051,9 +1111,13 @@ pub const CATALOG: &[PublishedGroup] = &[
     PublishedGroup {
         id: "aws-3840949",
         name: "AWS-MediaTailorAdInsertionWorkflows",
-        published_at_millis: FIRST_GROUP_PUBLISHED_AT_MILLIS + 111_776,
+        // 2025-02-18T18:31:29.397Z, the instant the recordings of this catalog
+        // report this group's `createdAt` as — months after the first groups
+        // above, which is what shows the catalog was published incrementally.
+        published_at_millis: 1_739_903_489_397,
         templates: &[
             PublishedTemplate {
+                id: "aws-7290618",
                 target_resource_type: target_resource_type::MEDIATAILOR_PLAYBACK_CONFIGURATION,
                 metric_name: "AdDecisionServer.Errors",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -1065,6 +1129,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-2046783",
                 target_resource_type: target_resource_type::MEDIATAILOR_PLAYBACK_CONFIGURATION,
                 metric_name: "AdDecisionServer.Timeouts",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -1076,6 +1141,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-5739021",
                 target_resource_type: target_resource_type::MEDIATAILOR_PLAYBACK_CONFIGURATION,
                 metric_name: "Avail.FillRate",
                 comparison_operator: comparison_operator::LESS_THAN,
@@ -1087,6 +1153,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-9168354",
                 target_resource_type: target_resource_type::MEDIATAILOR_PLAYBACK_CONFIGURATION,
                 metric_name: "Origin.Errors",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -1098,6 +1165,7 @@ pub const CATALOG: &[PublishedGroup] = &[
                 treat_missing_data: treat_missing_data::NOT_BREACHING,
             },
             PublishedTemplate {
+                id: "aws-4025697",
                 target_resource_type: target_resource_type::MEDIATAILOR_PLAYBACK_CONFIGURATION,
                 metric_name: "AdDecisionServer.Latency",
                 comparison_operator: comparison_operator::GREATER_THAN,
@@ -1148,7 +1216,7 @@ pub fn published_templates(region: &str) -> Vec<CloudWatchAlarmTemplateRecord> {
     for group in CATALOG {
         let published = published_at(group.published_at_millis);
         for template in group.templates {
-            let id = template_id(templates.len() + 1);
+            let id = template.id.to_string();
             templates.push(CloudWatchAlarmTemplateRecord {
                 arn: service_owned_arn(region, &format!("cloudwatch-alarm-template:{id}")),
                 id,

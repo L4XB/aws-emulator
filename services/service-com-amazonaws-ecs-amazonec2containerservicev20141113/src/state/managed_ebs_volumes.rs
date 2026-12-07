@@ -470,7 +470,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             name: Some(ATTACHMENT_DETAIL_VOLUME_ID.to_string()),
             value: Some(volume_id.to_string()),
         });
-        task.version += 1;
     }
 
     /// Every managed Amazon EBS volume this store still holds for a task that has STOPPED:
@@ -544,7 +543,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             ATTACHMENT_STATUS_DETACHED.to_string()
         };
         attachment.next_status_due_at = None;
-        task.version += 1;
     }
 }
 

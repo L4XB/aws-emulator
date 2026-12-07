@@ -588,13 +588,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // started by the same pass that started the container it waits on.
             let reached: Vec<ContainerReading> =
                 task.containers.iter().map(ContainerReading::of).collect();
-            let mut changed = false;
             for container in &mut task.containers {
                 if container.last_status == STATUS_PENDING
                     && container_dependencies_met(&container.depends_on, &reached)
                 {
                     container.advance_to(STATUS_RUNNING);
-                    changed = true;
                 }
                 // The agent probes a container that is RUNNING, however it got there — the
                 // gate above, or the agent's own report of it
@@ -606,11 +604,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         health.begin(now);
                     }
                 }
-            }
-            if changed {
-                // "Every time a task experiences a change ... the version counter is
-                // incremented."
-                task.version += 1;
             }
         }
     }
@@ -999,11 +992,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             let Some(health) = container.health.as_mut() else {
                 return;
             };
-            if health.record(passed, now) {
-                // "Every time a task experiences a change ... the version counter is
-                // incremented" — a reading that did not move is not a change.
-                task.version += 1;
-            }
+            health.record(passed, now);
             return;
         }
     }

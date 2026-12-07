@@ -356,13 +356,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The task definition the task set runs is a REGIONAL resource too, and its reference
         // member takes "the full Amazon Resource Name (ARN)" of one, so an ARN of another
         // Region or another account names a revision this endpoint owns none of
-        // ([`crate::state::task_definition_arn_violation`], whose sentence names this member).
+        // ([`crate::state::request_arn_violation`], the sentence every ARN this request
+        // carries earns — the subject of this call is the TASK SET it creates, not that
+        // revision).
         if let Some(message) =
-            crate::state::task_definition_arn_violation(ctx, Some(input.task_definition.as_str()))
+            crate::state::request_arn_violation(ctx, Some(input.task_definition.as_str()))
         {
             return Err(CreateTaskSetErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(message),
+                    message: Some(message.to_string()),
                 },
             )
             .into());

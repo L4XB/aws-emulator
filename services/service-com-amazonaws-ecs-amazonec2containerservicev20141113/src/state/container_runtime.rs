@@ -839,9 +839,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             }
             container.advance_to(STATUS_STOPPED);
             let essential = container.essential;
-            // "Every time a task experiences a change ... the version counter is
-            // incremented."
-            task.version += 1;
             if essential && task.work_is_running() && task.work_done_due_at.is_none() {
                 task.finish_work(at);
             }
@@ -881,9 +878,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             };
             if container.reason.is_none() {
                 container.reason = Some(detail);
-                // "Every time a task experiences a change ... the version counter is
-                // incremented."
-                task.version += 1;
             }
             return;
         }

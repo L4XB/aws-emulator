@@ -27,7 +27,8 @@
 //!
 //! The wire half of each added member is asserted by the suite that owns its resource: the
 //! deployment counters and `scale`/`stabilityStatus` by [`crate::service_run_state`], the
-//! task's provisioned size by [`crate::task_platform_and_sizing`], `scalingApproach` by
+//! task's provisioned size by [`crate::task_platform_and_sizing`], its `taskComputeId` by
+//! [`crate::task_compute_and_interface_dns`], `scalingApproach` by
 //! [`crate::capacity_providers`], `previousStatus` by
 //! [`crate::task_definition_deregistration`], the gateway's `resourceManagementType` by
 //! [`crate::gateway_network_placement`], and the relaxed deployment-configuration
@@ -77,7 +78,7 @@ const LOCAL_SHAPES: &[(&str, &[&str])] = &[
     ),
     (
         "com.amazonaws.ecs#Task",
-        &["provisionedCpu", "provisionedMemory"],
+        &["provisionedCpu", "provisionedMemory", "taskComputeId"],
     ),
     ("com.amazonaws.ecs#TaskDefinition", &["previousStatus"]),
     ("com.amazonaws.ecs#ManagedScaling", &["scalingApproach"]),

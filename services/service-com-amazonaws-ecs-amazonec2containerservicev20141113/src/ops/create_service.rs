@@ -479,6 +479,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And each `memberOf` entry has to state an expression of the cluster query language:
+        // it is a predicate over the cluster's container instances, so text that language
+        // cannot read holds the placement to nothing
+        // ([`crate::state::member_of_expression_violation`]).
+        if let Some(message) = crate::state::member_of_expression_violation(
+            input.placement_constraints.as_deref().unwrap_or_default(),
+        ) {
+            return Err(
+                CreateServiceErrorModeled::InvalidParameterException(InvalidParameterException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
         // "The platform version that your tasks in the service are running on ... If one
         // isn't specified, the LATEST platform version is used": a version Fargate once
         // published and has since RETIRED is no longer one any account may place tasks on,
@@ -655,13 +670,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The task definition the service runs is a REGIONAL resource too, and its reference
         // member takes "the full Amazon Resource Name (ARN)" of one, so an ARN of another
         // Region or another account names a revision this endpoint owns none of
-        // ([`crate::state::task_definition_arn_violation`], whose sentence names this member).
+        // ([`crate::state::request_arn_violation`], the sentence every ARN this request
+        // carries earns — the subject of this call is the SERVICE it creates, not that
+        // revision).
         if let Some(message) =
-            crate::state::task_definition_arn_violation(ctx, input.task_definition.as_deref())
+            crate::state::request_arn_violation(ctx, input.task_definition.as_deref())
         {
             return Err(CreateServiceErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(message),
+                    message: Some(message.to_string()),
                 },
             )
             .into());

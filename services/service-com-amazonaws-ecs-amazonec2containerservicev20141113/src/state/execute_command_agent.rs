@@ -73,7 +73,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 continue;
             }
             let reaches = reaching.contains(&task.task_arn);
-            let mut changed = false;
             for container in &mut task.containers {
                 let stage = agent_stage(&container.last_status, reaches);
                 if !container
@@ -87,7 +86,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         reason: None,
                         last_started_at: (stage == STATUS_RUNNING).then(|| reported_instant(now)),
                     });
-                    changed = true;
                     continue;
                 }
                 let Some(agent) = container
@@ -113,12 +111,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     agent.last_started_at = Some(reported_instant(now));
                 }
                 agent.last_status = stage;
-                changed = true;
-            }
-            if changed {
-                // "Every time a task experiences a change ... the version counter is
-                // incremented."
-                task.version += 1;
             }
         }
     }

@@ -30,7 +30,7 @@ shape of that name.
 |---|---|---|---|
 | `Service` | `version`, `runStatus`, `extendDeploymentTimePeriod` | `src/ops/types/service_report_types.rs` | `crate::state`'s one service projection, so a create, an update and a read cannot disagree |
 | `Deployment` | `healthyTaskCount`, `failedLaunchTaskCount`, `replacedTaskCount`, `totalFailedTasks`, `scale`, `stabilityStatus` | `src/ops/types/service_report_types.rs` | the same projection: every counter is read off the task records the deployment holds |
-| `Task` | `provisionedCpu`, `provisionedMemory` | `src/ops/types/task_report_types.rs` | `TaskRecord::provisioned_size`, read off the task's own reported size |
+| `Task` | `provisionedCpu`, `provisionedMemory`, `taskComputeId` | `src/ops/types/task_report_types.rs` | `TaskRecord::provisioned_size`, read off the task's own reported size, and `crate::state::task_compute_id`, the id of the compute the task is allocated |
 | `TaskDefinition` | `previousStatus` | `src/ops/types/task_definition_report_types.rs` | `TaskDefinitionRecord::transition_view`, the status the revision held when the call arrived |
 | `ManagedScaling` | `scalingApproach` | `src/ops/types/managed_scaling_types.rs` | `crate::state::stored_managed_scaling`, the one rule every path that stores a provider runs |
 | `Gateway` | `resourceManagementType` | `src/ops/types/gateway_report_types.rs` | `GatewayRecord::resource_management_type`, read off the gateway's own provenance by the one projection every gateway read runs |

@@ -295,7 +295,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut guard = state.lock();
             guard.advance_clock(now);
 
-            if !guard.has_active_cluster(&region, &cluster_name) {
+            // The `cluster` of this request only SCOPES the task the session is opened on —
+            // the subject of the call is that task's container — so the cluster is resolved
+            // as a reference and nothing more: a record this account still holds, in the
+            // status a delete leaves it in, is a reference that RESOLVES
+            // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::holds_cluster`]),
+            // so the call goes on to resolve its own subject and reports THAT — the task it
+            // cannot find — exactly as the stop of a task does
+            // (`crate::ops::stop_task`). The cluster-scope refusal is left to a reference
+            // that resolves to no cluster record at all, which scopes nothing
+            // ([`crate::refuse_cluster_scope`]).
+            if !guard.holds_cluster(&region, &cluster_name) {
                 return Err(crate::refuse_cluster_scope!(
                     ExecuteCommandErrorModeled,
                     guard.cluster(&region, &cluster_name)

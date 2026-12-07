@@ -1867,6 +1867,5 @@ impl TaskRecord {
                 }
             }
         }
-        self.version += 1;
     }
 }

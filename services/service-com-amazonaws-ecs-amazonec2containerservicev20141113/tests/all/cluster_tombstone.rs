@@ -981,13 +981,12 @@ async fn a_tombstoned_cluster_is_no_longer_a_cluster_an_operation_can_work_in() 
     // resolves a `cluster` to WORK IN. The READS that answer ABOUT the record answer instead —
     // the describes that answer per NAME report its names as `MISSING` failures, and the
     // listings of the cluster's own tasks and services answer with the records there are left
-    // to list: their own tables below.
-    let rows: [TombstoneRow; 6] = [
+    // to list: their own tables below. A call whose own SUBJECT is a task the request
+    // references is not one of them either: the tombstone resolves, so such a call goes on to
+    // resolve its subject and reports THAT (`crate::task_subject_cluster_scope`).
+    let rows: [TombstoneRow; 5] = [
         ("RunTask", |cluster| {
             json!({ "cluster": cluster, "taskDefinition": "gonefamily" })
-        }),
-        ("StopTask", |cluster| {
-            json!({ "cluster": cluster, "task": "a".repeat(32) })
         }),
         ("CreateService", |cluster| {
             json!({

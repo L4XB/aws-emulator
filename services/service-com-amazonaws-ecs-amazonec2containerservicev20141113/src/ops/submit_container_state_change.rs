@@ -327,9 +327,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(bindings) = input.network_bindings.clone() {
                 container.network_bindings = bindings;
             }
-            // `Task$version`: "Every time a task experiences a change ... the version
-            // counter is incremented" — and a container of it changing is such a change.
-            task.version += 1;
         }
         // An ESSENTIAL container this report has just stopped takes the TASK with it: "if the
         // essential parameter of a container is marked as true, and that container fails or
@@ -337,6 +334,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::TaskRecord::stop_on_reported_container_exit`], which is the same
         // stop an exit this emulator observed itself records).
         task.stop_on_reported_container_exit(now);
+
+        // `Task$version`: "every time a task experiences a change that starts a CloudWatch
+        // event, the version counter is incremented" — so the counter moves where this store
+        // turns a change into that event, under the same guard the report was applied under
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::record_task_state_changes`]):
+        // a report that only moved a CONTAINER moves the counter when it moved the task with
+        // it, and a retry of a report that landed moves neither.
+        guard.record_task_state_changes(now);
 
         Ok(SubmitContainerStateChangeOutput {
             acknowledgment: Some(crate::state::STATE_CHANGE_ACKNOWLEDGMENT.to_string()),

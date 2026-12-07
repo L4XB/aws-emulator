@@ -196,6 +196,40 @@ pub fn placement_strategy_field_violation(strategies: &[PlacementStrategy]) -> O
         .map(|strategy| binpack_field_message(strategy.field.as_deref().unwrap_or_default()))
 }
 
+/// `InvalidParameterException$message` for a `memberOf` constraint whose `expression` is no
+/// expression of the cluster query language.
+///
+/// `PlacementConstraint$expression` is "a cluster query language expression to apply to the
+/// constraint", so text that language cannot read states no predicate over the candidates at
+/// all. The one variable part is the expression the request carried, quoted as it carried it:
+/// that text is what the caller has to change, and a request may state several constraints.
+pub fn member_of_expression_message(expression: &str) -> String {
+    format!("memberOf expression '{expression}' is invalid.")
+}
+
+/// The refusal a `placementConstraints` list earns when a `memberOf` entry of it states text
+/// the cluster query language cannot read, or `None` when every expression it states reads.
+///
+/// Every operation that takes the member — `RunTask`, `CreateService`, `UpdateService` —
+/// is held to it before anything is placed or stored: an expression is a
+/// PREDICATE over the cluster's container instances
+/// ([`super::cluster_query_language::reads_as_member_of_expression`] is what reads one), and a
+/// placement held to a predicate that cannot be read could never be made, so the request is
+/// refused rather than accepted and placed nowhere. The FIRST offending entry is the one
+/// reported, since the sentence quotes one expression.
+///
+/// An entry carrying NO expression states no predicate to read, and is left to the rules that
+/// own the member's presence ([`member_of_expressions`] is what narrows the candidates).
+pub fn member_of_expression_violation(constraints: &[PlacementConstraint]) -> Option<String> {
+    constraints
+        .iter()
+        .filter(|constraint| constraint.r#type.as_deref() == Some(PLACEMENT_CONSTRAINT_MEMBER_OF))
+        .filter_map(|constraint| constraint.expression.as_deref())
+        .filter(|expression| !expression.trim().is_empty())
+        .find(|expression| !reads_as_member_of_expression(expression.trim()))
+        .map(member_of_expression_message)
+}
+
 /// The `memberOf` expressions `constraints` holds a placement to, in the order they were
 /// stated.
 ///

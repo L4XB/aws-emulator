@@ -318,12 +318,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .tasks
                         .get_mut(&task_arn)
                         .expect("the task was just found in this cluster");
-                    if task.protection_expires_at != expires_at {
-                        task.protection_expires_at = expires_at;
-                        // `Task$version`: "Every time a task experiences a change ... the
-                        // version counter is incremented."
-                        task.version += 1;
-                    }
+                    // "The epoch time when protection for the task will expire": the instant
+                    // this call resolved, whether it turned protection on, moved the window or
+                    // turned it off ([`crate::state::TaskRecord::protection_view`] is what
+                    // reports it back).
+                    task.protection_expires_at = expires_at;
                     protected_tasks.push(task.protection_view());
                 }
                 // An entry that resolves to no task is reported under the TASK's own id,

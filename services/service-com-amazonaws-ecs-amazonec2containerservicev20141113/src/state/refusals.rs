@@ -1024,6 +1024,32 @@ pub fn enum_value_message(member_path: &str, accepted: &[String]) -> String {
     value_set_message(&member_words(member_path), &ascending)
 }
 
+/// `InvalidParameterException$message` for a member whose value the OPERATION does not
+/// accept, though the member's own value set admits it: the fixed words and the member as
+/// the API publishes its name — `Invalid value for <member>`.
+///
+/// Neither the value nor the rule it broke is stated: a caller that sent the value has it
+/// already, and the member is what tells it which value to change. Told apart from
+/// [`invalid_parameter_member_message`], which is what a member the request may not carry
+/// AT ALL earns, and from [`value_set_message`], which is what a value outside the member's
+/// OWN set earns.
+pub fn invalid_member_value_message(member: &str) -> String {
+    format!("Invalid value for {member}")
+}
+
+/// `InvalidParameterException$message` for a placement that asks for the SERVICE tag set on
+/// a task no service placed.
+///
+/// `RunTask$propagateTags`: "An error will be received if you specify the SERVICE option
+/// when running a task" — a task a client places itself belongs to no service, so there is
+/// no service tag set to copy from, whichever operation places it. The value is one the
+/// member's own enum admits and this call does not, so the refusal is the sentence that
+/// states exactly that ([`invalid_member_value_message`]), naming
+/// [`PROPAGATE_TAGS_MEMBER`].
+pub fn propagate_tags_service_message() -> String {
+    invalid_member_value_message(PROPAGATE_TAGS_MEMBER)
+}
+
 /// `InvalidParameterException$message` for a member whose value an operation will not take,
 /// where the whole sentence is the fixed words and the MEMBER as the API publishes its name:
 /// `Invalid parameter: <Member>`.

@@ -407,9 +407,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .tasks
             .get_mut(&task_arn)
             .expect("the task was just found in this cluster");
-        // `Task$version`: "Every time a task experiences a change ... the version counter
-        // is incremented" — so a report that moves nothing leaves the counter alone.
-        let mut changed = false;
 
         if let Some(reported) = input.status.as_deref() {
             // "The status of the state change request", weighed against the stage the task
@@ -422,7 +419,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let stale = crate::state::task_report_does_not_advance(reported, &task.last_status);
             if !stale {
                 task.last_status = reported.to_string();
-                changed = true;
                 // The agent's word overtakes what the clock still owed this task: a stage
                 // it has been reported AT cannot fall due again. The instants that stage
                 // carries are the instant of the report that reached it.
@@ -502,7 +498,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     != Some(crate::state::timestamp_key(instant))
                 {
                     *stored = Some(instant);
-                    changed = true;
                 }
             }
         }
@@ -542,7 +537,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(bindings) = change.network_bindings {
                 container.network_bindings = bindings;
             }
-            changed = true;
         }
 
         // "The details for the managed agent that's associated with the task": the agent
@@ -576,9 +570,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             else {
                 continue;
             };
-            if agent.last_status != change.status || agent.reason != change.reason {
-                changed = true;
-            }
             // `ManagedAgent$lastStartedAt`: "when the managed agent was last started" —
             // the instant of the report that puts it at running, each time it gets there
             // from somewhere else.
@@ -604,18 +595,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             if attachment.status != status {
                 attachment.status = status;
-                changed = true;
             }
-        }
-
-        if changed {
-            task.version += 1;
         }
 
         // And an ESSENTIAL container one of those entries has just stopped takes the TASK
         // with it, exactly as it does when the agent reports that container on its own
         // ([`crate::state::TaskRecord::stop_on_reported_container_exit`]).
         task.stop_on_reported_container_exit(now);
+
+        // `Task$version`: "every time a task experiences a change that starts a CloudWatch
+        // event, the version counter is incremented" — so the counter moves where this
+        // store turns a change into that event, under the same guard the report was applied
+        // under ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::record_task_state_changes`]).
+        // A report that moved nothing leaves the counter where it was, which is what makes
+        // the agent's at-least-once delivery safe.
+        guard.record_task_state_changes(now);
 
         // The status this report put the task in is an `ECS Task State Change` on the
         // account's default event bus ([`crate::state::publish_task_state_changes`]). The

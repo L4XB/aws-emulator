@@ -418,13 +418,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The task definition the service is moved to is a REGIONAL resource too, and its
         // reference member takes "the full Amazon Resource Name (ARN)" of one, so an ARN of
         // another Region or another account names a revision this endpoint owns none of
-        // ([`crate::state::task_definition_arn_violation`], whose sentence names this member).
+        // ([`crate::state::request_arn_violation`], the sentence every ARN this request
+        // carries earns — the subject of this call is the SERVICE it updates, not that
+        // revision).
         if let Some(message) =
-            crate::state::task_definition_arn_violation(ctx, input.task_definition.as_deref())
+            crate::state::request_arn_violation(ctx, input.task_definition.as_deref())
         {
             return Err(UpdateServiceErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(message),
+                    message: Some(message.to_string()),
                 },
             )
             .into());
@@ -504,6 +506,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // against, exactly as at create ([`crate::state::placement_strategy_field_violation`]).
         if let Some(message) = crate::state::placement_strategy_field_violation(
             input.placement_strategy.as_deref().unwrap_or_default(),
+        ) {
+            return Err(
+                UpdateServiceErrorModeled::InvalidParameterException(InvalidParameterException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+        // And a `memberOf` entry a request NAMES has to state an expression of the cluster
+        // query language, exactly as at create
+        // ([`crate::state::member_of_expression_violation`]).
+        if let Some(message) = crate::state::member_of_expression_violation(
+            input.placement_constraints.as_deref().unwrap_or_default(),
         ) {
             return Err(
                 UpdateServiceErrorModeled::InvalidParameterException(InvalidParameterException {

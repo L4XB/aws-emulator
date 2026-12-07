@@ -357,6 +357,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And each `memberOf` entry has to state an expression of the cluster query language:
+        // it is a predicate over the cluster's container instances, so text that language
+        // cannot read holds the placement to nothing
+        // ([`crate::state::member_of_expression_violation`]).
+        if let Some(message) = crate::state::member_of_expression_violation(
+            input.placement_constraints.as_deref().unwrap_or_default(),
+        ) {
+            return Err(RunTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "A task can use either a launch type or a capacity provider strategy. If a
         // launchType is specified, the capacityProviderStrategy parameter must be
         // omitted."
@@ -378,7 +393,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.propagate_tags.as_deref() == Some(crate::state::PROPAGATE_TAGS_SERVICE) {
             return Err(RunTaskErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(crate::state::PROPAGATE_TAGS_SERVICE_MESSAGE.to_string()),
+                    message: Some(crate::state::propagate_tags_service_message()),
                 },
             )
             .into());
@@ -436,13 +451,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account included, so both segments are checked before the reference is read or
         // resolved ([`crate::state::request_arn_violation`]). An ARN of another Region
         // names a resource this endpoint owns none of, which is the bad parameter the
-        // request carried rather than a revision this Region happens not to hold.
+        // request carried rather than a revision this Region happens not to hold. The
+        // sentence is the one every ARN this request carries earns — the `cluster` above is
+        // refused with it too — because the subject of this call is the TASK it launches and
+        // not that revision; naming the member belongs to the calls that answer ABOUT the
+        // revision ([`crate::state::task_definition_arn_violation`]).
         if let Some(message) =
-            crate::state::task_definition_arn_violation(ctx, Some(input.task_definition.as_str()))
+            crate::state::request_arn_violation(ctx, Some(input.task_definition.as_str()))
         {
             return Err(RunTaskErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(message),
+                    message: Some(message.to_string()),
                 },
             )
             .into());

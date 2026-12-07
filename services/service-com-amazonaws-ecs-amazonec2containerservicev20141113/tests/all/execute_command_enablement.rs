@@ -63,12 +63,11 @@ const NOT_AVAILABLE: &str =
      with execute command enabled and try again.";
 
 /// `InvalidParameterException$message` for a request asking for a session of a kind Amazon
-/// ECS does not open, worded as `ExecuteCommandRequest$interactive` states its own rule:
-/// "Amazon ECS only supports initiating interactive sessions, so you must specify true for
-/// this value."
-const INTERACTIVE_ONLY: &str =
-    "Amazon ECS only supports initiating interactive sessions, so you must specify true for \
-     this value.";
+/// ECS does not open: the API's own sentence for the condition, fixed text with no part
+/// taken from the request. `ExecuteCommandRequest$interactive` states the rule the refusal
+/// enforces ("Amazon ECS only supports initiating interactive sessions, so you must specify
+/// true for this value"); the message a client matches on is this one.
+const INTERACTIVE_ONLY: &str = "Interactive is the only mode supported currently.";
 
 /// How often the fixture re-reads a task it is waiting on, and how long it keeps trying:
 /// the start is clock-owed, so the condition is polled for rather than slept on, with

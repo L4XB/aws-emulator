@@ -72,12 +72,15 @@ pub struct PendingInterface {
     pub region: String,
 }
 
-/// The interface Amazon VPC created for one attachment: the three details that belong to the
+/// The interface Amazon VPC created for one attachment: the details that belong to the
 /// interface ITSELF, read back off the record Amazon EC2 stored.
 #[derive(Debug, Clone)]
 pub struct AllocatedInterface {
     pub network_interface_id: String,
     pub mac_address: String,
+    /// The private DNS hostname Amazon EC2 gave the interface's primary private address,
+    /// which is the name a client resolves the task's interface by.
+    pub private_dns_name: String,
     pub private_ipv4_address: String,
 }
 
@@ -247,9 +250,17 @@ fn allocate_interface(
         .get(&network_interface_id)
         .and_then(|interface| interface.mac_address.clone())
         .unwrap_or_default();
+    // The private DNS hostname is Amazon EC2's own to derive from the address it gave the
+    // interface, so it is read off that record beside the MAC address rather than built here.
+    let private_dns_name = ec2_store
+        .network_interfaces
+        .get(&network_interface_id)
+        .and_then(|interface| interface.private_dns_name.clone())
+        .unwrap_or_default();
     Some(AllocatedInterface {
         network_interface_id,
         mac_address,
+        private_dns_name,
         private_ipv4_address,
     })
 }
@@ -341,8 +352,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             return;
         };
         attachment.allocated = Some(interface);
-        if attachment.is_attached() && attachment.report_allocated_interface() {
-            task.version += 1;
+        if attachment.is_attached() {
+            attachment.report_allocated_interface();
         }
     }
 

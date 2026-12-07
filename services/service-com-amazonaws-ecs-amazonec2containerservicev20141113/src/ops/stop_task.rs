@@ -257,7 +257,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut guard = state.lock();
         guard.advance_clock(now);
 
-        if !guard.has_active_cluster(&region, &cluster_name) {
+        // The `cluster` of this request only SCOPES the task the stop is issued to — the
+        // subject of the call is that task ("the task that was stopped" is its whole output)
+        // — so the cluster is resolved as a reference and nothing more: a record this account
+        // still holds, in the status a delete leaves it in, is a reference that RESOLVES
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::holds_cluster`],
+        // the same reading every read of what a tombstoned cluster held takes), so the stop
+        // goes on to resolve its own subject and reports THAT — the task it cannot find —
+        // rather than reporting the cluster. The cluster-scope refusal is left to a reference
+        // that resolves to no cluster record at all, which scopes nothing and so names no task
+        // either ([`crate::refuse_cluster_scope`]).
+        if !guard.holds_cluster(&region, &cluster_name) {
             return Err(crate::refuse_cluster_scope!(
                 StopTaskErrorModeled,
                 guard.cluster(&region, &cluster_name)
@@ -315,11 +325,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The operation's own doc: "Any tags associated with the task will be
             // deleted."
             task.tags.clear();
-            task.version += 1;
             for container in &mut task.containers {
                 container.advance_to(crate::state::STATUS_DEACTIVATING);
             }
         }
+
+        // `Task$version`: "every time a task experiences a change that starts a CloudWatch
+        // event, the version counter is incremented" — so the counter moves where this store
+        // turns a change into that event, under the same guard this stop was applied under
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::record_task_state_changes`]),
+        // and BEFORE the task is read for the answer, so the version this call reports is the
+        // version its own change took the task to. A stop of a task already stopping moved
+        // nothing, so it moves the counter for nothing either.
+        guard.record_task_state_changes(now);
+        let task = guard
+            .tasks
+            .get(&arn)
+            .expect("the task was just found in this cluster");
 
         // `StopTask` has no `include` member to narrow the response with, so the task it
         // just mutated is reported with its tags.

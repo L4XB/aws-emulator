@@ -61,14 +61,16 @@ pub fn is_blank_command(command: &str) -> bool {
 }
 
 /// `InvalidParameterException$message` for an `ExecuteCommand` asking for a session of a kind
-/// Amazon ECS does not open. The rule and its wording are the member's own:
-/// `ExecuteCommandRequest$interactive` — "Use this flag to run your command in interactive
-/// mode. Amazon ECS only supports initiating interactive sessions, so you must specify true
-/// for this value." The sentence is fixed text about the member and carries nothing of the
-/// request.
+/// Amazon ECS does not open.
+///
+/// The RULE is the member's own: `ExecuteCommandRequest$interactive` — "Use this flag to run
+/// your command in interactive mode. Amazon ECS only supports initiating interactive sessions,
+/// so you must specify true for this value." The SENTENCE the refusal carries is not that
+/// documentation prose but the API's own message for the condition, which a client (the AWS
+/// CLI surfaces it verbatim) matches on: fixed text about the mode, with no variable part and
+/// nothing of the request in it.
 pub const EXECUTE_COMMAND_INTERACTIVE_ONLY_MESSAGE: &str =
-    "Amazon ECS only supports initiating interactive sessions, so you must specify true for \
-     this value.";
+    "Interactive is the only mode supported currently.";
 
 /// `TargetNotConnectedException$message` for an `ExecuteCommand` whose target container the
 /// data channel does not reach.

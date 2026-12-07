@@ -220,19 +220,26 @@ pub const ATTACHMENT_DETAIL_NETWORK_INTERFACE_ID: &str = "networkInterfaceId";
 /// The `Attachment$details` key the interface's MAC address is reported under.
 pub const ATTACHMENT_DETAIL_MAC_ADDRESS: &str = "macAddress";
 
+/// The `Attachment$details` key the private DNS hostname of the interface's address is
+/// reported under. Amazon ECS reports the name beside the address itself: `Attachment$details`
+/// "for elastic network interfaces ... includes the network interface ID, the MAC address, the
+/// subnet ID, and the private IPv4 address", and the name Amazon EC2 resolves that address by
+/// is what a client reaches the task at by DNS.
+pub const ATTACHMENT_DETAIL_PRIVATE_DNS_NAME: &str = "privateDnsName";
+
 /// The `Attachment$details` key the interface's private IPv4 address is reported under.
 /// Amazon ECS spells this key with the `IP` of `IPv4` capitalised, unlike
 /// `NetworkInterface$privateIpv4Address` on the container's own view.
 pub const ATTACHMENT_DETAIL_PRIVATE_IPV4_ADDRESS: &str = "privateIPv4Address";
 
-// The interface's own id, MAC address and private IPv4 address are AMAZON VPC's to mint:
-// the interface is a resource of that service, created in the subnet the launch named
-// ([`super::awsvpc_interfaces`]), so what this attachment reports for it is read off that
+// The interface's own id, MAC address, private DNS name and private IPv4 address are AMAZON
+// VPC's to mint: the interface is a resource of that service, created in the subnet the launch
+// named ([`super::awsvpc_interfaces`]), so what this attachment reports for it is read off that
 // record rather than derived here.
 
 impl AttachmentRecord {
-    /// Report, on this attachment, the three details that belong to the interface ITSELF:
-    /// its id, its MAC address and its private IPv4 address.
+    /// Report, on this attachment, the details that belong to the interface ITSELF: its id,
+    /// its MAC address, the private DNS hostname of its address and that address.
     ///
     /// They are reported once the interface is IN PLACE — the instant the attachment
     /// reports [`ATTACHMENT_STATUS_ATTACHED`], whoever took it there ([`Self::advance_interface`],
@@ -243,7 +250,7 @@ impl AttachmentRecord {
     /// supplied is reported from the start, because the launch supplied it
     /// ([`ATTACHMENT_DETAIL_SUBNET_ID`]).
     ///
-    /// The three values are the AMAZON VPC record's, read off the interface this task was
+    /// The values are the AMAZON VPC record's, read off the interface this task was
     /// allocated ([`super::awsvpc_interfaces`]) rather than derived here: the id the
     /// attachment names is an interface Amazon EC2's own `DescribeNetworkInterfaces`
     /// returns, and the address it reports is the one that interface holds out of its
@@ -264,12 +271,19 @@ impl AttachmentRecord {
             return false;
         };
         let mut changed = false;
+        // In the order Amazon ECS reports them: the interface's identity, then the name its
+        // address resolves by, then the address — so a client reading `details` by position
+        // finds each where the service puts it.
         for (name, value) in [
             (
                 ATTACHMENT_DETAIL_NETWORK_INTERFACE_ID,
                 allocated.network_interface_id,
             ),
             (ATTACHMENT_DETAIL_MAC_ADDRESS, allocated.mac_address),
+            (
+                ATTACHMENT_DETAIL_PRIVATE_DNS_NAME,
+                allocated.private_dns_name,
+            ),
             (
                 ATTACHMENT_DETAIL_PRIVATE_IPV4_ADDRESS,
                 allocated.private_ipv4_address,

@@ -147,12 +147,22 @@ pub struct TaskStateChange {
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Queue a state-change event for every task whose reported status pair differs from
-    /// the one last published for it, as of `now`.
+    /// the one last published for it, as of `now` — and advance each of those tasks'
+    /// `version` counters.
     ///
     /// This is the ONE place a transition becomes an event, so no writer can forget to
     /// announce one and none can be published twice: the comparison is against what was
     /// published, not against who wrote it. A task this store no longer holds cannot move
     /// again, so its entry goes with it.
+    ///
+    /// It is therefore also the one place `Task$version` moves: "every time a task
+    /// experiences a change that starts a CloudWatch event, the version counter is
+    /// incremented", and the change that starts one is exactly the change this comparison
+    /// finds — so the counter a client compares against the version in its event stream
+    /// advances once per event it will receive, and not once per field some writer touched
+    /// in between. The FIRST announcement of a task carries the version the task was created
+    /// at, because that announcement is of the task appearing rather than of a change to it;
+    /// every later one carries a version one above the last.
     ///
     /// The changes are queued oldest transition first, so events about several tasks leave
     /// in the order the tasks moved rather than in the order the map happened to be walked.
@@ -166,7 +176,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         let tasks = &self.tasks;
         self.published_task_status
             .retain(|task_arn, _| tasks.contains_key(task_arn));
-        let mut observed: Vec<(String, TaskStatusPair, TaskStateChange)> = Vec::new();
+        // What each task that moved in this comparison moved INTO, when, and whether a
+        // change of that task has ever been announced before — which is what tells the
+        // task's first appearance from a change to it.
+        let mut moved: Vec<(String, TaskStatusPair, SystemTime, bool)> = Vec::new();
         // The launches a SERVICE lost in this comparison, as the action the scheduler took by
         // losing them names them: `(serviceArn, clusterArn, why the launch was lost, the
         // instant it was lost at)`.
@@ -218,17 +231,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     at,
                 });
             }
-            observed.push((
-                task.task_arn.clone(),
-                reported,
-                TaskStateChange {
-                    task_arn: task.task_arn.clone(),
-                    at,
-                    detail: task_state_change_detail(task, at),
-                },
-            ));
+            moved.push((task.task_arn.clone(), reported, at, published.is_some()));
         }
-        observed.sort_by_key(|(_, _, change)| change.at);
+        moved.sort_by_key(|(_, _, at, _)| *at);
         lost_launches.sort_by_key(|(_, _, _, at)| *at);
         for (service_arn, cluster_arn, reason, at) in lost_launches {
             self.record_service_action(
@@ -238,6 +243,28 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 reason.as_deref(),
                 at,
             );
+        }
+        // The counter moves BEFORE the event is rendered, so the version the event carries is
+        // the version this change took the task to — which is what makes the two comparable
+        // at all ("you can compare the version of a task reported by the Amazon ECS API
+        // actions with the version reported in CloudWatch Events for the task").
+        let mut observed: Vec<(String, TaskStatusPair, TaskStateChange)> = Vec::new();
+        for (task_arn, reported, at, announced) in moved {
+            let Some(task) = self.tasks.get_mut(&task_arn) else {
+                continue;
+            };
+            if announced {
+                task.version += 1;
+            }
+            observed.push((
+                task_arn.clone(),
+                reported,
+                TaskStateChange {
+                    task_arn,
+                    at,
+                    detail: task_state_change_detail(task, at),
+                },
+            ));
         }
         for (task_arn, reported, change) in observed {
             self.published_task_status.insert(task_arn, reported);

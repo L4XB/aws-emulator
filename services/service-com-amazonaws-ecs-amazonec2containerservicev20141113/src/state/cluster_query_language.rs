@@ -510,6 +510,16 @@ const KEYWORDS: [&str; 7] = [
     KEYWORD_NOT_EXISTS,
 ];
 
+/// Whether `expression` is a cluster query language expression this service READS: the
+/// grammar above, within the bounds this module states.
+///
+/// The question a request's own validation asks, before any candidate is weighed: text this
+/// reader cannot read is no expression of the language, so a `memberOf` constraint stating it
+/// is refused rather than silently selecting nothing ([`super::member_of_expression_violation`]).
+pub fn reads_as_member_of_expression(expression: &str) -> bool {
+    parse(expression).is_some()
+}
+
 /// The expression `text` spells, or `None` when it spells none.
 fn parse(text: &str) -> Option<Expression> {
     if text.chars().count() > MAX_EXPRESSION_LENGTH {

@@ -9,10 +9,11 @@
 //! > Resource Name (ARN) of the task definition" names a revision of the Region the request
 //! > was addressed to: an ARN whose Region segment is some other Region names nothing this
 //! > endpoint can resolve and is refused HTTP 400 `InvalidParameterException` BEFORE the
-//! > reference is resolved, in a sentence naming the MEMBER the foreign identifier was
-//! > supplied in and then the segment of the ARN that is not this endpoint's — "Invalid task
-//! > definition: Invalid Region in ARN", beside the bare segment sentence the cluster, task,
-//! > service and container-instance reference members earn (`crate::arn_region_scope`).
+//! > reference is resolved, in the sentence naming the segment of the ARN that is not this
+//! > endpoint's — "Invalid Region in ARN", the one every ARN-carrying reference member earns
+//! > (`crate::arn_region_scope`) — prefixed with the MEMBER's own name on the operations whose
+//! > subject IS that revision (the read, the deregister and the batch delete): "Invalid task
+//! > definition: Invalid Region in ARN".
 //!
 //! What the rows span: every operation on this surface that resolves a task-definition
 //! reference (a read, a deregister, a batch delete, the two task launches, the two service
@@ -32,12 +33,19 @@ use crate::ecs_wire::{
     SIGNED_REGION,
 };
 
-/// The sentence a `taskDefinition` reference that is an ARN of another Region earns: the
-/// member the foreign identifier was supplied in, then the segment that is foreign.
+/// The sentence a `taskDefinition` reference that is an ARN of another Region earns on an
+/// operation whose subject IS the revision: the member the foreign identifier was supplied
+/// in, then the segment that is foreign.
 const INVALID_REGION_IN_ARN: &str = "Invalid task definition: Invalid Region in ARN";
 
 /// The same sentence for an ARN of another ACCOUNT.
 const ACCOUNT_IDS_MISMATCH: &str = "Invalid task definition: AccountIDs mismatch";
+
+/// The bare segment sentences, which an operation acting on something ELSE answers: the
+/// reference is one of several ARNs such a request carries, so nothing singles it out.
+const BARE_INVALID_REGION_IN_ARN: &str = "Invalid Region in ARN";
+/// See [`BARE_INVALID_REGION_IN_ARN`].
+const BARE_ACCOUNT_IDS_MISMATCH: &str = "AccountIDs mismatch";
 
 /// The error code a reference naming another Region's or another account's resource earns.
 const INVALID_PARAMETER: &str = "InvalidParameterException";
@@ -78,12 +86,14 @@ const OTHER_REGIONS: [(&str, &str); 7] = [
 /// Account ids that are not the one this emulator serves ([`ACCOUNT`]).
 const OTHER_ACCOUNTS: [&str; 2] = ["111122223333", "999999999999"];
 
-/// One row of the table: the operation, and the request built around the task-definition
-/// reference the row is run with.
+/// One row of the table: the operation, the request built around the task-definition
+/// reference the row is run with, and whether that operation's own SUBJECT is the revision —
+/// which is what decides whether the refusal names the member.
 struct Row {
     case: &'static str,
     operation: &'static str,
     request: fn(&str) -> Value,
+    names_the_member: bool,
 }
 
 /// A task-definition ARN in `partition`, `region` and `account` for [`FAMILY`]'s revision.
@@ -99,16 +109,19 @@ fn rows() -> Vec<Row> {
             case: "DescribeTaskDefinition, the required reference",
             operation: "DescribeTaskDefinition",
             request: |reference| json!({ "taskDefinition": reference }),
+            names_the_member: true,
         },
         Row {
             case: "DeregisterTaskDefinition, the required reference",
             operation: "DeregisterTaskDefinition",
             request: |reference| json!({ "taskDefinition": reference }),
+            names_the_member: true,
         },
         Row {
             case: "DeleteTaskDefinitions, an entry of the list",
             operation: "DeleteTaskDefinitions",
             request: |reference| json!({ "taskDefinitions": [reference] }),
+            names_the_member: true,
         },
         Row {
             case: "RunTask, the definition the task runs",
@@ -116,6 +129,7 @@ fn rows() -> Vec<Row> {
             request: |reference| {
                 json!({ "cluster": CLUSTER, "taskDefinition": reference, "count": 1 })
             },
+            names_the_member: false,
         },
         Row {
             case: "StartTask, the definition the task runs",
@@ -127,6 +141,7 @@ fn rows() -> Vec<Row> {
                     "containerInstances": [INSTANCE_ID],
                 })
             },
+            names_the_member: false,
         },
         Row {
             case: "CreateService, the optional definition the service runs",
@@ -140,6 +155,7 @@ fn rows() -> Vec<Row> {
                     "launchType": "EC2",
                 })
             },
+            names_the_member: false,
         },
         Row {
             case: "UpdateService, the optional definition the service is moved to",
@@ -147,6 +163,7 @@ fn rows() -> Vec<Row> {
             request: |reference| {
                 json!({ "cluster": CLUSTER, "service": SERVICE, "taskDefinition": reference })
             },
+            names_the_member: false,
         },
         Row {
             case: "CreateTaskSet, the definition the task set runs",
@@ -158,6 +175,7 @@ fn rows() -> Vec<Row> {
                     "taskDefinition": reference,
                 })
             },
+            names_the_member: false,
         },
     ]
 }
@@ -193,11 +211,16 @@ async fn a_task_definition_arn_of_another_region_is_refused_before_it_is_resolve
         for (partition, region) in OTHER_REGIONS {
             let reference = task_definition_arn(partition, region, ACCOUNT);
             let case = format!("{}: {reference}", row.case);
+            let expected = if row.names_the_member {
+                INVALID_REGION_IN_ARN
+            } else {
+                BARE_INVALID_REGION_IN_ARN
+            };
             let (code, message) = refusal(&router, row.operation, (row.request)(&reference), &case)
                 .await;
             assert_eq!(
                 (code.as_str(), message.as_str()),
-                (INVALID_PARAMETER, INVALID_REGION_IN_ARN),
+                (INVALID_PARAMETER, expected),
                 "case {case:?}: expected the ARN-Region refusal, got {code} with {message:?}"
             );
         }
@@ -214,11 +237,16 @@ async fn a_task_definition_arn_of_another_account_is_refused_for_its_account() {
         for account in OTHER_ACCOUNTS {
             let reference = task_definition_arn("aws", SIGNED_REGION, account);
             let case = format!("{}: {reference}", row.case);
+            let expected = if row.names_the_member {
+                ACCOUNT_IDS_MISMATCH
+            } else {
+                BARE_ACCOUNT_IDS_MISMATCH
+            };
             let (code, message) = refusal(&router, row.operation, (row.request)(&reference), &case)
                 .await;
             assert_eq!(
                 (code.as_str(), message.as_str()),
-                (INVALID_PARAMETER, ACCOUNT_IDS_MISMATCH),
+                (INVALID_PARAMETER, expected),
                 "case {case:?}: expected the ARN-account refusal, got {code} with {message:?}"
             );
         }
@@ -244,7 +272,9 @@ async fn the_same_reference_in_this_region_is_resolved_as_the_revision_it_names(
             let message = body["message"].as_str().or(body["Message"].as_str());
             assert!(
                 message != Some(INVALID_REGION_IN_ARN)
-                    && message != Some(ACCOUNT_IDS_MISMATCH),
+                    && message != Some(ACCOUNT_IDS_MISMATCH)
+                    && message != Some(BARE_INVALID_REGION_IN_ARN)
+                    && message != Some(BARE_ACCOUNT_IDS_MISMATCH),
                 "case {case:?}: this Region's own reference must not be refused for its ARN \
                  segments, got {status} with {body}"
             );

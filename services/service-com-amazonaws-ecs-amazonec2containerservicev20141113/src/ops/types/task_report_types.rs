@@ -7,16 +7,18 @@
 //! those operations answers with.
 //!
 //! It is declared here rather than beside the other shared shapes because Amazon ECS answers
-//! with two members the published model snapshot does not declare, and that snapshot is kept
+//! with members the published model snapshot does not declare, and that snapshot is kept
 //! as shipped (see `smithy-model/LOCAL-ADDITIONS.md`):
 //!
 //! * `provisionedCpu` and `provisionedMemory` — the CPU-unit and MiB strings the task was
-//!   provisioned with.
+//!   provisioned with;
+//! * `taskComputeId` — the id of the compute the task is allocated
+//!   (`crate::state::task_compute_id`).
 //!
 //! So the type is generated, like every other modelled shape, from a model file — the small
 //! overlay `smithy-model/local-additions.json`, which restates the members the snapshot
 //! declares, with their own targets so every scalar's type, every list's element and every
-//! `@default` is captured exactly as the snapshot spells it, and adds the two. Nothing about
+//! `@default` is captured exactly as the snapshot spells it, and adds them. Nothing about
 //! the wire is hand-written: the member names, the shape id and the traits all come from
 //! that file.
 //!
@@ -71,6 +73,9 @@ pub struct Task {
     pub tags: Option<Vec<Tag>>,
     pub task_arn: Option<String>,
     pub task_definition_arn: Option<String>,
+    /// The id of the compute this task is allocated. Not in the snapshot: the recorded task
+    /// writes and reads carry it.
+    pub task_compute_id: Option<String>,
     pub version: i64,
     pub ephemeral_storage: Option<EphemeralStorage>,
     pub fargate_ephemeral_storage: Option<TaskEphemeralStorage>,

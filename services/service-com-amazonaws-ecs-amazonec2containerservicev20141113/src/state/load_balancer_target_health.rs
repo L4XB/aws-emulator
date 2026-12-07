@@ -263,7 +263,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // ([`TaskRecord::kept_running_at`]): the confirmation is owed from HERE,
             // because this is where the task reaches that status.
             task.kept_running_due_at = Some(now + TRANSITION_SPAN);
-            task.version += 1;
         }
     }
 }

@@ -181,15 +181,22 @@ pub fn request_arn_resource_violation(
     }
 }
 
-/// How a refusal names the `taskDefinition` member a foreign ARN was supplied in.
+/// How a refusal names the `taskDefinition` member a foreign ARN was supplied in, for the
+/// operations whose own SUBJECT is that revision.
 pub const TASK_DEFINITION_ARN_SUBJECT: &str = "Invalid task definition";
 
-/// The same check for a TASK-DEFINITION reference — a member documented as taking "the
-/// family and revision (family:revision) or full Amazon Resource Name (ARN) of the task
-/// definition": the sentence names the MEMBER the identifier was supplied in and then the
-/// segment of that ARN which is not this endpoint's, so a caller is told which of the
-/// several identifiers its request carried is the foreign one rather than only that one of
-/// them was.
+/// The same check for a TASK-DEFINITION reference on an operation that answers ABOUT the
+/// revision — a member documented as taking "the family and revision (family:revision) or
+/// full Amazon Resource Name (ARN) of the task definition": the sentence names the MEMBER the
+/// foreign identifier was supplied in and then the segment of that ARN which is not this
+/// endpoint's.
+///
+/// The prefix belongs to those operations alone — the read, the deregister and the batch
+/// delete, whose whole subject IS the revision the member names. A call that ACTS ON
+/// something else, carrying the reference beside the other identifiers it resolves (a launch,
+/// a service create or update, a task-set create), is refused with the bare sentence for the
+/// segment at fault ([`request_arn_violation`]), the same one its `cluster` reference earns:
+/// nothing singles out one of the several ARNs such a request carries.
 pub fn task_definition_arn_violation<'a>(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     references: impl IntoIterator<Item = &'a str>,

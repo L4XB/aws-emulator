@@ -256,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.propagate_tags.as_deref() == Some(crate::state::PROPAGATE_TAGS_SERVICE) {
             return Err(StartTaskErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(crate::state::PROPAGATE_TAGS_SERVICE_MESSAGE.to_string()),
+                    message: Some(crate::state::propagate_tags_service_message()),
                 },
             )
             .into());
@@ -267,13 +267,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account included, so both segments are checked before the reference is read or
         // resolved ([`crate::state::request_arn_violation`]). An ARN of another Region
         // names a resource this endpoint owns none of, which is the bad parameter the
-        // request carried rather than a revision this Region happens not to hold.
+        // request carried rather than a revision this Region happens not to hold. The
+        // sentence is the one every ARN this request carries earns, exactly as the other
+        // launch words it (`crate::ops::run_task`): the subject of this call is the TASK it
+        // launches and not the revision.
         if let Some(message) =
-            crate::state::task_definition_arn_violation(ctx, Some(input.task_definition.as_str()))
+            crate::state::request_arn_violation(ctx, Some(input.task_definition.as_str()))
         {
             return Err(StartTaskErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(message),
+                    message: Some(message.to_string()),
                 },
             )
             .into());

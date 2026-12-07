@@ -267,6 +267,7 @@
         "tags": { "target": "com.amazonaws.ecs#Tags" },
         "taskArn": { "target": "com.amazonaws.ecs#String" },
         "taskDefinitionArn": { "target": "com.amazonaws.ecs#String" },
+        "taskComputeId": { "target": "com.amazonaws.ecs#String" },
         "version": {
           "target": "com.amazonaws.ecs#Long",
           "traits": { "smithy.api#default": 0 }

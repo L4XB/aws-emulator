@@ -325,6 +325,10 @@ pub use deployment_bounds::*;
 mod task_overrides;
 pub use task_overrides::*;
 
+/// The COMPUTE one task is allocated: the id every task read reports it under.
+mod task_compute;
+pub use task_compute::*;
+
 /// The whole in-memory store: every operation's reads and writes against the maps below.
 mod store;
 
@@ -2802,13 +2806,9 @@ pub const PROPAGATE_TAGS_TASK_DEFINITION: &str = "TASK_DEFINITION";
 /// tasks"; the other value of that enum is the `NONE` [`PROPAGATE_TAGS_NONE`] spells.
 pub const PROPAGATE_TAGS_DAEMON: &str = "DAEMON";
 
-/// `InvalidParameterException$message` for a placement that asks for the SERVICE tag set
-/// on a task no service placed. `RunTask$propagateTags`: "An error will be received if
-/// you specify the SERVICE option when running a task" — a task a client places itself
-/// belongs to no service, so there is no service tag set to copy from, whichever
-/// operation places it.
-pub const PROPAGATE_TAGS_SERVICE_MESSAGE: &str =
-    "propagateTags must not be SERVICE when running a task";
+/// The name `propagateTags` is published under, which is what the refusal of a value this
+/// member cannot carry names ([`propagate_tags_service_message`]).
+pub const PROPAGATE_TAGS_MEMBER: &str = "propagateTags";
 
 /// The tag set a task a CLIENT places carries: what `propagate_tags` copies from the
 /// revision it runs, plus the `requested` tags the call carried.
@@ -4427,6 +4427,9 @@ impl TaskRecord {
             }),
             task_arn: Some(self.task_arn.clone()),
             task_definition_arn: Some(self.task_definition_arn.clone()),
+            // `taskComputeId`: the compute this task is allocated, which is the task's own
+            // ([`task_compute_id`]).
+            task_compute_id: Some(task_compute_id(&self.task_id)),
             version: self.version,
             provisioned_cpu,
             provisioned_memory,
@@ -4689,7 +4692,6 @@ impl TaskRecord {
         for container in &mut self.containers {
             container.advance_to(STATUS_DEACTIVATING);
         }
-        self.version += 1;
     }
 }
 

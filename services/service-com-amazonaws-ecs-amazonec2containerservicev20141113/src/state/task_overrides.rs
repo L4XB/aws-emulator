@@ -23,6 +23,10 @@
 //! * a task-level `cpu`/`memory` override names a task size, so where the task runs on
 //!   Fargate it names one of the published Fargate configurations
 //!   ([`is_fargate_configuration`]);
+//! * an `inferenceAcceleratorOverrides` entry overrides an accelerator the revision
+//!   declares, and such a device is one a container of the revision references
+//!   ([`references_accelerator_device`]), with the list bounded before it is walked
+//!   ([`MAX_INFERENCE_ACCELERATOR_OVERRIDES`]);
 //! * and the ephemeral storage it asks for stays in the range that member admits
 //!   ([`ephemeral_storage_violation`]).
 //!
@@ -77,6 +81,55 @@ pub fn container_memory_above_task_message(container_name: &str) -> String {
 /// carries neither the total it reached nor the limit it crossed.
 pub fn container_total_above_task_message(member: &str) -> String {
     format!("Sum of container '{member}' greater than task '{member}'.")
+}
+
+/// The `ResourceRequirement$type` a container reserves an Elastic Inference accelerator
+/// under (`smithy_query(query="shape",shape="ResourceType")`: `GPU`,
+/// `InferenceAccelerator`, `NeuronDevice`), which is how a container REFERENCES one of the
+/// task definition's accelerators: `ResourceRequirement$value` — "When the type is
+/// `InferenceAccelerator`, the `value` matches the `deviceName` for an `InferenceAccelerator`
+/// specified in a task definition."
+const RESOURCE_TYPE_INFERENCE_ACCELERATOR: &str = "InferenceAccelerator";
+
+/// How many `inferenceAcceleratorOverrides` entries one placement may state.
+///
+/// EMULATOR-CHOSEN: the member publishes no maximum of its own, and each entry is weighed
+/// against every container of the revision it runs ([`references_accelerator_device`]), so what
+/// one request may ask that walk to do is bounded by this rather than by the length of the list
+/// it sent. An override list overrides the accelerators the revision DECLARES, one entry per
+/// device, so this is far above anything a real placement states.
+pub const MAX_INFERENCE_ACCELERATOR_OVERRIDES: usize = 16;
+
+/// The noun that list is refused by ([`at_most_items_message`], the one sentence this API
+/// bounds a caller-sized list with).
+const INFERENCE_ACCELERATOR_OVERRIDE_ENTRIES: &str = "inference accelerator overrides";
+
+/// `InvalidParameterException$message` for an `inferenceAcceleratorOverrides` entry naming a
+/// device no container of the revision references. The sentence names THAT device, because it
+/// is the one value the caller has to change and a request may carry several.
+pub fn unreferenced_inference_accelerator_message(device_name: &str) -> String {
+    format!(
+        "Override for inferenceAccelerator named {device_name} is not referenced in any \
+         containers"
+    )
+}
+
+/// Whether any container of `containers` REFERENCES the accelerator device `device_name` —
+/// a `resourceRequirements` entry of type [`RESOURCE_TYPE_INFERENCE_ACCELERATOR`] whose
+/// value is that device's name, which is the reference `InferenceAccelerator$deviceName`
+/// requires ("The `deviceName` must also be referenced in a container definition as a
+/// `ResourceRequirement`").
+fn references_accelerator_device(containers: &[ContainerDefinition], device_name: &str) -> bool {
+    containers.iter().any(|container| {
+        container
+            .resource_requirements
+            .iter()
+            .flatten()
+            .any(|requirement| {
+                requirement.r#type == RESOURCE_TYPE_INFERENCE_ACCELERATOR
+                    && requirement.value.as_deref() == Some(device_name)
+            })
+    })
 }
 
 /// The role a `taskRoleArn` member names, or `None` when it names none: an absent member
@@ -273,6 +326,41 @@ pub fn task_override_violation(
             if presented > limit {
                 return Some(container_memory_above_task_message(container_name));
             }
+        }
+    }
+
+    // "This parameter is used to override the Elastic Inference accelerator specified in the
+    // task definition", and `InferenceAcceleratorOverride$deviceName` "must match a
+    // `deviceName` specified in the task definition" — a device the revision declares is one
+    // "also referenced in a container definition as a `ResourceRequirement`"
+    // (`InferenceAccelerator$deviceName`), so an override naming a device no container
+    // reserves overrides nothing of this revision and the placement is refused naming that
+    // device ([`references_accelerator_device`]).
+    //
+    // How MANY entries that walk may be asked to weigh is bounded first, before any of them is
+    // read: the list is the caller's to size and each entry is weighed against every container
+    // of the revision ([`MAX_INFERENCE_ACCELERATOR_OVERRIDES`]).
+    let accelerator_overrides = overrides
+        .inference_accelerator_overrides
+        .as_deref()
+        .unwrap_or_default();
+    if accelerator_overrides.len() > MAX_INFERENCE_ACCELERATOR_OVERRIDES {
+        return Some(at_most_items_message(
+            INFERENCE_ACCELERATOR_OVERRIDE_ENTRIES,
+            MAX_INFERENCE_ACCELERATOR_OVERRIDES,
+        ));
+    }
+    // An entry carrying no device name names no device to override, so it is left to the rules
+    // that own the member's presence rather than reported as a device the revision lacks —
+    // the same reading a `memberOf` entry carrying no expression gets
+    // ([`super::member_of_expression_violation`]).
+    for device_name in accelerator_overrides
+        .iter()
+        .filter_map(|entry| entry.device_name.as_deref())
+        .filter(|device_name| !device_name.trim().is_empty())
+    {
+        if !references_accelerator_device(&definition.container_definitions, device_name) {
+            return Some(unreferenced_inference_accelerator_message(device_name));
         }
     }
 

@@ -92,7 +92,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             }
             if let Some(at) = attached_at {
                 task.report_connected(at);
-                task.version += 1;
             }
             // The placement a parked task was owed from the instant capacity registered
             // into its cluster: it has been placed, so it is `PENDING` and its start is
@@ -111,7 +110,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     // the placement was owed at, so a caller reading in between still
                     // sees the task `PENDING`.
                     task.running_due_at = Some(due + TRANSITION_SPAN);
-                    task.version += 1;
                 }
             }
             if let Some(due) = task.running_due_at {
@@ -199,7 +197,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                             // A task that shares the networking of the host that runs it
                             // is on the network once it has started there.
                             task.report_connected(due);
-                            task.version += 1;
                         }
                     }
                 }
@@ -279,9 +276,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     task.pull_stopped_at = Some(reported_instant(began_at));
                     task.launch_failure_due_at = None;
                 }
-                let mut released = false;
                 for attachment in &mut task.attachments {
-                    released |= attachment.begin_release(began_at);
+                    attachment.begin_release(began_at);
                 }
                 // And the stop itself IS that release, the way a task's `PENDING` waits for
                 // the attach ([`TaskRecord::interfaces_attached`]): a task holding an
@@ -299,11 +295,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         task.stopped_due_at = Some(released_at);
                     }
                 }
+                // Nothing of the release moves the task's own reported pair, so nothing of it
+                // moves the task's `version` either: the counter follows the changes that
+                // start an event ([`Self::record_task_state_changes`]).
                 for attachment in &mut task.attachments {
-                    released |= attachment.advance_release(now);
-                }
-                if released {
-                    task.version += 1;
+                    attachment.advance_release(now);
                 }
             }
             if let Some(due) = task.stopped_due_at {
@@ -318,7 +314,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     for container in &mut task.containers {
                         container.advance_to(STATUS_STOPPED);
                     }
-                    task.version += 1;
                 }
             }
             // The scale-in protection a task was given lapses on its own: "Task
@@ -328,7 +323,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             if let Some(expires) = task.protection_expires_at {
                 if expires <= now {
                     task.protection_expires_at = None;
-                    task.version += 1;
                 }
             }
         }
@@ -1027,7 +1021,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 task.pending_due_at = Some(due.min(attached));
             }
         }
-        task.version += 1;
     }
 
     /// Mint the next container id. Amazon ECS spells the id in a container's ARN as a UUID
@@ -4501,7 +4494,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // and the placement it was parked for, are cancelled rather than merely overtaken.
         task.running_due_at = None;
         task.pending_due_at = None;
-        task.version += 1;
         for container in &mut task.containers {
             container.advance_to(STATUS_DEACTIVATING);
         }

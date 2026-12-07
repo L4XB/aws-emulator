@@ -30,16 +30,13 @@
 
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::cluster_automated_backup_not_found_sentence::{
+    backup_arn, expected_sentence, NOT_FOUND,
+};
 use crate::db_instances::{
     call, emulator, expect_error, expect_ok, optional_text, subtrees, text, texts, REGION,
 };
 use crate::lifecycle_poll_loops::poll_until;
-
-/// The account id every generated emulator presents, which the ARNs below are read against.
-const ACCOUNT: &str = "000000000000";
-
-/// The wire error `<Code>` the model binds `DBClusterAutomatedBackupNotFoundFault` to.
-const NOT_FOUND: &str = "DBClusterAutomatedBackupNotFoundFault";
 
 /// The wire error `<Code>` the model binds `InvalidDBClusterAutomatedBackupStateFault` to.
 const INVALID_STATE: &str = "InvalidDBClusterAutomatedBackupStateFault";
@@ -223,7 +220,7 @@ async fn a_deleted_clusters_retained_automated_backup_appears_and_is_then_reclai
         // WHICH spelling this row names the backup by: the operation takes either the source
         // cluster's resource id or the backup's own ARN.
         let named = match row.by_arn {
-            true => format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster-auto-backup:{resource_id}"),
+            true => backup_arn(REGION, &resource_id),
             false => resource_id.clone(),
         };
         if !retains {
@@ -298,7 +295,7 @@ async fn a_deleted_clusters_retained_automated_backup_appears_and_is_then_reclai
         );
         assert_eq!(
             text(backup, "DBClusterAutomatedBackupsArn"),
-            format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster-auto-backup:{resource_id}"),
+            backup_arn(REGION, &resource_id),
             "case {:?}: {backup}",
             row.case
         );
@@ -371,13 +368,9 @@ async fn a_deleted_clusters_retained_automated_backup_appears_and_is_then_reclai
         );
         // The refusal names the `DbClusterResourceId` the request carried, in whichever of the
         // two spellings this row named the backup by.
-        let expected = format!(
-            "The DB cluster automated backups weren't found for the following DB cluster \
-             resource id: {named}."
-        );
         assert_eq!(
             text(&refused, "Message"),
-            expected,
+            expected_sentence(&named),
             "case {:?}: the repeat delete is refused the sentence Amazon RDS words for this \
              call: {refused}",
             row.case
@@ -440,13 +433,9 @@ async fn the_backup_of_a_cluster_that_is_still_here_is_not_this_deletes_to_take(
         404,
         NOT_FOUND,
     );
-    let expected = format!(
-        "The DB cluster automated backups weren't found for the following DB cluster resource \
-         id: {NEVER_ALLOCATED}."
-    );
     assert_eq!(
         text(&refused, "Message"),
-        expected,
+        expected_sentence(NEVER_ALLOCATED),
         "case {:?}: the refusal names the resource id it could not resolve: {refused}",
         row.case
     );

@@ -39,23 +39,28 @@
 //!
 //! # What the load balancer answers instead
 //!
-//! A registration this emulator has no server behind on that port is a target the load
-//! balancer cannot establish a connection to, which is
-//! [`super::data_plane::TARGET_UNREACHABLE_STATUS`] — a target that is neither an instance of
-//! this account nor an address a workload of another service is listening at, an instance whose
-//! guest is not up, and one running nothing on the port the registration receives traffic on. No
-//! body is invented for it: the load balancer's own error page is not a document this emulator
-//! holds, exactly as the sibling statuses this plane answers carry none
+//! A registration this emulator has no server behind on that port is a target that REFUSES the
+//! connection the load balancer opens — the address is there and nothing accepts on that port —
+//! which is [`super::data_plane::TARGET_UNREACHABLE_STATUS`]: a target that is neither an
+//! instance of this account nor an address a workload of another service is listening at, an
+//! instance whose guest is not up, and one running nothing on the port the registration receives
+//! traffic on. No body is invented for it: the load balancer's own error page is not a document
+//! this emulator holds, exactly as the sibling statuses this plane answers carry none
 //! ([`super::data_plane`]).
 //!
-//! And so is a registration the security groups governing it admit NO connection to from this
-//! load balancer on that port: the connection a `forward` opens is the same connection a health
-//! check of the registration opens, so the same firewall decides it
-//! ([`crate::state::target_reachability`]) — a request to a target nothing admits reaches no
-//! server at all, whatever stands behind the registration, so what the client is answered is
-//! the load balancer's own status and never the target's response.
+//! A registration the security groups governing it admit NO connection to from this load
+//! balancer on that port is a DIFFERENT condition, and it is answered
+//! [`super::data_plane::TARGET_CONNECTION_TIMEOUT_STATUS`]: the connection a `forward` opens is
+//! the same connection a health check of the registration opens, so the same firewall decides it
+//! ([`crate::state::target_reachability`]), and a firewall admitting nothing DROPS what reaches
+//! it rather than rejecting it — so that connection is neither answered nor refused and it is
+//! the connection timeout that ends it, which is the very condition the checks of such a
+//! registration report as having timed out (`crate::state::target_health`). Either way the
+//! client is answered the load balancer's own status and never the target's response.
 
-use super::data_plane::{DataPlaneRequest, Served, TARGET_UNREACHABLE_STATUS};
+use super::data_plane::{
+    DataPlaneRequest, Served, TARGET_CONNECTION_TIMEOUT_STATUS, TARGET_UNREACHABLE_STATUS,
+};
 
 /// The response header a load balancer's own cookie travels in — the target-group stickiness
 /// pin ([`super::target_group_selection`]) — beside whatever the target's own response set.
@@ -97,10 +102,11 @@ pub(super) struct Forwarded {
 }
 
 /// Serve one request with the workload the target `forwarded` names runs, and answer what that
-/// server answered — or the load balancer's own [`TARGET_UNREACHABLE_STATUS`] where the
-/// connection cannot be made at all: no security group governing the registration admits it
-/// from this load balancer, or this emulator has no server behind the registration on that
-/// port.
+/// server answered — or the load balancer's own status where the connection cannot be made at
+/// all: [`TARGET_CONNECTION_TIMEOUT_STATUS`] where no security group governing the registration
+/// admits it from this load balancer, so the connection is dropped on the way and goes
+/// unanswered, and [`TARGET_UNREACHABLE_STATUS`] where this emulator has no server behind the
+/// registration on that port, so the target refuses it.
 ///
 /// Every answer records what the load balancer OBSERVED while producing it, which is what its
 /// own access log carries for the request ([`super::access_logs`]): the `forward` it performed,
@@ -141,7 +147,9 @@ fn proxied<Eng: Send + Sync + 'static>(
     // load balancer ([`crate::state::target_reachability`]). Read before anything behind the
     // target is asked, because a connection nothing admits is answered by nothing — the same
     // reading that fails every health check of such a registration
-    // (`crate::state::host_counts`).
+    // (`crate::state::host_counts`). A firewall that admits it from nowhere DISCARDS it rather
+    // than rejecting it, so nothing answers and nothing refuses, and what ends such a
+    // connection is its own timeout.
     if crate::state::target_reachability::connection_is_blocked(
         engine,
         &forwarded.target_type,
@@ -155,9 +163,9 @@ fn proxied<Eng: Send + Sync + 'static>(
             port,
             "no security group governing the target admits a connection from this load \
              balancer on the port its registration receives traffic on, so the connection to \
-             it cannot be made"
+             it is discarded on the way there and goes unanswered"
         );
-        return Served::status(TARGET_UNREACHABLE_STATUS);
+        return Served::status(TARGET_CONNECTION_TIMEOUT_STATUS);
     }
     // How long the TARGET took, which the access-log record reports for a connection that was
     // made at all.

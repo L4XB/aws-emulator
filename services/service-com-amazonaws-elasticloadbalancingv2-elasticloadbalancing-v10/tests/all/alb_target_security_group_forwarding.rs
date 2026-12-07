@@ -8,17 +8,21 @@
 //! opens from its own network interfaces to the port the registration receives traffic on, so
 //! it is made only where an inbound rule of a security group governing that target covers that
 //! port and names the load balancer as its source. Where the account's records show that no
-//! rule does, the load balancer cannot establish the connection and answers its OWN `502` —
-//! never the target's own response — even when that registration is the only target its group
-//! holds and the load balancer is therefore sending requests across its unhealthy ones.**
+//! rule does, the connection is discarded on the way there, so the load balancer answers its OWN
+//! `504` — never the target's own response — even when that registration is the only target its
+//! group holds and the load balancer is therefore sending requests across its unhealthy ones.**
 //!
 //! A security group "controls the traffic that is allowed to reach and leave the resources that
 //! it is associated with", and its inbound rules "control the incoming traffic that's allowed to
 //! reach the instance" (Amazon VPC User Guide, "Security groups"); `TargetDescription$Port` is
-//! "the port on which the target is listening", which is the port that connection goes to. The
-//! load balancer's own `502` is the status it answers for a target it cannot connect to, which
-//! `all/alb_instance_target.rs` pins for the sibling condition (a registration with no server
-//! behind it at all).
+//! "the port on which the target is listening", which is the port that connection goes to. A
+//! group admitting it from nowhere DROPS it rather than rejecting it, so the connection is
+//! neither answered nor refused and it is the connection timeout that ends it — the load
+//! balancer's own `504`, and the same condition the checks of such a registration report as
+//! having timed out. The load balancer's `502` is the status of a target that REFUSES the
+//! connection, which `all/alb_instance_target.rs` pins for the sibling condition (a registration
+//! with no server behind it at all) and `all/alb_blocked_target_connection_times_out.rs` asserts
+//! the two apart.
 //!
 //! The rows differ along what the rule generalises over: how the registration names the target
 //! (its instance id, an address an interface of it holds) and what the governing group's inbound
@@ -27,7 +31,7 @@
 //! balancer's own addresses, a range holding none of them, and no inbound rule at all). Each row
 //! reads the health its group reaches first, so the answer it then asserts is the one the load
 //! balancer gives with that verdict in — a 200 from a target it may send requests to, and its
-//! own 502 for one it cannot reach.
+//! own 504 for one its connection never arrives at.
 //!
 //! Everything is driven through the two services' own APIs: EC2 is mounted beside this one on
 //! the suite's own engine, so the VPC, the subnets, the security groups, their rules, the
@@ -92,9 +96,11 @@ const HEALTHY: &str = "healthy";
 const UNHEALTHY: &str = "unhealthy";
 
 /// The statuses a row is answered with: the target's own for a connection the firewall admits,
-/// and the load balancer's own for one it cannot make.
+/// and the load balancer's own `HTTP 504: Gateway Timeout` for one the firewall discards — "the
+/// load balancer failed to establish a connection to the target before the connection timeout
+/// expired", which is what a connection nothing answers and nothing refuses runs into.
 const SERVED_STATUS: u16 = 200;
-const UNREACHABLE_STATUS: u16 = 502;
+const UNREACHABLE_STATUS: u16 = 504;
 
 /// The user data of every instance below: it installs the Apache package of the Amazon Linux
 /// family, starts its unit and writes the document the rows ask for into the directory that
@@ -578,7 +584,7 @@ struct Deployed {
 
 /// RULE: a `forward` is made only over a connection a security group governing the target
 /// admits from the load balancer on the port the registration receives traffic on; where none
-/// does, the load balancer answers its own 502 rather than the target's response.
+/// does, the load balancer answers its own 504 rather than the target's response.
 #[tokio::test]
 async fn a_forward_is_made_only_where_the_targets_security_groups_admit_the_load_balancer() {
     let router = emulator_with_ec2();

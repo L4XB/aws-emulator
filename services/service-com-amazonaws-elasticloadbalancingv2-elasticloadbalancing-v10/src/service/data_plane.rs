@@ -108,10 +108,12 @@
 //! TARGET's own status line and bytes.
 //!
 //! Neither a body nor a status is invented for a backend that never ran, so a forward with no
-//! server behind it is answered the way a load balancer answers those two conditions —
-//! [`NO_HEALTHY_TARGET_STATUS`] when the group has no target to send the request to, and
-//! [`TARGET_UNREACHABLE_STATUS`] when it has one and the connection to it cannot be made
-//! (a target this emulator holds no instance for, or one running nothing on that port). A group
+//! server behind it is answered the way a load balancer answers those conditions —
+//! [`NO_HEALTHY_TARGET_STATUS`] when the group has no target to send the request to,
+//! [`TARGET_UNREACHABLE_STATUS`] when it has one and that target REFUSES the connection
+//! (a target this emulator holds no instance for, or one running nothing on that port), and
+//! [`TARGET_CONNECTION_TIMEOUT_STATUS`] when the connection is DISCARDED on the way there and so
+//! goes unanswered (the firewall governing the target admits it from nowhere). A group
 //! whose targets the checks have all found unhealthy, or have not judged yet, HAS a target to
 //! send the request to: the load balancer fails open and sends it to one of them
 //! ([`sent_the_request`]), so the 503 above is the answer of a group that holds none at all.
@@ -235,11 +237,30 @@ const PROVISIONING_STATUS: u16 = 503;
 /// ([`fails_open_to`]).
 pub const NO_HEALTHY_TARGET_STATUS: u16 = 503;
 
-/// The status a `forward` whose target cannot be CONNECTED to earns: a load balancer that
-/// cannot establish a connection to the target it chose answers HTTP 502. A registration this
-/// emulator holds no running server behind on the port it receives traffic on is in exactly
-/// that position ([`super::instance_target`]), and no body is invented for it.
+/// The status a `forward` whose target REFUSES the connection earns: "the load balancer
+/// received a TCP RST from the target when attempting to establish a connection" is the
+/// condition a load balancer's own `HTTP 502: Bad Gateway` names, and that status is the load
+/// balancer's own rather than anything a target produced. A registration this emulator holds no
+/// running server behind on the port it receives traffic on is in exactly that position — the
+/// address is there and nothing accepts on that port ([`super::instance_target`]) — and no body
+/// is invented for it.
 pub const TARGET_UNREACHABLE_STATUS: u16 = 502;
+
+/// The status a `forward` whose connection to the target is DISCARDED rather than refused
+/// earns: "the load balancer failed to establish a connection to the target before the
+/// connection timeout expired" is the condition a load balancer's own `HTTP 504: Gateway
+/// Timeout` names, and a connection nothing answers and nothing rejects is what expires.
+///
+/// A different condition from [`TARGET_UNREACHABLE_STATUS`] beside it, and the distinction is
+/// the firewall's: a security group "controls the traffic that is allowed to reach" the
+/// resources it is associated with (Amazon VPC User Guide, "Security groups") by DROPPING what
+/// no rule admits, so a connection no inbound rule of the groups governing the target admits
+/// from this load balancer arrives nowhere and is answered by nothing
+/// ([`crate::state::target_reachability`]). It is the same condition the periodic health check
+/// of such a registration reports — `Target.Timeout`, "Request timed out"
+/// (`crate::state::target_health`) — so the check that finds the target unreachable and the
+/// forward that cannot reach it word one condition one way.
+pub const TARGET_CONNECTION_TIMEOUT_STATUS: u16 = 504;
 
 /// The status an action this emulator cannot perform earns, rather than serving what is
 /// behind it: a `jwt-validation` action has to FETCH the key set it judges a token against,

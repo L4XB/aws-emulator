@@ -23,9 +23,9 @@ use crate::ops::types::{
     MobileDeviceManagement, OpenIdConfiguration, ResourceNotFoundException,
 };
 
-/// The refusals the resource-tagging endpoints answer a `ResourceArn` they cannot parse, and
-/// an ARN naming no resource, with — the tagging layer's own error classes rather than any of
-/// this service's.
+/// The error CHANNEL the resource-tagging endpoints answer through, over the tagging layer's
+/// own refusal classes — which are the shared [`::service_common::tagging_refusal`]'s rather
+/// than any of this service's.
 mod tagging_refusal;
 
 /// How a client ADDRESSES a connector's SCEP plane: the hosts and URLs a connector is
@@ -34,10 +34,14 @@ mod tagging_refusal;
 mod addressing;
 pub use addressing::*;
 
-pub use tagging_refusal::{
-    TaggingError, TaggingRefusal, TAG_BAD_REQUEST_ERROR_CODE, TAG_BAD_REQUEST_MESSAGE,
-    TAG_BAD_REQUEST_STATUS, TAG_LIMIT_EXCEEDED_MESSAGE, TAG_NOT_FOUND_ERROR_CODE,
-    TAG_NOT_FOUND_MESSAGE, TAG_NOT_FOUND_STATUS,
+pub use tagging_refusal::{TaggingError, TAG_LIMIT_EXCEEDED_MESSAGE};
+
+/// The refusal classes the tagging layer itself answers with — one statement of the code, the
+/// status, the sentence and the shape for every service that layer fronts, so this crate reads
+/// them from there instead of spelling them again.
+pub use ::service_common::tagging_refusal::{
+    TaggingRefusal, TAG_BAD_REQUEST_ERROR_CODE, TAG_BAD_REQUEST_MESSAGE, TAG_BAD_REQUEST_STATUS,
+    TAG_NOT_FOUND_ERROR_CODE, TAG_NOT_FOUND_MESSAGE, TAG_NOT_FOUND_STATUS,
 };
 
 /// The signing name, endpoint prefix and ARN namespace of this service, from the model's
@@ -1283,29 +1287,6 @@ fn string_violations(member: &'static Schema, value: &str) -> Vec<Violation> {
     validate(&ConstrainedString { member, value }, &SHADOW_INPUT_SCHEMA)
 }
 
-/// How many fields an ARN is built from: `arn:<partition>:<service>:<region>:<account>:<resource>`.
-const ARN_FIELD_COUNT: usize = 6;
-
-/// Whether `value` is syntactically an ARN, which is the ONE thing the resource-tagging layer
-/// parses a `ResourceArn` for before it resolves anything.
-///
-/// An ARN is six colon-separated fields — `arn:<partition>:<service>:<region>:<account-id>:<resource>`
-/// — of which the literal `arn`, the partition, the service and the resource are always
-/// filled; a region and an account id are empty in the ARNs of global and account-less
-/// resources, so neither is required here. The resource field keeps any further colons,
-/// because a resource id may carry them.
-///
-/// Nothing here is about THIS service: a value that parses names some resource somewhere, so a
-/// call naming it is a lookup that may find nothing, and a value that does not parse is a
-/// request the layer refuses before any service sees it.
-fn parses_as_arn(value: &str) -> bool {
-    let fields: Vec<&str> = value.splitn(ARN_FIELD_COUNT, ':').collect();
-    let [prefix, partition, service, _region, _account, resource] = fields.as_slice() else {
-        return false;
-    };
-    *prefix == "arn" && !partition.is_empty() && !service.is_empty() && !resource.is_empty()
-}
-
 /// Why a tagging operation will not look a resource up under `resource_arn`.
 ///
 /// The two refusals are different layers' and must not be collapsed: see
@@ -1365,11 +1346,16 @@ impl ResourceArnRejection {
 ///
 /// An ARN of another service parsed and names a resource elsewhere, so it is left to the
 /// lookup to miss and be reported by the tagging layer's not-found refusal.
+///
+/// The ARN form itself — six colon-separated fields, the literal `arn` first, a non-empty
+/// partition, vendor and resource, an empty Region or account allowed — is the tree's one
+/// reading of it ([`::service_common::arn::parse`]), so no two services disagree about which
+/// values are ARNs and which vendor one names.
 pub fn resource_arn_rejection(resource_arn: &str) -> Option<ResourceArnRejection> {
-    if !parses_as_arn(resource_arn) {
+    let Some(arn) = ::service_common::arn::parse(resource_arn) else {
         return Some(ResourceArnRejection::Malformed);
-    }
-    if resource_arn.split(':').nth(2) != Some(ARN_SERVICE) {
+    };
+    if arn.vendor != ARN_SERVICE {
         return None;
     }
     envelope(&string_violations(&M_RESOURCE_ARN, resource_arn))

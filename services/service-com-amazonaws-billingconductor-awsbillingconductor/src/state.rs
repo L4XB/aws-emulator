@@ -2023,19 +2023,6 @@ impl ResourceAssociationRecord {
         }
     }
 
-    /// An association of `arn` in effect over exactly `spans`.
-    ///
-    /// For the caller that has already worked out the stretches the association is in
-    /// effect over rather than one range to be bounded below — the periods a range and
-    /// the resource it names SHARE ([`intersect_billing_periods`]), which can be several
-    /// stretches when the named resource applies in several. Those stretches come from
-    /// the resource's own spans and a range [`BillingPeriodSpan::started_now`] has
-    /// already bounded, so each one begins in a real billing period, as [`Self::new`]
-    /// makes sure of for the single-range caller.
-    pub fn over(arn: String, spans: Vec<BillingPeriodSpan>) -> Self {
-        Self { arn, spans }
-    }
-
     /// `Relationship`, DERIVED from the resource the ARN names — see
     /// [`association_relationship`].
     pub fn relationship(&self) -> &'static str {

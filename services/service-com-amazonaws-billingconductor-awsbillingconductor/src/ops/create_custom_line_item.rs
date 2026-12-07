@@ -387,11 +387,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // [`crate::state::MAX_BILLING_PERIOD_SPANS`] separate stretches of billing
             // periods, whichever call wrote it, so a resource whose own periods would
             // carve this one into more is refused at that bound rather than stored past
-            // it — the refusal the batch association answers the same bound with. A
-            // create reaches it only for a named item whose generations together apply in
-            // more separate stretches than that, which takes at least that many bounded
-            // writes to the named item first, so no single request can arrive here.
-            if in_effect.len() > crate::state::MAX_BILLING_PERIOD_SPANS {
+            // it — the bound the constructor itself holds
+            // ([`crate::state::ResourceAssociationRecord::over`]), which is the refusal
+            // the batch association answers the same bound with. A create reaches it only
+            // for a named item whose generations together apply in more separate stretches
+            // than that, which takes at least that many bounded writes to the named item
+            // first, so no single request can arrive here.
+            let Some(association) =
+                crate::state::ResourceAssociationRecord::over(arn.clone(), in_effect)
+            else {
                 return Err(CreateCustomLineItemErrorModeled::ServiceLimitExceededException(
                     ServiceLimitExceededException {
                         message: format!(
@@ -406,10 +410,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
                 .into());
-            }
-            associated_resources.push(crate::state::ResourceAssociationRecord::over(
-                arn, in_effect,
-            ));
+            };
+            associated_resources.push(association);
         }
 
         // The store is bounded by an explicit maximum, and a create past it is

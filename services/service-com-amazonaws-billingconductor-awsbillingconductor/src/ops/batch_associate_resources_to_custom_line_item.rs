@@ -490,8 +490,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // One stretch of billing periods more than a stored association may be in
             // effect over is the same bound for a record this call MINTS as for one it
-            // widens, and nothing of the element is written past it.
-            if added.len() > crate::state::MAX_BILLING_PERIOD_SPANS {
+            // widens, and nothing of the element is written past it: the constructor holds
+            // that bound, so the refusal is the same answer either path gives
+            // ([`crate::state::ResourceAssociationRecord::over`]).
+            let Some(association) =
+                crate::state::ResourceAssociationRecord::over(resource_arn.clone(), added)
+            else {
                 failures.push(failed(
                     requested,
                     "SERVICE_LIMIT_EXCEEDED",
@@ -502,12 +506,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 ));
                 continue;
-            }
-            target
-                .associated_resources
-                .push(crate::state::ResourceAssociationRecord::over(
-                    resource_arn, added,
-                ));
+            };
+            target.associated_resources.push(association);
             target.last_modified_time_millis = now;
             changed = true;
             associated.push(AssociateResourceResponseElement {

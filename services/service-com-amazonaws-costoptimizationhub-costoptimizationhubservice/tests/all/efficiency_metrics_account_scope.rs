@@ -46,11 +46,15 @@ const FOREIGN_MANAGEMENT_ACCOUNT: &str = "111122223333";
 /// `smithy_query(query="shape", shape="Recommendation")`), so a case can total
 /// the list view along the same member. `None` is the request that names no
 /// dimension, whose answer is one group covering every resource.
+///
+/// The two named dimensions are the ones this operation's `groupBy` member
+/// states as valid (`smithy_query(query="doc",
+/// shape="ListEfficiencyMetricsRequest", member="groupBy")`: "account ID,
+/// Amazon Web Services Region").
 const GROUPINGS: &[(Option<&str>, Option<&str>)] = &[
     (None, None),
     (Some("AccountId"), Some("accountId")),
     (Some("Region"), Some("region")),
-    (Some("ResourceType"), Some("currentResourceType")),
 ];
 
 /// One member account the store records: its id, its enrollment status, whether

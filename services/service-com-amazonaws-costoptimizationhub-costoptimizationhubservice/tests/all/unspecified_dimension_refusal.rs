@@ -61,13 +61,17 @@ fn nested(member: &DimensionMember) -> bool {
 /// (`smithy_query(query="operation",
 /// operation="ListRecommendationSummaries,ListRecommendations,ListEfficiencyMetrics")`:
 /// `groupBy` on the two grouped reads, `orderBy.dimension` on the two ordered
-/// ones). The accepted values each row names a dimension from are the
-/// categorical recommendation dimensions for a grouping
-/// (`state::GROUP_DIMENSIONS`) and, for `ListEfficiencyMetrics`' ordering, the
-/// members its groups carry (`smithy_query(query="shape",
+/// ones). The accepted values each row names a dimension from are the set that
+/// member's OWN operation accepts: the categorical recommendation dimensions
+/// for the summaries' grouping (`state::GROUP_DIMENSIONS`), the two
+/// `ListEfficiencyMetrics` states for its own (`smithy_query(query="doc",
+/// shape="ListEfficiencyMetricsRequest", member="groupBy")`: "account ID,
+/// Amazon Web Services Region"), and for that read's ordering the members its
+/// groups carry (`smithy_query(query="shape",
 /// shape="EfficiencyMetricsByGroup,MetricsByTime")`: `group`, and `score`,
-/// `savings`, `spend`) — each row taking a dimension no case of the suites
-/// beside this one is keyed to.
+/// `savings`, `spend`). So the `unknown` value of the metrics' grouping row is a
+/// dimension the SUMMARIES accept and it does not: a member is judged against
+/// its own operation's set.
 const MEMBERS: &[DimensionMember] = &[
     DimensionMember {
         operation: "ListRecommendationSummaries",
@@ -83,8 +87,8 @@ const MEMBERS: &[DimensionMember] = &[
         member: "groupBy",
         action: "group",
         attributed: "groupBy",
-        named: "RollbackPossible",
-        unknown: "EstimatedMonthlyCost",
+        named: "Region",
+        unknown: "RollbackPossible",
         results: "efficiencyMetricsByGroup",
     },
     DimensionMember {

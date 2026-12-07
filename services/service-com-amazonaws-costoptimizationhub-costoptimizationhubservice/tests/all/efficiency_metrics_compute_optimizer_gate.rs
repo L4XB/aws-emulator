@@ -88,11 +88,11 @@ fn well_formed_requests() -> Vec<(String, Value)> {
 
     let (paged_start, paged_end) = monthly_period(1, 1);
     cases.push((
-        "one month grouped by resource type, one group per page".to_string(),
+        "one month grouped by region, one group per page".to_string(),
         json!({
             "granularity": "Monthly",
             "timePeriod": {"start": paged_start, "end": paged_end},
-            "groupBy": "ResourceType",
+            "groupBy": "Region",
             "maxResults": 1,
         }),
     ));

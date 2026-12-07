@@ -462,6 +462,14 @@ pub(crate) fn rows(payload: &Value, items: &str) -> Vec<Value> {
 /// addresses ONE account, so its cases are the ones pinned by
 /// `an_issued_token_naming_a_row_outside_the_read_it_is_given_to_is_refused`
 /// above.
+///
+/// `ListEfficiencyMetrics` has no grouping case: a case needs both lists to
+/// carry a row past the one the token names, and the two dimensions its
+/// `groupBy` states as valid (`smithy_query(query="doc",
+/// shape="ListEfficiencyMetricsRequest", member="groupBy")`: "account ID,
+/// Amazon Web Services Region") answer one group apiece for the caller's own
+/// rows except the Region, so no two of its groupings have more than one group
+/// each. Its period and granularity cases carry the rule for that read.
 fn other_lists() -> Vec<OtherList> {
     let (start, end) = monthly_period(2, 2);
     let (recent_start, recent_end) = monthly_period(1, 1);
@@ -512,33 +520,18 @@ fn other_lists() -> Vec<OtherList> {
             presenting: json!({"includeAllRecommendations": false}),
         },
         OtherList {
-            case: "ListEfficiencyMetrics grouped by another dimension",
-            operation: "ListEfficiencyMetrics",
-            items: EFFICIENCY_ITEMS,
-            minting: json!({
-                "granularity": "Monthly",
-                "timePeriod": {"start": start.clone(), "end": end.clone()},
-                "groupBy": "ResourceType",
-            }),
-            presenting: json!({
-                "granularity": "Monthly",
-                "timePeriod": {"start": start.clone(), "end": end.clone()},
-                "groupBy": "Region",
-            }),
-        },
-        OtherList {
             case: "ListEfficiencyMetrics over another period",
             operation: "ListEfficiencyMetrics",
             items: EFFICIENCY_ITEMS,
             minting: json!({
                 "granularity": "Monthly",
                 "timePeriod": {"start": start.clone(), "end": end.clone()},
-                "groupBy": "ResourceType",
+                "groupBy": "Region",
             }),
             presenting: json!({
                 "granularity": "Monthly",
                 "timePeriod": {"start": recent_start, "end": recent_end},
-                "groupBy": "ResourceType",
+                "groupBy": "Region",
             }),
         },
         OtherList {
@@ -548,12 +541,12 @@ fn other_lists() -> Vec<OtherList> {
             minting: json!({
                 "granularity": "Monthly",
                 "timePeriod": {"start": start, "end": end},
-                "groupBy": "ResourceType",
+                "groupBy": "Region",
             }),
             presenting: json!({
                 "granularity": "Daily",
                 "timePeriod": {"start": day_start, "end": day_end},
-                "groupBy": "ResourceType",
+                "groupBy": "Region",
             }),
         },
     ]

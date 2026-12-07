@@ -19,7 +19,10 @@
 //! resource, where the request names no dimension — giving each group what its
 //! resources cost per month (`spend`) and what adopting their recommendations
 //! would remove from that (`savings`), both under the caller's effective
-//! `savingsEstimationMode` preference.
+//! `savingsEstimationMode` preference. The dimensions a request may name are
+//! the two this operation's own member documents — the account and the Region —
+//! so a value naming any other dimension of a recommendation is refused rather
+//! than served a series grouped along it ([`GROUPING_DIMENSIONS`]).
 //!
 //! Each group's series carries one data point per interval of the requested
 //! `granularity` that the requested `timePeriod` reaches (start inclusive, end
@@ -266,14 +269,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A `groupBy` that names no dimension these metrics can be grouped by
         // cannot be honoured, so the request is refused rather than silently
         // aggregated along another dimension — or across all resources, which is
-        // what naming NO dimension asks for.
+        // what naming NO dimension asks for. The dimensions it is judged against
+        // are THIS operation's ([`GROUPING_DIMENSIONS`]), not the wider set
+        // another aggregated read of the service groups by.
         let dimension = match &input.group_by {
             None => None,
             Some(group_by) if group_by.trim().is_empty() => return Err(no_group_dimension()),
-            Some(group_by) => match crate::state::parse_group_dimension(group_by) {
-                Some(dimension) => Some(dimension),
-                None => return Err(unknown_group_by(group_by)),
-            },
+            Some(group_by) => {
+                match crate::state::parse_group_dimension_among(group_by, GROUPING_DIMENSIONS) {
+                    Some(dimension) => Some(dimension),
+                    None => return Err(unknown_group_by(group_by)),
+                }
+            }
         };
 
         // An `orderBy` the request SETS is honoured as a whole, or the request is
@@ -374,6 +381,19 @@ const PAGE_KIND: &str = "efficiency-metrics";
 /// (`smithy_query(query="operation", operation="ListEfficiencyMetrics")`:
 /// `maxResults` `range` min 0 max 1000).
 const MAX_RESULTS_MAX: i64 = 1000;
+
+/// The dimensions THIS operation's groups are per a value of, as its own member
+/// documents them: "The dimension by which to group the cost efficiency
+/// metrics. Valid values include account ID, Amazon Web Services Region."
+/// (`smithy_query(query="doc", shape="ListEfficiencyMetricsRequest",
+/// member="groupBy")`, repeated in the operation's own doc). A grouping another
+/// aggregated read of this service offers
+/// (`crate::state::GROUP_DIMENSIONS`) is not one this read offers, so a value
+/// naming it is refused here.
+const GROUPING_DIMENSIONS: &[crate::state::Dimension] = &[
+    crate::state::Dimension::AccountId,
+    crate::state::Dimension::Region,
+];
 
 /// The `GranularityType` values, from the model's enum of the same name
 /// (`shared_types::GRANULARITY_TYPE_VALUES`): one aggregates the series by day

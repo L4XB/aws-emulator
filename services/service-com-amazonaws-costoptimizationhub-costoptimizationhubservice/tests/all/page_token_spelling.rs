@@ -71,7 +71,7 @@ fn reads() -> Vec<Read> {
             base: json!({
                 "granularity": "Monthly",
                 "timePeriod": {"start": start, "end": end},
-                "groupBy": "ResourceType",
+                "groupBy": "Region",
             }),
             fixture: Fixture::Catalog,
         },

@@ -41,30 +41,22 @@ use crate::cost_optimization_hub::{
 /// the `Recommendation` member it names, so a case can total the list view along
 /// the same member.
 ///
-/// The names are the model's own (`smithy_query(query="shape",
-/// shape="Recommendation")`), with `ResourceType` the name
-/// `smithy_query(query="shape", shape="Filter")` gives the type the resource has
-/// today. The operation documents "account ID, Amazon Web Services Region"
-/// among the valid values; this service groups these metrics by the same
-/// categorical dimensions every other aggregated read of it groups by
-/// (`state::GROUP_DIMENSIONS`), so the table spans those too.
+/// The set is this operation's OWN: its `groupBy` member states the valid
+/// values as "account ID, Amazon Web Services Region"
+/// (`smithy_query(query="doc", shape="ListEfficiencyMetricsRequest",
+/// member="groupBy")`), and the `Recommendation` members those two name are the
+/// model's own (`smithy_query(query="shape", shape="Recommendation")`:
+/// `accountId`, `region`). A value naming any other dimension of a
+/// recommendation is refused rather than grouped by, which
+/// `efficiency_metrics_grouping_dimensions` spans.
 const GROUPINGS: &[(&str, &str)] = &[
     ("AccountId", "accountId"),
     ("Region", "region"),
-    ("ResourceType", "currentResourceType"),
-    ("CurrentResourceType", "currentResourceType"),
-    ("RecommendedResourceType", "recommendedResourceType"),
-    ("ActionType", "actionType"),
-    ("ImplementationEffort", "implementationEffort"),
-    ("Source", "source"),
-    ("CurrencyCode", "currencyCode"),
-    ("RestartNeeded", "restartNeeded"),
-    ("RollbackPossible", "rollbackPossible"),
     // The dimension is resolved case-insensitively, as every other dimension of
     // this service is, so the SDK spelling and the lower-case one name the same
     // member.
     ("region", "region"),
-    ("ACTIONTYPE", "actionType"),
+    ("ACCOUNTID", "accountId"),
 ];
 
 /// Money in whole cents, so two figures derived by different routes compare
@@ -680,7 +672,7 @@ async fn the_groups_come_out_in_the_order_the_request_asked_for() {
         for (order, descending) in [("Asc", false), ("Desc", true)] {
             let case = format!("{dimension} {order}");
             let mut body = last_month_request();
-            body["groupBy"] = json!("ResourceType");
+            body["groupBy"] = json!("Region");
             body["orderBy"] = json!({"dimension": dimension, "order": order});
             let answered = groups(&ok(&router, "ListEfficiencyMetrics", &body).await);
             assert!(
@@ -721,7 +713,7 @@ async fn the_groups_come_out_in_the_order_the_request_asked_for() {
     // No ordering asked for: by the dimension value, which every page resumes
     // at the same place in.
     let mut body = last_month_request();
-    body["groupBy"] = json!("ResourceType");
+    body["groupBy"] = json!("Region");
     let answered = groups(&ok(&router, "ListEfficiencyMetrics", &body).await);
     let labels: Vec<Option<String>> = answered.iter().map(label).collect();
     let mut sorted = labels.clone();
@@ -742,7 +734,7 @@ async fn the_groups_page_and_every_page_carries_the_whole_series() {
     let router = enrolled_router().await;
     let (start, end) = monthly_period(2, 2);
     let mut body = request("Monthly", &start, &end);
-    body["groupBy"] = json!("ResourceType");
+    body["groupBy"] = json!("Region");
 
     let whole = groups(&ok(&router, "ListEfficiencyMetrics", &body).await);
     assert!(
@@ -805,7 +797,7 @@ async fn the_groups_page_and_every_page_carries_the_whole_series() {
 async fn a_token_this_read_did_not_issue_is_refused() {
     let router = enrolled_router().await;
     let mut body = last_month_request();
-    body["groupBy"] = json!("ResourceType");
+    body["groupBy"] = json!("Region");
 
     // A token this read genuinely issued, so a case can differ from it only in
     // the group it names.
@@ -916,7 +908,7 @@ async fn a_request_this_operation_cannot_report_is_refused() {
     // (case, the request, the member the refusal names)
     let cases: Vec<(String, Value, &str)> = vec![
         (
-            "a groupBy naming no dimension of a recommendation".to_string(),
+            "a groupBy naming no dimension at all".to_string(),
             json!({"groupBy": "NotADimension"}),
             "groupBy",
         ),

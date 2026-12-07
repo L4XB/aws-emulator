@@ -804,13 +804,27 @@ pub const GROUP_DIMENSIONS: &[Dimension] = &[
 /// `Filter.resourceTypes` gives the type the resource has today, which is the
 /// type the recommendation is about.
 pub fn parse_group_dimension(group_by: &str) -> Option<Dimension> {
-    if group_by.trim().eq_ignore_ascii_case("ResourceType") {
-        return Some(Dimension::CurrentResourceType);
-    }
-    match Dimension::parse(group_by)? {
-        OrderDimension::Plain(dimension) if GROUP_DIMENSIONS.contains(&dimension) => Some(dimension),
-        _ => None,
-    }
+    parse_group_dimension_among(group_by, GROUP_DIMENSIONS)
+}
+
+/// Resolve a `groupBy` value against the dimensions ONE grouped read can be
+/// grouped by, or `None` when it names none of them.
+///
+/// The name is read the same way for every such read — as the model names the
+/// `Recommendation` member, case-insensitively, plus `ResourceType` for the type
+/// the resource has today — but the set a name has to fall in is the one the
+/// asking operation's own model documentation states, because a grouping one
+/// aggregated read offers is not a grouping every other one offers.
+pub fn parse_group_dimension_among(group_by: &str, admitted: &[Dimension]) -> Option<Dimension> {
+    let named = if group_by.trim().eq_ignore_ascii_case("ResourceType") {
+        Dimension::CurrentResourceType
+    } else {
+        match Dimension::parse(group_by)? {
+            OrderDimension::Plain(dimension) => dimension,
+            OrderDimension::Money(_) => return None,
+        }
+    };
+    admitted.contains(&named).then_some(named)
 }
 
 /// Keep one recommendation per resource: the one that saves the most under

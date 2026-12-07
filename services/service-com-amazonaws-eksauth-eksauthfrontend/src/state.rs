@@ -62,31 +62,23 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Encode `bytes` as one segment of a JSON Web Token: base64url without padding
 /// (RFC 7515 §2, which is RFC 4648 §5 "with all trailing '=' characters omitted").
 ///
-/// The codec is `aws_smithy_types::base64`, the standard-alphabet encoder the wire
-/// serializer already uses for every Smithy blob, plus the two alphabet substitutions
-/// (`+` -> `-`, `/` -> `_`) and the dropped padding that turn RFC 4648 §4 into §5 — the
-/// same translation the Amazon Cognito service applies to its own base64url values. No
-/// second encoder is introduced for it.
+/// The coding itself is [`::service_common::jwt::encode_base64url`], the workspace's one
+/// coding of a JOSE segment — the same function the signer that MINTS this service's
+/// tokens encodes their header, claim set and signature with
+/// ([`Cluster::issue_service_account_token`]) — so a segment this service writes and a
+/// segment it reads cannot disagree about the alphabet or the padding.
 pub fn encode_jwt_segment(bytes: impl AsRef<[u8]>) -> String {
-    ::aws_smithy_types::base64::encode(bytes.as_ref())
-        .replace('+', "-")
-        .replace('/', "_")
-        .trim_end_matches('=')
-        .to_string()
+    ::service_common::jwt::encode_base64url(bytes.as_ref())
 }
 
 /// Read one segment of a JSON Web Token, whether or not the presenter padded it — the
 /// modelled `JwtToken` pattern admits `=`, and a padded token is one a client really
 /// sends. `None` when the segment is not base64url at all.
 ///
-/// The inverse of [`encode_jwt_segment`]: the two substitutions back, then the padding
-/// §5 omits restored, so the standard-alphabet decoder reads it.
+/// The inverse of [`encode_jwt_segment`], and the same shared coding read backwards:
+/// [`::service_common::jwt::decode_base64url`].
 pub fn decode_jwt_segment(segment: &str) -> Option<Vec<u8>> {
-    let mut standard = segment.replace('-', "+").replace('_', "/");
-    while !standard.len().is_multiple_of(4) {
-        standard.push('=');
-    }
-    ::aws_smithy_types::base64::decode(&standard).ok()
+    ::service_common::jwt::decode_base64url(segment)
 }
 
 /// The JOSE header parameter JWS makes mandatory (RFC 7515 §4.1.1): `alg` names the

@@ -93,6 +93,12 @@
 //!   attempts at one batch the wait GROWS
 //!   ([`undelivered_backoff`]), so a function that keeps failing is not invoked at the rate
 //!   a healthy mapping polls.
+//! * AND THEY ARE SPENT ON THE RECORDS THAT BATCH WAS READ WITH. Those attempts are spent on,
+//!   and that count discards, the records the batch HOLDS, so every attempt at it carries the
+//!   same records ([`PollerWork::batch_limit`]): a record that reached the shard behind them
+//!   while the batch was being attempted joins no attempt at it and is not discarded with it,
+//!   and is read as a batch of its own — with the mapping's own allowance — once the shard has
+//!   moved past the batch in front of it.
 //! * A BATCH ITS FUNCTION ERRORED ON IS SPLIT WHERE THE MAPPING ASKS. "If the function
 //!   returns an error, split the batch in two before retrying"
 //!   (`BisectBatchOnFunctionError`): a mapping that asks for it attempts half of that batch
@@ -850,13 +856,28 @@ struct BisectedBatch {
 }
 
 impl PollerWork {
-    /// How many records one batch read at `head` of `shard` holds: the `configured` size, or
-    /// the half a batch the function errored on was split into, while the shard is still at
-    /// that batch's own position.
+    /// How many records one batch read at `head` of `shard` holds: the `configured` size, the
+    /// half a batch the function errored on was split into, or — while a batch read at that
+    /// position is still being ATTEMPTED — the records that batch was read with, whichever of
+    /// them is smallest.
+    ///
+    /// A batch that is attempted again is the batch the earlier attempts were MADE WITH:
+    /// `MaximumRetryAttempts` is "Discard records after the specified number of retries", so what
+    /// those attempts are spent on, and what is given up once they are, are the records read into
+    /// that batch. A record that reached the shard BEHIND them since is no part of it — it joins
+    /// no attempt at that batch and is not given up with it — so it is read as a batch of its own
+    /// once the shard has moved past the one in front of it. Each bound is a fact about the batch
+    /// at that position and is given up as soon as the shard has moved on, because a batch read
+    /// from a moved position is a different batch and is read at the mapping's own `BatchSize`
+    /// again.
     fn batch_limit(&self, shard: &str, head: &str, configured: usize) -> usize {
-        match self.bisected.get(shard) {
+        let split = match self.bisected.get(shard) {
             Some(held) if held.head == head => held.half.clamp(1, configured.max(1)),
             _ => configured,
+        };
+        match self.attempts.get(shard) {
+            Some(attempted) if attempted.head == head => split.min(attempted.held.max(1)),
+            _ => split,
         }
     }
 
@@ -929,6 +950,11 @@ struct BatchAttempts {
     /// The sequence number of the FIRST record of the batch, which is the position the shard
     /// is still at: a batch read from a moved position is a different batch.
     head: String,
+    /// How many records that batch was read with, which is how many the attempt that follows is
+    /// made with as well ([`PollerWork::batch_limit`]): the attempts are spent on THESE records,
+    /// so a record that reached the shard behind them since is no part of the batch they are
+    /// spent on.
+    held: usize,
     /// How many attempts at that batch have been made, the first one included.
     made: u32,
     /// What the LAST of those attempts answered, and `None` when that attempt could not invoke
@@ -1196,8 +1222,9 @@ async fn move_batches(
         // with: what the attempts spent on that batch, and a split of it, are keyed by.
         let position: &str = sequence_numbers.first().map_or("", String::as_str);
         // How many records ONE batch of this mapping holds here: its `BatchSize`, or the half
-        // a batch its function errored on was split into, while the shard is still at that
-        // batch's own position ([`PollerWork::batch_limit`]).
+        // a batch its function errored on was split into, or the records a batch still being
+        // attempted was read with — while the shard is still at that batch's own position
+        // ([`PollerWork::batch_limit`]).
         let limit = work.batch_limit(shard, position, batch_records(run));
         // What the mapping's own record age discards of what was read: "Discard records
         // older than the specified age" (`MaximumRecordAgeInSeconds`), decided at the
@@ -1859,10 +1886,11 @@ fn failed_attempt(
     let made = match attempts.get_mut(shard) {
         // The shard is still at the position this batch was read from, so this is one more
         // attempt at the SAME batch.
-        Some(held) if &held.head == head => {
-            held.made = held.made.saturating_add(1);
-            held.answered = batch.answered.cloned();
-            held.made
+        Some(attempted) if &attempted.head == head => {
+            attempted.made = attempted.made.saturating_add(1);
+            attempted.held = sequence_numbers.len();
+            attempted.answered = batch.answered.cloned();
+            attempted.made
         }
         // A batch read from a position the shard has since moved to is a different batch,
         // which gets the mapping's whole allowance of its own.
@@ -1871,6 +1899,7 @@ fn failed_attempt(
                 shard.to_string(),
                 BatchAttempts {
                     head: head.clone(),
+                    held: sequence_numbers.len(),
                     made: 1,
                     answered: batch.answered.cloned(),
                 },

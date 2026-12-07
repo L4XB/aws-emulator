@@ -2806,6 +2806,20 @@ pub(super) struct EndpointServiceOffering {
     /// host of its default public name. Empty for a service whose set follows from that one name
     /// ([`published_private_dns_names`]), which is most of them.
     pub(super) published_dns_hosts: &'static [&'static str],
+    /// Whether the service is published the way an OWNER publishes an endpoint service — as a
+    /// service configuration whose owner decided who pays for the data a connection to it
+    /// carries — so the service reports that decision
+    /// ([`PAYER_RESPONSIBILITY_SERVICE_OWNER`], `ServiceDetail$PayerResponsibility`) the same
+    /// way one of the account's own configurations does
+    /// ([`account_endpoint_service_record`]).
+    ///
+    /// A first-party service of the Region is part of the Region rather than something an
+    /// owner configured, so there is no such decision to report and the member is left out. A
+    /// recorded `DescribeVpcEndpointServices` reports the member for the Amazon EMR session
+    /// service cell — a cell EMR publishes sessions under, which is why its label carries the
+    /// cell's number — and for none of the first-party services the recordings cover, so this
+    /// is catalogued per published service like everything else above.
+    pub(super) service_owner_pays: bool,
 }
 
 /// What a published service offers unless the catalogue says otherwise: an endpoint policy, a
@@ -2818,6 +2832,7 @@ pub(super) const OFFERS_POLICY_AND_PRIVATE_DNS: EndpointServiceOffering = Endpoi
     dual_stack: true,
     dns_host: None,
     published_dns_hosts: &[],
+    service_owner_pays: false,
 };
 
 /// The published services whose offering is NOT [`OFFERS_POLICY_AND_PRIVATE_DNS`], by the label
@@ -2832,8 +2847,9 @@ pub(super) const OFFERS_POLICY_AND_PRIVATE_DNS: EndpointServiceOffering = Endpoi
 /// API calls, so there is no request for a policy to allow or deny — which is why a custom
 /// endpoint policy on an endpoint to it is refused. The Amazon EMR session service cell is a
 /// third: a recorded `DescribeVpcEndpointServices` reports it with the ONE private DNS name it
-/// publishes, there being no FIPS endpoint of that cell to answer a second one, and on IPv4
-/// alone. The Amazon CodeCatalyst service is a fourth, reported with no endpoint-policy support
+/// publishes, there being no FIPS endpoint of that cell to answer a second one, on IPv4
+/// alone, and with the payer responsibility its owner decided — the cell being published the
+/// way an owner publishes an endpoint service rather than as part of the Region. The Amazon CodeCatalyst service is a fourth, reported with no endpoint-policy support
 /// and the one name it publishes; the X-Ray FIPS service a fifth, reported on IPv4 alone with
 /// the one FIPS name it answers; Amazon S3 a sixth, reported with the wildcard names of the
 /// endpoint families it answers on. The services whose published name is not their label's host
@@ -2855,6 +2871,7 @@ pub(super) const ENDPOINT_SERVICE_OFFERINGS: &[(&str, EndpointServiceOffering)] 
         EndpointServiceOffering {
             fips: false,
             dual_stack: false,
+            service_owner_pays: true,
             ..OFFERS_POLICY_AND_PRIVATE_DNS
         },
     ),
@@ -3505,11 +3522,15 @@ pub fn endpoint_services_in_region(region: &str) -> Vec<EndpointServiceRecord> {
             manages_vpc_endpoints: false,
             // "The payer responsibility" (`ServiceDetail$PayerResponsibility`) says which side
             // of a connection was made to pay for the data it carries, which is something the
-            // OWNER of an endpoint service configured. A service Amazon Web Services offers in
-            // the Region has no such configuration to report — the consumer's endpoint is the
-            // consumer's — so the member is left out rather than answered with an enum value
-            // nothing decided.
-            payer_responsibility: None,
+            // OWNER of an endpoint service configured. So it is reported for a service that was
+            // published that way — the fact the catalogue records per published service
+            // ([`EndpointServiceOffering::service_owner_pays`]), the one enum member there is
+            // being that the service's owner pays — and left out for a first-party service of
+            // the Region, where there is no such decision and the consumer's endpoint is the
+            // consumer's, rather than answered with a value nothing decided.
+            payer_responsibility: offering
+                .service_owner_pays
+                .then(|| PAYER_RESPONSIBILITY_SERVICE_OWNER.to_string()),
             // There is a name to verify only where the service publishes one, so this follows
             // the member above rather than the endpoint type on its own.
             private_dns_name_verification_state: (interface && offering.private_dns)

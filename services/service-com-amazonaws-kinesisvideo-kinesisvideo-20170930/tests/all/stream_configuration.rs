@@ -667,7 +667,10 @@ async fn a_configuration_read_refuses_an_unknown_or_contradictory_stream_identif
     );
 }
 
-/// RULE: a configuration the caller writes is reported back unchanged by its read, and a
+/// RULE: a configuration the caller writes is reported back unchanged by its read —
+/// beside the documented default of an optional member the write named no value for,
+/// which the read reports as well
+/// (`a_documented_configuration_default_is_materialised_into_the_stored_record`) — and a
 /// write carrying no structure deletes it, so the read reports it absent again.
 ///
 /// The rows differ along the configuration's status, the form of its destination URI and
@@ -697,6 +700,12 @@ async fn a_written_configuration_reads_back_and_a_cleared_one_reads_absent() {
         read_path: &'static str,
         member: &'static str,
         configuration: serde_json::Value,
+        /// What the read reports, where that is NOT the written structure byte for byte:
+        /// a configuration stored without an optional member whose documentation names
+        /// the value the service applies reads back carrying that value
+        /// (`a_documented_configuration_default_is_materialised_into_the_stored_record`
+        /// is the rule's own case). `None` where the read is the written structure.
+        reads_back: Option<serde_json::Value>,
     }
 
     let cases = vec![
@@ -711,6 +720,7 @@ async fn a_written_configuration_reads_back_and_a_cleared_one_reads_absent() {
                     "Uri": "arn:aws:sns:us-east-1:000000000000:kvs-fragment-notifications"
                 }
             }),
+            reads_back: None,
         },
         Case {
             case: "a disabled notification configuration delivering to an HTTPS endpoint",
@@ -721,6 +731,7 @@ async fn a_written_configuration_reads_back_and_a_cleared_one_reads_absent() {
                 "Status": "DISABLED",
                 "DestinationConfig": { "Uri": "https://example.test/fragments" }
             }),
+            reads_back: None,
         },
         Case {
             case: "an enabled image generation configuration with every optional member",
@@ -743,6 +754,7 @@ async fn a_written_configuration_reads_back_and_a_cleared_one_reads_absent() {
                 "WidthPixels": 1920,
                 "HeightPixels": 1080
             }),
+            reads_back: None,
         },
         Case {
             case: "a disabled image generation configuration with only required members",
@@ -759,6 +771,19 @@ async fn a_written_configuration_reads_back_and_a_cleared_one_reads_absent() {
                 "SamplingInterval": 200,
                 "Format": "PNG"
             }),
+            // No `FormatConfig` was written, so the stored configuration carries the
+            // documented default of that member.
+            reads_back: Some(serde_json::json!({
+                "Status": "DISABLED",
+                "ImageSelectorType": "PRODUCER_TIMESTAMP",
+                "DestinationConfig": {
+                    "Uri": "s3://kvs-images-west/stream",
+                    "DestinationRegion": "us-west-2"
+                },
+                "SamplingInterval": 200,
+                "Format": "PNG",
+                "FormatConfig": { "JPEGQuality": "80" }
+            })),
         },
     ];
 
@@ -783,10 +808,11 @@ async fn a_written_configuration_reads_back_and_a_cleared_one_reads_absent() {
             "case {:?}: expected the read to answer 200, got {} {:?}",
             case.case, answer.status, answer.body
         );
+        let expected = case.reads_back.as_ref().unwrap_or(&case.configuration);
         assert_eq!(
             answer.member(case.member),
-            Some(&case.configuration),
-            "case {:?}: expected {} to read back as written, got {:?}",
+            Some(expected),
+            "case {:?}: expected {} to read back as {expected:?}, got {:?}",
             case.case,
             case.member,
             answer.body
@@ -821,6 +847,249 @@ async fn a_written_configuration_reads_back_and_a_cleared_one_reads_absent() {
             "case {:?}: expected {} to reach the wire as null after clearing, got {:?}",
             case.case,
             case.member,
+            answer.body
+        );
+    }
+}
+
+/// The `FormatConfig` key an image-generation configuration carries, and the value the
+/// service applies when the call provided none: "The `FormatConfig` key is the
+/// `JPEGQuality` … If no value is provided, the default value of the `JPEGQuality` key
+/// will be set to 80" (`smithy_query(query="shape",
+/// shape="ImageGenerationConfiguration")`, the `FormatConfig` member doc). Written out
+/// here so this case is an oracle for the service rather than a restatement of it.
+const JPEG_QUALITY_KEY: &str = "JPEGQuality";
+/// See [`JPEG_QUALITY_KEY`].
+const DEFAULT_JPEG_QUALITY: &str = "80";
+/// The `ImageGenerationConfiguration` member that map is carried in. See
+/// [`JPEG_QUALITY_KEY`].
+const FORMAT_CONFIG_MEMBER: &str = "FormatConfig";
+
+/// The band a `JPEGQuality` value may be written in: "The `FormatConfig` value accepts
+/// ints from 1 to 100" (same member doc). The bounds are what the rows below supply
+/// EXPLICITLY, to separate a value the caller chose from the default the service applies.
+const MIN_JPEG_QUALITY: u32 = 1;
+/// See [`MIN_JPEG_QUALITY`].
+const MAX_JPEG_QUALITY: u32 = 100;
+
+/// RULE: where a configuration member's model documentation names the value the service
+/// applies when the caller provides none, the service materialises that value as it
+/// stores the configuration, so the read reports it; a value the caller did provide is
+/// stored and reported unchanged.
+///
+/// The rows differ along which value the call provides for the defaulted member — none,
+/// each published bound of its band, an interior value — and along the members beside it
+/// (`Format`, the optional pixel dimensions), and the last part of the case carries the
+/// rule to the other two members of this service's configuration surface that document
+/// such a value (`SingleMasterConfiguration.MessageTtlSeconds` and
+/// `StreamStorageConfiguration.DefaultStorageTier`).
+#[tokio::test]
+async fn a_documented_configuration_default_is_materialised_into_the_stored_record() {
+    let router = harness();
+    let name = "image-default-stream";
+    // Images are generated from the stream's PERSISTED fragments, so an image-generation
+    // configuration is written only on a stream that retains data.
+    create_stream(
+        &router,
+        name,
+        serde_json::json!({ "DataRetentionInHours": 24 }),
+    )
+    .await;
+    poll_until_active(&router, name).await;
+
+    struct Case {
+        case: &'static str,
+        /// The `ImageGenerationConfiguration` the call carries, without `FormatConfig`.
+        configuration: serde_json::Value,
+        /// The `JPEGQuality` the call provides, or `None` when it provides none.
+        provided_quality: Option<u32>,
+        /// The `JPEGQuality` the read has to report.
+        expected_quality: &'static str,
+    }
+
+    let base = |status: &str, selector: &str, format: &str, region: &str| {
+        serde_json::json!({
+            "Status": status,
+            "ImageSelectorType": selector,
+            "DestinationConfig": {
+                "Uri": format!("s3://kvs-images-{region}/stream"),
+                "DestinationRegion": region
+            },
+            "SamplingInterval": 1000,
+            "Format": format
+        })
+    };
+
+    let mut cases = vec![
+        Case {
+            case: "a JPEG configuration providing no FormatConfig",
+            configuration: base("ENABLED", "SERVER_TIMESTAMP", "JPEG", "us-east-1"),
+            provided_quality: None,
+            expected_quality: DEFAULT_JPEG_QUALITY,
+        },
+        Case {
+            case: "a configuration providing the lowest quality the band accepts",
+            configuration: base("ENABLED", "PRODUCER_TIMESTAMP", "JPEG", "us-west-2"),
+            provided_quality: Some(MIN_JPEG_QUALITY),
+            expected_quality: "1",
+        },
+        Case {
+            // Ordered right after an explicit value: the default is materialised by THIS
+            // write rather than inherited from whatever the stream carried before it.
+            case: "a PNG configuration providing no FormatConfig, after one that did",
+            configuration: {
+                let mut configuration = base("DISABLED", "SERVER_TIMESTAMP", "PNG", "eu-west-1");
+                configuration["WidthPixels"] = serde_json::json!(1280);
+                configuration
+            },
+            provided_quality: None,
+            expected_quality: DEFAULT_JPEG_QUALITY,
+        },
+        Case {
+            case: "a configuration providing the highest quality the band accepts",
+            configuration: base("ENABLED", "SERVER_TIMESTAMP", "JPEG", "ap-south-1"),
+            provided_quality: Some(MAX_JPEG_QUALITY),
+            expected_quality: "100",
+        },
+        Case {
+            case: "a configuration providing an interior quality",
+            configuration: base("DISABLED", "PRODUCER_TIMESTAMP", "JPEG", "us-east-2"),
+            provided_quality: Some(37),
+            expected_quality: "37",
+        },
+    ];
+
+    for case in &mut cases {
+        if let Some(quality) = case.provided_quality {
+            case.configuration[FORMAT_CONFIG_MEMBER] =
+                serde_json::json!({ JPEG_QUALITY_KEY: quality.to_string() });
+        }
+        let answer = call(
+            &router,
+            "/updateImageGenerationConfiguration",
+            serde_json::json!({
+                "StreamName": name,
+                "ImageGenerationConfiguration": case.configuration.clone()
+            }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {:?}: expected the update to answer 200, got {} {:?}",
+            case.case, answer.status, answer.body
+        );
+
+        let answer = call(
+            &router,
+            "/describeImageGenerationConfiguration",
+            serde_json::json!({ "StreamName": name }),
+        )
+        .await;
+        let reported = answer
+            .member("ImageGenerationConfiguration")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            reported.get(FORMAT_CONFIG_MEMBER),
+            Some(&serde_json::json!({ JPEG_QUALITY_KEY: case.expected_quality })),
+            "case {:?}: expected {FORMAT_CONFIG_MEMBER} {{{JPEG_QUALITY_KEY}: {:?}}}, got \
+             {reported:?}",
+            case.case,
+            case.expected_quality
+        );
+        // Everything the call DID provide is still reported exactly as written: the
+        // default fills the one member the call left out and touches nothing else.
+        for (member, written) in case
+            .configuration
+            .as_object()
+            .expect("the written configuration is a JSON object")
+        {
+            assert_eq!(
+                reported.get(member),
+                Some(written),
+                "case {:?}: expected {member} to read back as written ({written:?}), got \
+                 {reported:?}",
+                case.case
+            );
+        }
+    }
+
+    // The same rule on the other two members of this service's configuration surface
+    // whose documentation names the value the service applies: the signaling channel's
+    // message time to live ("The default configuration for the channel message's time to
+    // live is 60 seconds (1 minute)") and a stream's default storage tier (`HOT`).
+    let answer = call(
+        &router,
+        "/createSignalingChannel",
+        serde_json::json!({ "ChannelName": "ttl-default-channel" }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case \"a channel created with no SingleMasterConfiguration\": expected 200, got {} {:?}",
+        answer.status, answer.body
+    );
+    let answer = call(
+        &router,
+        "/createSignalingChannel",
+        serde_json::json!({
+            "ChannelName": "ttl-provided-channel",
+            "SingleMasterConfiguration": { "MessageTtlSeconds": 120 }
+        }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case \"a channel created with a MessageTtlSeconds\": expected 200, got {} {:?}",
+        answer.status, answer.body
+    );
+    for (case, channel, expected_ttl) in [
+        ("a channel created with no SingleMasterConfiguration", "ttl-default-channel", 60),
+        ("a channel created with a MessageTtlSeconds", "ttl-provided-channel", 120),
+    ] {
+        let answer = call(
+            &router,
+            "/describeSignalingChannel",
+            serde_json::json!({ "ChannelName": channel }),
+        )
+        .await;
+        assert_eq!(
+            answer
+                .body
+                .get("ChannelInfo")
+                .and_then(|info| info.get("SingleMasterConfiguration")),
+            Some(&serde_json::json!({ "MessageTtlSeconds": expected_ttl })),
+            "case {case:?}: expected MessageTtlSeconds {expected_ttl}, got {:?}",
+            answer.body
+        );
+    }
+    for (case, request, expected_tier) in [
+        (
+            "a stream created with no StreamStorageConfiguration",
+            serde_json::json!({ "DataRetentionInHours": 1 }),
+            "HOT",
+        ),
+        (
+            "a stream created with a DefaultStorageTier",
+            serde_json::json!({
+                "DataRetentionInHours": 1,
+                "StreamStorageConfiguration": { "DefaultStorageTier": "WARM" }
+            }),
+            "WARM",
+        ),
+    ] {
+        let stream = format!("tier-{}", expected_tier.to_lowercase());
+        create_stream(&router, &stream, request).await;
+        let answer = call(
+            &router,
+            "/describeStreamStorageConfiguration",
+            serde_json::json!({ "StreamName": stream }),
+        )
+        .await;
+        assert_eq!(
+            answer.body.get("StreamStorageConfiguration"),
+            Some(&serde_json::json!({ "DefaultStorageTier": expected_tier })),
+            "case {case:?}: expected DefaultStorageTier {expected_tier}, got {:?}",
             answer.body
         );
     }
@@ -1514,6 +1783,11 @@ fn gated_writes() -> Vec<Write> {
             update_path: "/updateImageGenerationConfiguration",
             read_path: "/describeImageGenerationConfiguration",
             member: "ImageGenerationConfiguration",
+            // `FormatConfig` is named so this row's `stored` structure is the structure
+            // the stream STORES: a write that names none has the documented default of
+            // that member materialised into it
+            // (`a_documented_configuration_default_is_materialised_into_the_stored_record`),
+            // which is not the rule this row drives.
             stored: serde_json::json!({
                 "Status": "ENABLED",
                 "ImageSelectorType": "PRODUCER_TIMESTAMP",
@@ -1522,7 +1796,8 @@ fn gated_writes() -> Vec<Write> {
                     "DestinationRegion": "eu-west-1"
                 },
                 "SamplingInterval": 1000,
-                "Format": "JPEG"
+                "Format": "JPEG",
+                "FormatConfig": { "JPEGQuality": "25" }
             }),
             written: None,
             by_arn: false,
@@ -4181,6 +4456,11 @@ async fn a_retention_gated_write_follows_the_retention_the_stream_carries_now() 
         "Status": "ENABLED",
         "DestinationConfig": { "Uri": "arn:aws:sns:us-east-1:000000000000:kvs-revoked" }
     });
+    // `FormatConfig` is named here so the structure this case seeds is the structure the
+    // stream STORES: a write that names none has the documented default of that member
+    // materialised into it
+    // (`a_documented_configuration_default_is_materialised_into_the_stored_record`),
+    // which is not what this case is about.
     let seeded_image = serde_json::json!({
         "Status": "ENABLED",
         "ImageSelectorType": "PRODUCER_TIMESTAMP",
@@ -4189,7 +4469,8 @@ async fn a_retention_gated_write_follows_the_retention_the_stream_carries_now() 
             "DestinationRegion": "us-east-1"
         },
         "SamplingInterval": 5000,
-        "Format": "PNG"
+        "Format": "PNG",
+        "FormatConfig": { "JPEGQuality": "50" }
     });
     let seeded_edge = serde_json::json!({
         "HubDeviceArn": "arn:aws:iot:us-east-1:000000000000:thing/revoked-hub",

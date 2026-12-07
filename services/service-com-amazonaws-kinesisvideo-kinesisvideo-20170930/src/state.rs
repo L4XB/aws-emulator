@@ -91,6 +91,43 @@ pub fn retention_ceiling_violation(hours: i64, request_members: &str) -> Option<
 /// [`crate::ops::types::DEFAULT_STORAGE_TIER_VALUES`].
 pub const DEFAULT_STORAGE_TIER: &str = "HOT";
 
+/// The one key an image-generation configuration's `FormatConfig` is written under,
+/// from `smithy_query(query="shape", shape="FormatConfigKey")` via
+/// [`crate::ops::types::FORMAT_CONFIG_KEY_VALUES`].
+pub const FORMAT_CONFIG_KEY_JPEG_QUALITY: &str = "JPEGQuality";
+
+/// The `JPEGQuality` an image-generation configuration stored without a `FormatConfig`
+/// carries: "If no value is provided, the default value of the `JPEGQuality` key will be
+/// set to 80" (`ImageGenerationConfiguration$FormatConfig` docs). A DOCUMENTED default,
+/// so the value is AWS's and not chosen here.
+pub const DEFAULT_JPEG_QUALITY: &str = "80";
+
+/// An image-generation configuration as the service STORES it: the structure the caller
+/// submitted, with the documented default of every optional member the call named no
+/// value for materialised into it, so the read reports the value the service applies
+/// rather than nothing.
+///
+/// `FormatConfig` is the one member of this structure whose documentation names such a
+/// value — [`DEFAULT_JPEG_QUALITY`] under [`FORMAT_CONFIG_KEY_JPEG_QUALITY`]. A
+/// `FormatConfig` the call DID carry is stored exactly as submitted, and it carries the
+/// one key with a value by construction (`@length(min: 1, max: 1)` over a single-value
+/// key enum, which the boundary validator applies ahead of any handler). `WidthPixels`
+/// and `HeightPixels` document the opposite — "If neither parameter is provided, the
+/// original image size will be returned" — so a configuration naming neither keeps
+/// carrying neither.
+#[must_use]
+pub fn stored_image_generation_configuration(
+    mut configuration: ImageGenerationConfiguration,
+) -> ImageGenerationConfiguration {
+    if configuration.format_config.is_none() {
+        configuration.format_config = Some(std::collections::HashMap::from([(
+            FORMAT_CONFIG_KEY_JPEG_QUALITY.to_string(),
+            DEFAULT_JPEG_QUALITY.to_string(),
+        )]));
+    }
+    configuration
+}
+
 /// `SyncStatus` values, from `smithy_query(query="shape", shape="SyncStatus")` via
 /// [`crate::ops::types::SYNC_STATUS_VALUES`]. `StartEdgeConfigurationUpdate` documents
 /// the pair this emulator moves between: "a new edge configuration will be created for

@@ -213,8 +213,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The request REPLACES whatever the stream carried, and a request carrying no
         // structure clears it: "If null, the configuration will be deleted from the
         // stream" (`ImageGenerationConfiguration` docs).
+        //
+        // What is stored is the submitted structure with the documented default of every
+        // optional member the call named no value for materialised into it, as every
+        // other documented default on this service's configuration surface is
+        // ([`crate::state::stored_image_generation_configuration`]), so the read reports
+        // the value the service applies rather than nothing.
         let stream_name = stream.stream_name.clone();
-        stream.image_generation_configuration = input.image_generation_configuration;
+        stream.image_generation_configuration = input
+            .image_generation_configuration
+            .map(crate::state::stored_image_generation_configuration);
 
         // The record changed, so its optimistic-concurrency token is re-minted: a
         // `CurrentVersion` read before this write is a stale read from here on.

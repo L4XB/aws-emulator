@@ -42,6 +42,9 @@ hex = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so the single integration-test
+# target picks up a new suite without a declaration list to keep in step.
+automod = { workspace = true }
 sha2 = { workspace = true }
 # The Interconnect tests mount the Direct Connect service beside Interconnect on one
 # engine, because an attach point is one of that service's gateways: `ListAttachPoints`

@@ -1813,6 +1813,60 @@ pub fn tag_write_violation(
     None
 }
 
+/// The refusal a TAG-INPUT verdict can call for, in the error channel of the operation
+/// that asked for it.
+///
+/// Every operation of this service carries its own modelled error enum, so the rule
+/// deciding WHICH refusal a verdict about the tags a request would write
+/// ([`tag_write_violation`]) or the tag keys it names ([`reserved_tag_key_violation`])
+/// calls for and what it says lives once — in [`judge_tag_write`] and
+/// [`judge_tag_keys`] — and an operation that writes or removes tags supplies only
+/// this: which variant of its own channel that refusal travels in. A handler therefore
+/// cannot classify or word this refusal differently from its neighbour.
+pub trait TagInputRefusal: Sized {
+    /// The tags, or the tag keys, the request carried are not ones this service stores
+    /// or ones this caller may touch, so the REQUEST is at fault and nothing is written
+    /// for it: the modelled `InterconnectValidationException` (HTTP 400), worded by the
+    /// verdict that refused it.
+    fn invalid_tag_input(message: String) -> Self;
+}
+
+/// Judge the tag set `incoming` a request would write onto a resource currently holding
+/// `existing`, answering `Ok(())` when the write is one this service stores.
+///
+/// The ONE judgement every writer of a tag set here applies, so what a stored tag set
+/// can be does not depend on which operation reached it: the verdict is
+/// [`tag_write_violation`]'s and the class and wording of the refusal it calls for are
+/// this function's, which is why a handler supplies only which variant of its own
+/// channel that refusal travels in. `incoming` is taken as an `Option` because `tags` is
+/// an optional member of both creates: a request carrying no `tags` member at all writes
+/// nothing and so breaks no bound.
+pub fn judge_tag_write<E: TagInputRefusal>(
+    existing: Option<&std::collections::HashMap<String, String>>,
+    incoming: Option<&std::collections::HashMap<String, String>>,
+) -> Result<(), E> {
+    match incoming.and_then(|incoming| tag_write_violation(existing, incoming)) {
+        Some(message) => Err(E::invalid_tag_input(message)),
+        None => Ok(()),
+    }
+}
+
+/// Judge the tag `keys` a request names for removal, answering `Ok(())` when every one
+/// of them is the caller's own to touch.
+///
+/// The reserved-namespace half of the same rule, for the path that names KEYS rather
+/// than a tag set ([`reserved_tag_key_violation`]) — so a key a caller can never create
+/// is also one it can never remove, refused in the one class and the one wording every
+/// tagging path here gives that fault.
+pub fn judge_tag_keys<'a, E: TagInputRefusal>(
+    keys: impl IntoIterator<Item = &'a str>,
+) -> Result<(), E> {
+    match reserved_tag_key_violation(keys) {
+        Some(message) => Err(E::invalid_tag_input(message)),
+        None => Ok(()),
+    }
+}
+
 /// A resource's tag set as this service HOLDS it: the entries it carries, or `None`
 /// for a resource carrying none.
 pub type StoredTagSet = Option<std::collections::HashMap<String, String>>;

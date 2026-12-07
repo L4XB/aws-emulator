@@ -125,6 +125,18 @@ impl crate::state::ArnResourceRefusal for UntagResourceError {
     }
 }
 
+/// Which variant of this operation's error channel a tag-input refusal travels in. WHICH
+/// refusal a verdict about the tag keys a request names calls for, and how it is worded,
+/// is `crate::state::judge_tag_keys`'s to say.
+impl crate::state::TagInputRefusal for UntagResourceError {
+    fn invalid_tag_input(message: String) -> Self {
+        UntagResourceErrorModeled::InterconnectValidationException(
+            InterconnectValidationException { message },
+        )
+        .into()
+    }
+}
+
 /// The `UntagResource` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -211,15 +223,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusal is the modelled input fault rather than a resource verdict masking
         // it. The
         // same rule judges the writers of a tag set, so a key a caller can never
-        // create is also one it can never delete.
-        if let Some(message) =
-            crate::state::reserved_tag_key_violation(input.tag_keys.iter().map(String::as_str))
-        {
-            return Err(UntagResourceErrorModeled::InterconnectValidationException(
-                InterconnectValidationException { message },
-            )
-            .into());
-        }
+        // create is also one it can never delete, and the class and the wording that
+        // fault travels in are that shared judgement's
+        // (`crate::state::judge_tag_keys`), so this handler supplies only which variant
+        // of its own channel the refusal travels in.
+        crate::state::judge_tag_keys::<UntagResourceError>(
+            input.tag_keys.iter().map(String::as_str),
+        )?;
 
         let mut guard = state.lock();
         // The one clock-driven write every connection operation makes first: it

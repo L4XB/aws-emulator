@@ -124,6 +124,18 @@ impl crate::state::ArnResourceRefusal for TagResourceError {
     }
 }
 
+/// Which variant of this operation's error channel a tag-input refusal travels in. WHICH
+/// refusal a verdict about the tags a request carries calls for, and how it is worded, is
+/// `crate::state::judge_tag_write`'s to say.
+impl crate::state::TagInputRefusal for TagResourceError {
+    fn invalid_tag_input(message: String) -> Self {
+        TagResourceErrorModeled::InterconnectValidationException(InterconnectValidationException {
+            message,
+        })
+        .into()
+    }
+}
+
 /// The `TagResource` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -213,13 +225,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (The
         // boundary validator holds a LIST's members to their target's constraints
         // but not a MAP's keys, so a tag map is checked here.) The merged set is
-        // judged again once the resource is resolved, below.
-        if let Some(message) = crate::state::tag_write_violation(None, &input.tags) {
-            return Err(TagResourceErrorModeled::InterconnectValidationException(
-                InterconnectValidationException { message },
-            )
-            .into());
-        }
+        // judged again once the resource is resolved, below. The class and the wording
+        // a tag fault travels in are the shared judgement's
+        // (`crate::state::judge_tag_write`), so this handler supplies only which variant
+        // of its own channel that refusal travels in.
+        crate::state::judge_tag_write::<TagResourceError>(None, Some(&input.tags))?;
 
         let mut guard = state.lock();
         // The one clock-driven write every connection operation makes first: it
@@ -248,14 +258,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // adding fresh ones past it is refused. The same rule judges tag-on-create,
         // so a stored tag set is bounded however it was reached, and a refused write
         // leaves the resource exactly as it was.
-        if let Some(message) =
-            crate::state::tag_write_violation(stored.connection.tags.as_ref(), &input.tags)
-        {
-            return Err(TagResourceErrorModeled::InterconnectValidationException(
-                InterconnectValidationException { message },
-            )
-            .into());
-        }
+        crate::state::judge_tag_write::<TagResourceError>(
+            stored.connection.tags.as_ref(),
+            Some(&input.tags),
+        )?;
 
         // Merge, never replace, by the one rule every writer of a tag set here
         // follows (`crate::state::merge_tags`): each key the request carries is

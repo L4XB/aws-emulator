@@ -138,6 +138,18 @@ impl crate::state::direct_connect::AttachPointRefusal for AcceptConnectionPropos
     }
 }
 
+/// Which variant of this operation's error channel a tag-input refusal travels in. WHICH
+/// refusal a verdict about the tags a request carries calls for, and how it is worded, is
+/// `crate::state::judge_tag_write`'s to say.
+impl crate::state::TagInputRefusal for AcceptConnectionProposalError {
+    fn invalid_tag_input(message: String) -> Self {
+        AcceptConnectionProposalErrorModeled::InterconnectValidationException(
+            InterconnectValidationException { message },
+        )
+        .into()
+    }
+}
+
 /// The `AcceptConnectionProposal` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -173,7 +185,7 @@ impl<Eng> AcceptConnectionProposal<Eng> {
 /// sibling tag writers of this crate (`TagResource`, `UntagResource`) and the sibling
 /// reader of this union (`ListConnections`) apply, through the same three rules
 /// (`crate::state::activation_key_encoding_violation`,
-/// `crate::state::tag_write_violation`, `crate::state::judge_attach_point_value`).
+/// `crate::state::judge_tag_write`, `crate::state::judge_attach_point_value`).
 ///
 /// Nothing is written and nothing is resolved here, so a refused acceptance leaves the
 /// proposal exactly as it was. What the acceptance would LEAVE on the connection — the
@@ -203,19 +215,11 @@ fn judge_request(
     // The entries the request carries, each inside the lengths the model gives `TagKey`
     // and `TagValue` and none of them in the namespace AWS reserves for its own system
     // tags. (The boundary validator holds a LIST's members to their target's
-    // constraints but not a MAP's keys, so a tag map is checked here.)
-    if let Some(message) = input
-        .tags
-        .as_ref()
-        .and_then(|tags| crate::state::tag_write_violation(None, tags))
-    {
-        return Err(
-            AcceptConnectionProposalErrorModeled::InterconnectValidationException(
-                InterconnectValidationException { message },
-            )
-            .into(),
-        );
-    }
+    // constraints but not a MAP's keys, so a tag map is checked here.) The class and the
+    // wording a tag fault travels in are the shared judgement's
+    // (`crate::state::judge_tag_write`), so this handler supplies only which variant of
+    // its own channel that refusal travels in.
+    crate::state::judge_tag_write::<AcceptConnectionProposalError>(None, input.tags.as_ref())?;
 
     // The value the union carries, against its own member's modelled `@length` and
     // `@pattern`, which nothing before the handler holds it to: the constraint sits on a
@@ -349,18 +353,10 @@ fn judge_against_store(
     // nothing those writers did to the record since can refuse it. Judged BEFORE
     // anything is written, so a refused acceptance leaves the proposal exactly as it
     // was.
-    if let Some(message) = input
-        .tags
-        .as_ref()
-        .and_then(|tags| crate::state::tag_write_violation(connection.tags.as_ref(), tags))
-    {
-        return Err(
-            AcceptConnectionProposalErrorModeled::InterconnectValidationException(
-                InterconnectValidationException { message },
-            )
-            .into(),
-        );
-    }
+    crate::state::judge_tag_write::<AcceptConnectionProposalError>(
+        connection.tags.as_ref(),
+        input.tags.as_ref(),
+    )?;
 
     // The attach point the acceptance selected, judged by the one rule both writers of
     // a connection's attach point apply to it

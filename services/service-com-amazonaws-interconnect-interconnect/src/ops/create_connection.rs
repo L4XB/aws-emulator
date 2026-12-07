@@ -156,6 +156,18 @@ impl crate::state::EnvironmentRefusal for CreateConnectionError {
     }
 }
 
+/// Which variant of this operation's error channel a tag-input refusal travels in. WHICH
+/// refusal a verdict about the tags a request carries calls for, and how it is worded, is
+/// `crate::state::judge_tag_write`'s to say.
+impl crate::state::TagInputRefusal for CreateConnectionError {
+    fn invalid_tag_input(message: String) -> Self {
+        CreateConnectionErrorModeled::InterconnectValidationException(
+            InterconnectValidationException { message },
+        )
+        .into()
+    }
+}
+
 /// The `CreateConnection` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -204,17 +216,11 @@ fn judge_request(input: &CreateConnectionInput) -> Result<(), CreateConnectionEr
     // and `TagValue` and none of them in the namespace AWS reserves for its own system
     // tags. (The boundary validator holds a LIST's members to their target's constraints
     // but not a MAP's keys, so a tag map is checked here.) The entry-count bound on the
-    // merged set is judged where the resource is known.
-    if let Some(message) = input
-        .tags
-        .as_ref()
-        .and_then(|tags| crate::state::tag_write_violation(None, tags))
-    {
-        return Err(CreateConnectionErrorModeled::InterconnectValidationException(
-            InterconnectValidationException { message },
-        )
-        .into());
-    }
+    // merged set is judged where the resource is known. The class and the wording a tag
+    // fault travels in are the shared judgement's (`crate::state::judge_tag_write`), so
+    // this handler supplies only which variant of its own channel that refusal travels
+    // in.
+    crate::state::judge_tag_write::<CreateConnectionError>(None, input.tags.as_ref())?;
 
     // What the `remoteAccount` union CARRIES, against the member's own modelled length
     // and pattern (`crate::state::remote_identifier_violation`).
@@ -357,7 +363,7 @@ fn judge_against_store(
     // ([`judge_request`]): a create allocates a fresh resource, so the set it would be
     // left holding IS the set the request carries — there is no held set to merge with
     // — and the one rule every writer of a connection's tags uses
-    // (`crate::state::tag_write_violation`) is applied there, ahead of every lookup.
+    // (`crate::state::judge_tag_write`) is applied there, ahead of every lookup.
 
     // The attach point the request selected, judged by the one rule both writers of a
     // connection's attach point apply to it

@@ -486,6 +486,21 @@ async fn dispatch(
     dispatch_as(router, region, "dynamodb", target, body).await
 }
 
+/// The `Authorization` header a suite's request carries, naming `region` and the service
+/// `signing_name` in its credential scope.
+///
+/// The presentation is what names the REGION and the CALLER a request speaks for, which is
+/// what a service reads a request's identity from; the suites drive unsigned requests, so
+/// nothing verifies the signature itself. Stated once here so a suite that goes out over a
+/// real connection ([`crate::ttl_sequence_over_a_served_connection`]) presents its calls
+/// exactly as the in-process dispatch below does.
+pub fn authorization_header(region: &str, signing_name: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{region}/{signing_name}/aws4_request, \
+         SignedHeaders=host;x-amz-target, Signature=0000"
+    )
+}
+
 /// The same, signed for the service `signing_name` — which is what the router claims a
 /// request by, so a call to another service mounted on the same engine names its own.
 pub async fn dispatch_as(
@@ -500,13 +515,7 @@ pub async fn dispatch_as(
         .uri("/")
         .header("content-type", "application/x-amz-json-1.0")
         .header("x-amz-target", target)
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{region}/{signing_name}/aws4_request, \
-                 SignedHeaders=host;x-amz-target, Signature=0000"
-            ),
-        )
+        .header("authorization", authorization_header(region, signing_name))
         .body(Bytes::from(
             serde_json::to_vec(&body).expect("the request body serializes"),
         ))

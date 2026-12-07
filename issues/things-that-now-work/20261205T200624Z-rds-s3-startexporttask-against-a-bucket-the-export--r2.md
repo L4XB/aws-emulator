@@ -7,6 +7,55 @@ Issue-Commit: 60ff3ed686c4cd15ff77d9b3870b2ce41971ffb9
 
 # rds__s3: StartExportTask against a bucket the export role has no grant on still never produces the IamRoleMissingPermissions refusal — the check is killed at the per-check cap with no graded assertion
 
+## Fix record
+
+Status: the one cause is DECLINED, not fixed by a code change — the refusal it reports as
+missing IS produced, synchronously, with the recorded code and sentence, and the check's own
+hold window is longer than the replay's per-check cap. Read the measurements before re-opening
+this a fourth time.
+
+What this emulator answers the check's own negative-leg call, captured verbatim out of the
+REPLAY environment (the whole response was carried back through a deliberately unparsable
+answer, so the client's exception quoted it):
+
+    status=400 body=<Error><Type>Sender</Type><Code>IamRoleMissingPermissions</Code>
+    <Message>The IAM role arn:aws:iam::<account>:role/<role> isn't authorized to call
+    s3:GetBucketLocation on the S3 bucket <bucket>.</Message>
+
+Four instrumented replays of this issue's unit, each reverted afterwards:
+
+1. The front door served every RDS call of the check's setup within 0.0 s of the first one —
+   `CreateDBSubnetGroup`, `CreateDBInstance`, ONE `DescribeDBInstances`, `CreateDBSnapshot` —
+   so no answer of this emulator is slow enough to spend the budget.
+2. The negative leg's first `StartExportTask` is answered with the refusal above, on the start
+   call itself.
+3. Forcing that exact refusal on EVERY attempt, with every status transition of this crate made
+   instantly due (so the check's `available` polls return on their first probe), leaves the
+   verdict unchanged: `Check timed out after 60.0s`, inside the check's own
+   `time.sleep(interval_s)`, after four attempts spread over the whole cap.
+4. The check does reach the call: an unparsable answer surfaced in its own frame
+   (`result = rds.start_export_task(**kwargs)`), so the loop makes the call and keeps holding.
+
+So the check holds its refusal for its own `timeout_s=90` before it grades anything, which is
+longer than the replay's 60 s per-check cap — the shape the sibling report
+20261207T071827Z-rds-s3-the-aurora-cluster-iam-role-trust--r2.md states outright for its own
+check ("the mandatory hold window means this check needs more than 60 s of wall clock even
+against real AWS"). No answer this emulator can give makes this unit converge.
+
+The sub-claim that `DescribeDBInstances` and `DescribeDBSnapshots` must report `available` on
+the FIRST read after creation is declined too: a transition this control plane owes is
+deliberately non-zero, so a caller reading straight after the create observes `creating` and
+the state errors that go with it, exactly as against the real service (pinned by this crate's
+`tests/all/lifecycle_poll_loops.rs`), and measurement 3 shows making them instant changes
+nothing here.
+
+The behaviour the report asks for is pinned by the suite this report added,
+`core/router/tests/all/rds_s3_export_wrong_bucket_on_a_provisioned_source.rs`: a role scoped by
+resource ARN to one bucket, over a source provisioned through the control plane, exports to that
+bucket and to no other — every other destination refused `IamRoleMissingPermissions` with AWS's
+`s3:GetBucketLocation` sentence, no task recorded and no object written, the granted one
+accepted and reported by `DescribeExportTasks`. It completes in about a second.
+
 > _Note: this issue was identified against the code base at commit `60ff3ed686c4cd15ff77d9b3870b2ce41971ffb9`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

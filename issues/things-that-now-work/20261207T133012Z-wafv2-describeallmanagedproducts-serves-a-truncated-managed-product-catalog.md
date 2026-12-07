@@ -43,3 +43,38 @@ Note: the ProductIds, titles, descriptions and SNS ARNs quoted above are the rec
 2. Replay fixture wafv2-catalog-describe-all-managed-products, step task#1: POST the wafv2 JSON-1.1 target AWSWAF_20190729.DescribeAllManagedProducts with {"Scope":"REGIONAL"}.
 3. Inspect $.ManagedProducts: count the entries and select those whose VendorName is not 'AWS'. The emulator returns a short AWS-only list (expected indices 7..45 absent) and no entry carrying a ProductLink; AWS returns a catalog that also enumerates Amazon Web Services Marketplace vendor products with ProductLink set.
 4. Repeat with {"Scope":"CLOUDFRONT"} (fixture wafv2-catalog-describe-all-managed-products-cloudfront, step task#1) for the same divergence.
+
+## Resolution
+
+FIXED as to the rule, for every product a source available here states the published identity of;
+the catalogue's MEMBERSHIP stays limited to those products.
+
+The claim that no non-AWS vendor and no `ProductLink` is served at all is stale: both vendor
+families are published and reported, each seller's listing with its own product page and with the
+published no-topic value where its seller announces nothing for it. What was missing is two
+SELLERS.
+
+The rule: the managed-product catalogue carries one descriptor per product each publisher
+publishes, keyed on that publisher's `(VendorName, ManagedRuleSetName)` pair, and a published
+product is REPORTED rather than dropped because one of its texts is stated nowhere here — a member
+the catalogue publishes no value of carries what it publishes in place of one, the way a product
+nobody announces carries the no-topic value and an Amazon Web Services Managed Rules product
+carries no product link.
+
+`src/state/managed_products.rs` required a seller-authored SUMMARY of every listing, so a product
+whose identity, vendor-assigned identifier and product page are published but whose summary no
+source available here states could not be catalogued at all — and with it, its whole seller was
+absent from both describes. Such a listing is now catalogued (`unsummarised_listing`) and reported
+with its own published title in place of a summary this emulator would otherwise have worded on a
+vendor's behalf. Two sellers are catalogued on that basis — the Imperva IP-reputation product and
+the F5 API-security product, with the identifier, product page, title and both flags the recorded
+evidence states for them — so the report now spans five Marketplace sellers beside the Amazon Web
+Services Managed Rules family, `DescribeManagedProductsByVendor` answers for both new sellers from
+the same table, and a rule that runs either group is refused as the subscription this account
+lacks.
+
+The rest of AWS's 46-entry membership is NOT served, for the reason the earlier issues of this
+cluster key record: those positions are a snapshot of third-party seller inventory — vendor names,
+rule-set names, Marketplace listing codes, vendor-assigned product ids and seller-authored listing
+text — that no rule of the service produces and no source available here states. Adding a seller's
+product remains a data change in that one list.

@@ -1540,11 +1540,12 @@ async fn an_id_no_configuration_holds_is_refused_by_the_configuration_reader() {
     // configuration's own id with a character changed, an id of the alphabet narrower than the
     // issued width (a bare digit), an uppercase word wider than the issued width, and a value
     // outside the identifier alphabet. Every value that could be an identifier CloudFront issued
-    // FOR THIS KIND is carried through to the store — its own letter at the issued width, and
-    // the identifier alphabet at any width under a letter no kind of this service issues an
-    // identifier under — because WHICH identifier was ever issued is the store's to
-    // say; a value written outside that alphabet, and one of that alphabet claiming a namespace
-    // of this mint the configuration does not own, could never have been one, so each is the
+    // FOR THIS KIND is carried through to the store — its own letter at the issued width, the
+    // identifier alphabet at any width under a letter no kind of this service issues an
+    // identifier under, and every value opening under no namespace letter of this mint at all —
+    // because WHICH identifier was ever issued is the store's to
+    // say; a value written under a namespace letter of this mint that is not written as one of
+    // this kind's identifiers is issued could never have been one, so it is the
     // identifier the route reports it cannot READ — and so is a value this account really HOLDS
     // another kind's record under (the profile's own id below), which names that record.
     let mut mangled: Vec<char> = stored_id.chars().collect();
@@ -1558,7 +1559,7 @@ async fn an_id_no_configuration_holds_is_refused_by_the_configuration_reader() {
         ("E2QWRUHAPOMQZL", UNREADABLE_ID_MESSAGE),
         (profile.as_str(), UNREADABLE_ID_MESSAGE),
         (mangled.as_str(), NO_SUCH_CONFIG_MESSAGE),
-        ("not-a-configuration-id", UNREADABLE_ID_MESSAGE),
+        ("not-a-configuration-id", NO_SUCH_CONFIG_MESSAGE),
         ("NONEXISTENTCFG123", NO_SUCH_CONFIG_MESSAGE),
         ("0", NO_SUCH_CONFIG_MESSAGE),
     ] {

@@ -10,21 +10,22 @@
 //! `errors: [AccessDenied, NoSuchFieldLevelEncryptionConfig]`) — so the MESSAGE is what tells
 //! the two conditions apart, and what decides it, for the routes that read a form at all, is
 //! whether the value could be an identifier CloudFront ISSUED FOR THE ADDRESSED KIND. A value
-//! written in the identifier
-//! alphabet (digits and
-//! uppercase letters, carrying no separator and no lower case) that claims no namespace of this
-//! mint — under a letter no kind of this service issues an identifier under, at ANY width — and
+//! that claims no namespace of this
+//! mint — one of the identifier alphabet (digits and uppercase letters, carrying no separator and
+//! no lower case) under a letter no kind of this service issues an identifier under, at ANY width,
+//! and every value written outside that alphabet, which opens under no namespace letter of this
+//! mint at all — and
 //! the addressed kind's own letter over a body of the issued width could be one, so each is
 //! carried through to the STORE —
 //! WHICH identifier was ever issued is a
 //! property of the store, and the width this service mints at is one width
 //! CloudFront writes an identifier in rather than the only one — and the record the store
 //! holds none under is the ABSENT resource ("The specified field level encryption config/profile
-//! does not exist."). A value written OUTSIDE that alphabet — in lower case, around a separator,
-//! as a UUID or as a word — and a value of that alphabet CLAIMING a namespace the addressed kind
-//! does not own — another kind's letter, or its own letter at a width no identifier is issued at
+//! does not exist."). A value CLAIMING a namespace the addressed kind
+//! does not own — another kind's letter, or its own letter over a body no identifier is issued in
+//! (another width, a lower-cased body, a body broken by a separator)
 //! — could never have been one, so no stored record could
-//! answer to either and each earns the unreadable-identifier sentence ("Id format is invalid"),
+//! answer to it and it earns the unreadable-identifier sentence ("Id format is invalid"),
 //! and so does a value this account really HOLDS a record of ANOTHER kind under, which NAMES that
 //! record.
 //! `GetFieldLevelEncryption`, the
@@ -56,10 +57,12 @@
 //!   under, which says nothing about the kind that issued it — carried through to the store;
 //! * the value of the alphabet at the issued width under a letter no kind of this service mints
 //!   under, which says nothing about the kind that issued it — carried through to the store;
-//! * and the values written outside the alphabet: a minted id in lower case, a body outside the
-//!   id alphabet, a bare word, the resource's own caller reference and a UUID, the OTHER form
-//!   CloudFront issues an identifier in — each the identifier reported UNREADABLE, since such a
-//!   value claims no namespace of this mint at all.
+//! * and the values written outside the alphabet: a minted id in lower case, a bare word, the
+//!   resource's own caller reference and a UUID, the OTHER form
+//!   CloudFront issues an identifier in — each carried through to the store, since such a
+//!   value claims no namespace of this mint at all — against this kind's own prefix over a body
+//!   outside the alphabet, which claims this kind's namespace without being written as one of its
+//!   identifiers and so is reported UNREADABLE.
 //!
 //! Each kind's width and alphabet are read off an id this emulator really MINTED rather than
 //! written out here, so the table cannot drift from what the service issues.
@@ -297,9 +300,10 @@ impl Shape {
         }
     }
 
-    /// A value written in the identifier alphabet that CLAIMS a namespace of this mint the
+    /// A value that CLAIMS a namespace of this mint the
     /// addressed kind does not own — another kind's namespace letter, or the addressed kind's own
-    /// letter at a width no identifier of this mint is issued at. Such a value is written in a
+    /// letter over a body no identifier of this mint is issued in (another width, or characters
+    /// the identifier alphabet does not admit). Such a value is written in a
     /// namespace no identifier of the addressed kind comes from, so every route that reads the
     /// identifier's form reports the identifier it cannot read.
     fn claims_another_namespace(
@@ -346,9 +350,8 @@ impl Shape {
 
     /// A value written in the OTHER form CloudFront issues an identifier in — the UUID its key
     /// groups and policy kinds are minted with. That form is written in lower-case hex around
-    /// separators, so it is OUTSIDE the alphabet an entity identifier is written in and claims no
-    /// namespace of this mint: every route that reads the alphabet reports the identifier
-    /// unreadable.
+    /// separators, so it opens under no namespace letter of this mint and claims no namespace of
+    /// it: every route carries it through to the store.
     fn other_issued_form(
         case: impl Into<String>,
         id: impl Into<String>,
@@ -357,19 +360,19 @@ impl Shape {
         Self {
             case: case.into(),
             id: id.into(),
-            expected: UNREADABLE_IDENTIFIER,
+            expected: absent,
             absent,
         }
     }
 
-    /// A value written OUTSIDE that alphabet, which claims no namespace of this mint at all: no
-    /// stored record could answer to it, so every route that reads the alphabet reports the
-    /// identifier it cannot read.
+    /// A value written OUTSIDE that alphabet that opens under no namespace letter of this mint, so
+    /// it claims no namespace for a route to read: nothing about it says which kind could have
+    /// answered to it, so every route carries it through to the store.
     fn foreign(case: impl Into<String>, id: impl Into<String>, absent: &'static str) -> Self {
         Self {
             case: case.into(),
             id: id.into(),
-            expected: UNREADABLE_IDENTIFIER,
+            expected: absent,
             absent,
         }
     }
@@ -470,7 +473,7 @@ fn shapes(kind: Kind, stored: &Stored, public_key: &str) -> Vec<Shape> {
             minted.to_lowercase(),
             absent,
         ),
-        Shape::foreign(
+        Shape::claims_another_namespace(
             "this kind's prefix with a body outside the id alphabet",
             format!("{prefix}{}", body.to_lowercase()),
             absent,
@@ -514,10 +517,11 @@ fn assert_refusal(answer: &Answer, case: &str, code: &str, message: &str) {
 // ---------------------------------------------------------------------------
 
 /// Every operation addressed by a field-level encryption identifier answers its one not-found
-/// code for an identifier it cannot resolve, and the identifier's ALPHABET decides which of that
+/// code for an identifier it cannot resolve, and the NAMESPACE the identifier claims decides which
+/// of that
 /// code's two sentences on every route that READS one: the unreadable-identifier sentence for a
-/// value written outside the alphabet CloudFront writes an identifier in, which could never be an
-/// identifier of this mint, and the absent-resource sentence for every value written in it —
+/// value written under a namespace letter of this mint as no identifier of the addressed kind is
+/// issued, and the absent-resource sentence for every value that claims no namespace of it —
 /// while the configuration's RESOURCE read, which reads no form, answers the absent-resource
 /// sentence for every value.
 #[tokio::test]

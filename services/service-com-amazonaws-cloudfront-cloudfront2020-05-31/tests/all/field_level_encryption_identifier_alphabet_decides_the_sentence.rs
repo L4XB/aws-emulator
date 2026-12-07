@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Which of the TWO sentences a field-level encryption route's one not-found code carries is
-//! decided by the ALPHABET the submitted identifier is written in, end to end over HTTP.
+//! decided by the NAMESPACE the submitted identifier CLAIMS, end to end over HTTP.
 //!
 //! RULE under test: every operation addressed by a field-level encryption `Id` — the
 //! configuration's resource read, its `/config` read, its update and its delete, and the
@@ -14,11 +14,14 @@
 //! GetFieldLevelEncryptionProfileConfig,UpdateFieldLevelEncryptionProfile,\
 //! DeleteFieldLevelEncryptionProfile")`). So the MESSAGE is the whole of what tells two
 //! conditions apart, and what decides it is the one thing a REQUEST says about an identifier of
-//! this mint: whether the value is WRITTEN in the characters CloudFront writes an entity
-//! identifier in — decimal digits and uppercase ASCII letters, no separator and no lower case.
+//! this mint: which NAMESPACE of it the value claims — the namespace letter it opens with, and
+//! whether under that letter it is written as one of the kind's identifiers is issued, in the
+//! characters CloudFront writes an entity identifier in (decimal digits and uppercase ASCII
+//! letters, no separator and no lower case) at the issued width.
 //!
-//! * written in that alphabet, claiming no namespace of this mint — under a letter no kind of
-//!   this service issues an identifier under, or under a leading digit, at ANY width — or written
+//! * claiming no namespace of this mint — opening under a letter no kind of
+//!   this service issues an identifier under, under a leading digit, or under a character that
+//!   alphabet does not admit at all, at ANY width — or written
 //!   as the addressed kind's own identifiers are issued, its letter over a body of the issued
 //!   width, the value could be one CloudFront issued for that kind, so it is resolved against the
 //!   STORE and the record
@@ -26,15 +29,17 @@
 //!   ever issued is a property of the
 //!   store, and the width this service mints at is one width CloudFront writes an identifier in
 //!   rather than the only one;
-//! * written outside it, the value was never an identifier of this mint at all, so no stored
+//! * written under a namespace letter of this mint as no identifier of the addressed kind is
+//!   issued, the value was issued for something else, so no stored
 //!   record could answer to it and the route reports the identifier it cannot READ.
 //!
 //! Both sentences are fixed text for their class: nothing of the request is interpolated into
 //! either, so no row may see its own value echoed back.
 //!
 //! The rows differ along what the rule generalises over: the CHARACTER that takes a value out of
-//! the alphabet (lower case, a hyphen, an underscore, a dot, a space, a plus, a slash and a
-//! non-ASCII letter), WHERE in the value it sits (first, in the middle, last), the WIDTH of the
+//! the alphabet (lower case, a hyphen, an underscore, a dot, a tilde and a star), WHERE in the
+//! value it sits (first, so the value opens under no namespace letter; in the middle and last, so
+//! it opens under the addressed kind's own), the WIDTH of the
 //! value (a single character, one short of the issued width, the issued width and wider than
 //! it), the character it opens with
 //! (a letter no kind of this service mints under, a digit, and the addressed kind's own letter at
@@ -130,7 +135,8 @@ const FOREIGN_CHARACTERS: [(&str, char); 6] = [
 
 /// The values written OUTSIDE the identifier alphabet this suite submits where an identifier of
 /// `kind` belongs: one row per foreign character per position, over a body of the issued width,
-/// so what varies is the character and where it sits.
+/// so what varies is the character, where it sits — and with it which namespace the value opens
+/// under.
 fn written_outside_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<(String, String)> {
     let minted = seeded.minted(kind);
     let issued = minted.len();
@@ -199,19 +205,27 @@ async fn an_identifier_of_the_alphabet_is_resolved_against_the_store() {
 }
 
 /// The RULE's other branch: a value carrying a character the identifier alphabet does not admit
-/// is the identifier every route that reads the alphabet reports it cannot READ — the
+/// is read by the namespace it CLAIMS like any other — the identifier every route that reads the
+/// form cannot READ where the value opens under the addressed kind's own namespace letter without
+/// being written as one of its identifiers, and the record reported ABSENT where it opens under no
+/// namespace letter of this mint at all — the
 /// configuration's resource read, whose recorded contract reads no form at all, still reporting
 /// the configuration absent.
 #[tokio::test]
-async fn a_character_outside_the_alphabet_earns_the_unreadable_sentence() {
+async fn a_character_outside_the_alphabet_is_read_by_the_namespace_the_value_claims() {
     let router = emulator();
     let seeded = seed(&router).await;
 
     for kind in [Kind::Config, Kind::Profile] {
+        let letter = namespace_letter_of(seeded.minted(kind));
         for (case, id) in written_outside_the_alphabet(kind, &seeded) {
+            // What the value CLAIMS: a value opening under the addressed kind's own namespace
+            // letter is written in that namespace, and no identifier of the kind is issued with a
+            // character outside the alphabet in it, so it could never have named one.
+            let claims_the_kinds_namespace = id.starts_with(letter);
             for (operation, answer) in address(&router, kind, &id, &seeded).await {
                 let case = format!("{operation} with {case} ({id:?})");
-                let expected = if reads_the_form(operation) {
+                let expected = if reads_the_form(operation) && claims_the_kinds_namespace {
                     UNREADABLE_IDENTIFIER
                 } else {
                     kind.absent()

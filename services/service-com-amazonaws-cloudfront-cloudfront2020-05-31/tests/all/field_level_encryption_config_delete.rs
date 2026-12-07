@@ -518,13 +518,15 @@ async fn a_configuration_a_cache_behaviour_names_cannot_be_deleted() {
 
 /// An id the store holds no field-level encryption configuration for is
 /// `NoSuchFieldLevelEncryptionConfig`, whatever shape the id takes — never a 204, which would
-/// claim something was removed — and the identifier's own FORM decides which of that
+/// claim something was removed — and the NAMESPACE the identifier claims decides which of that
 /// code's two sentences says so: the unreadable identifier for a value that could never be one
-/// CloudFront issued for this kind (written outside the alphabet it writes an identifier in, or
-/// in that alphabet claiming a namespace of this mint the configuration does not own — another
-/// kind's letter, or its own letter at a width no identifier is issued at), and the absent
-/// configuration for every value that could be: its own letter at the issued width, and the
-/// alphabet at any width under a letter no kind of this service issues an identifier under.
+/// CloudFront issued for this kind (one written under a namespace letter of this mint without
+/// being written as one of this kind's identifiers is issued — another
+/// kind's letter, or its own letter over a body of another width or outside the identifier
+/// alphabet), and the absent
+/// configuration for every value that could be: its own letter at the issued width, the
+/// alphabet at any width under a letter no kind of this service issues an identifier under, and
+/// every value that opens under no namespace letter of this mint at all.
 #[tokio::test]
 async fn an_id_no_configuration_holds_is_refused() {
     let router = emulator();
@@ -551,19 +553,22 @@ async fn an_id_no_configuration_holds_is_refused() {
             NO_SUCH_CONFIG_MESSAGE,
         ),
         (
+            // A known identifier recased opens under no namespace letter of this mint — the
+            // letters it issues identifiers under are uppercase — so it claims none and the store
+            // is what answers for it.
             "a known id in lower case",
             known.to_lowercase(),
-            UNREADABLE_ID_MESSAGE,
+            NO_SUCH_CONFIG_MESSAGE,
         ),
         (
             "a token that is no configuration id",
             "not-a-config-id".to_string(),
-            UNREADABLE_ID_MESSAGE,
+            NO_SUCH_CONFIG_MESSAGE,
         ),
         (
             "the caller reference rather than the id",
             "fle-config-the-only-one".to_string(),
-            UNREADABLE_ID_MESSAGE,
+            NO_SUCH_CONFIG_MESSAGE,
         ),
         (
             "this kind's own namespace letter narrower than the issued width",

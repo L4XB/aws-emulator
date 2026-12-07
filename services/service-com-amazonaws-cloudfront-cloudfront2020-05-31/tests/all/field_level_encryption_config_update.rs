@@ -975,14 +975,14 @@ async fn an_update_whose_mapping_list_passes_its_bound_is_refused() {
 
 /// An id no stored configuration holds is `NoSuchFieldLevelEncryptionConfig` (HTTP 404) whatever
 /// shape the id takes and whatever the `If-Match` header carries, and the refused update creates
-/// nothing under it. The MESSAGE follows the id's ALPHABET and the NAMESPACE a value of it
-/// claims, judged before the store is consulted: a value written outside the alphabet CloudFront
-/// writes an identifier in, and one written in it claiming a namespace of this mint the
-/// configuration does not own (another kind's letter, or its own letter at a width no identifier
-/// is issued at), could never be an identifier of this kind, so each is the identifier the
-/// service cannot read, and every value written in that alphabet under a letter no kind of this
-/// service issues an identifier under is carried through to the store at any width and reported
-/// as the absent configuration.
+/// nothing under it. The MESSAGE follows the NAMESPACE the value CLAIMS, judged before the store
+/// is consulted: a value written under a namespace letter of this mint that is not written as one
+/// of this kind's identifiers is issued (another kind's letter, or its own letter over a body of
+/// another width or outside the identifier alphabet) could never be an identifier of this kind, so
+/// it is the identifier the service cannot read, and every value that claims no namespace of this
+/// mint — the identifier alphabet under a letter no kind of this service issues an identifier
+/// under, at any width, and every value opening under no namespace letter at all — is carried
+/// through to the store and reported as the absent configuration.
 #[tokio::test]
 async fn an_id_no_configuration_holds_is_refused() {
     let router = emulator();
@@ -1028,9 +1028,11 @@ async fn an_id_no_configuration_holds_is_refused() {
             NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE,
         ),
         (
+            // A known identifier recased opens under no namespace letter of this mint, so it
+            // claims none and the store is what answers for it.
             "the existing id in lower case",
             id.to_lowercase(),
-            UNREADABLE_ID_MESSAGE,
+            NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE,
         ),
         (
             // A profile this account really holds: the value NAMES that profile's record, and an
@@ -1048,7 +1050,7 @@ async fn an_id_no_configuration_holds_is_refused() {
         (
             "a token of no configuration id's shape",
             "not-a-configuration".to_string(),
-            UNREADABLE_ID_MESSAGE,
+            NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE,
         ),
     ];
 

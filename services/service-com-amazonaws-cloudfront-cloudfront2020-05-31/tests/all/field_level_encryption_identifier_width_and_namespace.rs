@@ -11,16 +11,16 @@
 //! all that tells the two conditions apart:
 //!
 //! * the configuration's `/config` read, the profile's two reads, and the updates and deletes
-//!   of both read whether the submitted value could be an identifier CloudFront issued FOR THE
-//!   ADDRESSED KIND: a value written in that alphabet (digits and uppercase letters, no
-//!   separator and no lower case) under a letter NO kind of this service issues an identifier
-//!   under, or under a leading digit, claims no namespace of this mint for a route to read, so
+//!   of both read which NAMESPACE of this mint the submitted value CLAIMS, and nothing more: a
+//!   value under a letter NO kind of this service issues an identifier under, under a leading
+//!   digit, or written outside the identifier alphabet altogether (in lower case, around a
+//!   separator, as a UUID, as a word) claims no namespace of this mint for a route to read, so
 //!   it is carried through to the STORE at ANY width — WHICH identifier of the kind was ever
 //!   issued is a property of the store rather than of the value, and the width this service
 //!   mints at is one width CloudFront writes an identifier in rather than the only one — and the
 //!   record the store holds none under is the record reported ABSENT, as is the addressed kind's
-//!   own letter over a body of the issued width. A value written OUTSIDE that alphabet, and one
-//!   written in it that CLAIMS a namespace the addressed kind does not own — another kind's
+//!   own letter over a body of the issued width. A value that CLAIMS a namespace the addressed
+//!   kind does not own — another kind's
 //!   letter, or the kind's own letter at no width an identifier is issued at — could never have
 //!   been an identifier of the addressed kind, so the route reports the identifier it cannot
 //!   READ ("Id format is invalid") — and so is a value this account really HOLDS a record of
@@ -48,14 +48,15 @@
 //!   field-level encryption record's and a public key's — which name those records, so the
 //!   routes that read the identifier report the one they cannot read;
 //! * the OTHER form CloudFront issues an identifier in, the UUID its key groups and policy
-//!   kinds are minted with, at both extremes of its hex alphabet — written outside the
-//!   identifier alphabet, so the identifier the route reports it cannot read;
+//!   kinds are minted with, at both extremes of its hex alphabet — claiming no namespace of this
+//!   mint, so the record reported absent;
 //! * both RESOURCE KINDS of this surface, each through every operation that addresses it by a
 //!   path identifier — both readers, the update and the delete;
 //! * and the values that are outside the alphabet altogether: a minted identifier in lower
-//!   case, the kind's own letter over a lower-cased body, a caller reference, a
-//!   hyphenated word and an identifier body carrying a separator — each the identifier the
-//!   route reports it cannot read, except on the one route that reads no form at all.
+//!   case, a caller reference and a hyphenated word, each claiming no namespace and so resolved
+//!   against the store, beside the kind's own letter over a lower-cased body and an identifier
+//!   body carrying a separator, which claim the kind's namespace without being written as one of
+//!   its identifiers and so are the identifier the route reports it cannot read.
 //!
 //! The issued width is read off an identifier this emulator really issued, so no width here is
 //! written out by hand. The harness, the document builders and the create paths are the
@@ -339,27 +340,27 @@ pub(crate) fn in_the_identifier_alphabet(value: &str) -> bool {
 /// Whether `id` could be an identifier CloudFront issued FOR THE KIND `minted` was issued for,
 /// as the recorded answers of these routes report it.
 ///
-/// These routes read two things of the value and nothing more. A value written OUTSIDE the
-/// alphabet CloudFront writes an identifier in ([`in_the_identifier_alphabet`] — in lower case,
-/// around a separator, as a UUID, as a word) claims no identifier of this mint at all. Within
-/// that alphabet, a value opening with one of the namespace letters this service issues
-/// identifiers under ([`NAMESPACE_LETTERS`]) is written in THAT namespace, so the addressed kind
-/// could have answered to it only where it is written exactly as that kind's identifiers are
-/// issued — its own letter over a body of the width `minted` carries. Every other value of the
-/// alphabet — under a letter no kind issues an identifier under, or under a leading digit, at ANY
-/// width — claims no namespace for a route to read, so WHICH identifier was ever issued is a
-/// property of the STORE rather than of the value and the record the store holds none under is
-/// the record that is ABSENT.
+/// These routes read ONE thing of the value and nothing more: which NAMESPACE of this mint it
+/// CLAIMS. A value opening with one of the namespace letters this service issues identifiers under
+/// ([`NAMESPACE_LETTERS`]) is written in THAT namespace, so the addressed kind could have answered
+/// to it only where it is written exactly as that kind's identifiers are issued — its own letter
+/// over a body of the width `minted` carries, in the alphabet an identifier is written in
+/// ([`in_the_identifier_alphabet`]). EVERY other value claims no namespace for a route to read, so
+/// WHICH identifier was ever issued is a property of the STORE rather than of the value and the
+/// record the store holds none under is the record that is ABSENT: a value of the identifier
+/// alphabet under a letter no kind issues an identifier under or under a leading digit, at ANY
+/// width, and a value written OUTSIDE that alphabet altogether — in lower case, around a
+/// separator, as a UUID, as a word — which says nothing about which kind could have answered to
+/// it.
 ///
 /// `minted` is an identifier this emulator really issued for the kind, so the issued WIDTH and
 /// the kind's own LETTER are read off the mint rather than written out by hand here.
 pub(crate) fn could_be_issued_for_the_kind(id: &str, minted: &str) -> bool {
-    if !in_the_identifier_alphabet(id) {
-        return false;
-    }
     match id.chars().next() {
         Some(letter) if NAMESPACE_LETTERS.contains(&letter) => {
-            letter == namespace_letter_of(minted) && id.len() == minted.len()
+            letter == namespace_letter_of(minted)
+                && id.len() == minted.len()
+                && in_the_identifier_alphabet(id)
         }
         _ => true,
     }
@@ -370,9 +371,8 @@ pub(crate) fn could_be_issued_for_the_kind(id: &str, minted: &str) -> bool {
 /// for that kind.
 ///
 /// The two sentences of the kind's one not-found code: the unreadable identifier for a value that
-/// could never be one CloudFront issued for the addressed kind — written outside the alphabet it
-/// writes an identifier in, or in that alphabet claiming a namespace of this mint the kind does
-/// not own — and the absent record for every value that could be
+/// could never be one CloudFront issued for the addressed kind — one claiming a namespace of this
+/// mint the kind does not own — and the absent record for every value that could be
 /// ([`could_be_issued_for_the_kind`]) — as well as for every value
 /// whatever its form on the one route that reads no form at all ([`reads_the_form`]).
 pub(crate) fn unresolved_answer(
@@ -526,7 +526,9 @@ fn neighbouring_minted_identifiers(
 /// Every value this suite submits where an identifier of `kind` belongs that is written outside
 /// the identifier alphabet: the minted identifier in lower case, the kind's own letter over a
 /// lower-cased body, the resource's caller reference, a hyphenated word and an
-/// identifier body carrying a separator.
+/// identifier body carrying a separator — the first, third and fourth claiming no namespace of
+/// this mint, the other two claiming the kind's own namespace without being written as one of its
+/// identifiers.
 fn values_outside_the_identifier_alphabet(kind: Kind, seeded: &Seeded) -> Vec<(String, String)> {
     let minted = seeded.minted(kind);
     let reference = match kind {
@@ -559,9 +561,9 @@ fn values_outside_the_identifier_alphabet(kind: Kind, seeded: &Seeded) -> Vec<(S
 /// The values this suite submits that are written in the OTHER form CloudFront issues an
 /// identifier in — the UUID its key groups, policies and key value stores are minted with.
 ///
-/// That form is written in lower-case hex around separators, so it is outside the alphabet an
-/// entity identifier is written in: it claims no namespace of this mint, and the routes that read
-/// the alphabet report the identifier they cannot read for it.
+/// That form is written in lower-case hex around separators, so it opens under no namespace letter
+/// of this mint: it claims no namespace for a route to read, and the record the store holds none
+/// of under it is the record reported absent.
 fn values_of_the_other_issued_form() -> Vec<(String, String)> {
     vec![
         (
@@ -615,10 +617,11 @@ async fn an_identifier_of_the_issued_form_the_store_cannot_resolve_reads_as_abse
 /// store and the record this kind's store holds none under is the record reported ABSENT — while
 /// a value that CLAIMS a namespace of this mint the addressed kind does not own (another kind's
 /// letter, or the kind's own letter at a width no identifier is issued at) is the identifier the
-/// route reports it cannot read, as is a value written in the OTHER form CloudFront issues an
-/// identifier in (a UUID, which carries lower case and separators) and the identifier a
+/// route reports it cannot read, as is the identifier a
 /// NEIGHBOURING kind was really minted under, which names that kind's record
-/// ([`crossed_answer`]). Every other row is answered by
+/// ([`crossed_answer`]) — while a value written in the OTHER form CloudFront issues an identifier
+/// in (a UUID, which opens under no namespace letter of this mint) is resolved against the store.
+/// Every other row is answered by
 /// [`unresolved_answer`], through every operation addressed by one.
 #[tokio::test]
 async fn a_value_of_another_width_or_namespace_is_judged_by_the_form_its_route_reads() {
@@ -666,10 +669,11 @@ async fn a_value_of_another_width_or_namespace_is_judged_by_the_form_its_route_r
     );
 }
 
-/// A value OUTSIDE the identifier alphabet — a lower-cased identifier, a UUID, a caller
-/// reference, a word — claims no namespace of this service's mint, so every route that reads the
-/// alphabet reports the identifier it cannot READ, and the one route that reads no form at all
-/// resolves it against the store ([`unresolved_answer`]).
+/// A value OUTSIDE the identifier alphabet — a lower-cased identifier, a caller reference, a word
+/// — claims no namespace of this service's mint, so every route resolves it against the store,
+/// while one carrying the kind's own namespace letter over a body no identifier is issued in
+/// claims that namespace and is the identifier the routes that read it cannot READ
+/// ([`unresolved_answer`]).
 #[tokio::test]
 async fn a_value_outside_the_identifier_alphabet_is_resolved_against_the_store() {
     let router = emulator();

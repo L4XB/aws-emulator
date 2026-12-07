@@ -6,14 +6,14 @@
 //!
 //! The rule under test: an operation addressed by a field-level encryption `Id` reports the
 //! identifier it cannot READ ("Id format is invalid") for every value that could never be an
-//! identifier CloudFront issued for its kind — a value written in the identifier alphabet
-//! (digits and uppercase letters, no separator and no lower case) WIDER than the width every
-//! identifier of this mint is issued at, and a value written exactly
-//! the way an identifier is ISSUED, that alphabet at that width, under ANOTHER kind's namespace
-//! letter, which makes it that other kind's
-//! identifier. Every other value is carried through to the STORE — the kind's own letter at the
-//! issued width, any letter NARROWER than it, since such a width names no kind
-//! of its own, and a value written outside the alphabet altogether — and the record the store
+//! identifier CloudFront issued for its kind — a value written under a namespace letter this
+//! service issues identifiers under that is not written exactly the way the addressed kind's own
+//! identifiers are issued: the identifier alphabet (digits and uppercase letters, no separator and
+//! no lower case) at the width every identifier of this mint is issued at. Every other value is
+//! carried through to the STORE — the kind's own letter at the
+//! issued width, any width under a letter no kind of this service issues an identifier under, and
+//! every value whose first character is no namespace letter of this mint, lower-cased values
+//! included — and the record the store
 //! holds none under is the record reported ABSENT.
 //! These routes model one not-found code and no argument error
 //! (`smithy_query(query="operation",operation="GetFieldLevelEncryptionConfig,GetFieldLevelEncryptionProfile,GetFieldLevelEncryptionProfileConfig")`
@@ -23,21 +23,24 @@
 //! The rows are PAIRS that isolate the discriminator one dimension at a time, with everything
 //! else held fixed:
 //!
-//! * the WIDTH, at the boundary: the issued width and one character short of it, under the
-//!   addressed kind's own namespace letter — both the absent record,
-//!   since a width no wider than the issued one says nothing about which kind an identifier was
-//!   issued for — against one character PAST it, which no identifier of these kinds is written
-//!   at and which is therefore unreadable;
-//! * the same three widths with the body LOWER-CASED, which takes every one of them outside the
-//!   alphabet — so none of them claims a namespace of this mint for the route to read, and all
+//! * the WIDTH, at the boundary: the issued width under the addressed kind's own namespace letter
+//!   — the absent record, since which identifier of that form was ever issued is a property of
+//!   the store — against one character short of it and one character past it, neither a width any
+//!   identifier of these kinds is written at under that letter and both therefore unreadable;
+//! * the same three widths with the body LOWER-CASED, which leaves every one of them opening
+//!   under no namespace letter of this mint — so none of them claims a namespace for the route to
+//!   read, and all
 //!   three are resolved against the store;
 //! * the NAMESPACE LETTER at the issued width: the kind's own and a letter no kind of this
 //!   service mints under — both the absent record — against the sibling kind's and the one every
 //!   other CloudFront entity id is drawn from, both unreadable, since at the issued width a
 //!   letter another kind issues under makes the value that kind's identifier; a leading digit
 //!   names no kind either;
-//! * and the same letters at TWICE the issued width — every one of them the identifier reported
-//!   unreadable, since no identifier of these kinds is written that wide.
+//! * and the same letters at TWICE the issued width — the kind's own, the sibling kind's and the
+//!   one every other CloudFront entity id is drawn from each the identifier reported
+//!   unreadable, since no identifier of any kind of this mint is written that wide, while a letter
+//!   this service mints nothing under and a leading digit still name no kind and are resolved
+//!   against the store.
 //!
 //! The issued width and the namespace letters are read off identifiers this emulator really
 //! issued, so no width and no letter here is written out by hand. The harness is the one
@@ -136,7 +139,8 @@ fn rows(kind: Kind, seeded: &Seeded) -> Vec<Row> {
 }
 
 /// RULE: whether a value could be an identifier CloudFront issued for the addressed kind — the
-/// identifier alphabet, and at the issued width the kind's own namespace letter — decides which
+/// kind's own namespace letter over a body of the identifier alphabet at the issued width, or no
+/// namespace letter of this mint at all — decides which
 /// of the one not-found code's two sentences every operation addressed by a field-level
 /// encryption identifier answers.
 #[tokio::test]

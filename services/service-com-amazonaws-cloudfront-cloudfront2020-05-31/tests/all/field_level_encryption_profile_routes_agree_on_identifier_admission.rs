@@ -13,17 +13,19 @@
 //! it is decided from the submitted VALUE alone before the store is consulted, and it is decided
 //! the SAME WAY on every one of those routes:
 //!
-//! * a value that could be an identifier CloudFront ISSUED FOR A PROFILE — written in the
+//! * a value that could be an identifier CloudFront ISSUED FOR A PROFILE — one claiming no
+//!   namespace of this mint the profile does not own: written in the
 //!   alphabet it writes
 //!   an identifier in (decimal digits and uppercase letters, no separator and no lower case)
-//!   under a letter no kind of this service issues an identifier under, at ANY width, or the
-//!   profile kind's own letter over a body of the issued width — is carried through to the STORE
+//!   under a letter no kind of this service issues an identifier under, at ANY width, under the
+//!   profile kind's own letter over a body of the issued width, or opening under no namespace
+//!   letter of this mint at all — is carried through to the STORE
 //!   and the profile it
 //!   holds none under is the profile reported ABSENT: WHICH identifier
 //!   of the kind was ever issued is a property of the store rather than of the value;
-//! * a value that could be none — written OUTSIDE that alphabet, or in it CLAIMING a namespace
-//!   of this mint the profile does not own (another kind's letter, or its own letter at a width
-//!   no identifier is issued at) — could never have named a profile, so the route reports the
+//! * a value that could be none — one CLAIMING a namespace
+//!   of this mint the profile does not own (another kind's letter, or its own letter over a body
+//!   no identifier is issued in) — could never have named a profile, so the route reports the
 //!   identifier it cannot READ ("Id format
 //!   is invalid"), and neither could a value this account really HOLDS another kind's record
 //!   under, which names that record.
@@ -51,9 +53,11 @@
 //!   it and wider than it, and an uppercase word above the issued width;
 //! * an identifier another kind of this account REALLY holds (an uploaded public key's), which
 //!   names that key's record, so the routes report the identifier they cannot read;
-//! * and the forms written outside the alphabet: the minted identifier recased, a UUID, a
-//!   lower-case hyphenated name, a body broken by a separator and a lower-cased word wider than
-//!   the issued width — each the identifier the routes report they cannot read.
+//! * and the forms written outside the alphabet: the minted identifier recased, a UUID and a
+//!   lower-case hyphenated name, each opening under no namespace letter of this mint and so
+//!   resolved against the store, beside a body broken by a separator and a lower-cased word wider
+//!   than the issued width under the kind's own letter — each the identifier the routes report
+//!   they cannot read.
 //!
 //! Both sentences are fixed text, so no row may see its value echoed back. All four routes are
 //! driven at values the store holds no profile under, so the update writes nothing and the delete
@@ -287,22 +291,23 @@ fn rows(seeded: &Seeded) -> Vec<Row> {
         expected: NO_SUCH_PROFILE,
     });
 
-    // Written OUTSIDE the identifier alphabet: each claims no namespace of this mint, so every
-    // route reports the identifier it cannot read.
+    // Written OUTSIDE the identifier alphabet: a value opening under no namespace letter of this
+    // mint claims none for a route to read, so the store answers for it, while one under the
+    // kind's own letter is written as no identifier that kind is issued.
     rows.push(Row {
         case: "the minted identifier in lower case".to_string(),
         id: minted.to_lowercase(),
-        expected: UNREADABLE_IDENTIFIER,
+        expected: NO_SUCH_PROFILE,
     });
     rows.push(Row {
         case: "a UUID, the other form CloudFront issues an identifier in".to_string(),
         id: "3f2504e0-4f89-41d3-9a0c-0305e82c3301".to_string(),
-        expected: UNREADABLE_IDENTIFIER,
+        expected: NO_SUCH_PROFILE,
     });
     rows.push(Row {
         case: "a lower-case hyphenated name of no identifier form".to_string(),
         id: "nonexistent-profile-id-000".to_string(),
-        expected: UNREADABLE_IDENTIFIER,
+        expected: NO_SUCH_PROFILE,
     });
     rows.push(Row {
         case: "a body of the issued width broken by a separator".to_string(),

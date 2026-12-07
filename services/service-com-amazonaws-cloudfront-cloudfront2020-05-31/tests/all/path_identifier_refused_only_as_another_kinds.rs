@@ -23,12 +23,13 @@
 //!
 //! Beyond that one claim, how much of a value a route reads is the addressed kind's own recorded
 //! contract: the field-level encryption records' routes read whether the value could be an
-//! identifier this mint ISSUED FOR THE ADDRESSED KIND, so a value written outside the identifier
-//! alphabet, and one of that alphabet claiming a namespace of this mint the addressed kind does
-//! not own — another kind's letter, or its own letter at a width no identifier is issued at —
-//! are the identifier
+//! identifier this mint ISSUED FOR THE ADDRESSED KIND, so a value CLAIMING a namespace of this
+//! mint the addressed kind does
+//! not own — another kind's letter, or its own letter over a body no identifier is issued in —
+//! is the identifier
 //! they report they cannot read, as is an identifier another kind really HOLDS, which names that
-//! record; the public
+//! record, while a value opening under no namespace letter of this mint claims none and is
+//! resolved against their store; the public
 //! key's routes read NOTHING of the value and resolve every `Id` against the store — a value
 //! written outside the alphabet, a UUID another kind of this service is keyed by, and an
 //! identifier another kind really holds a record under included, since the key the account holds
@@ -236,10 +237,10 @@ fn carried_to_the_store(letter: char, issued: usize) -> Vec<(String, String)> {
 }
 
 /// The UUID form CloudFront issues the identifiers of its other kinds in: written in lower-case
-/// hex around separators, so OUTSIDE the alphabet an entity identifier is written in. A value
-/// written exactly as the kinds of that mint are issued IS an identifier of one of them, so a
-/// route that reads whether the value could be an identifier of the addressed kind at all
-/// reports the identifier it cannot read for it.
+/// hex around separators, so OUTSIDE the alphabet an entity identifier is written in and under no
+/// namespace letter of this mint. A route that reads the ALPHABET reports the identifier it cannot
+/// read for it, while one that reads only the namespace a value claims resolves it against the
+/// store.
 const UUID_FORM: &str = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 
 /// The namespace letters this service issues an identifier under, each the leading character of
@@ -400,15 +401,16 @@ async fn a_public_key_route_resolves_every_identifier_against_the_store() {
 
 /// RULE, on the field-level encryption records' reads: these routes read whether the value could
 /// be an identifier CloudFront ISSUED FOR THE ADDRESSED KIND, so a value of the identifier
-/// alphabet under a letter no kind of this service issues an identifier under — at any width —
-/// and the kind's own letter over a body of the issued width are each
-/// resolved against the store and report the record that is absent, while a value written
-/// outside that alphabet, one in it claiming a namespace of this mint the addressed kind does
-/// not own, and one this account
+/// alphabet under a letter no kind of this service issues an identifier under — at any width —,
+/// the kind's own letter over a body of the issued width, and every value opening under no
+/// namespace letter of this mint at all are each
+/// resolved against the store and report the record that is absent, while a value claiming a
+/// namespace of this mint the addressed kind does
+/// not own and one this account
 /// really HOLDS another kind's record under are each the identifier they
 /// report they cannot read.
 #[tokio::test]
-async fn a_field_level_encryption_route_reads_the_identifier_alphabet_alone() {
+async fn a_field_level_encryption_route_reads_the_namespace_a_value_claims_alone() {
     let router = emulator();
     let held = hold(&router).await;
     let issued = held.config.len();
@@ -430,7 +432,7 @@ async fn a_field_level_encryption_route_reads_the_identifier_alphabet_alone() {
         ),
     ] {
         let letter = minted.chars().next().expect("a minted identifier");
-        // Within the alphabet these routes read the NAMESPACE a value claims: a value opening
+        // These routes read the NAMESPACE a value claims: a value opening
         // with one of the letters this service issues identifiers under names that namespace, so
         // the addressed record could have answered to it only where it is written exactly as
         // that kind's identifiers are issued.
@@ -456,17 +458,17 @@ async fn a_field_level_encryption_route_reads_the_identifier_alphabet_alone() {
         rows.push((
             "a lower-case hyphenated name of no identifier form".to_string(),
             format!("{REFERENCE}-nonexistent"),
-            UNREADABLE_IDENTIFIER,
+            absent,
         ));
         rows.push((
             "the minted identifier in lower case".to_string(),
             minted.to_lowercase(),
-            UNREADABLE_IDENTIFIER,
+            absent,
         ));
         rows.push((
             "a UUID, the form CloudFront issues its other kinds' identifiers in".to_string(),
             UUID_FORM.to_string(),
-            UNREADABLE_IDENTIFIER,
+            absent,
         ));
 
         for (case, id, expected) in &rows {

@@ -12,12 +12,11 @@
 //! that is a plain `string` `@httpLabel` carrying no `@pattern` and no `@length`), so the
 //! MESSAGE is the whole of what tells the two conditions apart:
 //!
-//! * a value that could be an identifier CloudFront ISSUED FOR A PROFILE — written in the
-//!   identifier alphabet
-//!   (decimal digits and uppercase letters, no separator and no lower case), claiming no
+//! * a value that could be an identifier CloudFront ISSUED FOR A PROFILE — one claiming no
 //!   namespace of this mint the profile does not own (the profile's own letter over a body of
-//!   the issued width, or any width under a letter no kind of this service issues an identifier
-//!   under) — and that names no record of another KIND is carried
+//!   the issued width in the identifier alphabet, any width under a letter no kind of this
+//!   service issues an identifier under, or no namespace letter of this mint at all) — and that
+//!   names no record of another KIND is carried
 //!   through to the store and the profile the store holds none under is the profile that is
 //!   simply ABSENT ("The specified field level encryption profile does not exist."), because
 //!   WHICH profile identifier was ever issued is a property of the store rather
@@ -25,8 +24,8 @@
 //! * a value this account really HOLDS a record of ANOTHER kind under NAMES that record — an
 //!   identifier CloudFront issued names exactly one — so no profile could ever have answered to
 //!   it, and the route reports the identifier it cannot READ ("Id format is invalid");
-//! * and so does a value that could be no identifier of this kind — written OUTSIDE that
-//!   alphabet, or in it claiming a namespace the profile does not own.
+//! * and so does a value that could be no identifier of this kind — one claiming a namespace of
+//!   this mint the profile does not own.
 //!
 //! The rows vary what the rule generalises over:
 //!
@@ -38,14 +37,16 @@
 //! * the ROUTE addressed by a profile identifier: both of the profile's readers, its update and
 //!   its delete — the update and the delete carrying a live profile's own version token in
 //!   `If-Match`, so no refusal below can be the precondition's;
-//! * the NAMESPACE LETTER and the WIDTH of further values of the alphabet the account holds no
-//!   record under: the profile's own letter over a body never minted at the issued width, and a
+//! * the NAMESPACE LETTER and the WIDTH of further values the account holds no
+//!   record under: the profile's own letter over a body never minted at the issued width, a
 //!   letter no kind of this
-//!   service issues one under at the issued width and one character short of it —
+//!   service issues one under at the issued width and one character short of it, and another
+//!   kind's live identifier recased, which opens under no namespace letter of this mint —
 //!   each the profile reported ABSENT — against another kind's letter one character PAST the
 //!   issued width, which claims a namespace no profile identifier comes from;
-//! * and the values written OUTSIDE the alphabet: the profile's own letter over a lower-cased
-//!   body, another kind's live identifier recased, and a body broken by a separator — each the
+//! * and the values written OUTSIDE the alphabet under the profile's OWN letter: its letter over a
+//!   lower-cased
+//!   body and a body broken by a separator — each the
 //!   identifier the routes report they cannot read, which is what keeps the two sentences apart
 //!   rather than making one cover every value.
 //!
@@ -348,10 +349,10 @@ async fn an_identifier_live_for_another_kind_is_refused_by_the_profile_routes() 
         }
     }
 
-    // And the contrast within the alphabet: every value the account holds no record of any kind
+    // And the contrast within the mint: every value the account holds no record of any kind
     // under, and that claims no namespace of this mint the profile does not own, is carried
-    // through to the profile store. The rows vary the namespace letter and the
-    // width.
+    // through to the profile store. The rows vary the namespace letter, the
+    // width and the alphabet.
     let profile_letter = profile_id.chars().next().expect("a minted identifier");
     let body = "A".repeat(issued_width - 1);
     let carried: Vec<(String, String)> = vec![
@@ -368,6 +369,13 @@ async fn an_identifier_live_for_another_kind_is_refused_by_the_profile_routes() 
                 .to_string(),
             format!("{UNISSUED_NAMESPACE}{}", "A".repeat(issued_width - 2)),
         ),
+        (
+            // Recased, another kind's live identifier opens under no namespace letter of this
+            // mint — the letters it issues identifiers under are uppercase — so it claims none
+            // and names no record either: the store is what answers for it.
+            "another kind's live identifier in lower case".to_string(),
+            live[0].id.to_lowercase(),
+        ),
     ];
     for (case, id) in &carried {
         for route in ROUTES {
@@ -381,8 +389,8 @@ async fn an_identifier_live_for_another_kind_is_refused_by_the_profile_routes() 
     }
 
     // And the CONTRAST, the other half of the form these routes read: a value that could be no
-    // identifier issued for a profile — written OUTSIDE the identifier alphabet, or in it
-    // claiming a namespace of this mint the profile does not own — is the identifier these routes
+    // identifier issued for a profile — one claiming a namespace of this mint the profile does not
+    // own — is the identifier these routes
     // report they cannot read.
     let other_letter = live[0].id.chars().next().expect("a minted identifier");
     let foreign: Vec<(String, String)> = vec![
@@ -397,10 +405,6 @@ async fn an_identifier_live_for_another_kind_is_refused_by_the_profile_routes() 
         (
             "the profile's own namespace over a lower-cased body".to_string(),
             format!("{profile_letter}{}", body.to_lowercase()),
-        ),
-        (
-            "another kind's live identifier in lower case".to_string(),
-            live[0].id.to_lowercase(),
         ),
         (
             "a body of the issued width broken by a separator".to_string(),

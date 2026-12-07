@@ -10,21 +10,21 @@
 //! plain `string` `@httpLabel` with no `@pattern` and no `@length`), so the MESSAGE is the whole
 //! of what tells two different conditions apart:
 //!
-//! * a value that COULD be an identifier CloudFront issued for the addressed kind — one written
-//!   in the identifier alphabet, digits and uppercase letters with no separator and no lower
-//!   case, claiming no namespace of this mint the kind does not own (its own letter over a body
-//!   of the issued width, or any width under a letter no kind of this service issues an
-//!   identifier under), naming no record of
+//! * a value that COULD be an identifier CloudFront issued for the addressed kind — one
+//!   claiming no namespace of this mint the kind does not own: its own letter over a body of the
+//!   issued width, any width under a letter no kind of this service issues an identifier under,
+//!   and every value written outside the identifier alphabet altogether (in lower case, around a
+//!   separator, as a UUID or as a caller reference), which claims no namespace for a route to
+//!   read and so says nothing about which kind could have answered to it — naming no record of
 //!   another KIND — is carried through
 //!   to the STORE: WHICH identifier was ever issued is a property of
 //!   the store rather than of the value, and the width this service
 //!   mints at is one width CloudFront writes an identifier in rather than the only one — and the
 //!   record the
 //!   store holds none under is reported ABSENT;
-//! * only a value that could NEVER be one — written OUTSIDE that alphabet, in lower case, around
-//!   a separator, as a UUID or as a caller reference, written in that alphabet CLAIMING a
-//!   namespace the addressed kind does not own, or NAMING a record of another kind this account
-//!   really holds
+//! * only a value that could NEVER be one — one CLAIMING a namespace the addressed kind does not
+//!   own (another kind's namespace letter, or the kind's own letter over a body no identifier is
+//!   issued in), or NAMING a record of another kind this account really holds
 //!   — is
 //!   the identifier the route reports it cannot READ.
 //!
@@ -46,11 +46,12 @@
 //!   ids are drawn from and the sibling field-level encryption
 //!   record's and a public key's really-minted identifiers, which NAME those records;
 //! * the CHARACTER CLASSES of the body: digits and letters, zeros alone, one letter repeated;
-//! * the values that could be no identifier of this mint: a minted identifier in lower case, a
-//!   hyphenated word, the record's own caller reference, a UUID (the OTHER
-//!   form CloudFront issues an identifier in), a value of the alphabet under the kind's own
-//!   letter at a width no identifier is issued at, and the identifiers of the two OTHER kinds
-//!   this account really
+//! * the values that claim no namespace of this mint at all: a minted identifier in lower case, a
+//!   hyphenated word, the record's own caller reference and a UUID (the OTHER
+//!   form CloudFront issues an identifier in) — each resolved against the store — against the
+//!   values that claim a namespace the kind does not own: the letter the other CloudFront entity
+//!   ids are drawn from, the kind's own letter at a width no identifier is issued at or over a
+//!   body carrying a separator, and the identifiers of the two OTHER kinds this account really
 //!   holds — each
 //!   the identifier the route reports it cannot read;
 //! * both RESOURCE KINDS of this surface, each through every operation addressed by one of its
@@ -75,10 +76,11 @@ use crate::field_level_encryption_identifier_width_and_namespace::{
 use crate::field_level_encryption_profile_lifecycle::{get_profile, upload_key};
 
 /// Every value this suite submits where an identifier of `kind` belongs that the store holds no
-/// record under and that COULD be an identifier CloudFront issued for that kind: one written in
-/// the identifier alphabet claiming no namespace of this mint the kind does not own — its own
-/// letter over a body of the issued width, or any width under a letter no kind of this service
-/// issues an identifier under — naming no record of another kind.
+/// record under and that COULD be an identifier CloudFront issued for that kind: one claiming no
+/// namespace of this mint the kind does not own — its own letter over a body of the issued width,
+/// any width under a letter no kind of this service issues an identifier under, and every value
+/// written outside the identifier alphabet, which claims no namespace for a route to read —
+/// naming no record of another kind.
 fn could_be_this_kinds_identifier(kind: Kind, seeded: &Seeded) -> Vec<(String, String)> {
     let minted = seeded.minted(kind);
     let letter = namespace_letter_of(minted);
@@ -124,6 +126,31 @@ fn could_be_this_kinds_identifier(kind: Kind, seeded: &Seeded) -> Vec<(String, S
                 changed.into_iter().collect()
             },
         ),
+        // The values written OUTSIDE the identifier alphabet: each opens under no namespace letter
+        // of this mint, so nothing about it says which kind could have answered to it and the
+        // store is what answers for it.
+        (
+            "the minted identifier in lower case".to_string(),
+            minted.to_lowercase(),
+        ),
+        (
+            "a hyphenated lower-case word".to_string(),
+            "nonexistent-record-id-000".to_string(),
+        ),
+        (
+            "the record's caller reference rather than its identifier".to_string(),
+            match kind {
+                Kind::Config => CONFIG_REFERENCE,
+                Kind::Profile => PROFILE_REFERENCE,
+            }
+            .to_string(),
+        ),
+        // The OTHER form CloudFront issues an identifier in: a UUID is written in lower-case hex
+        // around separators, so it opens under no namespace letter of this mint either.
+        (
+            "a UUID, the shape the policy kinds' identifiers take".to_string(),
+            "00000000-0000-0000-0000-000000000000".to_string(),
+        ),
     ];
     for (case, id) in &rows {
         assert_ne!(
@@ -135,10 +162,9 @@ fn could_be_this_kinds_identifier(kind: Kind, seeded: &Seeded) -> Vec<(String, S
 }
 
 /// Every value this suite submits where an identifier of `kind` belongs that could NEVER be an
-/// identifier CloudFront issued for that kind: a value written OUTSIDE the alphabet CloudFront
-/// writes an identifier in, which claims no namespace of this mint at all, a value written in
-/// that alphabet CLAIMING a namespace the addressed kind does not own — another kind's letter, or
-/// its own letter at a width no identifier is issued at — and a value this account really
+/// identifier CloudFront issued for that kind: a value CLAIMING a namespace of this mint the
+/// addressed kind does not own — another kind's letter, or its own letter over a body no
+/// identifier is issued in — and a value this account really
 /// holds a record of ANOTHER kind under, which names that record.
 fn could_never_be_this_kinds_identifier(
     kind: Kind,
@@ -183,30 +209,8 @@ fn could_never_be_this_kinds_identifier(
             format!("{letter}{}", body(issued_body * 2)),
         ),
         (
-            "the minted identifier in lower case".to_string(),
-            minted.to_lowercase(),
-        ),
-        (
-            "a public key identifier this service really minted, in lower case".to_string(),
-            public_key.to_lowercase(),
-        ),
-        (
-            "a hyphenated lower-case word".to_string(),
-            "nonexistent-record-id-000".to_string(),
-        ),
-        (
-            "the record's caller reference rather than its identifier".to_string(),
-            match kind {
-                Kind::Config => CONFIG_REFERENCE,
-                Kind::Profile => PROFILE_REFERENCE,
-            }
-            .to_string(),
-        ),
-        // The OTHER form CloudFront issues an identifier in: a UUID is written in lower-case hex
-        // around separators, so it is outside the alphabet an entity identifier is written in.
-        (
-            "a UUID, the shape the policy kinds' identifiers take".to_string(),
-            "00000000-0000-0000-0000-000000000000".to_string(),
+            "the kind's own letter over a lower-cased body of the issued width".to_string(),
+            format!("{letter}{}", body(issued_body).to_lowercase()),
         ),
         (
             "a body of the issued width broken by a separator".to_string(),
@@ -232,10 +236,10 @@ async fn assert_both_records_survived(router: &smithy_server_runtime::MultiServi
     );
 }
 
-/// RULE: every value that could be an identifier of the addressed kind — one written in the
-/// identifier alphabet claiming no namespace of this mint the kind does not own (its own letter
-/// at the issued width, or any width under a letter no kind issues one under), naming no record
-/// of another
+/// RULE: every value that could be an identifier of the addressed kind — one claiming no namespace
+/// of this mint the kind does not own (its own letter at the issued width, any width under a
+/// letter no kind issues one under, and every value written outside the identifier alphabet,
+/// which claims no namespace at all), naming no record of another
 /// kind — and that the store holds no
 /// record under is answered the ABSENT-record sentence, through every operation addressed by one
 /// of these identifiers.
@@ -263,9 +267,9 @@ async fn a_value_that_could_be_this_kinds_identifier_reports_the_absent_record()
 }
 
 /// The RULE's boundary: a value that could never be an identifier of the addressed kind — one
-/// written outside the alphabet CloudFront writes an identifier in, in lower case, around a
-/// separator or as a UUID, one written in that alphabet claiming a namespace of this mint the
-/// kind does not own, or one naming a record of another kind this account really holds — is
+/// claiming a namespace of this mint the kind does not own (another kind's letter, or its own
+/// letter over a body no identifier is issued in), or one naming a record of another kind this
+/// account really holds — is
 /// answered the unreadable-identifier sentence by every route that
 /// reads the form, while the configuration's resource read, which reads none of it, still reports
 /// the record absent.

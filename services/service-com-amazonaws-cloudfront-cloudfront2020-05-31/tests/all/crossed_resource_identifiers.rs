@@ -31,12 +31,15 @@
 //! * a field-level encryption configuration's and a profile's identifiers come from namespaces
 //!   of their OWN (`C` and `P`), and WHICH identifier of a kind was ever issued is a property of
 //!   the STORE rather than of the value: so those routes read whether
-//!   the value could be an identifier CloudFront ISSUED FOR THE ADDRESSED KIND — the identifier
+//!   the value could be an identifier CloudFront ISSUED FOR THE ADDRESSED KIND — one claiming no
+//!   namespace of this mint the kind does not own: the identifier
 //!   alphabet under a letter no kind of this service issues an identifier under, at any width,
-//!   or the kind's own letter over a body of the issued width — and report every such value they
+//!   the kind's own letter over a body of the issued width, or a value opening under no namespace
+//!   letter of this mint at all (a UUID, a lower-cased identifier, a word) — and report every
+//!   such value they
 //!   cannot resolve as the record that is ABSENT, while a
-//!   value written OUTSIDE that alphabet — a UUID, a lower-cased identifier or a word — or in it
-//!   under a namespace letter the addressed kind does not own claims a namespace no record of
+//!   value written under a namespace letter the addressed kind does not own, or under its own
+//!   letter as no identifier of that kind is issued, claims a namespace no record of
 //!   that kind was issued in, and a
 //!   value this account really HOLDS a record of another kind under names that record, so each is
 //!   the identifier they report they cannot READ.
@@ -151,23 +154,26 @@ impl Route {
     ///
     /// How much of the value a route reads is that ROUTE's own recorded contract: the control's
     /// CONFIGURATION DOCUMENT read reads nothing of it at all, so the store alone decides there
-    /// and every value it cannot resolve is the control ABSENT. The rest read the identifier
-    /// ALPHABET before the store: a value written outside the
-    /// characters CloudFront writes an identifier in was never an identifier of this mint and
-    /// is unreadable to them. Both read the RECORDS as well: a value this account really HOLDS a
+    /// and every value it cannot resolve is the control ABSENT. Every route here reads the
+    /// RECORDS: a value this account really HOLDS a
     /// record of another kind under (`held`) NAMES that record — an identifier CloudFront issued
     /// names exactly one — so no resource of the addressed kind could ever answer to it. What
     /// each family reads BESIDE that differs. The origin access
-    /// control's routes read nothing more, because its identifiers come from the namespace its
-    /// kind SHARES with the distributions: every other value of the alphabet is carried through to
+    /// control's own read reads the identifier ALPHABET, because its identifiers come from the
+    /// namespace its
+    /// kind SHARES with the distributions: a value written outside the characters CloudFront
+    /// writes an identifier in was never an identifier of this mint and is unreadable to it, while
+    /// every other value of the alphabet is carried through to
     /// the store at any width and under any leading letter — WHICH identifier was ever issued is a
     /// property of the STORE rather than of the value — and reported ABSENT. The field-level
-    /// encryption routes read the NAMESPACE a value of the alphabet CLAIMS too: a value opening
+    /// encryption routes read the NAMESPACE a value CLAIMS instead: a value opening
     /// with one of the letters this service issues identifiers under names that namespace, so it
     /// could have named the addressed record only where it is written exactly as that kind's own
-    /// identifiers are issued — its letter over a body of the issued width — and any other value
-    /// under one of those letters is unreadable to them, while a value of the alphabet under a
-    /// letter no kind issues an identifier under is carried through to their store at any width.
+    /// identifiers are issued — its letter over a body of the identifier alphabet at the issued
+    /// width — and any other value
+    /// under one of those letters is unreadable to them, while a value opening under a
+    /// letter no kind issues an identifier under is carried through to their store at any width
+    /// and in any alphabet.
     fn expected(self, id: &str, held: bool) -> &'static str {
         if matches!(self, Self::OriginAccessControlConfig) {
             // The control's configuration document read reads NOTHING of the submitted value:
@@ -179,18 +185,22 @@ impl Route {
             // addressed resource, whichever family is addressed.
             return UNREADABLE_IDENTIFIER;
         }
-        if !in_the_identifier_alphabet(id) {
-            return UNREADABLE_IDENTIFIER;
-        }
         let Some(own) = self.own_namespace() else {
-            // The shared-namespace family: within the alphabet only the records rule a value out.
+            // The shared-namespace family reads the ALPHABET, and within it only the records
+            // rule a value out.
+            if !in_the_identifier_alphabet(id) {
+                return UNREADABLE_IDENTIFIER;
+            }
             return self.absent();
         };
         let claims_a_namespace = id
             .chars()
             .next()
             .is_some_and(|opening| ISSUED_NAMESPACES.contains(&opening));
-        if !claims_a_namespace || (id.starts_with(own) && id.len() == MINTED_ID_WIDTH) {
+        let written_as_its_own = id.starts_with(own)
+            && id.len() == MINTED_ID_WIDTH
+            && in_the_identifier_alphabet(id);
+        if !claims_a_namespace || written_as_its_own {
             self.absent()
         } else {
             UNREADABLE_IDENTIFIER

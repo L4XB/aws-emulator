@@ -692,13 +692,15 @@ async fn an_update_whose_configuration_the_create_would_refuse_is_refused() {
 
 /// An id no stored profile holds is `NoSuchFieldLevelEncryptionProfile` (HTTP 404) whatever
 /// shape the id takes and whatever the `If-Match` header carries, and the refused update
-/// creates nothing under it. The MESSAGE follows the id's ALPHABET and the NAMESPACE a value of
-/// it claims, judged before the store is
-/// consulted: an id written outside the alphabet CloudFront writes an identifier in, and one
-/// written in it claiming a namespace of this mint the profile does not own (another kind's
-/// letter, or its own letter at a width no identifier is issued at), could never be one issued
-/// for a profile and each is the identifier the service cannot read, while every id written in
-/// that alphabet under a letter no kind of this service issues an identifier under is carried
+/// creates nothing under it. The MESSAGE follows the NAMESPACE the value CLAIMS, judged before
+/// the store is
+/// consulted: an id written under a namespace letter of this mint that is not written as one of
+/// this kind's identifiers is issued (another kind's
+/// letter, or its own letter over a body of another width or outside the identifier alphabet)
+/// could never be one issued
+/// for a profile and is the identifier the service cannot read, while every id that claims no
+/// namespace of this mint — the alphabet under a letter no kind of this service issues an
+/// identifier under, and every value opening under no namespace letter at all — is carried
 /// through to the store at any width and reported as the absent profile.
 #[tokio::test]
 async fn an_id_no_profile_holds_is_refused() {
@@ -732,14 +734,16 @@ async fn an_id_no_profile_holds_is_refused() {
             NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
         ),
         (
+            // A known identifier recased opens under no namespace letter of this mint, so it
+            // claims none and the store is what answers for it.
             "the existing id in lower case",
             id.to_lowercase(),
-            UNREADABLE_PROFILE_ID_MESSAGE,
+            NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
         ),
         (
             "a token of no profile id's shape",
             "not-a-profile".to_string(),
-            UNREADABLE_PROFILE_ID_MESSAGE,
+            NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
         ),
         (
             "this kind's own namespace letter narrower than the issued width",

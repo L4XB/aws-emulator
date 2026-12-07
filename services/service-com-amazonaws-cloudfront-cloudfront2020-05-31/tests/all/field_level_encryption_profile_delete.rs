@@ -603,13 +603,15 @@ async fn a_profile_a_configuration_names_cannot_be_deleted() {
 
 /// An id the store holds no field-level encryption profile for is
 /// `NoSuchFieldLevelEncryptionProfile`, whatever shape the id takes — never a 204, which would
-/// claim something was removed. The MESSAGE says which condition the delete found: the
-/// identifier's ALPHABET and the NAMESPACE a value of it claims are judged before the store is
-/// consulted, so a value written outside the alphabet CloudFront writes an identifier in, and
-/// one written in it claiming a namespace of this mint the profile does not own (another kind's
-/// letter, or its own letter at a width no identifier is issued at), could never be an
-/// identifier of this kind and is the identifier CloudFront cannot read, while every id written
-/// in that alphabet under a letter no kind of this service issues an identifier under that the
+/// claim something was removed. The MESSAGE says which condition the delete found: the NAMESPACE
+/// the value CLAIMS is judged before the store is
+/// consulted, so a value written under a namespace letter of this mint that is not written as one
+/// of this kind's identifiers is issued (another kind's
+/// letter, or its own letter over a body of another width or outside the identifier alphabet)
+/// could never be an
+/// identifier of this kind and is the identifier CloudFront cannot read, while every id that
+/// claims no namespace of this mint — the alphabet under a letter no kind of this service issues
+/// an identifier under, and every value opening under no namespace letter at all — that the
 /// store holds nothing for is the absent profile, at any width.
 #[tokio::test]
 async fn an_id_no_profile_holds_is_refused() {
@@ -638,19 +640,21 @@ async fn an_id_no_profile_holds_is_refused() {
             NO_SUCH_PROFILE_MESSAGE,
         ),
         (
+            // A known identifier recased opens under no namespace letter of this mint, so it
+            // claims none and the store is what answers for it.
             "a known id in lower case",
             known.to_lowercase(),
-            UNREADABLE_PROFILE_ID_MESSAGE,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "a token that is no profile id",
             "not-a-profile-id".to_string(),
-            UNREADABLE_PROFILE_ID_MESSAGE,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "the caller reference rather than the id",
             "fle-profile-the-only-one".to_string(),
-            UNREADABLE_PROFILE_ID_MESSAGE,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "this kind's own namespace letter narrower than the issued width",

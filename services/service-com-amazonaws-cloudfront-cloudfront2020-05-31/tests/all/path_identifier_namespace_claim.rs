@@ -15,15 +15,16 @@
 //!
 //! * it is written in NONE of the forms that kind's identifiers are written in — for a kind
 //!   whose identifiers carry a namespace LABEL (the Anycast static IP list, `ipl-…`) that means
-//!   neither under a label nor in the alphabet an entity identifier is written in; for a kind of
-//!   the ENTITY mint (the field-level encryption records, `C…` and `P…`) it means outside that
-//!   alphabet — decimal digits and uppercase ASCII letters, carrying no separator and no lower
-//!   case;
-//! * or it is written in that alphabet but CLAIMS a namespace of this mint the addressed kind
+//!   neither under a label nor in the alphabet an entity identifier is written in — decimal
+//!   digits and uppercase ASCII letters, carrying no separator and no lower case; a kind of the
+//!   ENTITY mint (the field-level encryption records, `C…` and `P…`) reads no alphabet at all,
+//!   its own recorded contract;
+//! * or it CLAIMS a namespace of this mint the addressed kind
 //!   does not own: it opens with one of the letters this service issues identifiers under (`E`
 //!   for the distribution family, `K` for a public key, `P` for a field-level encryption profile,
 //!   `C` for a field-level encryption configuration) without being written exactly as the
-//!   addressed kind's own identifiers are issued — that letter over a body of the issued width.
+//!   addressed kind's own identifiers are issued — that letter over a body of the issued width in
+//!   that alphabet.
 //!
 //! EVERY other value is resolved against the STORE, and the resource it holds none of is the
 //! resource reported ABSENT: WHICH identifier of a kind was ever issued is a property of the
@@ -47,9 +48,10 @@
 //!   identifier at, that width itself, one past it, and well above it (the shape a caller writes
 //!   when it makes an identifier up);
 //! * the FORMS written outside the alphabet: a lower-case hyphenated name, a minted identifier
-//!   recased, a UUID and a bare word — which the two surfaces read differently, since a value
-//!   under a namespace LABEL is one form a list's identifier is written in and no form a
-//!   field-level encryption record's is;
+//!   recased, a UUID and a bare word — which the two surfaces read differently, since the
+//!   Anycast static IP list's routes read the alphabet (and a value under a namespace LABEL is
+//!   one form a list's identifier is written in) while the field-level encryption records' read
+//!   only the namespace a value claims, so each such value is resolved against their store;
 //! * and, on the Anycast static IP list, the namespace LABEL its own identifiers carry: the
 //!   label, separator and body width this service mints under, another label under the other
 //!   separator, and a label with its separator dropped.
@@ -328,10 +330,11 @@ async fn an_anycast_list_refuses_only_an_identifier_claiming_another_namespace()
 }
 
 /// RULE, on the surface whose identifiers come from the ENTITY mint: a field-level encryption
-/// record's `Id` of the identifier alphabet claiming a namespace this kind does not own — another
-/// kind's letter, or its own letter at a width no identifier is issued at — is the identifier the
+/// record's `Id` claiming a namespace this kind does not own — another
+/// kind's letter, or its own letter over a body no identifier is issued in — is the identifier the
 /// route reports it cannot READ, while one claiming no namespace at all is resolved against the
-/// store at any width and answers the record that is ABSENT, under the one not-found code either
+/// store at any width and in any alphabet and answers the record that is ABSENT, under the one
+/// not-found code either
 /// way. Every operation addressed by one of these identifiers decides it the same way, bar the
 /// configuration's RESOURCE read, whose own recorded contract reads no form at all.
 #[tokio::test]
@@ -360,7 +363,10 @@ async fn a_field_level_encryption_route_refuses_only_an_identifier_claiming_anot
                             "no-such-resource-at-all".to_string(),
                         ),
                     ])
-                    .map(|(case, id)| (case, id, true)),
+                    // None of these opens under a namespace letter of this mint, so none claims
+                    // a namespace for a field-level encryption route to read and the store is
+                    // what answers for each.
+                    .map(|(case, id)| (case, id, false)),
             )
             .collect();
 

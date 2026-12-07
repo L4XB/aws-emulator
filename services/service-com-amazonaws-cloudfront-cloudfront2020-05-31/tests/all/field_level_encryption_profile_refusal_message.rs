@@ -27,12 +27,15 @@
 //! other two. An id borne by a document addresses nothing, so any id the store holds no profile
 //! for is the absent profile there; an id that ADDRESSES the operation is read for whether it
 //! could be an identifier CloudFront ISSUED FOR A PROFILE first, and one that could not — a value
-//! written outside the alphabet CloudFront writes an identifier in (lower case, a separator, a
-//! UUID, a caller reference), and a value of that alphabet CLAIMING a namespace of this mint the
-//! profile does not own (another kind's letter, or its own letter at a width no identifier is
-//! issued at) — is the identifier reported unreadable under that same one not-found code; these
-//! operations model no argument error. A value of the alphabet under a letter no kind of this
-//! service issues an identifier under is one this mint could have handed out at any width, so it
+//! written under a namespace letter of this mint that is not written as one of the profile's own
+//! identifiers is issued (another kind's letter, or its own letter over a body of another width or
+//! outside the identifier alphabet) — is the identifier reported unreadable under that same one
+//! not-found code; these
+//! operations model no argument error. A value that claims no namespace of this mint — the
+//! alphabet under a letter no kind of this
+//! service issues an identifier under, at any width, and every value opening under no namespace
+//! letter at all (lower case, a separator, a UUID, a caller reference) — is one this mint could
+//! have handed out, so it
 //! is carried through
 //! to the store and is the absent profile. The rows below span those shapes — another namespace
 //! of this service, a value of no minted id's alphabet, a caller reference — beside well-formed
@@ -210,8 +213,8 @@ fn assert_refusal(answer: &Answer, case: &str, status: u16, code: &str, message:
 
 /// Every path that reports a field-level encryption profile id as naming nothing answers
 /// `NoSuchFieldLevelEncryptionProfile`, with the unreadable-identifier sentence where the id
-/// could never be one issued for a profile — of the identifier alphabet written wider than an
-/// identifier is issued, or written as another kind's issued identifier — and the absent-profile
+/// could never be one issued for a profile — written under a namespace letter of this mint
+/// without being written as one of the profile's own identifiers is issued — and the absent-profile
 /// wire
 /// sentence for every id that could be one — while an id that travels in a submitted DOCUMENT as
 /// a mapping's `ProfileId` addresses nothing, so it reports the absent profile whatever shape it
@@ -254,17 +257,17 @@ async fn every_path_that_reports_a_missing_profile_sends_the_wire_sentence() {
         (
             "a stored id in lower case",
             known.to_lowercase(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "a token that is no profile id",
             "not-a-profile-id".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "the caller reference rather than the id",
             "fle-profile-message-known".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "a value of the identifier alphabet wider than one is issued",
@@ -360,12 +363,15 @@ async fn every_path_that_reports_a_missing_profile_sends_the_wire_sentence() {
 }
 
 /// A READ of a profile answers its one not-found code for every `Id` it cannot resolve, and two
-/// things about the value decide the sentence: whether it is written in the ALPHABET this service
-/// writes an identifier in, and whether this account really holds a record of another KIND under
-/// it. A value of the alphabet that names no other kind's record is carried through to the STORE
-/// whatever width it runs to and whatever letter it opens with, so it reports the profile that is
-/// ABSENT — while a value written OUTSIDE that alphabet, a UUID, a lower-cased identifier or a
-/// bare word, claims no namespace of this mint at all, and one that NAMES another kind's record
+/// things about the value decide the sentence: which NAMESPACE of this mint it CLAIMS, and
+/// whether this account really holds a record of another KIND under
+/// it. A value that claims no namespace of this mint and names no other kind's record is carried
+/// through to the STORE
+/// whatever width it runs to and whatever alphabet it is written in — a UUID, a lower-cased
+/// identifier and a bare word among them — so it reports the profile that is
+/// ABSENT, while a value written under a namespace letter of this mint without being written as
+/// one of the profile's own identifiers is issued could never have named a profile, and one that
+/// NAMES another kind's record
 /// names that record, so each is the identifier reported UNREADABLE.
 ///
 /// The rows span the shapes an `Id` takes outside a profile id's: the namespaces of this
@@ -412,7 +418,7 @@ async fn a_profile_read_answers_one_sentence_for_every_id_it_cannot_resolve() {
         (
             "a UUID, the namespace the policy kinds are keyed by",
             "00000000-0000-0000-0000-000000000000".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "a profile id never minted",
@@ -422,12 +428,12 @@ async fn a_profile_read_answers_one_sentence_for_every_id_it_cannot_resolve() {
         (
             "the stored id in lower case",
             known.to_lowercase(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "a bare word",
             "not-a-profile-id".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "a value of the identifier alphabet wider than one is issued, under a letter no kind \
@@ -444,7 +450,7 @@ async fn a_profile_read_answers_one_sentence_for_every_id_it_cannot_resolve() {
         (
             "the profile's caller reference rather than its id",
             "fle-profile-kinds-known".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
     ];
 

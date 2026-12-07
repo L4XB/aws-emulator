@@ -52,3 +52,39 @@ Bootstrap gate: get_bootstrap_status() reports an EMPTY `pending` list, so no se
 5. Positive control: create an FLE config, delete it with its current ETag, then GET /2020-05-31/field-level-encryption/{Id}/config for that same id - it must answer 404 NoSuchFieldLevelEncryptionConfig with 'The specified field level encryption config does not exist.'
 6. Confirm the modeled contract with smithy_query(query='operation', operation='GetFieldLevelEncryptionConfig', model_path='services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json') and smithy_query(query='shape', shape='NoSuchFieldLevelEncryptionConfig', same model_path).
 7. Re-replay cloudfront-fle-config-not-found-and-invalid-ifmatch-errors#task#4; the one cause must close before submitting, and the rest of that fixture's steps (its If-Match error paths) must not regress.
+
+## Resolution
+
+Cause 1 is FIXED: the replay of `cloudfront-fle-config-not-found-and-invalid-ifmatch-errors`
+reports this issue's one key `fixed` and `task#4` is no longer among the divergences.
+
+(a) `GET /2020-05-31/field-level-encryption/{Id}/config` answered 404
+`NoSuchFieldLevelEncryptionConfig` with "Id format is invalid" where the recording answers the same
+status and code with "The specified field level encryption config does not exist."; the `Id` the
+replay delivers is a lower-case hyphenated name (read off the wire by instrumenting the handler's
+not-found arm), which the emulator refused unread.
+
+(b) The RULE, one level above the example: on a route addressed by a field-level encryption
+identifier, the only thing the submitted value settles is which NAMESPACE of this service's mint it
+CLAIMS — a value claiming a namespace the addressed kind does not own (another kind's namespace
+letter, or the kind's own letter over a body no identifier of that kind is issued in) could never
+have named the addressed record and is the identifier the route reports it cannot read, while EVERY
+other value, whatever alphabet, case or width it is written in, claims no namespace for the route
+to read and is carried through to the store, where the record the account holds none of under it is
+the record reported absent. The two sibling kinds of the surface read the value the same way.
+
+(c) The ROOT CAUSE was the alphabet gate in the one admission reading both field-level encryption
+kinds share: `state::unresolved_field_level_encryption_config` and
+`…_profile` asked `could_be_an_identifier_of`, which disqualifies every value written outside the
+identifier alphabet as well as every value claiming another namespace. The new
+`state::field_level_encryption_id_is_resolvable` reads `claims_another_namespace` alone, so the
+alphabet no longer decides the sentence on this surface. The Anycast static IP list's and the
+origin access control's readings, whose own recorded answers read the alphabet, are untouched, as
+is the configuration's resource read, which reads no form at all.
+
+Both branches stay separately decidable: a cross-type identifier (another kind's namespace letter,
+or a value this account really holds another kind's record under) still earns "Id format is
+invalid", which is what the steps named as negative controls assert, and
+`tests/all/field_level_encryption_identifier_claiming_no_namespace_is_absent.rs` pins the rule over
+a table spanning the character classes and widths a value claiming no namespace takes, with the
+delete-then-read round trip as the positive control.

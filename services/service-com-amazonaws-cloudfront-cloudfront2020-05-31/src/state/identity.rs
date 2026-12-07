@@ -1410,8 +1410,11 @@ pub fn claims_another_namespace(issued_under: Option<char>, value: &str) -> bool
 /// width CloudFront writes an identifier in rather than the only one. A route that reads this of
 /// a value reports the identifier it cannot READ for every value it disqualifies
 /// ([`super::id_format_invalid_message`]) and the record that is ABSENT for every other one it
-/// cannot resolve ([`super::unresolved_field_level_encryption_config`],
-/// [`super::unresolved_field_level_encryption_profile`]).
+/// cannot resolve, which is how the Anycast static IP list's routes read their own
+/// ([`super::anycast_ip_list_id_is_resolvable`]). A route whose recorded answers read only the
+/// NAMESPACE a value claims — the field-level encryption surface's own contract — reads
+/// [`claims_another_namespace`] alone ([`super::field_level_encryption_id_is_resolvable`]), so a
+/// value written outside the alphabet is carried through to the store there.
 pub fn could_be_an_identifier_of(issued_under: Option<char>, value: &str) -> bool {
     is_entity_id_form(value) && !claims_another_namespace(issued_under, value)
 }

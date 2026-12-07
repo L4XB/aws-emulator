@@ -32,10 +32,12 @@
 //!   store, and only a value written outside the alphabet or one naming another kind's really-held
 //!   record is unreadable to it;
 //! * a field-level encryption profile's identifiers come from a namespace of its OWN, so its
-//!   configuration read reads the NAMESPACE a value of the alphabet claims as well — the profile
-//!   kind's own letter over a body of the issued width, or any width under a letter no kind of this
-//!   service issues an identifier under, is carried through to the store, while another kind's
-//!   letter, and the profile's own letter at a width no identifier is issued at, could never have
+//!   configuration read reads the NAMESPACE a value claims instead — the profile
+//!   kind's own letter over a body of the identifier alphabet at the issued width, any width under
+//!   a letter no kind of this
+//!   service issues an identifier under, and every value opening under no namespace letter of this
+//!   mint at all, is carried through to the store, while another kind's
+//!   letter, and the profile's own letter over a body no identifier is issued in, could never have
 //!   been a profile's.
 //!
 //! The rows span what the rule generalises over, with every letter and every width read off
@@ -45,8 +47,9 @@
 //! leading character (the shared family's letter, the profile's own letter, a letter no kind
 //! issues under, a leading digit); the WIDTH (the issued width, one character short of it, one
 //! past it, and wider); and the forms written outside the alphabet (a minted identifier recased, a
-//! UUID, a lower-case hyphenated name, a distribution domain name, and a body broken by a
-//! separator). Each row states what BOTH routes owe it, so a row where the two kinds read
+//! UUID, a lower-case hyphenated name, a distribution domain name, a body broken by a
+//! separator and the profile's own letter over a lower-cased body). Each row states what BOTH
+//! routes owe it, so a row where the two kinds read
 //! different amounts of the value pins both answers at once.
 //!
 //! Both sentences are fixed text, so no row may see its own value echoed back. Every refusal here
@@ -383,35 +386,44 @@ fn rows(live: &Live) -> Vec<Row> {
             on_control: Some(NO_SUCH_CONTROL),
             on_profile_document: Some(NO_SUCH_PROFILE),
         },
-        // Written OUTSIDE the alphabet CloudFront writes an identifier in: each was never an
-        // identifier of this service, so both routes report the identifier they cannot read.
+        // Written OUTSIDE the alphabet CloudFront writes an identifier in: the control's read
+        // reads that alphabet, so each was never an identifier of this service to it, while the
+        // profile's configuration read reads the NAMESPACE a value claims — none of these opens
+        // under a namespace letter of this mint, bar the last, so the store is what answers for
+        // them there.
         Row {
             case: "a live origin access control's identifier in lower case".to_string(),
             id: live.control.to_lowercase(),
             on_control: Some(UNREADABLE_IDENTIFIER),
-            on_profile_document: Some(UNREADABLE_IDENTIFIER),
+            on_profile_document: Some(NO_SUCH_PROFILE),
         },
         Row {
             case: "a UUID, the other form CloudFront issues an identifier in".to_string(),
             id: "3f2504e0-4f89-41d3-9a0c-0305e82c3301".to_string(),
             on_control: Some(UNREADABLE_IDENTIFIER),
-            on_profile_document: Some(UNREADABLE_IDENTIFIER),
+            on_profile_document: Some(NO_SUCH_PROFILE),
         },
         Row {
             case: "a lower-case hyphenated name of no identifier form".to_string(),
             id: "nonexistent-resource-id-000".to_string(),
             on_control: Some(UNREADABLE_IDENTIFIER),
-            on_profile_document: Some(UNREADABLE_IDENTIFIER),
+            on_profile_document: Some(NO_SUCH_PROFILE),
         },
         Row {
             case: "a distribution domain name rather than an identifier".to_string(),
             id: "d111111abcdef8.cloudfront.net".to_string(),
             on_control: Some(UNREADABLE_IDENTIFIER),
-            on_profile_document: Some(UNREADABLE_IDENTIFIER),
+            on_profile_document: Some(NO_SUCH_PROFILE),
         },
         Row {
             case: "a body of the issued width broken by a separator".to_string(),
             id: format!("{shared}{}-A", body(issued - 3)),
+            on_control: Some(UNREADABLE_IDENTIFIER),
+            on_profile_document: Some(UNREADABLE_IDENTIFIER),
+        },
+        Row {
+            case: "the profile's own namespace letter over a lower-cased body".to_string(),
+            id: format!("{profile_letter}{}", body(issued - 1).to_lowercase()),
             on_control: Some(UNREADABLE_IDENTIFIER),
             on_profile_document: Some(UNREADABLE_IDENTIFIER),
         },

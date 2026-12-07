@@ -22,18 +22,19 @@
 //!   alphabet was ever issued is a property of the STORE alone — while a value written outside
 //!   that alphabet is the identifier the route reports it cannot READ;
 //! * the field-level encryption CONFIGURATION DOCUMENT routes and every route addressed by a
-//!   field-level encryption PROFILE id read the ALPHABET and the NAMESPACE a value written in it
-//!   claims, and then whether the value NAMES a record of another kind
+//!   field-level encryption PROFILE id read the NAMESPACE a value CLAIMS, and then whether the
+//!   value NAMES a record of another kind
 //!   ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_config_id`],
 //!   [`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_profile_id`]):
-//!   a value written in that alphabet claiming no namespace of this mint other than the addressed
-//!   kind's own is written as an identifier that kind could carry and WHICH identifier was ever
-//!   issued is a property of the STORE, so one no stored record answers to is the record reported
-//!   ABSENT — at any width under a letter no kind of this service issues an identifier under, and
-//!   at the issued width under the kind's own letter — while a value written outside that
-//!   alphabet was issued for nothing at all, a value claiming ANOTHER kind's namespace was
-//!   written as that kind's identifier, and a value this account really HOLDS another kind's
-//!   record under NAMES that record, so none of the three could ever have named the addressed
+//!   a value that claims no namespace of this mint other than the addressed kind's own
+//!   ([`field_level_encryption_id_is_resolvable`]) could have been issued for that kind and WHICH
+//!   identifier was ever issued is a property of the STORE, so one no stored record answers to is
+//!   the record reported ABSENT — at any width under a letter no kind of this service issues an
+//!   identifier under, at the issued width under the kind's own letter, and whatever alphabet the
+//!   value is written in, since a value written outside the identifier alphabet claims no
+//!   namespace for a route to read — while a value claiming ANOTHER kind's namespace was written
+//!   as that kind's identifier, and a value this account really HOLDS another kind's
+//!   record under NAMES that record, so neither could ever have named the addressed
 //!   record and each is the identifier the route reports it cannot READ; that configuration's
 //!   resource read reads no form at all and reports every id it cannot resolve as the
 //!   configuration that is absent ([`super::no_such_field_level_encryption_config`]);
@@ -313,4 +314,38 @@ pub const ADDRESSED_BY_DISTRIBUTION_ID: &str = "DistributionId";
 /// disagree about what an identifier is.
 pub fn anycast_ip_list_id_is_resolvable(id: &str) -> bool {
     is_namespaced_resource_id(id) || could_be_an_identifier_of(None, id)
+}
+
+/// Whether a value submitted where a FIELD-LEVEL ENCRYPTION identifier of the kind this service
+/// mints under `issued_under` belongs is resolved against the STORE, rather than reported as the
+/// identifier the route cannot READ ([`id_format_invalid_message`]).
+///
+/// The one thing these routes read of the value is which NAMESPACE of this mint it CLAIMS
+/// ([`claims_another_namespace`]), as their recorded answers report: a value that claims a
+/// namespace the addressed kind does not own — another kind's namespace letter, or the kind's own
+/// letter at a width no identifier is issued at — is written as an identifier that was issued for
+/// something else, so no record of the addressed kind could ever have answered to it. EVERY other
+/// value is carried through to the store, and the record the store holds none under is the record
+/// reported ABSENT: a value of the identifier alphabet under a letter no kind of this service
+/// issues an identifier under, at any width, the kind's own letter over a body of the issued
+/// width, and a value written OUTSIDE that alphabet altogether — in lower case, around a
+/// separator, as a UUID, as a word or as a hyphenated phrase — which claims no namespace of this
+/// mint for a route to read and so says nothing about which kind could have answered to it. WHICH
+/// identifier was ever issued is a property of the STORE rather than of the value.
+///
+/// This is the whole of what the VALUE settles; the one thing the STORE adds is read beside it by
+/// each kind's own reading
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_config_id`],
+/// [`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_profile_id`]):
+/// a value this account really holds a record of another KIND under NAMES that record.
+///
+/// The ONE reading every route of this surface shares — the configuration's document routes and
+/// every route addressed by a profile id — so no two of them can disagree about what an identifier
+/// is. It is DELIBERATELY narrower than the Anycast static IP list's reading
+/// ([`anycast_ip_list_id_is_resolvable`]) and the origin access control's
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_origin_access_control_id`]), which
+/// read the ALPHABET as well: how much of a submitted value a route reads is that resource kind's
+/// own recorded contract.
+pub fn field_level_encryption_id_is_resolvable(issued_under: char, id: &str) -> bool {
+    !claims_another_namespace(Some(issued_under), id)
 }

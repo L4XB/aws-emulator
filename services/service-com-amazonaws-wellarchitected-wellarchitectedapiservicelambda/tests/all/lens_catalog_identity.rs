@@ -261,18 +261,22 @@ async fn an_official_lens_is_reported_by_one_partition_global_arn() {
         }
 
         // The lens library leads with the Well-Architected Framework lens — the lens every
-        // workload is reviewed against by default — and the rest follow in alias order.
+        // workload is reviewed against by default — and the rest follow in the order AWS's
+        // lens catalog publishes them, which is the order the catalog table states.
         let reported: Vec<String> = summaries.iter().map(|s| text(s, "LensAlias")).collect();
-        let mut expected: Vec<String> = reported
+        let expected: Vec<String> = state::OFFICIAL_LENS_CATALOG
             .iter()
-            .filter(|alias| *alias != state::FRAMEWORK_LENS_ALIAS)
-            .cloned()
+            .map(|official| official.alias.to_string())
             .collect();
-        expected.sort();
-        expected.insert(0, state::FRAMEWORK_LENS_ALIAS.to_string());
+        assert_eq!(
+            reported.first().map(String::as_str),
+            Some(state::FRAMEWORK_LENS_ALIAS),
+            "case {region:?}: the framework lens leads the library, got {reported:?}"
+        );
         assert_eq!(
             reported, expected,
-            "case {region:?}: the framework lens leads the library, got {reported:?}"
+            "case {region:?}: the library is served in the published catalog order, got \
+             {reported:?}"
         );
     }
 }

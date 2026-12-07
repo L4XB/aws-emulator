@@ -70,6 +70,11 @@
 //! another's version, and a lens AWS has revised reports an `UpdatedAt` later than its
 //! `CreatedAt` ([`OfficialLens::created_at`], [`OfficialLens::updated_at`]).
 //!
+//! The ORDER of the rows is published data of the catalog in the same way: AWS serves its
+//! lens library in an order of its own, which `ListLenses` pages over as the table states
+//! it ([`super::lens_catalog_key`]) rather than recomputing it from the aliases — the
+//! Generative AI lens precedes the Games Industry lens, which alias order does not.
+//!
 //! The creation and last-revision INSTANTS are per-row data too
 //! ([`OfficialLens::published_at`], [`OfficialLens::revised_at`]) rather than a reading of
 //! the day a `LensVersion` names: AWS publishes and revises a lens at an instant of its own,
@@ -81,8 +86,10 @@
 //! text rather than spelled from the row's name: AWS describes some of its lenses in the
 //! catalog's short form, `Best practices for <subject> workload` over the subject the
 //! `LensName` names ([`CATALOG_DESCRIPTION_PREFIX`] — the form the Connected Mobility lens
-//! is published with), and others with the paragraph that lens's own documentation opens
-//! with, so the form is a property of the lens and not of the catalog. A row described with
+//! is published with), others with the paragraph that lens's own documentation opens with,
+//! and others again in a short wording of their own that is neither (the Generative AI lens
+//! is published as `Best practices for developing generative AI workloads on AWS`), so the
+//! wording is a property of the lens and not of the catalog. A row described with
 //! a paragraph carries the WHOLE of it, to its last sentence, because a paragraph cut short
 //! reads as that lens's whole description. The framework lens carries its own published
 //! sentence ([`super::FRAMEWORK_LENS_DESCRIPTION`]).
@@ -580,153 +587,39 @@ pub const FRAMEWORK_LENS: OfficialLens = OfficialLens {
     questions: FRAMEWORK_LENS_QUESTIONS,
 };
 
+/// Where the lens `lens` names sits in the catalog's own published order: the index of its
+/// row in [`OFFICIAL_LENS_CATALOG`], and `None` for a lens this catalog carries no row for
+/// (a custom lens, or a published alias with no content row — see this module's docs).
+///
+/// A lens is named either by its alias or by its ARN ([`lens_alias`] reduces either to the
+/// alias), so a row is found by whichever spelling the caller holds. The catalog is SERVED
+/// in this order ([`super::lens_catalog_key`]), which is why the position is read from the
+/// table rather than computed from the alias.
+pub fn official_lens_position(lens: &str) -> Option<usize> {
+    if !is_aws_official_lens(lens) {
+        return None;
+    }
+    let alias = lens_alias(lens);
+    OFFICIAL_LENS_CATALOG
+        .iter()
+        .position(|official| official.alias == alias)
+}
+
 /// The AWS-official lenses this emulator publishes: the Well-Architected Framework lens
 /// and the specialised lenses AWS publishes beside it.
 ///
 /// The aliases, names, descriptions and — where AWS states one for the lens — the versions
 /// are AWS's own (see this module's docs); a row carrying no version of AWS's reports
 /// [`AUTHORED_CONTENT_REVISION`], the revision of this emulator's question set for it.
+///
+/// The ORDER of the rows is the order AWS's lens catalog publishes the library in, which is
+/// the order `ListLenses` serves it in ([`super::lens_catalog_key`]): the framework lens
+/// leads it — it is the lens every workload is reviewed against by default — and the
+/// specialised lenses follow as AWS serves them, which is not the order their aliases sort
+/// in (the Generative AI lens precedes the Games Industry lens). A row whose place in
+/// AWS's library this catalog does not know follows the last row it does, in alias order.
 pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
     FRAMEWORK_LENS,
-    OfficialLens {
-        alias: "serverless",
-        name: "Serverless Lens",
-        // The day AWS publishes the Serverless lens at.
-        version: "2020-02-04",
-        first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        description: "Best practices for Serverless workload",
-        // A lens whose question set is this emulator's own publishes no per-question
-        // document here, so there is no content release to address one under.
-        content_release: None,
-        questions: SERVERLESS_LENS_QUESTIONS,
-    },
-    OfficialLens {
-        alias: "softwareasaservice",
-        name: "SaaS Lens",
-        version: AUTHORED_CONTENT_REVISION,
-        first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        description: "Best practices for SaaS workload",
-        content_release: None,
-        questions: SAAS_LENS_QUESTIONS,
-    },
-    OfficialLens {
-        alias: "iot",
-        name: "IoT Lens",
-        version: AUTHORED_CONTENT_REVISION,
-        first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        description: "Best practices for IoT workload",
-        content_release: None,
-        questions: IOT_LENS_QUESTIONS,
-    },
-    OfficialLens {
-        alias: "machinelearning",
-        name: "Machine Learning Lens",
-        version: AUTHORED_CONTENT_REVISION,
-        first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        description: "Best practices for Machine Learning workload",
-        content_release: None,
-        questions: MACHINE_LEARNING_LENS_QUESTIONS,
-    },
-    OfficialLens {
-        alias: "dataanalytics",
-        name: "Data Analytics Lens",
-        // The day AWS publishes the Data Analytics lens at.
-        version: "2024-03-26",
-        first_published: None,
-        // The instant AWS's lens catalog publishes this lens at, which it has not revised
-        // since: `CreatedAt` and `UpdatedAt` are the same instant, and neither is the start
-        // of the day the version names.
-        published_at: Some("2024-03-26T13:33:26Z"),
-        revised_at: Some("2024-03-26T13:33:26Z"),
-        // The WHOLE paragraph AWS's lens catalog publishes about this lens, both of its
-        // sentences: a row carries its lens's published text to its last word, because a
-        // paragraph cut back to its first sentence reads as the whole description.
-        description:
-            "The Data Analytics Lens contains insights that AWS has gathered from real-world case studies, and helps you learn the key design elements of well-architected analytics workloads along with recommendations for improvement. The document is intended for IT architects, developers, and team members who build and operate analytics systems.",
-        content_release: None,
-        questions: ANALYTICS_LENS_QUESTIONS,
-    },
-    OfficialLens {
-        alias: "financialservices",
-        name: "Financial Services Industry Lens",
-        version: AUTHORED_CONTENT_REVISION,
-        first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        description: "Best practices for Financial Services Industry workload",
-        content_release: None,
-        questions: FINANCIAL_SERVICES_LENS_QUESTIONS,
-    },
-    OfficialLens {
-        alias: "sap",
-        name: "SAP Lens",
-        version: AUTHORED_CONTENT_REVISION,
-        first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        description: "Best practices for SAP workload",
-        content_release: None,
-        questions: SAP_LENS_QUESTIONS,
-    },
-    OfficialLens {
-        alias: "migration",
-        name: "Migration Lens",
-        version: AUTHORED_CONTENT_REVISION,
-        first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        description: "Best practices for Migration workload",
-        content_release: None,
-        questions: MIGRATION_LENS_QUESTIONS,
-    },
-    OfficialLens {
-        alias: "genai",
-        name: "Generative AI Lens",
-        version: AUTHORED_CONTENT_REVISION,
-        first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        description: "Best practices for Generative AI workload",
-        content_release: None,
-        questions: GENERATIVE_AI_LENS_QUESTIONS,
-    },
-    OfficialLens {
-        alias: "healthcareindustry",
-        name: "Healthcare Industry Lens",
-        version: AUTHORED_CONTENT_REVISION,
-        first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        description: "Best practices for Healthcare Industry workload",
-        content_release: None,
-        questions: HEALTHCARE_LENS_QUESTIONS,
-    },
     OfficialLens {
         alias: "connectedmobility",
         name: "Connected Mobility Lens",
@@ -764,6 +657,25 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         questions: CONTAINER_BUILD_LENS_QUESTIONS,
     },
     OfficialLens {
+        alias: "dataanalytics",
+        name: "Data Analytics Lens",
+        // The day AWS publishes the Data Analytics lens at.
+        version: "2024-03-26",
+        first_published: None,
+        // The instant AWS's lens catalog publishes this lens at, which it has not revised
+        // since: `CreatedAt` and `UpdatedAt` are the same instant, and neither is the start
+        // of the day the version names.
+        published_at: Some("2024-03-26T13:33:26Z"),
+        revised_at: Some("2024-03-26T13:33:26Z"),
+        // The WHOLE paragraph AWS's lens catalog publishes about this lens, both of its
+        // sentences: a row carries its lens's published text to its last word, because a
+        // paragraph cut back to its first sentence reads as the whole description.
+        description:
+            "The Data Analytics Lens contains insights that AWS has gathered from real-world case studies, and helps you learn the key design elements of well-architected analytics workloads along with recommendations for improvement. The document is intended for IT architects, developers, and team members who build and operate analytics systems.",
+        content_release: None,
+        questions: ANALYTICS_LENS_QUESTIONS,
+    },
+    OfficialLens {
         alias: "devops",
         name: "DevOps Lens",
         // The day AWS publishes the DevOps lens at.
@@ -784,6 +696,45 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         questions: DEVOPS_LENS_QUESTIONS,
     },
     OfficialLens {
+        alias: "financialservices",
+        name: "Financial Services Industry Lens",
+        // The day AWS publishes the Financial Services Industry lens at — the lens's own
+        // published version, which is neither the framework lens's nor this catalog's
+        // content revision.
+        version: "2024-06-27",
+        first_published: None,
+        // The instant AWS's lens catalog publishes this lens at, which it has not revised
+        // since: `CreatedAt` and `UpdatedAt` are the same instant, and neither is the start
+        // of the day the version names.
+        published_at: Some("2024-06-27T14:17:34Z"),
+        revised_at: Some("2024-06-27T14:17:34Z"),
+        // The sentence AWS's lens catalog publishes about this lens — the LONG form, what
+        // the lens identifies and whose requirements it addresses — rather than the short
+        // form [`CATALOG_DESCRIPTION_PREFIX`] spells over the lens's name.
+        description:
+            "The Financial Services Industry Lens identifies best practices for security, data privacy, and resiliency that are intended to address the requirements of financial institutions and their regulators.",
+        content_release: None,
+        questions: FINANCIAL_SERVICES_LENS_QUESTIONS,
+    },
+    OfficialLens {
+        alias: "genai",
+        name: "Generative AI Lens",
+        // The day AWS publishes the Generative AI lens at.
+        version: "2025-04-17",
+        first_published: None,
+        // The instant AWS's lens catalog publishes this lens at, which it has not revised
+        // since. It is EARLIER than the start of the day the version names, which is the
+        // clearest case of the pair being the lens's own data rather than a reading of its
+        // version string.
+        published_at: Some("2025-04-16T17:47:48Z"),
+        revised_at: Some("2025-04-16T17:47:48Z"),
+        // The description AWS's lens catalog publishes for this lens: its own wording,
+        // which is neither the catalog's short form over the lens's name nor a paragraph.
+        description: "Best practices for developing generative AI workloads on AWS",
+        content_release: None,
+        questions: GENERATIVE_AI_LENS_QUESTIONS,
+    },
+    OfficialLens {
         alias: "games",
         name: "Games Industry Lens",
         version: AUTHORED_CONTENT_REVISION,
@@ -795,6 +746,100 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         description: "Best practices for Games Industry workload",
         content_release: None,
         questions: GAMES_LENS_QUESTIONS,
+    },
+    OfficialLens {
+        alias: "healthcareindustry",
+        name: "Healthcare Industry Lens",
+        version: AUTHORED_CONTENT_REVISION,
+        first_published: None,
+        // The instants AWS's lens catalog publishes for this lens are not among the data
+        // this catalog carries for it, so its row reports the day its version names.
+        published_at: None,
+        revised_at: None,
+        description: "Best practices for Healthcare Industry workload",
+        content_release: None,
+        questions: HEALTHCARE_LENS_QUESTIONS,
+    },
+    OfficialLens {
+        alias: "iot",
+        name: "IoT Lens",
+        version: AUTHORED_CONTENT_REVISION,
+        first_published: None,
+        // The instants AWS's lens catalog publishes for this lens are not among the data
+        // this catalog carries for it, so its row reports the day its version names.
+        published_at: None,
+        revised_at: None,
+        description: "Best practices for IoT workload",
+        content_release: None,
+        questions: IOT_LENS_QUESTIONS,
+    },
+    OfficialLens {
+        alias: "machinelearning",
+        name: "Machine Learning Lens",
+        version: AUTHORED_CONTENT_REVISION,
+        first_published: None,
+        // The instants AWS's lens catalog publishes for this lens are not among the data
+        // this catalog carries for it, so its row reports the day its version names.
+        published_at: None,
+        revised_at: None,
+        description: "Best practices for Machine Learning workload",
+        content_release: None,
+        questions: MACHINE_LEARNING_LENS_QUESTIONS,
+    },
+    OfficialLens {
+        alias: "migration",
+        name: "Migration Lens",
+        version: AUTHORED_CONTENT_REVISION,
+        first_published: None,
+        // The instants AWS's lens catalog publishes for this lens are not among the data
+        // this catalog carries for it, so its row reports the day its version names.
+        published_at: None,
+        revised_at: None,
+        description: "Best practices for Migration workload",
+        content_release: None,
+        questions: MIGRATION_LENS_QUESTIONS,
+    },
+    OfficialLens {
+        alias: "sap",
+        name: "SAP Lens",
+        version: AUTHORED_CONTENT_REVISION,
+        first_published: None,
+        // The instants AWS's lens catalog publishes for this lens are not among the data
+        // this catalog carries for it, so its row reports the day its version names.
+        published_at: None,
+        revised_at: None,
+        description: "Best practices for SAP workload",
+        content_release: None,
+        questions: SAP_LENS_QUESTIONS,
+    },
+    OfficialLens {
+        alias: "serverless",
+        name: "Serverless Lens",
+        // The day AWS publishes the Serverless lens at.
+        version: "2020-02-04",
+        first_published: None,
+        // The instants AWS's lens catalog publishes for this lens are not among the data
+        // this catalog carries for it, so its row reports the day its version names.
+        published_at: None,
+        revised_at: None,
+        description: "Best practices for Serverless workload",
+        // A lens whose question set is this emulator's own publishes no per-question
+        // document here, so there is no content release to address one under.
+        content_release: None,
+        questions: SERVERLESS_LENS_QUESTIONS,
+    },
+    OfficialLens {
+        alias: "softwareasaservice",
+        name: "SaaS Lens",
+        version: AUTHORED_CONTENT_REVISION,
+        first_published: None,
+        // The instants AWS's lens catalog publishes for this lens are not among the data
+        // this catalog carries for it, so its row reports the day its version names.
+        published_at: None,
+        revised_at: None,
+        description: "Best practices for SaaS workload",
+        content_release: None,
+        questions: SAAS_LENS_QUESTIONS,
     },
 ];
 

@@ -234,7 +234,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         // The catalog's own total order, so paging over it serves every lens exactly once
-        // however the lens store happens to be laid out.
+        // however the lens store happens to be laid out — the official lenses in the order
+        // AWS's lens catalog publishes them, which is the order
+        // `crate::state::OFFICIAL_LENS_CATALOG` states its rows in.
         catalog.sort_by(|left, right| left.key.cmp(&right.key));
 
         // "The status of lenses to be returned" — a request that names none asks for no

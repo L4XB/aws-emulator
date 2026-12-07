@@ -326,12 +326,17 @@ async fn list_lenses_reports_every_aws_official_lens() {
             "case {alias:?}: expected the catalog's description of this lens, got \
              {description:?}"
         );
-        // Whichever form the row takes, it describes the lens by name: the short form names
-        // the subject the `LensName` names, and the long form opens with the lens's name.
+        // Whichever form the row takes, it describes the lens's own subject: the short form
+        // names the subject the `LensName` names, the long form opens with the lens's name,
+        // and a row AWS words itself names that subject in AWS's own casing — so the match
+        // is on the subject, not on the name's spelling.
         let subject = name.strip_suffix(state::LENS_NAME_SUFFIX).unwrap_or(name);
         assert!(
-            description.contains(subject),
-            "case {alias:?}: a lens's description must name the lens, got {description:?}"
+            description
+                .to_lowercase()
+                .contains(&subject.to_lowercase()),
+            "case {alias:?}: a lens's description must name the lens's subject {subject:?}, \
+             got {description:?}"
         );
 
         // `UpdatedAt` is the instant AWS last revised this lens and `CreatedAt` the instant

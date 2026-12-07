@@ -179,22 +179,19 @@ fn timestamp(summary: &Value, name: &str) -> Option<f64> {
 }
 
 /// The aliases of every AWS-official lens this emulator publishes, in the order the
-/// catalog enumerates them: the Well-Architected Framework lens leads the official group,
-/// the rest follow in alias order.
+/// catalog enumerates them: the order AWS's own lens catalog publishes the library in,
+/// which is the order the catalog table states its rows in, the Well-Architected Framework
+/// lens at its head.
 ///
 /// WHAT that catalog publishes — each lens's alias, name, version, description and
 /// question set — is pinned by `super::official_lens_catalog`; the suites here are about
 /// the FILTERING and PAGING over the lenses available to the caller, so they take the
 /// official half of that from the one catalog every reader of a lens goes through.
 fn official_aliases() -> Vec<String> {
-    let mut aliases: Vec<String> = state::OFFICIAL_LENS_CATALOG
+    state::OFFICIAL_LENS_CATALOG
         .iter()
         .map(|official| official.alias.to_string())
-        .filter(|alias| alias != state::FRAMEWORK_LENS_ALIAS)
-        .collect();
-    aliases.sort();
-    aliases.insert(0, state::FRAMEWORK_LENS_ALIAS.to_string());
-    aliases
+        .collect()
 }
 
 /// Every AWS-official lens's alias, plus the custom lenses a row names: the official half

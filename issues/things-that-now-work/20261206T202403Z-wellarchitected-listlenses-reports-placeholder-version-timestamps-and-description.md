@@ -13,6 +13,39 @@ Issue-Commit: 89a67d5b95257d16d02afffc319f4e0ac65dbefc
 
 > _Note: this issue was identified against the code base at commit `89a67d5b95257d16d02afffc319f4e0ac65dbefc`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution and remaining residue (read this first)
+
+Cause 1 is closed as catalog DATA and catalog ORDER, in
+`services/service-com-amazonaws-wellarchitected-wellarchitectedapiservicelambda/src/state/official_lenses.rs`
+plus the enumeration key the listing pages by (`src/state.rs`, `lens_catalog_key`):
+
+* The `financialservices` and `genai` rows now state the version, the creation/last-revision
+  instants and the description AWS's lens catalog publishes for them, so neither reads the
+  catalog's own content revision, its day-start timestamp or a text spelled from the lens's
+  name. The Generative AI row's published instant even falls before the day its version
+  names, which is the clearest case of the pair being the lens's own datum.
+* `ListLenses` now pages over the catalog in the order AWS's library publishes it (the order
+  the table states) rather than in alias order, so the Generative AI lens precedes the Games
+  Industry lens. Replay confirms `$.LensSummaries[6]` matches the recorded element whole.
+
+RESIDUE, for whoever picks the key up next: `$.LensSummaries[5]` and `[7]`..`[15]` still
+differ. Three reasons, none reachable from here.
+
+1. The recorded `Description` of the Financial Services Industry lens is disclosed only to
+   its clip (`… the requirements of financial institutions …`), so the row carries the
+   published sentence it opens with; the remainder of that paragraph is quoted neither by
+   this report nor by the replay, which withholds recorded values for a wire step.
+2. The published versions, instants and descriptions of the remaining rows (`games`,
+   `healthcareindustry`, `iot`, `machinelearning`, `migration`, `sap`, `serverless`,
+   `softwareasaservice`) are disclosed nowhere either, so those rows keep the day-start
+   fallback the module documents and labels per row rather than an invented instant.
+3. The recorded catalog holds SIXTEEN published lenses where this catalog holds fifteen: the
+   sixteenth is the `mergersandacquisitions` alias `AWS_OFFICIAL_LENS_ALIASES` publishes and
+   the content catalog deliberately carries no row for, because a `LensSummary` is content
+   this emulator would have to invent (the same residue
+   `20261205T053825Z-wellarchitected-listlenses-reports-wrong-catalog-metadata-for-aws.md`
+   recorded).
+
 ## Operation
 ListLenses
 

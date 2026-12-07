@@ -201,7 +201,8 @@ pub use trusted_advisor_checks::{
 pub use official_lenses::{
     framework_lens, framework_lens_published_at, lens_metadata, lens_pillars, lens_question,
     lens_question_count, lens_question_document_url, lens_question_helpful_resource_url,
-    lens_question_improvement_plan_url, lens_questions, official_lens, LensMetadata, OfficialLens,
+    lens_question_improvement_plan_url, lens_questions, official_lens, official_lens_position,
+    LensMetadata, OfficialLens,
     AUTHORED_CONTENT_REVISION, CATALOG_DESCRIPTION_PREFIX, CATALOG_DESCRIPTION_SUFFIX,
     HELPFUL_RESOURCES_DOCUMENT, IMPROVEMENT_PLAN_DOCUMENT, LENS_CONTENT_ROOT,
     LENS_DOCUMENT_CONTENT_PATH, LENS_DOCUMENT_EXTENSION, LENS_NAME_SUFFIX, OFFICIAL_LENS_CATALOG,
@@ -314,11 +315,11 @@ pub const FRAMEWORK_LENS_ALIAS: &str = "wellarchitected";
 /// description AWS's lens catalog publishes for it, within `LensDescription`'s modelled
 /// 1..1024 characters (`smithy_query(query="shape", shape="LensSummary")`).
 ///
-/// The framework lens is the one lens AWS describes in prose of its own; every other
-/// published lens is described in the catalog's short form
-/// ([`official_lenses::CATALOG_DESCRIPTION_PREFIX`]). Catalog content rather than a stored
-/// value, so it lives beside the question set it describes, next to that lens's name and
-/// version ([`FRAMEWORK_LENS_NAME`], [`FRAMEWORK_LENS_VERSION`]).
+/// AWS describes some of its lenses in prose of their own and others in the catalog's
+/// short form ([`official_lenses::CATALOG_DESCRIPTION_PREFIX`]), so the form is a property
+/// of the lens: this is the framework lens's own published sentence. Catalog content rather
+/// than a stored value, so it lives beside the question set it describes, next to that
+/// lens's name and version ([`FRAMEWORK_LENS_NAME`], [`FRAMEWORK_LENS_VERSION`]).
 pub const FRAMEWORK_LENS_DESCRIPTION: &str = "The AWS Well-Architected Framework Lens \
      provides a set of foundational questions for you to consider for all of your cloud \
      architectures.";
@@ -3350,19 +3351,29 @@ impl LensRecord {
 }
 
 /// The stable enumeration key of one lens in the lens catalog `ListLenses` pages over:
-/// the AWS-official lenses this emulator ships first — the Well-Architected Framework
-/// lens at their head — then the custom lenses, each group in its own identifier order.
+/// the AWS-official lenses this emulator ships first — in the order AWS's own lens
+/// catalog publishes them, which is the order [`OFFICIAL_LENS_CATALOG`] states its rows in
+/// — then the custom lenses in their own identifier order.
 ///
-/// The model publishes no order for `LensSummaries`, so this is the emulator's own. The
-/// Framework lens leads the official group because it is the lens the service applies to
-/// every workload by default, which is where a client looking for it expects to find it;
-/// the rest follow in alias order. What the key has to be is TOTAL and stable — the
-/// `NextToken` carries the key of the last lens a page served, so a key that moved or
+/// The model publishes no order for `LensSummaries`, so the official half takes AWS's:
+/// each official lens is ordered by its POSITION in the published catalog
+/// ([`official_lens_position`]), never by an ordering recomputed from its alias, which is
+/// not the order AWS serves the library in. The position travels zero-padded to a fixed
+/// width, so comparing two keys as text compares their positions as numbers for any
+/// catalog of fewer than ten thousand lenses. An official alias the content catalog
+/// carries no row for sorts after every row it does carry, so the key stays TOTAL —
+/// the `NextToken` carries the key of the last lens a page served, so a key that moved or
 /// repeated would serve a lens twice or skip it.
 pub fn lens_catalog_key(lens_type: &str, identifier: &str) -> String {
     let group = u8::from(lens_type != LENS_TYPE_AWS_OFFICIAL);
-    let within = u8::from(!(group == 0 && identifier == FRAMEWORK_LENS_ALIAS));
-    format!("{group}/{within}/{identifier}")
+    // A custom lens is ordered inside its own group by its identifier alone, so its
+    // position field is the same for all of them.
+    let position = if group == 0 {
+        official_lens_position(identifier).unwrap_or(OFFICIAL_LENS_CATALOG.len())
+    } else {
+        0
+    };
+    format!("{group}/{position:04}/{identifier}")
 }
 
 /// What an `ImportLens` idempotency token resolves to: the lens the original request

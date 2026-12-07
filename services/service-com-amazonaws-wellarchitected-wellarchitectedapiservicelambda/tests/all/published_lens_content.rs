@@ -274,15 +274,20 @@ async fn list_lenses_publishes_every_catalog_row_with_its_own_metadata() {
         .iter()
         .map(|summary| text(summary, "LensAlias"))
         .collect();
-    // The published order: the framework lens at the head of the library — it is the lens
-    // the service applies to every workload by default — then the rest in alias order.
-    let mut carried: Vec<String> = state::OFFICIAL_LENS_CATALOG
+    // The published order: the order AWS's lens catalog publishes the library in, taken as
+    // the LITERAL `super::official_lens_published_catalog` states it (that suite pins the
+    // catalog table against it), so this expectation is independent of the table under test
+    // — the framework lens at the head of the library, then the specialised lenses as AWS
+    // serves them.
+    let carried: Vec<String> = super::official_lens_published_catalog::PUBLISHED_CATALOG_ORDER
         .iter()
-        .map(|official| official.alias.to_string())
-        .filter(|alias| alias != FRAMEWORK_LENS)
+        .map(|alias| (*alias).to_string())
         .collect();
-    carried.sort();
-    carried.insert(0, FRAMEWORK_LENS.to_string());
+    assert_eq!(
+        listed.first().map(String::as_str),
+        Some(FRAMEWORK_LENS),
+        "case \"catalog\": the framework lens leads the library, got {listed:?}"
+    );
     assert_eq!(
         listed, carried,
         "case \"catalog\": ListLenses must publish every catalog row, in catalog order"

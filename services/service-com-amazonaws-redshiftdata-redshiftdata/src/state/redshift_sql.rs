@@ -223,7 +223,7 @@ pub fn translate(
     temp: &TempRelations<'_>,
     columns: &dyn join_planning::DeclaredColumns,
 ) -> Translated {
-    if !within_readable_length(sql) {
+    if !within_readable_bounds(sql) {
         return Translated::Run(sql.to_string());
     }
     // A `CREATE TABLE` that names the STORAGE attributes of this dialect is
@@ -756,6 +756,95 @@ fn respell_date_part(expr: &mut Expr) -> bool {
 /// length of text the engine accepts rather than by whatever a request carries.
 pub(super) fn within_readable_length(sql: &str) -> bool {
     usize::try_from(super::MAX_SQL_BYTES).is_ok_and(|max| sql.len() <= max)
+}
+
+/// How many tokens the expressions OPEN at one point of a statement may carry
+/// between them before this module stops reading the statement.
+///
+/// A parsed statement is walked, re-rendered and dropped RECURSIVELY
+/// (`Statement::visit`, `Display`, `Drop`), one call per node of the tree, and a
+/// left-associative operator chain (`1+1+1+…`) parses into one node per
+/// operator: the DEPTH of such a tree is the length of the chain, not the nesting
+/// of the text. The parser's own nesting guard does not bound it — it counts
+/// nested parse calls, which a chain makes none of — so the chains are bounded
+/// here, before anything is parsed, and ACROSS the open nesting levels rather
+/// than inside each of them: the depth of a tree is the chain of the expression
+/// being read plus the chains of every expression it sits inside, so bounding one
+/// level at a time would bound the depth only to the product of the two. The
+/// deepest tree this module ever walks is therefore bounded by this however long
+/// the submitted text is and however deeply it is nested.
+///
+/// Generous against the statements a warehouse client actually submits: a wide
+/// projection, a long `VALUES` list and a long `IN` list are each a SEQUENCE of
+/// expressions rather than one, so none of them approaches this, and an
+/// expression the engine itself would refuse for its depth (`MAX_EXPR_DEPTH`) is
+/// far below it.
+const MAX_EXPRESSION_TOKENS: usize = 2_000;
+
+/// Whether a text is one this module reads and PARSES: short enough for the
+/// engine ([`within_readable_length`]) and flat enough to walk
+/// ([`within_readable_shape`]).
+///
+/// A text that is not is handed to the engine as submitted, exactly as one this
+/// module cannot parse is: the engine is what reads it, under its own limits.
+pub(super) fn within_readable_bounds(sql: &str) -> bool {
+    within_readable_length(sql) && within_readable_shape(sql)
+}
+
+/// Whether the expressions open at any one point of `sql` carry no more than
+/// [`MAX_EXPRESSION_TOKENS`] tokens between them.
+///
+/// Measured over the DIALECT's own token stream ([`significant_tokens`]), so a
+/// keyword or a bracket inside a string literal or a comment is part of that
+/// literal or comment and counts for nothing. One expression ends where the next
+/// begins: a `(` opens a nested one, a `)` returns to the one that opened it, and
+/// a `,` or a `;` starts a sibling, discarding the chain it replaces — so what is
+/// counted is the chain of the expression being read TOGETHER WITH the chains of
+/// the expressions it is nested inside, which is what the parsed tree's depth is
+/// made of. The nesting itself is bounded by the same number, which no statement
+/// the parser accepts comes near (it refuses a deeper nesting of its own accord).
+/// A text the tokenizer cannot read carries no chain to bound, so it is left to
+/// the parser (which cannot read it either) like any other.
+pub(super) fn within_readable_shape(sql: &str) -> bool {
+    let Some(tokens) = significant_tokens(sql) else {
+        return true;
+    };
+    // One counter per open nesting level, the innermost last, and the running
+    // TOTAL of them, which is what a tree's depth is bounded by.
+    let mut levels: Vec<usize> = vec![0];
+    let mut carried = 0_usize;
+    for token in &tokens {
+        match token {
+            Token::LParen => {
+                if levels.len() > MAX_EXPRESSION_TOKENS {
+                    return false;
+                }
+                levels.push(0);
+            }
+            Token::RParen => {
+                if levels.len() > 1 {
+                    carried = carried.saturating_sub(levels.pop().unwrap_or_default());
+                }
+            }
+            Token::Comma | Token::SemiColon => {
+                if let Some(level) = levels.last_mut() {
+                    carried = carried.saturating_sub(*level);
+                    *level = 0;
+                }
+            }
+            _ => {
+                let Some(level) = levels.last_mut() else {
+                    return true;
+                };
+                *level = level.saturating_add(1);
+                carried = carried.saturating_add(1);
+                if carried > MAX_EXPRESSION_TOKENS {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// The ENGINE name for the table a statement's qualified name parts address.
@@ -1335,7 +1424,7 @@ fn identifier(token: &Token) -> Option<String> {
 /// database holds and one it does not both resolve to `<schema>.<table>` — so
 /// this reads a statement without it.
 pub fn lock_request(sql: &str, temp: &TempRelations<'_>) -> Option<LockRequest> {
-    if !within_readable_length(sql) {
+    if !within_readable_bounds(sql) {
         return None;
     }
     let schemas = SchemaSet::new();
@@ -1382,7 +1471,7 @@ pub fn lock_request(sql: &str, temp: &TempRelations<'_>) -> Option<LockRequest> 
 /// refuse.
 #[must_use]
 pub fn explained(sql: &str) -> Option<String> {
-    if !within_readable_length(sql) {
+    if !within_readable_bounds(sql) {
         return None;
     }
     let dialect = RedshiftSqlDialect {};
@@ -1432,7 +1521,7 @@ fn implied_mode(statement: &Statement) -> LockMode {
 /// is not claimed to be a read.
 #[must_use]
 pub fn reads_only(sql: &str) -> bool {
-    if !within_readable_length(sql) {
+    if !within_readable_bounds(sql) {
         return false;
     }
     let dialect = RedshiftSqlDialect {};
@@ -1476,7 +1565,7 @@ struct Relations<'a> {
 pub const MAX_REFERENCED_RELATIONS: usize = 1_024;
 
 pub fn referenced_relations(sql: &str) -> Vec<String> {
-    if !within_readable_length(sql) {
+    if !within_readable_bounds(sql) {
         return Vec::new();
     }
     let dialect = RedshiftSqlDialect {};

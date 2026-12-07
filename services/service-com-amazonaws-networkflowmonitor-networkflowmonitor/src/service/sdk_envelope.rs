@@ -1,19 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ONE request id a response names its request by, reported in the header this protocol
-//! names a request in.
+//! The ONE request id a response names its request by: reported in the header this protocol
+//! names a request in, and stated in the WORDS of the refusals this service surfaces.
 //!
 //! What a refused call CARRIES is the sentence the service worded and the id of the request it
-//! answered. The envelope a client reads around that sentence — the service that answered, the
-//! HTTP status, the request id and how many attempts reaching it took — is the CLIENT's
-//! rendering of facts its own call already knows: an SDK appends it when it renders the
-//! exception, and no byte of it reaches the wire. So no wording of this service states it
-//! ([`crate::state::refusal_message`]), and this layer adds nothing to a message: it names the
-//! request, and passes the status, the headers and every byte of the body through exactly as
-//! the renderer wrote them.
+//! answered. For most conditions that is the whole of it — the service that answered, the HTTP
+//! status and the attempts a call took are the CLIENT's rendering of facts its own call already
+//! knows, so no wording of this service states them ([`crate::state::refusal_message`]). The
+//! three conditions this service does not decide itself are the exception: their answer is the
+//! surfaced call's own, closing with the envelope that call is reported inside
+//! ([`crate::state::surfaced_refusal_message`]), whose request id is the id THIS answer reports.
+//!
+//! So the id cannot be minted as the answer is rendered: it is decided as this layer is entered,
+//! held in scope while the request is served (`service_common::query_error_envelope`'s
+//! `answered_under_one_request_id` / `served_request_id`) and reported on the way out, which is
+//! what makes the id inside a message and the id in the header one value. Everything else is
+//! passed through exactly as the renderer wrote it: the status, the headers and every byte of
+//! the body.
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use ::service_common::query_error_envelope::{named_request_as, new_request_id};
+use ::service_common::query_error_envelope::{
+    answered_under_one_request_id, named_request_as, new_request_id, with_stated_request_id_header,
+};
 use ::smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
 
 /// The response as it is sent: ONE request id, reported in the header this protocol names a
@@ -23,13 +31,30 @@ use ::smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Serv
 /// layer named it ([`named_request_as`]), so this is idempotent and two layers of this service
 /// can never report two ids for one call. Status, headers and every byte of the body are left
 /// exactly as the renderer wrote them.
+///
+/// This is the report for the answers no operation of this service produced — a routing
+/// failure, a transport failure, a pre-dispatch refusal — whose wording states no id of its own;
+/// an answer an operation produced is reported under the id its own words may already state
+/// ([`report_under`]).
 pub fn report(resp: RtResponse) -> RtResponse {
     let (resp, _request_id) = named_request_as(resp, new_request_id);
     resp
 }
 
-/// Serves a request as the operation this service's generated routing table names for it, and
-/// finishes whatever that operation answered ([`report`]).
+/// The same report for an answer whose id was decided BEFORE it was served: the header states
+/// `request_id`, which is the id a surfaced refusal's own words carry
+/// (`service_common::query_error_envelope::with_stated_request_id_header`).
+///
+/// Idempotent in the same way: an answer a layer already named its request in keeps the id it
+/// has, and the status, the other headers and every byte of the body are left as the renderer
+/// wrote them.
+fn report_under(resp: RtResponse, request_id: &str) -> RtResponse {
+    with_stated_request_id_header(resp, request_id)
+}
+
+/// Serves a request as the operation this service's generated routing table names for it, under
+/// ONE request id: decided as this layer is entered, readable by the handler that states it in
+/// its own words, and reported on whatever was answered ([`report_under`]).
 ///
 /// It adds nothing else and holds no operation of its own: the request, the service and the
 /// context are handed to the modelled operation unchanged, so deserialization, validation, the
@@ -50,19 +75,28 @@ impl ErasedOperation for SdkEnvelopeOperation {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            // `override_operation` hands this type back only for a request the routing table
-            // can serve, so the lookup resolves; a request it cannot serve keeps the
-            // framework's routing-error answer either way.
-            let routed = svc
-                .definition()
-                .protocol()
-                .routing_key(req)
-                .ok()
-                .and_then(|key| svc.definition().routing_table().get(key));
-            let Some(operation) = routed else {
-                return svc.definition().routing_error_response(req);
-            };
-            report(operation.run(svc, req, ctx).await)
+            // The id is decided HERE, before the operation runs, rather than as its answer is
+            // rendered: a refusal whose own words state it has to read it while they are being
+            // built, and the answer is then reported under that very id.
+            answered_under_one_request_id(
+                async move {
+                    // `override_operation` hands this type back only for a request the routing
+                    // table can serve, so the lookup resolves; a request it cannot serve keeps
+                    // the framework's routing-error answer either way.
+                    let routed = svc
+                        .definition()
+                        .protocol()
+                        .routing_key(req)
+                        .ok()
+                        .and_then(|key| svc.definition().routing_table().get(key));
+                    match routed {
+                        Some(operation) => operation.run(svc, req, ctx).await,
+                        None => svc.definition().routing_error_response(req),
+                    }
+                },
+                report_under,
+            )
+            .await
         })
     }
 
@@ -89,8 +123,7 @@ mod tests {
     }
 
     /// A refusal is reported with an id of the form AWS names a request in, and its body is
-    /// passed through byte for byte — the envelope a client renders is none of this service's
-    /// business.
+    /// passed through byte for byte — this report adds nothing to what the renderer wrote.
     #[test]
     fn a_refusal_is_named_and_its_sentence_is_left_alone() {
         // (case, the status answered, the body the renderer wrote)

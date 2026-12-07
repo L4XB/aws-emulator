@@ -210,16 +210,40 @@ impl Answer {
             .to_string()
     }
 
-    /// The SENTENCE a refusal words: its `message`, whole.
+    /// The SENTENCE a refusal words: its `message` up to the envelope that may close it.
     ///
-    /// A refused call carries the sentence the service worded and nothing after it — the
-    /// envelope a client reads around it is the SDK's own rendering of facts its call
-    /// already knows, and no byte of it reaches the wire — so what a suite asserting how
-    /// one condition is worded compares is the message itself. The id of the request
-    /// travels in the header, read as [`Answer::request_id`].
+    /// A refusal this service decides itself carries the sentence and nothing after it; one it
+    /// SURFACES from the plane behind its front door closes with that call's envelope (the
+    /// service that answered, the status, the id of this very request and the attempts it
+    /// took), which is what [`answered_call`] spells and what
+    /// `error_message_rules`/`surfaced_refusal_envelope` assert whole. What a suite asserting
+    /// how one CONDITION is worded compares is the sentence, so this reports it either way; the
+    /// id of the request also travels in the header, read as [`Answer::request_id`].
     pub fn sentence(&self) -> String {
-        self.text("message")
+        let message = self.text("message");
+        match message.split_once(ANSWERED_CALL_OPENS) {
+            Some((sentence, _)) => sentence.to_string(),
+            None => message,
+        }
     }
+}
+
+/// Where the envelope of a surfaced refusal starts inside a `message`: the literal the
+/// envelope opens with, including the space that separates it from the sentence it follows.
+pub const ANSWERED_CALL_OPENS: &str = " (Service: ";
+
+/// The envelope a refusal this service SURFACES closes with, for an answer carrying `status`
+/// and naming its request by `request_id`.
+///
+/// The service it names is this API's own `sdkId`
+/// (`smithy_query(query="service_info")`: `NetworkFlowMonitor`), and the attempt count is 1: a
+/// refusal of the caller's own input is not retried, so the call that came back refused was the
+/// first and only one.
+pub fn answered_call(status: u16, request_id: &str) -> String {
+    format!(
+        " (Service: NetworkFlowMonitor, Status Code: {status}, Request ID: {request_id}) \
+         (SDK Attempt Count: 1)"
+    )
 }
 
 impl Emulator {

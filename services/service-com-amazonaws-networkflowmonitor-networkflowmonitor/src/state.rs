@@ -1353,21 +1353,71 @@ pub fn resource_arn(region: &str, resource_type: &str, id: &str) -> String {
     ::engine::emulator_arn(ARN_SERVICE, region, &format!("{resource_type}/{id}"))
 }
 
-/// What a refusal worded here states around its sentence: NOTHING.
-///
-/// A client reads a refused call as the sentence the service worded followed by four facts
-/// its own call knows — the SERVICE that answered, the HTTP STATUS, the ID OF THE REQUEST and
-/// how many attempts reaching it took. That envelope is the SDK's rendering of the exception
-/// it raises, not part of the answer: the wire carries the sentence alone, and the request id
-/// travels in the header this protocol names a request in
-/// ([`crate::service::sdk_envelope`]).
+/// What a refusal this service DECIDES ITSELF states around its sentence: NOTHING.
 ///
 /// `sentence` as a client is answered it: this service's own wording for the condition, and
 /// nothing after it. Every CLIENT-ERROR refusal of this service is worded through here, so one
 /// condition reads one sentence whichever operation refused and whichever class it refused
-/// under.
+/// under, and the id of the request travels in the header this protocol names a request in
+/// ([`crate::service::sdk_envelope`]).
+///
+/// The conditions this service SURFACES from the resolution it delegated are the other case:
+/// their recorded wording goes on past the sentence with the envelope of the call that decided
+/// them ([`surfaced_refusal_message`]).
 pub fn refusal_message(sentence: impl Into<String>) -> String {
     sentence.into()
+}
+
+/// The name the envelope of a surfaced refusal names the call it came from by: this API's own
+/// `sdkId` (`smithy_query(query="service_info")`: `NetworkFlowMonitor`), which is how the
+/// resolution plane behind the front door reports itself.
+const SURFACED_FROM: &str = "NetworkFlowMonitor";
+
+/// The status a `ResourceNotFoundException` of this service is answered with
+/// (`smithy_query(query="shape",shape="ResourceNotFoundException")`: `@httpError` 404).
+const NOT_FOUND_STATUS: u16 = 404;
+
+/// The status a `ValidationException` of this service is answered with
+/// (`smithy_query(query="shape",shape="ValidationException")`: `@httpError` 400).
+const VALIDATION_STATUS: u16 = 400;
+
+/// The status an `AccessDeniedException` of this service is answered with
+/// (`smithy_query(query="shape",shape="AccessDeniedException")`: `@httpError` 403).
+const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// What a refusal this service SURFACES states around its sentence: the envelope of the call
+/// that decided it.
+///
+/// Three conditions of this service are not decided by the front door that answers them: the
+/// MONITOR a request addresses by name, the SCOPE a create's body refers to, and the SCOPE ARN
+/// a scope-resource request addresses, are each resolved by the plane behind that front door,
+/// and the answer a client reads is that call's own — its sentence followed by the envelope the
+/// call is reported inside: the service that answered, the status this answer carries, the id
+/// this answer names its request by and how many attempts reaching it took. So a client that
+/// parses or logs one of those messages reads the status and the request id out of it, which is
+/// the only place either is stated in the words of an answer.
+///
+/// `status` is the modelled `@httpError` of the class the condition is refused under, so the
+/// status the envelope states is the status the response carries. The envelope itself is
+/// rendered by the workspace's ONE renderer of it
+/// (`service_common::relayed_refusal::relay_envelope_of`), and the id is the one THIS answer
+/// reports in its header — decided before the request was served and read back here
+/// (`service_common::query_error_envelope::served_request_id`) — so the message and the header
+/// of one answer can never name two ids. A refusal worded outside such a scope (a unit test of
+/// the wording alone) states an id of the same form rather than none.
+///
+/// Every other refusal of this service closes at its sentence ([`refusal_message`]).
+fn surfaced_refusal_message(sentence: impl Into<String>, status: u16) -> String {
+    let request_id = ::service_common::query_error_envelope::served_request_id()
+        .unwrap_or_else(::service_common::query_error_envelope::new_request_id);
+    format!(
+        "{}{}",
+        sentence.into(),
+        ::service_common::relayed_refusal::relay_envelope_of(
+            ::service_common::relayed_refusal::RelayedCall::once(SURFACED_FROM, status),
+            &request_id,
+        )
+    )
 }
 
 /// The modelled 500 for a request that could not reach this service's store.
@@ -1423,16 +1473,24 @@ pub fn monitor_not_found(region: &str, monitor_name: &str) -> ResourceNotFoundEx
 /// The sentence a monitor of either kind is reported missing with, over the ARN its
 /// own resource type gives it: one wording for the condition, one ARN builder for
 /// the resource ([`performance_monitor_not_found`] is the other caller).
+///
+/// The monitor a request addresses by name is resolved behind the front door, so the
+/// answer closes with the envelope of the call that decided it
+/// ([`surfaced_refusal_message`]) — wherever that condition is reported, which is every
+/// operation that has to resolve a monitor by name before it can answer.
 pub fn missing_monitor(
     region: &str,
     resource_type: &str,
     monitor_name: &str,
 ) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: Some(refusal_message(format!(
-            "Monitor [{}] doesn't exist",
-            resource_arn(region, resource_type, monitor_name)
-        ))),
+        message: Some(surfaced_refusal_message(
+            format!(
+                "Monitor [{}] doesn't exist",
+                resource_arn(region, resource_type, monitor_name)
+            ),
+            NOT_FOUND_STATUS,
+        )),
     }
 }
 
@@ -1577,9 +1635,17 @@ pub const INVALID_SCOPE_ID: &str = "The provided Scope ARN is not valid";
 /// Raised BEFORE the store is consulted: a malformed identifier is a fault in the
 /// request itself (the client's own bug, never retryable), and reporting it as the
 /// absence of a resource (404) would tell a reconciling client to retry or recreate.
+///
+/// The ARN a scope-resource request addresses is resolved behind the front door, so this
+/// answer closes with the envelope of the call that decided it
+/// ([`surfaced_refusal_message`]). The QUERY interface's own refusal of the same
+/// identifier is the front door's ([`invalid_query_scope_id`]) and closes at its sentence.
 pub fn invalid_scope_id() -> ValidationException {
     ValidationException {
-        message: Some(refusal_message(INVALID_SCOPE_ID)),
+        message: Some(surfaced_refusal_message(
+            INVALID_SCOPE_ID,
+            VALIDATION_STATUS,
+        )),
     }
 }
 
@@ -1648,11 +1714,15 @@ pub fn scope_in_use() -> ValidationException {
 /// this condition with. An owner the QUERY interface resolves out of the request's
 /// own URI is a different condition and reads differently
 /// ([`query_owner_missing`]).
+///
+/// The reference is resolved behind the front door, so this answer closes with the
+/// envelope of the call that decided it ([`surfaced_refusal_message`]).
 pub fn reference_denied(resource_type: &str) -> AccessDeniedException {
     AccessDeniedException {
-        message: Some(refusal_message(format!(
-            "{resource_type} supplied doesn't exist"
-        ))),
+        message: Some(surfaced_refusal_message(
+            format!("{resource_type} supplied doesn't exist"),
+            ACCESS_DENIED_STATUS,
+        )),
     }
 }
 

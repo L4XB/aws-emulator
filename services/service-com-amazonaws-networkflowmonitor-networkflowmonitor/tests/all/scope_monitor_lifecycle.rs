@@ -2446,10 +2446,15 @@ async fn deleting_a_performance_monitor_is_observable_by_every_later_reader() {
             "case {case:?}: the delete repeated is 404, got {} with body {}",
             repeated.status, repeated.body
         );
+        // One condition, one sentence: the monitor is resolved behind the front door, so each
+        // answer closes with the envelope of its OWN call (`surfaced_refusal_envelope.rs`),
+        // which is why the sentence rather than the whole body is what two refusals share.
         assert_eq!(
-            repeated.body, read.body,
-            "case {case:?}: one condition carries one body, got {} and {}",
-            repeated.body, read.body
+            repeated.sentence(),
+            read.sentence(),
+            "case {case:?}: one condition carries one sentence, got {:?} and {:?}",
+            repeated.sentence(),
+            read.sentence()
         );
         let listed = emulator.list_performance_monitors("").await;
         let names: Vec<String> = listed

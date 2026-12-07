@@ -77,7 +77,10 @@ const FUNCTION_TIMEOUT: i64 = 10;
 /// How long an observation of work the emulator owes — a batch polled, a handler run, an
 /// object written — waits before the row fails. Generous: a row fails only when the work did
 /// not happen at all.
-const BUDGET: Duration = Duration::from_secs(90);
+///
+/// `pub(crate)` for the same reason the harness below is
+/// ([`crate::queue_mapping_withheld_backlog_first_receipt`]).
+pub(crate) const BUDGET: Duration = Duration::from_secs(90);
 
 /// How long the absence leg keeps looking once the mapping reports `Disabled` and the messages
 /// are waiting on the queue: taken from the poller's own interval, as
@@ -132,7 +135,12 @@ fn reporting_source() -> String {
 /// `core/router/src/lib.rs` mounts them in: the queue the mapping polls is the one Amazon SQS
 /// holds, the role it polls as is the one IAM holds, and the objects the handler writes are
 /// the ones a client reads back out of Amazon S3.
-fn emulator() -> MultiServiceRouter {
+///
+/// `pub(crate)` because the sibling that reads what the SOURCE says about a withheld message
+/// ([`crate::queue_mapping_withheld_backlog_first_receipt`]) drives the same wiring, so this
+/// harness — the five services over one engine, the least-privilege role, the reporting function
+/// and the readings of the bucket and the queue — lives here rather than in a copy per suite.
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = router_on(&engine);
     router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
@@ -159,7 +167,7 @@ fn emulator() -> MultiServiceRouter {
 /// `AWSLambdaSQSQueueExecutionRole` grants — on THIS queue alone, and the one write the
 /// handler itself makes, on the objects of THIS bucket alone. Nothing else: a delivery or a
 /// report that needed any further grant would not happen here.
-fn consumer_statements(queue_arn: &str, bucket: &str) -> Value {
+pub(crate) fn consumer_statements(queue_arn: &str, bucket: &str) -> Value {
     json!([
         allow(
             "sqs",
@@ -172,7 +180,7 @@ fn consumer_statements(queue_arn: &str, bucket: &str) -> Value {
 
 /// Create the function `name`, running as `role_arn`, out of a real .zip deployment package
 /// holding [`REPORTING_HANDLER`], and wait until it reports `Active`.
-async fn given_reporting_function(
+pub(crate) async fn given_reporting_function(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -209,7 +217,11 @@ async fn given_reporting_function(
 
 /// Every key Amazon S3 holds under [`REPORT_PREFIX`] in `bucket`, as a client's own
 /// `ListObjectsV2` reports them.
-async fn reported_keys(router: &MultiServiceRouter, case: &str, bucket: &str) -> Vec<String> {
+pub(crate) async fn reported_keys(
+    router: &MultiServiceRouter,
+    case: &str,
+    bucket: &str,
+) -> Vec<String> {
     let answer = s3_request(
         router,
         "GET",
@@ -286,7 +298,7 @@ async fn awaited_reports(
 
 /// Read the bucket over a window of many poll intervals, failing as soon as any body in
 /// `forbidden` is reported.
-async fn no_reports_for(
+pub(crate) async fn no_reports_for(
     router: &MultiServiceRouter,
     case: &str,
     bucket: &str,
@@ -316,7 +328,7 @@ async fn no_reports_for(
 /// processed once the invocation it handed the batch over to has been decided, which is a span
 /// no caller controls, so this is a condition to wait for rather than a reading to take at an
 /// instant of the suite's own choosing.
-async fn awaited_drain(router: &MultiServiceRouter, case: &str, url: &str) {
+pub(crate) async fn awaited_drain(router: &MultiServiceRouter, case: &str, url: &str) {
     let deadline = Instant::now() + BUDGET;
     loop {
         let counts = queue_message_counts(router, case, url).await;
@@ -335,7 +347,12 @@ async fn awaited_drain(router: &MultiServiceRouter, case: &str, url: &str) {
 /// Read the source queue until `waiting` messages are WAITING on it and none has been taken,
 /// failing the moment a message goes in flight: a paused mapping takes nothing, so no reading
 /// of this queue may ever show a consumer holding one.
-async fn awaited_waiting(router: &MultiServiceRouter, case: &str, url: &str, waiting: u32) {
+pub(crate) async fn awaited_waiting(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    waiting: u32,
+) {
     let deadline = Instant::now() + BUDGET;
     loop {
         let counts = queue_message_counts(router, case, url).await;

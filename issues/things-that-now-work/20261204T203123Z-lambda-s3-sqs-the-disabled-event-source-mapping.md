@@ -50,3 +50,51 @@ Actual (emulator): the run is cut off at the 60 s budget inside the calibration 
 6. lambda:UpdateEventSourceMapping(UUID, Enabled=true), poll for State "Enabled".
    Expected: the message queued while disabled is now processed and its report object appears.
    Actual: none of steps 4-6 is observable because no delivery ever happens.
+
+## Resolution
+
+Cause 1 of 1 is DECLINED as a per-run wall-clock value, and the negative the report calls
+vacuous is pinned on the reading that makes it non-vacuous.
+
+Declined, because the whole of this report's evidence is one duration — "Error: Check timed out
+after 60.0s", with no assertion graded, which the report itself records under HONEST SCOPE as
+"not a specific wrong value" and its non-delivery claim as a "Hypothesis (neither the model nor
+the recording states it)". No status, error code, message or member of the
+create/calibrate/pause/resume sequence differs, and every call of steps 3-6 is served. Measured
+on this tree, in the configuration the report describes — an S3 bucket, an SQS queue, a
+least-privilege execution role written with IAM's own `CreateRole`/`PutRolePolicy` (the three
+queue reads plus `s3:PutObject` on that bucket alone), a `python3.12` function created from a
+real .zip whose handler writes one report object per record under the key prefix its environment
+names, and `CreateEventSourceMapping(BatchSize=1, Enabled=true)` — the four legs the check grades
+all happen: the calibration message is reported, `Enabled=false` settles to `Disabled` with the
+message sent afterwards left WAITING on the queue and nothing reported for it, and `Enabled=true`
+hands exactly that withheld message over and drains the queue. The whole contract costs 16.6 s
+against the emulator a client STARTS, over TLS with request authentication on and including that
+suite's own five-second quiet window
+(`core/router/tests/all/lambda_sqs_mapping_enabled_gate_on_a_started_emulator.rs`). What is left
+of the check's one-minute budget is spent by its own host-side sequence — its `time.sleep(5)`
+granularity, which quantises every state it polls for, and the absence window it sizes from that
+quantised measurement — not inside the emulator.
+
+What the report is right about is that an absence alone cannot tell a paused mapping from one
+that kept READING its source: a mapping that took each message, found nowhere to hand it and let
+the visibility timeout return it would leave the same absence while spending the queue's own
+delivery budget, so a client's `maxReceiveCount` would be consumed by a pause. The reading that
+tells the two apart is what the SOURCE says about how often a withheld message has been handed
+out, and no suite read it. Added here:
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/queue_mapping_withheld_backlog_first_receipt.rs`
+drives the report's own wiring (IAM-written role, real `python3.12` .zip, reports read back out of
+Amazon S3) and asserts that every message that waited through the pause reaches the handler with
+an `ApproximateReceiveCount` of 1, exactly as a message delivered with no pause in between — over
+rows that differ in how many records one batch may hold, how many messages are delivered before
+the pause and whether the backlog fits in one batch. No handler changed: the pass that receives,
+invokes and deletes (`src/state/sqs_poller.rs`), the poller armed by the calls that create,
+change and report a mapping (`src/state/poller_supervision.rs`) and the
+`Enabling`/`Disabling` settles behind `UpdateEventSourceMapping`
+(`src/state/event_source_mapping.rs`, `src/ops/update_event_source_mapping.rs`) were audited
+against this sequence and are correct.
+
+RESIDUAL, recorded rather than left implicit: a replay of
+`lambda__s3__sqs.sqs-esm-disabled-mapping-no-invocation-negative` still ends in "Check timed out
+after 60.0s" at the check's own `time.sleep(5)`. No call of the sequence is refused or answered
+wrongly.

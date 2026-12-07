@@ -264,7 +264,11 @@ fn announced_parts(case: &str, announced: &str) -> (String, String) {
 
 /// Assert the announced value is an address this emulator answers at, and answer the authority
 /// and path a client dials it by.
-fn assert_an_own_address(case: &str, announced: &str) -> (String, String) {
+///
+/// Shared with `function_url_published_address_from_every_read`, which makes the same
+/// assertion about the address every READ of a function URL's configuration reports: one
+/// reading of "an address of this emulator's own", so the two suites cannot drift.
+pub(crate) fn assert_an_own_address(case: &str, announced: &str) -> (String, String) {
     assert!(
         announced.len() >= FUNCTION_URL_MIN_LEN && announced.len() <= FUNCTION_URL_MAX_LEN,
         "case {case:?}: the announced FunctionUrl must fit the modelled \
@@ -293,10 +297,10 @@ fn assert_an_own_address(case: &str, announced: &str) -> (String, String) {
 }
 
 /// What the dialled socket answered.
-struct Served {
-    status: u16,
-    raw: String,
-    body: String,
+pub(crate) struct Served {
+    pub(crate) status: u16,
+    pub(crate) raw: String,
+    pub(crate) body: String,
 }
 
 /// Dial the published address and exchange one HTTP/1.1 request on it, as a client handed the
@@ -305,7 +309,10 @@ struct Served {
 /// `127.0.0.1` by default — which [`assert_an_own_address`] has already proved the announced
 /// host is one of the spellings of, so this dial is the announced address), and the request
 /// names that authority as its `Host`. A port nothing bound fails here.
-async fn dialled(case: &str, authority: &str, target: &str) -> Served {
+///
+/// Shared with `function_url_published_address_from_every_read`, so a published address is
+/// dialled one way wherever a suite of this target dials one.
+pub(crate) async fn dialled(case: &str, authority: &str, target: &str) -> Served {
     let port = ::service_common::data_plane_addressing::addressed_port(Some(authority))
         .and_then(|port| u16::try_from(port).ok())
         .unwrap_or_else(|| {

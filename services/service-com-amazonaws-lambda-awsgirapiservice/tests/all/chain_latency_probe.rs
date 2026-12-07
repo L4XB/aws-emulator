@@ -27,7 +27,7 @@ use service_com_amazonaws_lambda_awsgirapiservice::state::execution::warm_pool;
 
 use crate::event_source_mappings::{
     await_mapping_state, create_mapping, create_queue, create_running_function, forwarded_records,
-    router_with_queues, send_message, STATE_ENABLED,
+    router_with_queues, send_message, RECORD_FORWARDING_HANDLER, SINK_VARIABLE, STATE_ENABLED,
 };
 use crate::invoke_request_id::one_invocation_stream_at_a_time;
 
@@ -41,27 +41,6 @@ const POLL_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long a poll waits before looking again.
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
-
-/// The handler the mapping's deliveries run: it forwards every record it is handed to the
-/// queue its environment names, so what this suite reads back is the record a running handler
-/// was given.
-const FORWARDING_HANDLER: &str = r#"
-import json
-import os
-
-import boto3
-
-SINK_URL = os.environ["SINK_URL"]
-
-
-def lambda_handler(event, context):
-    client = boto3.client("sqs")
-    forwarded = []
-    for record in event["Records"]:
-        client.send_message(QueueUrl=SINK_URL, MessageBody=json.dumps(record))
-        forwarded.append(record["messageId"])
-    return {"forwarded": forwarded}
-"#;
 
 /// Wait until an execution environment stands ready for the next invocation of this process:
 /// one is waiting, or one has been adopted since `adopted_before` — which is what becomes of a
@@ -98,9 +77,9 @@ async fn a_mappings_first_delivery_is_served_in_a_standing_environment() {
         &router,
         case,
         "standing-environment-fn",
-        FORWARDING_HANDLER,
+        RECORD_FORWARDING_HANDLER,
         30,
-        &json!({ "SINK_URL": sink_url }),
+        &json!({ SINK_VARIABLE: sink_url }),
     )
     .await;
     // The provisioning window the create opened is what the environment is stood up in, so one

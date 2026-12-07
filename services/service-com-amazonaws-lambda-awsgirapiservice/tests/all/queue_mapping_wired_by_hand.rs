@@ -56,8 +56,9 @@ use crate::event_source_mapping_role_access::{
 };
 use crate::event_source_mappings::{
     await_function_active, await_mapping_state, call, call_sqs, create_mapping, create_queue,
-    forwarded_records, get_mapping, queue_held, router_with_queues_and_iam, send_message,
-    taken_bodies, RESULTS_QUEUE_URL, RUNNING_HANDLER, RUNNING_RUNTIME, STATE_ENABLED,
+    forwarded_records, get_mapping, router_with_queues_and_iam, send_message, taken_bodies,
+    until_the_queue_holds_nothing, RESULTS_QUEUE_URL, RUNNING_HANDLER, RUNNING_RUNTIME,
+    STATE_ENABLED,
 };
 use crate::invoke_request_id::one_invocation_stream_at_a_time;
 use crate::synchronous_invoke_run::package;
@@ -243,19 +244,12 @@ async fn sink_bodies(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<
 /// Wait until the source queue `url` addresses holds nothing at all — which is what a batch
 /// every invocation processed leaves behind.
 async fn await_drained(router: &MultiServiceRouter, case: &str, url: &str) {
-    let deadline = Instant::now() + BUDGET;
-    loop {
-        let held = queue_held(router, case, url).await;
-        if held == 0 {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the messages the invocations processed must be deleted from the \
-             source, which still holds {held}"
-        );
-        tokio::time::sleep(LOOK_AGAIN).await;
-    }
+    let held = until_the_queue_holds_nothing(router, case, url, BUDGET).await;
+    assert_eq!(
+        held, 0,
+        "case {case:?}: the messages the invocations processed must be deleted from the source, \
+         which still holds {held}"
+    );
 }
 
 /// Wait until the mapping `uuid` names is reported as not found, which the clock owes once the

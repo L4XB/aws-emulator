@@ -29,54 +29,24 @@
 //! ([`crate::invoke_request_id::one_invocation_stream_at_a_time`]).
 
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mappings::{
     await_mapping_state, create_mapping, create_queue, create_running_function, forwarded_records,
-    queue_held, router_with_queues, send_message, STATE_ENABLED,
+    queue_held, router_with_queues, send_message, until_the_queues_hold_nothing, DELIVERY_BUDGET,
+    RECORD_FORWARDING_HANDLER, SINK_VARIABLE, STATE_ENABLED,
 };
 use crate::invoke_request_id::one_invocation_stream_at_a_time;
-
-/// How long this suite gives the mappings' own pollers to finish with the messages their
-/// queues hold, and the sink to hand the forwarded records over. Patience rather than a
-/// weakened expectation: every assertion below is unchanged by it, and a loaded host delays
-/// this suite instead of failing it.
-const BUDGET: Duration = Duration::from_secs(60);
-
-/// How long between two looks while waiting for one of those conditions.
-const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// The `VisibilityTimeout` every source queue hides a delivered batch for, and the `Timeout` of
 /// the function it maps onto: a queue only maps onto a function it outlasts, so the two are the
 /// same span.
 const ATTEMPT_SECONDS: i64 = 10;
 
-/// The one function every mapping of this suite invokes.
+/// The one function every mapping of this suite invokes. It runs the handler every suite that
+/// reads the RECORDS a mapping delivered runs ([`RECORD_FORWARDING_HANDLER`]).
 const FUNCTION: &str = "esm-background-filter-fn";
-
-/// The handler that function runs: it forwards each record it is handed, verbatim, to the queue
-/// its environment names, so a body read back off that queue is a body that really reached a
-/// running handler and a body missing from it is one no invocation was made for.
-const FORWARDING_HANDLER: &str = r#"
-import json
-import os
-
-import boto3
-
-SINK_URL = os.environ["SINK_URL"]
-
-
-def lambda_handler(event, context):
-    client = boto3.client("sqs")
-    forwarded = []
-    for record in event["Records"]:
-        client.send_message(QueueUrl=SINK_URL, MessageBody=json.dumps(record))
-        forwarded.append(record["messageId"])
-    return {"forwarded": forwarded}
-"#;
 
 /// One row: the pattern its mapping's `FilterCriteria` carries, the body its criteria admit and
 /// the body they reject. Every body is its row's own, so a forwarded record belongs to exactly
@@ -119,22 +89,6 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// Wait until every queue of `urls` holds nothing, and answer what each held when the wait
-/// ended.
-async fn until_the_sources_are_empty(router: &MultiServiceRouter, urls: &[String]) -> Vec<u32> {
-    let give_up = Instant::now() + BUDGET;
-    loop {
-        let mut held: Vec<u32> = Vec::with_capacity(urls.len());
-        for url in urls {
-            held.push(queue_held(router, "the source queues", url).await);
-        }
-        if held.iter().all(|count| *count == 0) || Instant::now() >= give_up {
-            return held;
-        }
-        tokio::time::sleep(LOOK_AGAIN).await;
-    }
-}
-
 /// RULE: a mapping reporting `Enabled` reads its own queue and invokes its function with
 /// exactly the messages its `FilterCriteria` admit — a message no pattern matches is handed to
 /// no invocation — and both messages leave the queue.
@@ -147,9 +101,9 @@ async fn an_enabled_mappings_own_poller_delivers_only_the_messages_its_criteria_
         &router,
         "the forwarding function",
         FUNCTION,
-        FORWARDING_HANDLER,
+        RECORD_FORWARDING_HANDLER,
         ATTEMPT_SECONDS,
-        &json!({ "SINK_URL": sink_url }),
+        &json!({ SINK_VARIABLE: sink_url }),
     )
     .await;
 
@@ -195,7 +149,9 @@ async fn an_enabled_mappings_own_poller_delivers_only_the_messages_its_criteria_
 
     // Every source queue comes to hold nothing with no client action at all: the mapping's own
     // poller consumed what its criteria admitted and dropped what they rejected.
-    let held = until_the_sources_are_empty(&router, &sources).await;
+    let held =
+        until_the_queues_hold_nothing(&router, "the source queues", &sources, DELIVERY_BUDGET)
+            .await;
     assert!(
         held.iter().all(|count| *count == 0),
         "every source queue must be left holding nothing — an Enabled mapping's own poller \
@@ -206,7 +162,7 @@ async fn an_enabled_mappings_own_poller_delivers_only_the_messages_its_criteria_
     // And the handler was invoked with exactly the admitted messages: the records the sink holds
     // are the ones a running handler forwarded.
     let admitted: BTreeSet<String> = ROWS.iter().map(|row| row.admitted.to_string()).collect();
-    let records = forwarded_records(&router, &sink_url, admitted.len(), BUDGET).await;
+    let records = forwarded_records(&router, &sink_url, admitted.len(), DELIVERY_BUDGET).await;
     let delivered: BTreeSet<String> = records.keys().cloned().collect();
     assert_eq!(
         delivered, admitted,

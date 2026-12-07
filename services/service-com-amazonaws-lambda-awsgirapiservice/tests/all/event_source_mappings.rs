@@ -857,6 +857,88 @@ pub(crate) async fn forwarded_records(
     records
 }
 
+/// How long a suite gives a mapping's own poller to finish with the messages its queue holds,
+/// and a sink to hand the records its handler forwarded over.
+///
+/// Patience rather than a weakened expectation: no assertion of a suite that waits this long
+/// is changed by the span, and a loaded host delays such a suite instead of failing it. THE
+/// ONE such budget in these suites, so no suite over a mapping's own delivery picks a span of
+/// its own.
+pub(crate) const DELIVERY_BUDGET: Duration = Duration::from_secs(60);
+
+/// The environment variable [`RECORD_FORWARDING_HANDLER`] reads the queue it forwards to out
+/// of.
+pub(crate) const SINK_VARIABLE: &str = "SINK_URL";
+
+/// The handler a suite over what a mapping DELIVERS runs when the RECORD itself is what it
+/// observes: it forwards each record it is handed, verbatim, to the queue [`SINK_VARIABLE`]
+/// names, so a record read back off that queue is a record that really reached a running
+/// handler and a body missing from it is one no invocation was made for.
+///
+/// The counterpart of [`FORWARDING_HANDLER`], which forwards each record's BODY alone: a suite
+/// that reads what the envelope reports of a message (`eventSource`, `eventSourceARN`,
+/// `messageId`) needs the whole record, and [`forwarded_records`] is its reader. Shared for the
+/// same reason that one is.
+pub(crate) const RECORD_FORWARDING_HANDLER: &str = r#"
+import json
+import os
+
+import boto3
+
+SINK_URL = os.environ["SINK_URL"]
+
+
+def lambda_handler(event, context):
+    client = boto3.client("sqs")
+    forwarded = []
+    for record in event["Records"]:
+        client.send_message(QueueUrl=SINK_URL, MessageBody=json.dumps(record))
+        forwarded.append(record["messageId"])
+    return {"forwarded": forwarded}
+"#;
+
+/// Wait until every queue of `urls` HOLDS nothing at all — nothing waiting, nothing in flight
+/// with a consumer and nothing delayed — and answer what each of them held when the wait
+/// ended, one count per url in the order they were named.
+///
+/// The waiter the suites over what a mapping's own poller DELIVERS share: a source queue that
+/// holds nothing is a mapping that has finished with every message it was sent, which is what
+/// makes such a suite's negative assertion race-free, so the look-again loop lives here rather
+/// than in a copy per suite ([`until_the_queue_holds_nothing`] for one queue). It ANSWERS the
+/// counts instead of asserting them, so each suite words the rule it is about.
+pub(crate) async fn until_the_queues_hold_nothing<U: AsRef<str>>(
+    router: &MultiServiceRouter,
+    case: &str,
+    urls: &[U],
+    budget: Duration,
+) -> Vec<u32> {
+    let give_up = Instant::now() + budget;
+    loop {
+        let mut held: Vec<u32> = Vec::with_capacity(urls.len());
+        for url in urls {
+            held.push(queue_held(router, case, url.as_ref()).await);
+        }
+        if held.iter().all(|count| *count == 0) || Instant::now() >= give_up {
+            return held;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// [`until_the_queues_hold_nothing`] for ONE queue, as the count it held when the wait ended.
+pub(crate) async fn until_the_queue_holds_nothing(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    budget: Duration,
+) -> u32 {
+    until_the_queues_hold_nothing(router, case, &[url], budget)
+        .await
+        .first()
+        .copied()
+        .unwrap_or_default()
+}
+
 /// Lambda over the SAME engine as Amazon SQS, so a mapping resolves and polls the queue in
 /// the service that owns it — exactly what `core/router` assembles. The harness every suite
 /// that spans the two services uses.

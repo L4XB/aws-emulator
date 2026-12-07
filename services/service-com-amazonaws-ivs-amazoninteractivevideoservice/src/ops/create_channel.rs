@@ -220,10 +220,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ingest server every channel announces is served by a socket of this
         // emulator's OWN, and the call that creates the thing an encoder contributes to is
         // the call that has to be able to tell it where — so the address that socket is
-        // bound at is what this call announces. Opened once per deployment and before the
+        // published at for THIS caller is what this call announces. Opened once per
+        // deployment and before the
         // store is read, because the bind is awaited and a store guard cannot be held across
         // an await; a deployment that could open none announces no contribute address.
-        let contribute = crate::state::ensure_ingest_plane(&*self.engine, &state).await;
+        let contribute =
+            crate::state::ensure_ingest_plane(&*self.engine, &state, ctx.parts()).await;
 
         let mut store = state.lock();
         // The store grows by one channel and one stream key per call and lives for
@@ -305,9 +307,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(CreateChannelOutput {
             // What the create answers is the channel it persisted, announced to THIS
-            // request: the contribute address is the socket this deployment's ingest plane
-            // answers on, and the playback URL is the address this caller reached the
-            // emulator at, carrying the channel's own playlist path.
+            // request: the contribute address is the address this deployment's ingest plane
+            // is published at for this caller, and the playback URL is the address this
+            // caller reached the emulator at, carrying the channel's own playlist path.
             channel: Some(crate::state::announced_channel(
                 ctx,
                 contribute.as_deref(),

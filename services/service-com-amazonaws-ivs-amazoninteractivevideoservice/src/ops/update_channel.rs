@@ -264,7 +264,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // contribute or playback address a read would not.
             channel: Some(crate::state::announced_channel(
                 ctx,
-                crate::state::contribute_authority(&store),
+                crate::state::contribute_authority(&store, ctx.parts()).as_deref(),
                 channel,
             )),
         })

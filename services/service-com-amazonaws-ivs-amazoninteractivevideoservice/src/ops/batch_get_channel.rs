@@ -162,9 +162,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let store = state.lock();
-        // The one contribute address this deployment announces, read once for the whole
-        // batch: one socket serves every channel of the account.
-        let contribute = crate::state::contribute_authority(&store);
+        // The one contribute address this deployment announces this caller, read once for
+        // the whole batch: one socket serves every channel of the account.
+        let contribute = crate::state::contribute_authority(&store, ctx.parts());
         // One verdict per requested ARN, in the order the caller asked for them: a
         // batch read reports each ARN on its own, so an ARN naming nothing cannot
         // fail the whole call — that is what the `errors` list is for — and the two
@@ -178,7 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // the same channel answer the same addresses.
                 Some(channel) => channels.push(crate::state::announced_channel(
                     ctx,
-                    contribute,
+                    contribute.as_deref(),
                     channel.clone(),
                 )),
                 None => errors.push(BatchError {

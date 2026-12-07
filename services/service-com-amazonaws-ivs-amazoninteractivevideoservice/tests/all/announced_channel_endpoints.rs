@@ -6,26 +6,30 @@
 //!
 //! The rules under test, each stated once and then exercised over a SET of inputs:
 //!
-//! 1. A member this API fills with the address of a plane a client DIALS announces a
-//!    resolvable HOST NAME of the interface this emulator answers that plane on, reachable
-//!    from outside this process, and carries a PORT only where the client cannot supply one.
+//! 1. A member this API fills with the address of a plane a client DIALS announces an address
+//!    the socket behind that plane ACCEPTS a connection at and the caller being answered can
+//!    ROUTE to — the single address the core bound it on, or, where that bind took every
+//!    address of the machine, the address that caller reached this emulator at — and carries a
+//!    PORT only where the client cannot supply one.
 //!    A channel's `ingestEndpoint`, and the `srt.endpoint` that equals it, is therefore the
-//!    NAME of the interface the core bound this deployment's contribute socket on — no port,
-//!    no scheme, no path, and no address literal — so a broadcaster composes
+//!    HOST of the address this deployment's contribute socket is published at — no port,
+//!    no scheme and no path — so a broadcaster composes
 //!    `rtmps://<ingestEndpoint>:443/app/<streamKey>` with the protocol's own port, as AWS's
 //!    publish recipe does, and gets one authority carrying one port.
 //! 2. A member that carries a URL the client FETCHES exactly as it stands keeps the `https`
 //!    scheme and the playlist path `/api/video/v1/<region>.<account>.channel.<id>.m3u8`,
 //!    with the Region, the account and the channel id read off the channel's own ARN, and its
-//!    AUTHORITY is one this emulator ANSWERS on: the NAME of the address the caller reached
+//!    AUTHORITY is one this emulator ANSWERS this caller on: the address the caller reached
 //!    this emulator at, with the port it was reached on — the whole of what a client of this
 //!    emulator resolves and fetches.
 //! 3. That authority comes from the CALLER's own addressing: the address the request carried
 //!    for a client that reached this emulator directly, the address this process is SERVED at
 //!    for a client that addressed one of AWS's own hosts instead, and the base an emulator
 //!    served on no port at all reports when there is neither — never a host AWS publishes its
-//!    own endpoints at. The contribute address is a socket this deployment bound, so every
-//!    caller is told that one address whatever addressing reached this emulator.
+//!    own endpoints at, and never the reserved loopback name in place of a routable address
+//!    the caller reached, which would name the CLIENT's own machine. The contribute address is
+//!    a socket this deployment bound, so every caller a single-address bind answers is told
+//!    that one address whatever addressing reached this emulator.
 //! 4. Every projection of one channel agrees: the create, the single read, the batch read,
 //!    the update and the live stream read off that channel all announce the same addresses
 //!    for the same caller, and a read announces its own caller's addresses without changing
@@ -33,7 +37,7 @@
 //! 5. The contribute address is the ACCOUNT's, not a channel's: every channel of the account
 //!    reports the SAME `ingestEndpoint`, whatever Region its credential scope names and
 //!    whatever the channel's own id is, and a read or an update does not move it.
-//! 6. The announced contribute name is SERVED: it resolves — over a real socket, the way a
+//! 6. The announced contribute host is SERVED: it resolves — over a real socket, the way a
 //!    publisher outside this process dials it, at the port the core assigned the plane — and
 //!    the authority the publish recipe composes from it, the name plus the protocol's own
 //!    port, is answered by a server that speaks RTMP through the register a client inside
@@ -152,27 +156,26 @@ pub(crate) fn assert_announced_ingest(
     ingest
 }
 
-/// Rule 1 on one announced contribute address: the HOST NAME a client resolves and then
-/// dials, which is the name of the interface this deployment's plane is bound on
-/// (`served_at`) — a name of this machine's own, carrying NO port and nothing else, so
-/// `rtmps://<value>:443/app/<key>` composes into one authority with one port.
+/// Rule 1 on one announced contribute address: the HOST a client dials, which is the host of
+/// the address this deployment's plane is published at (`served_at`) — an address of this
+/// machine's own, carrying NO port and nothing else, so `rtmps://<value>:443/app/<key>`
+/// composes into one authority with one port.
 fn assert_announced_ingest_host(case: &str, member: &str, announced: &str, served_at: &str) {
     assert_eq!(
         announced, served_at,
-        "case {case:?}: {member} must name the interface this deployment's contribute plane \
-         answers on, got {announced:?}"
+        "case {case:?}: {member} must be the host of the address this deployment's contribute \
+         plane is published at, got {announced:?}"
     );
     for forbidden in ["://", "/", "@", " ", ":"] {
         assert!(
             !announced.contains(forbidden),
-            "case {case:?}: {member} must be a bare host name carrying no {forbidden:?} (no \
+            "case {case:?}: {member} must be a bare host carrying no {forbidden:?} (no \
              scheme, no path, no userinfo, no port), got {announced:?}"
         );
     }
     assert!(
-        announced.parse::<std::net::IpAddr>().is_err(),
-        "case {case:?}: {member} must be a name a client resolves, not an address literal, got \
-         {announced:?}"
+        ::service_common::data_plane_addressing::is_host_shaped(announced),
+        "case {case:?}: {member} must be host-shaped, got {announced:?}"
     );
     for domain in FOREIGN_DOMAINS {
         assert!(
@@ -192,9 +195,10 @@ fn assert_announced_ingest_host(case: &str, member: &str, announced: &str, serve
 /// which a publisher supplies from its own protocol.
 ///
 /// Read off the PLANE (`Ivs::contribute_socket`, the `host:port` it records itself as bound
-/// at) rather than from any response: that socket is bound on this machine's loopback
-/// interface, whose one name is the one RFC 6761 reserves ([`LOOPBACK_NAME`]), so that name is
-/// what every caller has to be told.
+/// at) rather than from any response: that socket is bound on ONE address of this machine,
+/// this machine's loopback interface, so that address is what every caller is published — and
+/// its one NAME is the one RFC 6761 reserves ([`LOOPBACK_NAME`]), which is therefore the host
+/// every caller has to be told.
 fn announced_contribute_server(ivs: &Ivs) -> (String, u16) {
     let socket = ivs.contribute_socket();
     let host = ::service_common::data_plane_addressing::host_only(&socket);
@@ -230,15 +234,13 @@ fn assert_announced_playback(
         "case {case:?}: {member}'s authority must be the one this emulator answers this \
          caller on, got {url:?}"
     );
-    // A player resolves that host and checks the certificate it is presented against it, so
-    // the authority names a HOST rather than an address literal — and an address literal is
-    // the one form of host that carries no name and, for IPv6, the brackets its own colons
-    // live in.
+    // A player resolves that host and fetches the URL from it, so the authority is the one
+    // this caller's own addressing reached this emulator at (asserted above) and is written
+    // the way a host is — an IPv6 literal inside the brackets its own colons live in.
     let host = ::service_common::data_plane_addressing::host_only(&authority);
     assert!(
-        host.parse::<std::net::IpAddr>().is_err() && !host.contains('['),
-        "case {case:?}: {member}'s host must be a name a player can resolve, not an address \
-         literal, got {url:?}"
+        ::service_common::data_plane_addressing::is_host_shaped(host),
+        "case {case:?}: {member}'s host must be host-shaped, got {url:?}"
     );
     for domain in FOREIGN_DOMAINS {
         assert!(
@@ -280,8 +282,8 @@ struct Addressing {
 
 /// The addressings this suite spans: rows differ along what rules 1-3 generalise over — how
 /// the client addressed this emulator (an address with a port, a name with a port, an IPv6
-/// literal, one of AWS's own hostnames, none at all) and whether this emulator is served
-/// on a port.
+/// literal, a routable address of this machine, a routable IPv6 address, one of AWS's own
+/// hostnames, none at all) and whether this emulator is served on a port, and routably.
 fn addressings() -> Vec<Addressing> {
     vec![
         Addressing {
@@ -334,6 +336,29 @@ fn addressings() -> Vec<Addressing> {
             served_at: Some("https://127.0.0.1:40305"),
             host: Some("localhost:9297"),
             answers_at: "localhost:9297",
+        },
+        Addressing {
+            case: "a client that reached this emulator at a routable address of this machine",
+            served_at: None,
+            host: Some("198.51.100.7:9297"),
+            // The address that client is already talking to, kept as it reached it: the
+            // reserved loopback name in its place would name the CLIENT's own machine, which
+            // serves no channel of this emulator.
+            answers_at: "198.51.100.7:9297",
+        },
+        Addressing {
+            case: "a client on a routable IPv6 address of this machine",
+            served_at: None,
+            host: Some("[2001:db8::7]:9297"),
+            answers_at: "[2001:db8::7]:9297",
+        },
+        Addressing {
+            case: "a client that resolves AWS's own hosts, on an emulator served routably",
+            served_at: Some("https://198.51.100.7:8443"),
+            host: Some("ivs.us-east-1.amazonaws.com"),
+            // Such a caller is announced the one address this process is served at, which is
+            // the routable one the operator exposed it on.
+            answers_at: "198.51.100.7:8443",
         },
     ]
 }
@@ -510,7 +535,8 @@ async fn a_read_through_one_address_does_not_change_what_another_caller_is_told(
     let arn = text(&created.body["channel"], "arn");
 
     // Rows: the addresses two clients of one emulator reach it at, beside the authority each
-    // is announced — that address under the one name its interface has — each read twice so
+    // is announced — the address that client's own addressing reached, the loopback interface
+    // under the one name it has — each read twice so
     // the second read of the first address proves the first read of the second changed
     // nothing. The other addressings — a client that resolves AWS's own hosts, an emulator
     // served at a name — are spanned by the table of
@@ -519,6 +545,7 @@ async fn a_read_through_one_address_does_not_change_what_another_caller_is_told(
         ("127.0.0.1:9297", "localhost:9297"),
         ("localhost:40305", "localhost:40305"),
         ("[::1]:8443", "localhost:8443"),
+        ("198.51.100.7:9297", "198.51.100.7:9297"),
     ];
     for round in 1..=2 {
         for (host, announced_at) in addresses {
@@ -909,12 +936,14 @@ async fn the_announced_playback_url_is_served_by_this_services_playback_plane() 
     // ordinary Region code — the same set the contribute rule is driven over.
     let regions = ["us-east-1", "us-west-2", "ap-southeast-2", "a", "x1-2-3"];
     // The addresses a client reaches this emulator at, each beside the authority a URL
-    // announced to that client carries — that address under the one name its interface has —
+    // announced to that client carries — the address that client's own addressing reached,
+    // the loopback interface under the one name it has —
     // cycled over those Regions so the URLs this suite fetches span both.
     let hosts = [
         ("127.0.0.1:9297", "localhost:9297"),
         ("localhost:40305", "localhost:40305"),
         ("[::1]:8443", "localhost:8443"),
+        ("198.51.100.7:9297", "198.51.100.7:9297"),
     ];
     let mut announced: BTreeSet<String> = BTreeSet::new();
     // Each channel beside the URL it was announced, so the rows below can delete one and
@@ -1080,4 +1109,100 @@ fn playback_url_for(authority: &str, region: &str, account: &str, channel_id: &s
         "https://{authority}{PLAYBACK_PATH_PREFIX}/{region}.{account}.channel.{channel_id}\
          {PLAYBACK_PATH_SUFFIX}"
     )
+}
+
+/// Rule 1 on the projection itself, over the addresses a contribute plane of this emulator
+/// can be PUBLISHED at — which an end-to-end call cannot span, because the core binds every
+/// listener of a test process on this machine's loopback interface alone.
+///
+/// The published address is the one the shared reading of a core listener answers
+/// (`service_common::data_plane_addressing::published_listener_authority`): the single address
+/// the core bound the socket on, and, for a bind that took every address of the machine, the
+/// address the caller reached this emulator at. Rows differ along what the announced HOST
+/// generalises over: the loopback interface in each of its spellings (the IPv4 literal, the
+/// reserved name, the bracketed IPv6 literal), a routable address an operator exposed this
+/// emulator on, a routable address a caller reached it at, a routable IPv6 address, a name an
+/// operator serves it under, a host AWS publishes its own endpoints at, and no address at all.
+#[test]
+fn the_announced_contribute_host_is_the_host_of_the_published_address() {
+    // (case, the address the plane is published at, the host every channel announces)
+    let rows: &[(&str, &str, &str)] = &[
+        (
+            "the interface the core binds by default",
+            "127.0.0.1:36781",
+            LOOPBACK_NAME,
+        ),
+        (
+            "that interface under the name RFC 6761 reserves for it",
+            "localhost:36781",
+            LOOPBACK_NAME,
+        ),
+        (
+            "the IPv6 spelling of that same interface",
+            "[::1]:36781",
+            LOOPBACK_NAME,
+        ),
+        (
+            "a routable address the operator bound this deployment on",
+            "10.147.0.7:36781",
+            "10.147.0.7",
+        ),
+        (
+            "a routable address the caller reached this emulator at",
+            "198.51.100.7:1935",
+            "198.51.100.7",
+        ),
+        (
+            "a routable IPv6 address of this machine",
+            "[2001:db8::7]:36781",
+            "[2001:db8::7]",
+        ),
+        (
+            "a name an operator serves this emulator under",
+            "ivs.emulator.internal:36781",
+            "ivs.emulator.internal",
+        ),
+        (
+            // Not an address of this emulator's at all, so the client is kept inside the
+            // emulated environment: it is told the loopback interface instead.
+            "a host AWS publishes its own endpoints at",
+            "ivs.us-west-2.amazonaws.com:443",
+            LOOPBACK_NAME,
+        ),
+        ("no address at all", "", LOOPBACK_NAME),
+    ];
+    for (case, published, expected) in rows {
+        let announced = state::announced_ingest_endpoint(published);
+        assert_eq!(
+            &announced, expected,
+            "case {case:?}: expected the host {expected:?} of {published:?}, got {announced:?}"
+        );
+        // Rule 1's other half, on every row: the member carries the host and nothing else, so
+        // the publish recipe composes one authority with one port.
+        for port in PUBLISH_PORTS {
+            let composed = format!("rtmps://{announced}:{port}/app/key");
+            let parsed = ::http::Uri::try_from(composed.as_str()).unwrap_or_else(|error| {
+                panic!("case {case:?}: {composed} must parse as a URL: {error}")
+            });
+            let authority = parsed
+                .authority()
+                .unwrap_or_else(|| panic!("case {case:?}: {composed} must name an authority"));
+            assert_eq!(
+                (authority.host(), authority.port_u16()),
+                (
+                    ::service_common::data_plane_addressing::host_only(&announced),
+                    Some(port)
+                ),
+                "case {case:?}: the composed authority must be the announced host and the \
+                 protocol's own port, got {authority}"
+            );
+        }
+        for domain in FOREIGN_DOMAINS {
+            assert!(
+                !announced.ends_with(domain),
+                "case {case:?}: an announced contribute host must not send a client to a \
+                 {domain} host, got {announced:?}"
+            );
+        }
+    }
 }

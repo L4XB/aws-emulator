@@ -4,34 +4,40 @@
 //! CONTRIBUTES to and the one a player FETCHES from — built here and nowhere else, so
 //! every operation that projects a channel announces the same pair.
 //!
-//! RULE: a member this API fills with the address of a data plane announces a resolvable HOST
-//! NAME of the interface this process answers that plane on — never an address literal —
-//! because being RESOLVED and then DIALED is the only thing such a member is for, and the
-//! client that holds it is outside this process. Whether the value also carries a PORT follows
-//! from WHO supplies the port: a value the client completes itself with its protocol's own port
-//! carries none, and a URL the client fetches exactly as it stands carries the port this
-//! emulator is reached on. Both are read off something this process really bound:
+//! RULE: a member this API fills with the address of a data plane announces an address the
+//! socket behind that plane ACCEPTS a connection at and the CALLER being answered can ROUTE
+//! to — because being resolved and then dialed is the only thing such a member is for, and the
+//! client that holds it runs outside this process, on this machine or on another. Which of
+//! this machine's addresses that is, is the workspace's one reading of the question
+//! ([`::service_common::data_plane_addressing::published_listener_authority`]): the single
+//! address the core bound the socket on, and — where that bind took EVERY address of the
+//! machine, so each of them answers and none of them names the bind — the address the caller
+//! reached this emulator at. The HOST of it is announced as that addressing names it
+//! ([`announced_host`]), and is spelled as the one name the LOOPBACK interface has only when
+//! it names that interface itself or a host AWS publishes its own endpoints at, which this
+//! emulator does not serve. Whether the value also carries a PORT follows from WHO supplies
+//! the port: a value the client completes itself with its protocol's own port carries none,
+//! and a URL the client fetches exactly as it stands carries the port this emulator is
+//! reached on. Both are read off something this process really bound:
 //!
 //! * a plane that speaks its OWN wire protocol — the CONTRIBUTE plane an encoder publishes to
-//!   — is announced the host name of the interface the core bound this deployment's socket on
-//!   ([`super::IngestPlane::authority`], read as a name through the workspace's one reading of
-//!   the name this emulator may announce for an address it answers at,
-//!   [`announced_host_name`]) and NO port. Streaming software and the documented publish
+//!   — is announced the HOST of the address this deployment's socket is published at for the
+//!   caller being answered ([`super::IngestPlane::published_authority`], read through
+//!   [`announced_host`]) and NO port. Streaming software and the documented publish
 //!   recipe compose `rtmps://<ingestEndpoint>:443/app/<streamKey>` or
 //!   `rtmp://<ingestEndpoint>:1935/...`, so a value that already carried a port would compose
-//!   an authority with two of them, which no encoder, URL parser or SRT client accepts, and a
-//!   client that renders the value as its ingest server or validates a certificate by hostname
-//!   would have no name to use at all. Those are the ports the plane records itself as
-//!   answering at on that name ([`super::ensure_ingest_plane`]), so the address the recipe
+//!   an authority with two of them, which no encoder, URL parser or SRT client accepts. Those
+//!   are the ports the plane records itself as
+//!   answering at on that host ([`super::ensure_ingest_plane`]), so the address the recipe
 //!   composes is one this deployment serves. A deployment that could open no contribute plane
 //!   announces NO contribute address, because there is no address to announce.
 //! * a plane served at this emulator's own FRONT DOOR — the playback plane, which answers the
 //!   HTTP a player fetches — is announced the `host[:port]` the request reached this emulator
-//!   at ([`announced_authority`]), its host read as a name the same way, with the whole
+//!   at ([`announced_authority`]), its host read the same way, with the whole
 //!   identity of the resource in the PATH ([`playback_path`]) and the scheme that front door
 //!   answers on. A player GETs that URL verbatim, so it keeps the port the emulator is reached
-//!   on — the one the playlist is really served at — while its host is a name the player can
-//!   resolve and validate the certificate it is presented against.
+//!   on — the one the playlist is really served at — and the host that player's own addressing
+//!   already reached this emulator at, which is the one host it can resolve and fetch from.
 //!
 //! Neither member is modelled with a form (`Channel$ingestEndpoint`, `Channel$playbackUrl`
 //! and `Srt$endpoint` are plain strings with no `@length` and no `@pattern`,
@@ -44,14 +50,14 @@
 //!
 //! * `ingestEndpoint`, and the `srt.endpoint` that equals it, is "part of the definition
 //!   of an ingest server, used when you set up streaming software" — the ACCOUNT's
-//!   contribute server ([`announced_channel`] fills it from the name of the interface the
-//!   plane answers on): every channel this emulator serves reports the SAME address, so a
+//!   contribute server ([`announced_channel`] fills it from the host the plane is published
+//!   at): every channel this emulator serves reports the SAME address, so a
 //!   client that cached the ingest server it was handed once configures the next channel's
 //!   encoder correctly, and nothing of a channel's own identity is in it — which channel a
 //!   publish reaches is carried by the stream key, exactly as on AWS. What ANSWERS there is
 //!   this deployment's own contribute plane ([`super::ensure_ingest_plane`]), which speaks
-//!   RTMP and RTMPS on one socket of the core's, so a publisher that resolves the announced
-//!   name reaches this machine's interface the plane is bound on. The `srt.endpoint` beside
+//!   RTMP and RTMPS on one socket of the core's, so a publisher that dials the announced
+//!   host reaches the interface that socket accepts connections on. The `srt.endpoint` beside
 //!   it names the same ingest server because one socket serves the channel's ingest whatever
 //!   wire reaches it — the value is the INGEST SERVER's address, which is what the recording
 //!   holds for both members, and no SRT plane is claimed for it: this emulator answers RTMP
@@ -78,8 +84,8 @@
 //! anything.
 //!
 //! Nothing here is ever CONNECTED to. This module formats strings into a response and holds
-//! no outbound client, socket or resolver; what it reports is a name for the interface a
-//! socket of this process is bound on and the address this process is served at, so no value
+//! no outbound client, socket or resolver; what it reports is the address a socket of this
+//! process accepts connections at and the address this process is served at, so no value
 //! it reports leads off this machine.
 
 use super::*;
@@ -103,8 +109,9 @@ const PLAYBACK_PATH_SUFFIX: &str = ".m3u8";
 /// really answers at and the playback URL composed for the addressing that request reached
 /// this emulator through.
 ///
-/// `contribute` is the `host:port` this deployment's contribute plane answers on
-/// ([`super::contribute_authority`], read off the store the caller already holds), or `None`
+/// `contribute` is the `host:port` this deployment's contribute plane is PUBLISHED at for
+/// this caller ([`super::contribute_authority`], read off the store the caller already holds
+/// together with that caller's own addressing), or `None`
 /// for a deployment that could open none — and then the channel announces no contribute
 /// address at all, for either member, because an address nothing answers on is the one thing
 /// a member whose whole purpose is to be dialed may not carry.
@@ -136,18 +143,18 @@ pub fn announced_channel(
     }
 }
 
-/// The INGEST SERVER a channel announces, for a contribute plane answering at the socket
-/// `contribute`: the resolvable host name of the interface that socket is bound on
-/// ([`announced_host_name`]), carrying no port.
+/// The INGEST SERVER a channel announces, for a contribute plane published at the address
+/// `contribute`: the HOST of that address ([`announced_host`]), carrying no port.
 ///
 /// The port is the one half of the address the CLIENT supplies — RTMPS' 443, RTMP's 1935,
 /// SRT's own — which is why the announced value carries none.
 ///
 /// The plane itself reads this to record the addresses it answers at
-/// ([`super::ensure_ingest_plane`]), so the name the control plane announces and the name
+/// ([`super::ensure_ingest_plane`]), so the host the control plane announces and the host
 /// that plane answers on cannot drift apart.
-pub(crate) fn announced_ingest_endpoint(contribute: &str) -> String {
-    announced_host_name(contribute)
+#[must_use]
+pub fn announced_ingest_endpoint(contribute: &str) -> String {
+    announced_host(contribute)
 }
 
 /// One live stream as this service announces it: "the stream is played back from its
@@ -190,8 +197,8 @@ pub fn announced_playback_url(
 }
 
 /// The `host[:port]` this emulator ANSWERS a fetched URL at, for the request in `ctx`, with
-/// its host read as a NAME ([`announced_host_name`]) — because a player resolves that host
-/// and validates the certificate it is presented against it — and the port it was reached
+/// its host read for this caller ([`announced_host`]) — because a player resolves that host
+/// and fetches the URL from it — and the port it was reached
 /// on kept, because the player fetches the URL exactly as it stands.
 ///
 /// The address itself is the workspace's one composition of that reading
@@ -208,12 +215,12 @@ fn announced_authority(ctx: &::smithy_server_runtime::OperationContext<'_>) -> S
     )
 }
 
-/// `authority` with its host read as a NAME ([`announced_host_name`]) and the port it
+/// `authority` with its host read for this caller ([`announced_host`]) and the port it
 /// carries kept as it is — an authority naming no port is answered as the name alone,
 /// because this emulator is then reached at that scheme's own default, and so is one whose
 /// port is outside the range a socket can carry, which names no port anything is reached at.
 fn named_authority(authority: &str) -> String {
-    let host = announced_host_name(authority);
+    let host = announced_host(authority);
     match ::service_common::data_plane_addressing::addressed_port(Some(authority))
         .and_then(|port| u16::try_from(port).ok())
     {
@@ -222,19 +229,38 @@ fn named_authority(authority: &str) -> String {
     }
 }
 
-/// The resolvable HOST NAME this emulator may announce for the interface the `host[:port]`
-/// `authority` names: the workspace's one reading of that question
-/// ([`::service_common::data_plane_addressing::announced_zone_of_authority`]), which answers
-/// the host's own name for an authority that names one and the reserved loopback name for an
-/// address literal — the name RFC 6761 reserves for the interface the core binds its
-/// listeners on, which every client of this machine resolves to that interface, and the one
-/// name an address literal has.
+/// The HOST this emulator announces for the `host[:port]` `authority` one of its planes is
+/// reached at: that host as the addressing it came from names it — a name stays the name, and
+/// a routable address literal stays the address, because that is the one spelling of this
+/// machine the client holding it has already routed to.
 ///
-/// Never a host AWS publishes its own endpoints at: that reading answers the loopback name
-/// for one of those too, so a caller that addressed AWS's own hostname is still announced an
-/// address of this emulator's.
-fn announced_host_name(authority: &str) -> String {
-    ::service_common::data_plane_addressing::announced_zone_of_authority(authority)
+/// Spelled as the name RFC 6761 reserves for the LOOPBACK interface
+/// ([`::service_common::data_plane_addressing::LOOPBACK_ZONE`]) in exactly two cases:
+///
+/// * an authority that names the loopback interface
+///   ([`::service_common::data_plane_addressing::names_the_loopback_interface`], any of its
+///   spellings), whose one NAME that is — so a client validating a certificate by hostname
+///   has a name to check, and nothing is lost, since that interface is reachable from this
+///   machine alone whichever way it is written;
+/// * an authority naming no host, or one AWS publishes its OWN endpoints at
+///   ([`::service_common::data_plane_addressing::addresses_an_aws_endpoint`]) — not an
+///   address of this emulator's at all, so announcing it would send the client out of the
+///   emulated environment carrying the credentials it holds and reach no channel of this
+///   emulator.
+///
+/// An address literal of any OTHER interface is announced as it stands: it is where the core
+/// bound this deployment, or the address this caller demonstrably reached this emulator at,
+/// and the reserved loopback name in its place would name the CLIENT's own machine instead —
+/// an address only a client inside this host could use.
+fn announced_host(authority: &str) -> String {
+    let host = ::service_common::data_plane_addressing::host_only(authority);
+    if host.is_empty()
+        || ::service_common::data_plane_addressing::addresses_an_aws_endpoint(host)
+        || ::service_common::data_plane_addressing::names_the_loopback_interface(host)
+    {
+        return ::service_common::data_plane_addressing::LOOPBACK_ZONE.to_string();
+    }
+    host.to_ascii_lowercase()
 }
 
 /// The path a channel's master playlist is served at:

@@ -14,11 +14,13 @@
 //! socket of the EMULATOR's own through the core
 //! ([`::emulator_server::Listeners::tcp_plaintext`], which owns the socket, the bind
 //! interface, the port range, the TLS, the handshake deadline, the idle timeout and the
-//! connection caps), and the interface the CORE bound that socket on
-//! ([`IngestPlane::authority`]) is the interface the control plane announces the NAME of
-//! ([`super::announced_ingest_endpoint`]) — so the name a client is handed resolves to the
-//! machine the plane is listening on, whether that client runs in this process or holds a
-//! socket of its own.
+//! connection caps), and the address that socket is PUBLISHED at
+//! ([`IngestPlane::published_authority`], the workspace's one reading of which of this
+//! machine's addresses a core listener is dialable at for the caller being answered) is the
+//! address the control plane announces the host of
+//! ([`super::announced_ingest_endpoint`]) — so the host a client is handed is one that client
+//! can route to, whether it runs in this process, elsewhere on this machine or on another
+//! machine that reached this emulator over the network.
 //!
 //! WHICH PORTS that name answers on is the one thing the core decides rather than this
 //! service: `tcp_plaintext` takes neither an address nor a port
@@ -89,12 +91,14 @@ pub(super) const PUBLISH_PORTS: [u16; 2] = [443, 1935];
 /// Dropping it closes the port and severs every connection on it, so it is held on the
 /// store for as long as this deployment serves channels.
 pub struct IngestPlane {
-    /// The `host:port` the core says the socket is dialable at, which is the address the
-    /// control plane announces for this plane ([`super::announced_channel`]) — where a
-    /// publisher anywhere on this machine opens its connection.
+    /// The `host:port` the core says the socket is dialable at — where a publisher on this
+    /// machine opens its connection, and the address the control plane announces for every
+    /// caller a single-address bind answers ([`IngestPlane::published_authority`]).
     authority: String,
-    /// The socket itself. Never read: it is held because dropping it closes the port.
-    _listener: ::emulator_server::ResourceListener,
+    /// The socket itself. Read only for the address it is published at
+    /// ([`IngestPlane::published_authority`]); it is held because dropping it closes the
+    /// port and severs every connection on it.
+    listener: ::emulator_server::ResourceListener,
     /// The record that resolves this plane for an in-process client opening a connection to
     /// the announced contribute address. Never read: it is held
     /// because dropping it withdraws those addresses, exactly as dropping the listener
@@ -114,30 +118,56 @@ impl std::fmt::Debug for IngestPlane {
 }
 
 impl IngestPlane {
-    /// The `host:port` of the SOCKET this plane answers on, which is both what the control
-    /// plane announces and where every publisher dials it.
+    /// The `host:port` of the SOCKET this plane answers on, which is where every publisher on
+    /// this machine dials it.
     #[must_use]
     pub fn authority(&self) -> &str {
         &self.authority
     }
+
+    /// The `host:port` this plane is PUBLISHED at for the caller whose request `parts` are
+    /// being answered: the workspace's one reading of which of this machine's addresses a
+    /// core listener is dialable at
+    /// ([`::service_common::data_plane_addressing::published_listener_authority`]) — the
+    /// single address the core bound the socket on, which is the only address such a socket
+    /// accepts a connection at, and, where the core took EVERY address of the machine, the
+    /// address this caller reached this emulator at, because every one of them answers and
+    /// none of them names the bind. The PORT is this socket's own either way.
+    ///
+    /// This is what the control plane announces the HOST of
+    /// ([`super::announced_ingest_endpoint`]), so a broadcaster on another machine is handed
+    /// a host it can route to rather than one that names its own.
+    #[must_use]
+    pub fn published_authority(&self, parts: &::http::request::Parts) -> String {
+        ::service_common::data_plane_addressing::published_listener_authority(
+            &self.listener,
+            parts,
+        )
+    }
 }
 
-/// The `host:port` this deployment's contribute plane answers on, as the control plane
-/// ANNOUNCES it, or `None` when no plane is open — a deployment whose engine vends no
-/// listener surface, or where the core could not bind, which has no contribute address to
-/// announce at all.
+/// The `host:port` this deployment's contribute plane is PUBLISHED at for the caller whose
+/// request `parts` are being answered, as the control plane ANNOUNCES it
+/// ([`IngestPlane::published_authority`]), or `None` when no plane is open — a deployment
+/// whose engine vends no listener surface, or where the core could not bind, which has no
+/// contribute address to announce at all.
 ///
 /// Read off the store a caller already holds, which is where the plane records its socket
-/// ([`ensure_ingest_plane`]): one deployment, one contribute plane, one address for every
-/// channel of the account.
+/// ([`ensure_ingest_plane`]): one deployment, one contribute plane, one socket for every
+/// channel of the account — published at the address that answers for THIS caller.
 #[must_use]
 pub fn contribute_authority(
     state: &ComAmazonawsIvsAmazoninteractivevideoserviceState,
-) -> Option<&str> {
-    state.ingest_plane.as_ref().map(IngestPlane::authority)
+    parts: &::http::request::Parts,
+) -> Option<String> {
+    state
+        .ingest_plane
+        .as_ref()
+        .map(|plane| plane.published_authority(parts))
 }
 
-/// The `host:port` the contribute plane answers on, OPENING its socket on first use, or
+/// The `host:port` the contribute plane is PUBLISHED at for the caller whose request `parts`
+/// are being answered, OPENING its socket on first use, or
 /// `None` when this engine vends no listener surface or the core could not bind — in which
 /// case there is no plane, and a channel announces no contribute address, which is the
 /// honest report of a plane that could not be served.
@@ -147,12 +177,18 @@ pub fn contribute_authority(
 /// announced value the way AWS's own documentation tells it to. The store guard is taken and
 /// released around the bind rather than held across it, because a lock held across an await
 /// would make this future non-`Send`.
+///
+/// `parts` is the call that is provisioning this plane, which is what says which address of
+/// this emulator its caller reaches it at — one half of the address the plane is published at
+/// where the core bound every address of the machine
+/// ([`IngestPlane::published_authority`]).
 pub async fn ensure_ingest_plane<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<ComAmazonawsIvsAmazoninteractivevideoserviceState>,
+    parts: &::http::request::Parts,
 ) -> Option<String> {
     if let Some(open) = state.lock().ingest_plane.as_ref() {
-        return Some(open.authority().to_string());
+        return Some(open.published_authority(parts));
     }
     let shared = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()?;
     let listeners = shared.listeners();
@@ -184,28 +220,53 @@ pub async fn ensure_ingest_plane<Eng: Send + Sync + 'static>(
     // reading of it: a wildcard bind has no single address to dial and is published as
     // loopback, and an IPv6 bind keeps its brackets.
     let authority = ::service_common::data_plane_addressing::listener_authority(&listener);
+    // And the address it is PUBLISHED at for the caller that is provisioning it: the same
+    // address for a socket bound on ONE address of this machine, and the address this caller
+    // reached this emulator at where the core took every address of it
+    // ([`IngestPlane::published_authority`]).
+    let published = ::service_common::data_plane_addressing::published_listener_authority(
+        &listener,
+        parts,
+    );
     let mut store = state.lock();
     // Another call may have opened one while this one was binding; keep the first, so an
     // announced address never changes under a broadcaster. Dropping the loser closes its
     // own port, and it has recorded nothing.
     if let Some(open) = store.ingest_plane.as_ref() {
-        return Some(open.authority().to_string());
+        return Some(open.published_authority(parts));
     }
     // The addresses this plane is reached at, recorded so an in-process client handed the
     // announced ingest server is served by the very handler the socket's connections are: the
-    // socket's own authority, and the ANNOUNCED name completed with each port the publish
-    // recipe appends to it ([`PUBLISH_PORTS`]) — the addresses a client composes from a
-    // member that carries no port of its own. Recorded under this service's own store guard,
-    // which is the order the register documents for a publisher.
+    // socket's own authority, the address it is published at, and each ANNOUNCED host
+    // completed with each port the publish recipe appends to it ([`PUBLISH_PORTS`]) — the
+    // addresses a client composes from a member that carries no port of its own. Recorded
+    // under this service's own store guard, which is the order the register documents for a
+    // publisher.
     //
-    // The announced name is read through the one projection that announces it
+    // The announced host is read through the one projection that announces it
     // ([`super::announced_ingest_endpoint`]), so the value the control plane hands a client
     // and the addresses recorded here cannot drift apart.
     let announced = super::announced_ingest_endpoint(&authority);
     let mut served_at = vec![authority.clone()];
-    served_at.extend(PUBLISH_PORTS.into_iter().map(|port| {
-        ::service_common::data_plane_addressing::host_port_authority(&announced, port)
-    }));
+    for address in [published.clone()]
+        .into_iter()
+        .chain(
+            [
+                announced.clone(),
+                super::announced_ingest_endpoint(&published),
+            ]
+            .into_iter()
+            .flat_map(|host| {
+                PUBLISH_PORTS.into_iter().map(move |port| {
+                    ::service_common::data_plane_addressing::host_port_authority(&host, port)
+                })
+            }),
+        )
+    {
+        if !served_at.contains(&address) {
+            served_at.push(address);
+        }
+    }
     // The register and this store are ONE engine's: the records are read back out of the
     // same shared engine this store lives in
     // (`::service_common::dialable_data_planes::DialablePlanes::of(engine)`), so another
@@ -225,17 +286,17 @@ pub async fn ensure_ingest_plane<Eng: Send + Sync + 'static>(
     }
     store.ingest_plane = Some(IngestPlane {
         authority: authority.clone(),
-        _listener: listener,
+        listener,
         _planes: registered,
     });
     drop(store);
     ::tracing::info!(
         %authority,
         %announced,
-        "opened the IVS contribute plane: channels announce this name as their ingest \
-         server"
+        "opened the IVS contribute plane: channels announce the host of the address it is \
+         published at as their ingest server"
     );
-    Some(authority)
+    Some(published)
 }
 
 /// What a publish accepted on the contribute plane is publishing.

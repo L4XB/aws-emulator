@@ -1086,6 +1086,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 service_connect_defaults: None,
                 attachments_status: None,
                 attachments_update_due_at: None,
+                // Nothing associated a capacity provider with it, so Amazon ECS provisioned
+                // nothing for it to attach ([`super::settle_cluster_attachments`]).
+                capacity_provider_attachments: Vec::new(),
                 // Nothing has published a Container Insights datapoint for it yet.
                 insights_published_at: None,
                 insights_published_tally: None,

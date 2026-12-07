@@ -663,6 +663,11 @@ pub use managed_capacity_scaling::*;
 mod managed_scaling_policy;
 pub use managed_scaling_policy::*;
 
+/// What a cluster reports as its `attachments`: the managed scaling plans Amazon ECS
+/// provisioned for the capacity providers associated with it.
+mod cluster_attachments;
+pub use cluster_attachments::*;
+
 /// The `CapacityProviderReservation` series Amazon ECS publishes for such a provider: what
 /// that policy tracks and its alarms are evaluated from.
 mod capacity_provider_reservation_series;
@@ -3854,6 +3859,9 @@ pub struct ClusterRecord {
     /// applied to this cluster, then [`ATTACHMENTS_UPDATE_IN_PROGRESS`] until the clock
     /// makes [`ATTACHMENTS_UPDATE_COMPLETE`] due.
     pub attachments_status: Option<String>,
+    /// The attachments this cluster holds: one per associated capacity provider Amazon ECS
+    /// provisioned a managed scaling plan for ([`settle_cluster_attachments`]).
+    pub capacity_provider_attachments: Vec<ClusterAttachmentRecord>,
     /// When the attachments update this cluster is in the middle of falls due. Stored,
     /// never slept on: [`ComAmazonawsEcsAmazonec2containerservicev20141113State::advance_clock`]
     /// materialises it.
@@ -3907,16 +3915,6 @@ impl ClusterRecord {
     /// UPDATE_COMPLETE or UPDATE_FAILED state before they can be updated."
     pub fn attachments_updating(&self) -> bool {
         self.attachments_status.as_deref() == Some(ATTACHMENTS_UPDATE_IN_PROGRESS)
-    }
-
-    /// The resources attached to the cluster. `Cluster$attachments`: "When using a
-    /// capacity provider with a cluster, the capacity provider and associated resources
-    /// are returned as cluster attachments" — the Auto Scaling group and managed
-    /// instance infrastructure a capacity provider provisions. This emulator provisions
-    /// no such resource (`CreateCapacityProvider` mints none), so an associated capacity
-    /// provider attaches nothing and the list is empty rather than invented.
-    pub fn attachments(&self) -> Vec<Attachment> {
-        Vec::new()
     }
 }
 

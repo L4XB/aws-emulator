@@ -446,6 +446,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // has no attachment to update and reports no status at all.
             attachments_status: None,
             attachments_update_due_at: None,
+            // What Amazon ECS provisioned for the providers this request associates is
+            // attached by the pass below ([`crate::state::settle_cluster_attachments`]).
+            capacity_provider_attachments: Vec::new(),
             // Nothing has published a Container Insights datapoint for this cluster yet
             // ([`crate::state::settle_container_insights`]).
             insights_published_at: None,

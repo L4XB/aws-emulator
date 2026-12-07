@@ -41,3 +41,41 @@ Actual (mismatch, no assertion reached): `Error: Check timed out after 60.0s`. T
 4. ecs UpdateCapacityProvider with targetCapacity=101 and read the error code and message (expect ClientException and "The managed scaling target capacity value is invalid. Specify an integer greater than 0 and less than or equal to 100 and try again.").
 5. ecs DescribeCapacityProviders(capacityProviders=[<cp>]) and confirm targetCapacity is still 80 with updateStatus UPDATE_COMPLETE, and that repeated DescribePolicies/DescribeAlarms reads over the next minute still show 80.0/80.0.
 6. Re-replay check cloudwatch__ec2__ecs.managed-scaling-target-capacity-above-100-rejected-and-tracking-alarm-unchanged.
+
+## Resolution note
+
+The wiring this report names as absent is served by the ecs crate and was already pinned
+before this change: `src/state/managed_scaling_policy.rs` gives a provider over an Auto
+Scaling group with managed scaling ENABLED, associated with a cluster, exactly one Amazon
+ECS-owned `TargetTrackingScaling` policy on that group over `AWS/ECS/ManagedScaling`
+`CapacityProviderReservation` (dimensions `{CapacityProviderName, ClusterName}`) at the
+provider's `targetCapacity`, with the `AlarmHigh` (`GreaterThanThreshold`) grading that
+series against the same value; an in-range `UpdateCapacityProvider` moves the policy, the
+alarm and the provider (which settles `UPDATE_COMPLETE`); and a `targetCapacity` outside the
+published 1..100 range is refused with HTTP 400 `ClientException` and AWS's own sentence,
+leaving provider, policy and alarm as they stood. The three suites that drive that end to end
+over the assembled emulator all pass
+(`core/router/tests/all/ecs_managed_scaling_target_tracking_policy.rs`,
+`ecs_managed_scaling_reservation_series.rs`,
+`ecs_managed_scaling_wiring_over_a_group_holding_hosts.rs`).
+
+What WAS missing on that same path is what the cluster reports about it. `Cluster$attachments`
+("when using a capacity provider with a cluster, the capacity provider and associated
+resources are returned as cluster attachments") was answered as an empty list for every
+cluster, on the ground its own doc comment stated — that this emulator provisions nothing for
+a capacity provider — which stopped being true once the managed scaling plan above was
+provisioned. A cluster now attaches the plan Amazon ECS holds for each associated provider
+(`src/state/cluster_attachments.rs`), naming the provider and the policy
+`DescribePolicies` reports on its group, and withdraws it when managed scaling is turned off,
+the association is removed or the provider is retired. `attachmentsStatus` is unchanged.
+`core/router/tests/all/ecs_cluster_attaches_its_managed_scaling_plan.rs` drives that over the
+assembled emulator and holds every plan name against the policy Amazon EC2 Auto Scaling
+reports.
+
+The recorded check of this report is STILL cut off by its own 60 s budget inside its
+`_wiring()` helper, which the recording does not expose, so the step it waits on beyond the
+policy, the alarm, the re-target, the refusal and now the cluster's attachment is unknown —
+the same conclusion the earlier reports of this check recorded
+(`20261115T034057Z-cloudwatch-ec2-ecs-the-ecs-managed-scaling-target.md`,
+`20261120T071621Z-cloudwatch-ec2-ecs-2-net-new-causes-an.md`). No call of the scenario is
+refused or withheld by the emulator.

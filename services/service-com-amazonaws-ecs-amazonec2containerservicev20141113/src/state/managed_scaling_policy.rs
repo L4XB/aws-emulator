@@ -98,6 +98,9 @@ pub struct ManagedScalingPolicy {
     pub provider_name: String,
     /// The cluster the provider reserves capacity for, which is the other.
     pub cluster_name: String,
+    /// The Region that cluster lives in: clusters are keyed by Region, so the cluster a plan
+    /// is attached to is named by the pair ([`ProvisionedScalingPlan`]).
+    pub cluster_region: String,
     /// `managedScaling$targetCapacity`: the percentage the series is held at.
     pub target_capacity: i32,
     /// `managedScaling$instanceWarmupPeriod`, "the period of time, in seconds, after a newly
@@ -182,6 +185,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             group_name: auto_scaling_group_key(&group.auto_scaling_group_arn).to_string(),
             provider_name: provider.name.clone(),
             cluster_name: self.capacity_provider_cluster(provider)?,
+            cluster_region: super::cluster_region_of_arn(&provider.arn).to_string(),
             target_capacity: scaling
                 .and_then(|scaling| scaling.target_capacity)
                 .unwrap_or(MANAGED_SCALING_DEFAULT_TARGET_CAPACITY),
@@ -303,6 +307,9 @@ pub fn settle_managed_scaling_policies<Eng: Send + Sync + 'static>(engine: &Eng,
     };
     let mut written: Vec<(policies::PolicyKey, policies::StoredScalingPolicy)> = Vec::new();
     let mut retired: BTreeMap<policies::PolicyKey, policies::StoredScalingPolicy> = BTreeMap::new();
+    // The plans this pass leaves Amazon ECS holding, which is what the clusters they were
+    // provisioned for attach ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::settle_cluster_attachments`]).
+    let mut provisioned: Vec<ProvisionedScalingPlan> = Vec::new();
     {
         // Under the Auto Scaling store's lock alone: the policies are that service's own
         // records, and nothing of this service is reached while it is held.
@@ -382,6 +389,14 @@ pub fn settle_managed_scaling_policies<Eng: Send + Sync + 'static>(engine: &Eng,
                     (policies::policy_arn(&region, &resource_id, &key), now, alarm_id)
                 }
             };
+            // The plan Amazon ECS holds for this provider from here on, whether it is written
+            // below or already states what the provider asks for.
+            provisioned.push(ProvisionedScalingPlan {
+                cluster_region: policy.cluster_region.clone(),
+                cluster_name: policy.cluster_name.clone(),
+                provider_name: policy.provider_name.clone(),
+                scaling_plan_name: key.policy_name.clone(),
+            });
             let desired = policies::StoredScalingPolicy {
                 policy_arn,
                 region,
@@ -449,4 +464,8 @@ pub fn settle_managed_scaling_policies<Eng: Send + Sync + 'static>(engine: &Eng,
     if !retired.is_empty() {
         policies::remove_policy_alarms(engine, &retired);
     }
+    // And the attachments the clusters those plans were provisioned for report, with every
+    // other store's lock released: a cluster attaches what Amazon ECS provisioned for the
+    // capacity providers associated with it, and nothing else.
+    state.lock().settle_cluster_attachments(&provisioned);
 }

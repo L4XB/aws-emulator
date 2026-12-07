@@ -3987,23 +3987,22 @@ pub const NO_SUCH_RESOURCE: &str = "Invalid Resource identifier specified";
 
 /// The `NotFoundException` message for an `httpMethod` with no method on the resource.
 ///
-/// Fixed text in full: neither the verb nor the account is quoted back. It answers EVERY
-/// call whose address READS that verb — the method record itself, one of its method
-/// responses, a simulated invocation of it, and the integration the method carries or a
-/// response of that integration — because the verb is the identifier that resolved to
-/// nothing, whichever record the call was ultimately after.
+/// Fixed text in full: neither the verb nor the account is quoted back. It answers the
+/// calls whose own target IS the method — the method record itself, one of its method
+/// responses, a simulated invocation of it — and the two that write the method's
+/// integration slot (`PutIntegration`, `DeleteIntegration`), which need no integration to
+/// be there and so resolve the method they attach one to or clear.
 pub const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
-/// The `NotFoundException` message for a METHOD THAT EXISTS and carries no `Integration`.
+/// The `NotFoundException` message for an address no `Integration` record stands at.
 ///
 /// Fixed text in full: nothing from the request is quoted back. An integration carries no
-/// identifier of its own — the method's own slot either holds one or does not — so this is
-/// the refusal of a call that RESOLVED the method and found no integration on it, while an
-/// unresolvable verb earns the method's own refusal ([`NO_SUCH_METHOD`]) on those same
-/// calls. Keeping the two apart is what lets a client tell "the method was never created"
-/// from "this method has no integration yet": the first means fix the resource or the
-/// verb, the second means call `PutIntegration`. Every call whose target is an integration
-/// or a record hanging off one (its integration responses) reports it.
+/// identifier of its own — it is the ONE record a resource holds under the verb in the URI
+/// — so a verb that names no method and a method whose slot is empty are the same
+/// unresolvable integration, and every call that needs that record to be there reports it:
+/// the integration's own read and patch, and all four calls on one of its integration
+/// responses. The calls that report the method instead are those whose target IS the
+/// method, and the two that write its integration slot — see [`NO_SUCH_METHOD`].
 pub const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
 /// The `BadRequestException` message for a SIMULATED invocation of a method that carries

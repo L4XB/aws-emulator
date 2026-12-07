@@ -192,20 +192,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = store
             .resource(&input.rest_api_id, &input.resource_id)
             .map_err(|message| not_found(&message))?;
-        // An integration response hangs off the INTEGRATION of a method, which is
-        // addressed through that method, so a verb the resource holds no method under is an
-        // unresolvable METHOD identifier and the refusal reports the method
-        // (`crate::state::NO_SUCH_METHOD`); the integration wording belongs to a method
-        // that exists and carries no integration.
-        let method = resource
+        // An integration response hangs off the INTEGRATION of a method, which is ONE
+        // record of the resource keyed by the verb in the URI — so the identifier this
+        // call has to resolve before it can reach a response is the integration
+        // (`crate::state::NO_SUCH_INTEGRATION`), and a verb the resource holds no method
+        // under is as unresolvable an integration as a method whose slot is empty: neither
+        // keys an `Integration` record.
+        let integration = resource
             .methods
             .get(&method_key(&input.http_method))
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_METHOD))?;
-        // A method with no integration carries no integration responses either: the
-        // identifiers in the URI name a record that does not exist.
-        let integration = method
-            .integration
-            .as_ref()
+            .and_then(|method| method.integration.as_ref())
             .ok_or_else(|| not_found(crate::state::NO_SUCH_INTEGRATION))?;
         // The stored record IS the model's `IntegrationResponse`, so this reader renders
         // it the same way the integration that owns it does in its

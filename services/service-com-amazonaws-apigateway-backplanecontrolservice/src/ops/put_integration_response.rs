@@ -447,16 +447,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = store
             .resource_mut(&input.rest_api_id, &input.resource_id)
             .map_err(|message| not_found(&message))?;
-        // An integration response belongs to the INTEGRATION of a method, which is
-        // addressed through that method: the verb in the URI must name a method on the
-        // resource — a verb no method stands under is an unresolvable METHOD identifier
-        // (`crate::state::NO_SUCH_METHOD`) — and that method must already carry an
-        // integration, or there is nothing to add the response to
-        // (`crate::state::NO_SUCH_INTEGRATION`).
+        // An integration response belongs to the INTEGRATION of a method, which is ONE
+        // record of the resource keyed by the verb in the URI, and this call needs that
+        // record to add the response to — so the identifier it has to resolve is the
+        // integration (`crate::state::NO_SUCH_INTEGRATION`), and a verb no method stands
+        // under keys no `Integration` any more than a method with an empty slot does.
         let method = resource
             .methods
             .get_mut(&method_key(&input.http_method))
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_METHOD))?;
+            .ok_or_else(|| not_found(crate::state::NO_SUCH_INTEGRATION))?;
         let integration = method
             .integration
             .as_mut()

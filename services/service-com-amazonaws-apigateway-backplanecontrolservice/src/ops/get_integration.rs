@@ -233,19 +233,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = store
             .resource(&input.rest_api_id, &input.resource_id)
             .map_err(|message| not_found(&message))?;
-        // The integration is addressed THROUGH the method that carries it, so a verb the
-        // resource holds no method under is an unresolvable METHOD identifier and the
-        // refusal reports the method (`crate::state::NO_SUCH_METHOD`) — the integration
-        // wording below belongs to a method that exists and carries none.
-        let method = resource
+        // The integration an `Integration` call addresses is ONE record of the resource,
+        // keyed by the verb in the URI: this read reports it, so the identifier it has to
+        // resolve is the integration itself and nothing else
+        // (`crate::state::NO_SUCH_INTEGRATION`). A verb the resource holds no method under
+        // and a method whose integration slot is empty are therefore the same unresolvable
+        // integration — neither keys an `Integration` record — while the method's own
+        // refusal answers the calls whose target IS the method or that write its slot.
+        resource
             .methods
             .get(&super::put_method::method_key(&input.http_method))
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_METHOD))?;
-        // A method with no integration has no `Integration` record to report: the
-        // identifier in the URI names one that does not exist.
-        method
-            .integration
-            .clone()
+            .and_then(|method| method.integration.clone())
             .ok_or_else(|| not_found(crate::state::NO_SUCH_INTEGRATION))
     }
 }

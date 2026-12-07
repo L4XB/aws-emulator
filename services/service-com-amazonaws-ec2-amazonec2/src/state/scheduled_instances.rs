@@ -656,9 +656,10 @@ fn scheduled_instance_periods_per_term(frequency: &str) -> i64 {
 /// and "for a monthly schedule, this is one or more days of the month (1-31)" — or, where it
 /// names none, one on the same day of the period the term itself started on, which in a month
 /// shorter than that day is that month's last day: a schedule naming no day comes round every
-/// period. A day counted from the end of the period is the day that far back from its last
-/// ("indicates whether the occurrence is relative to the end of the specified week or month"),
-/// and a NAMED day a shorter month does not have is no slot in that month at all.
+/// period, as many times over the term as [`scheduled_instance_occurrences_per_year`] counts. A
+/// day counted from the end of the period is the day that far back from its last ("indicates
+/// whether the occurrence is relative to the end of the specified week or month"), and a NAMED
+/// day a shorter month does not have is no slot in that month at all.
 fn scheduled_instance_period_slots(
     frequency: &str,
     term_start: ::chrono::NaiveDateTime,
@@ -731,8 +732,9 @@ fn scheduled_instance_period_slots(
                 // month the term started on — and on the LAST day of a month that is shorter
                 // than that day, which is the day that month holds the occurrence on: the
                 // recurrence is "every `interval` months", so a month cannot drop out of it
-                // for being short. (A schedule that names its days is the other rule: a day a
-                // shorter month does not have is no slot in that month at all, below.)
+                // for being short, and the term's hours count one slot for each month of the
+                // interval. (A schedule that names its days is the other rule: a day a shorter
+                // month does not have is no slot in that month at all, below.)
                 month_start
                     .with_day(start_date.day().min(length))
                     .map(at)

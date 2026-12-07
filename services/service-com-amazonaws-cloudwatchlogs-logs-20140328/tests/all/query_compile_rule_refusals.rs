@@ -21,8 +21,10 @@
 //!   and the modelled detail still locates the name inside the query;
 //! * a query whose stage is no command of the language does not stop the compiler there: it
 //!   reads on from the stage separator, so the diagnostic names the LAST fault the query holds
-//!   — the word after the last separator the split left inside a stage, and the stage's own
-//!   command word only when no separator follows it.
+//!   — placed where the parse stopped, which is the separator itself when the parse reached it
+//!   from inside a stage it could not read, the opening word of the stage a separator opens
+//!   when the parse crossed that separator out of a readable command, and the stage's own
+//!   command word when no separator follows it.
 //!
 //! Every place and span a refusal states is a place in the query the service COMPILED — the
 //! `SOURCE` command the request's log-group and range parameters stand for, then the submitted
@@ -504,9 +506,11 @@ async fn a_stage_that_only_reads_a_parsed_field_is_admitted() {
 }
 
 /// A stage the compiler cannot read does not stop it: it reads on from the stage separator,
-/// so what the diagnostic names is the LAST fault the query holds — the word after the last
-/// separator the split left inside a stage, and the stage's own command word only when the
-/// stage holds no separator after it.
+/// so what the diagnostic names is the LAST fault the query holds. WHERE that fault is placed
+/// is where the parse stopped: on the opening word of the stage a separator opens when the
+/// parse crossed that separator out of a command the language defines, on the separator itself
+/// when the parse was still inside a stage it could not read when it reached it, and on the
+/// stage's own command word when the stage holds no separator at all.
 #[tokio::test]
 async fn a_query_the_compiler_cannot_read_is_refused_at_the_last_fault_it_holds() {
     let logs = Logs::new();
@@ -518,40 +522,43 @@ async fn a_query_the_compiler_cannot_read_is_refused_at_the_last_fault_it_holds(
     // from a fixed string cannot pass.
     let cases: Vec<(&str, &str, &str, &str)> = vec![
         (
+            // The parse never read the stage this separator closes, so it never got past the
+            // separator: that one character is the symbol it stopped on, and the word behind it
+            // is a word the parse never reached.
             "an opening stage that is no command, and a separator the split left inside it",
             "this is not | a valid query",
-            "a",
-            "a valid query",
+            "|",
+            "| a valid query",
         ),
         (
             "the separator further along the opening stage",
             "nonsense words of no language here | nor here",
-            "nor",
-            "nor here",
+            "|",
+            "| nor here",
         ),
         (
             // `||` is the OR operator of the language's expressions, not a stage separator, so
-            // the fault is the word after the single `|` that follows it.
+            // the fault is the single `|` that follows it.
             "an OR operator before the separator",
             "nonsense || other | more nonsense",
-            "more",
-            "more nonsense",
+            "|",
+            "| more nonsense",
         ),
         (
             // A query string carries newlines as readily as a console does, and the place is
             // the LINE the symbol is on and its position within that line.
             "the separator on a line of its own",
             "nonsense words\n| nor these",
-            "nor",
-            "nor these",
+            "|",
+            "| nor these",
         ),
         (
             // Three stages, none of them a command: the compiler reads through all of them and
-            // states the last fault.
+            // states the last fault, which is the last separator it stopped on.
             "a third stage that is no command either",
             "this is not valid | insights syntax | nor this",
-            "nor",
-            "nor this",
+            "|",
+            "| nor this",
         ),
         (
             // No separator at all: there is nothing but the opening word to stop on.

@@ -306,12 +306,14 @@ async fn the_position_a_compile_refusal_states_is_a_place_in_the_compiled_query(
         ),
         (
             // The recorded refusal's own shape: a query no stage of which names a command of
-            // the language, read through to the last fault it holds.
+            // the language. The parse never got through the opening stage, so it stopped on the
+            // separator closing it rather than on the word that separator stands in front of —
+            // and the place is that separator's place in the compiled query.
             "a query whose stages name no command at all",
             Selector::Name(LONGER),
             (now_secs - 600, now_secs),
             "this is not valid | insights syntax",
-            "insights",
+            "|",
             1,
         ),
         (

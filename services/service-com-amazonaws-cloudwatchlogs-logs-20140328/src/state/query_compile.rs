@@ -303,20 +303,25 @@ fn compile_stage(
             // the same, and this stage may hold separators the split never cut at — a `|`
             // followed by another word that is no command either, or by nothing at all — so
             // the fault STATED is the last of them and the command word only when it is the
-            // last fault the stage holds ([`unseparated_command`], [`compile`]).
-            return Err(unseparated_command(arguments, arguments_offset).unwrap_or(
-                QueryCompileFailure {
-                    message: format!("The command {command} is not a valid query command."),
-                    refusal: None,
-                    start_char_offset: command_offset,
-                    end_char_offset: command_offset + command.chars().count(),
-                },
-            ));
+            // last fault the stage holds ([`unseparated_command`], [`compile`]). The parse is
+            // INSIDE this unreadable stage when it reaches the first of those separators, so
+            // that separator is the symbol it stopped on.
+            return Err(
+                unseparated_command(arguments, arguments_offset, Some(&command)).unwrap_or(
+                    QueryCompileFailure {
+                        message: format!("The command {command} is not a valid query command."),
+                        refusal: None,
+                        start_char_offset: command_offset,
+                        end_char_offset: command_offset + command.chars().count(),
+                    },
+                ),
+            );
         }
         // A `|` left INSIDE a stage separates this command from a word that is no command of
         // the query language — the split above only separates stages at a command — so the
-        // word after it is what the query got wrong.
-        if let Some(failure) = unseparated_command(arguments, arguments_offset) {
+        // word after it is what the query got wrong. This command IS one the language defines,
+        // so the parse reads it and crosses that separator into the stage it opens.
+        if let Some(failure) = unseparated_command(arguments, arguments_offset, None) {
             return Err(failure);
         }
         // A command of the language is the command WORD plus what it acts on, so a stage
@@ -737,39 +742,69 @@ pub fn split_stages(query: &str, commands: &[&str]) -> Vec<CompiledStage> {
 ///
 /// A stage may hold several of them, and the compiler reads on from each separator, so what it
 /// answers is the last fault the stage holds and not the first ([`compile`]).
-fn unseparated_command(arguments: &str, arguments_offset: usize) -> Option<QueryCompileFailure> {
+///
+/// WHICH SYMBOL the fault is placed on is where the parse STOPPED, and that depends on what
+/// stands in front of the separator. A separator the parse crosses out of a command the
+/// language defines carries it into the stage that separator opens, so the symbol it stops on
+/// there is that stage's own opening word. A separator it reaches while still inside a stage it
+/// cannot read — the stage `unreadable_command` names the opening word of, or one a previous
+/// separator of this same scan opened — is itself that symbol: the parse never got through the
+/// stage, so it never got past the `|` closing it, and the word behind that `|` is a word the
+/// parse never reached. It is the same placement a separator standing where an operand was owed
+/// is given ([`missing_operand_failure`]), the other way a stage is left unreadable.
+fn unseparated_command(
+    arguments: &str,
+    arguments_offset: usize,
+    unreadable_command: Option<&str>,
+) -> Option<QueryCompileFailure> {
     let characters: Vec<char> = arguments.chars().collect();
     let end_of_arguments = arguments_offset + characters.len();
     let mut last: Option<QueryCompileFailure> = None;
     let mut read = 0usize;
+    // The stage the parse is inside, named by its opening word, while that stage is one the
+    // language gives no command for — `None` while the parse is inside a command it can read.
+    let mut unreadable = unreadable_command.map(str::to_string);
     loop {
-        let Some((_, word_at, word)) = unseparated_pipe(&characters, arguments_offset, read)
+        let Some((pipe_at, word_at, word)) =
+            unseparated_pipe(&characters, arguments_offset, read)
         else {
             return last;
         };
-        let (start, end) = if word.is_empty() {
+        last = Some(match &unreadable {
+            // The parse is inside a stage it cannot read, so it stops ON the separator that
+            // closes that stage: one character, which is one token. What is WRONG is still the
+            // command that stage opened with.
+            Some(opening) => QueryCompileFailure {
+                message: format!("The command {opening} is not a valid query command."),
+                refusal: None,
+                start_char_offset: pipe_at,
+                end_char_offset: pipe_at + 1,
+            },
             // Nothing follows the separator: the compiler ran out of input where a command was
             // required, so it stopped at the end of what it had read (see the empty-stage
             // branch of `compile`).
-            (end_of_arguments, end_of_arguments)
-        } else {
-            (word_at, word_at + word.chars().count())
-        };
-        last = Some(QueryCompileFailure {
-            message: if word.is_empty() {
-                "The query has an empty command.".to_string()
-            } else {
-                format!("The command {word} is not a valid query command.")
+            None if word.is_empty() => QueryCompileFailure {
+                message: "The query has an empty command.".to_string(),
+                refusal: None,
+                start_char_offset: end_of_arguments,
+                end_char_offset: end_of_arguments,
             },
-            refusal: None,
-            start_char_offset: start,
-            end_char_offset: end,
+            None => QueryCompileFailure {
+                message: format!("The command {word} is not a valid query command."),
+                refusal: None,
+                start_char_offset: word_at,
+                end_char_offset: word_at + word.chars().count(),
+            },
         });
         if word.is_empty() {
             // The stage ended there, so it holds no later separator to read on to.
             return last;
         }
-        read = end.saturating_sub(arguments_offset);
+        // The word that follows the separator is no command of the language — the only way a
+        // `|` survives the split — so the stage it opens is one the parse cannot read either,
+        // and a later separator of this stage is reached from inside it.
+        read = (word_at + word.chars().count()).saturating_sub(arguments_offset);
+        unreadable = Some(word);
     }
 }
 

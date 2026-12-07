@@ -193,6 +193,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             // This sign-in authenticated no device of its own, so its access
             // token states none.
             None,
+            // A sign-in made through this API authorizes the user self-service
+            // operations rather than a grant's scopes, which is what
+            // [`Self::mint_tokens`] gives a generation that names none.
+            None,
         )
     }
 
@@ -223,6 +227,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             Some(refresh_token),
             lineage,
             overrides,
+            None,
             None,
         )
     }
@@ -255,6 +260,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             None,
             lineage,
             overrides,
+            None,
             None,
         )
     }
@@ -394,6 +400,12 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// sign-in ([`Self::issue_tokens_for_device`]), which the access token
     /// states as its `device_key` claim, and `None` for a sign-in no device
     /// authenticated.
+    ///
+    /// `granted_scopes` are the scopes the GRANT this generation completes
+    /// authorized — the ones a hosted authorization-code grant was issued for
+    /// ([`crate::state::AuthorizationCode`]) — which are what its access token is
+    /// authorized for; `None` is a sign-in made through this API, whose access token
+    /// authorizes the user self-service operations instead.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn mint_tokens(
         &mut self,
@@ -405,6 +417,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         lineage: Option<String>,
         overrides: &lambda_triggers::TokenOverrides,
         device_key: Option<&str>,
+        granted_scopes: Option<&[String]>,
     ) -> Option<AuthenticationResultType> {
         // The authentication EVENT this generation's tokens belong to: both tokens of one
         // sign-in carry its id, and so does the record the pool's threat protection logs
@@ -497,8 +510,14 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
 
         // An access token of a sign-in authorizes the user self-service
         // operations, so it carries the one scope those operations require, and
-        // the claim and the record read it from the same place.
-        let access_scopes = overrides.access_scopes(vec![USER_ADMIN_SCOPE.to_string()]);
+        // the claim and the record read it from the same place. An access token
+        // exchanged for a GRANT is authorized for the scopes that grant carries
+        // instead, which the authorization request asked for and the app client
+        // permitted.
+        let access_scopes = overrides.access_scopes(match granted_scopes {
+            Some(granted) => granted.to_vec(),
+            None => vec![USER_ADMIN_SCOPE.to_string()],
+        });
         let mut access_claims = serde_json::json!({
             "sub": sub,
             "iss": issuer,

@@ -155,6 +155,10 @@ mod locators;
 /// Minting the TOKENS of one sign-in, and resolving the user an access token
 /// names.
 mod token_minting;
+/// The hosted sign-in of a pool's domain: the browser session its pages establish, the
+/// single-use authorization code they hand out, and the proof key its redemption is bound
+/// by.
+mod hosted_ui;
 pub use locators::*;
 pub use access_token_signature::*;
 pub use acr_levels::*;
@@ -178,6 +182,7 @@ pub use identity_providers::*;
 pub use mfa_challenge::*;
 pub use missing_parameter::*;
 pub use openid_discovery::*;
+pub use hosted_ui::*;
 pub use pool_encryption_key::*;
 pub use pool_preconditions::*;
 pub use pool_region_role::*;
@@ -637,6 +642,14 @@ pub const SUB_ATTRIBUTE: &str = "sub";
 /// "the `aws.cognito.signin.user.admin` scope" that "authorizes user
 /// self-service operations".
 pub const USER_ADMIN_SCOPE: &str = "aws.cognito.signin.user.admin";
+
+/// The scope an access token has to carry to read its user's claims at the pool's
+/// USER-INFO endpoint: that endpoint answers "Claims about the authenticated
+/// End-User" for an access token issued under the `openid` scope (OpenID Connect
+/// Core §5.3), which is the scope a hosted grant asks for to receive an identity
+/// token beside the access one
+/// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::openid_claims_user`]).
+pub const OPENID_SCOPE: &str = "openid";
 
 /// The message a self-service operation owes an access token this emulator issued
 /// and has since REVOKED ([`TokenRejection::Revoked`]).
@@ -1812,6 +1825,23 @@ pub struct ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceS
     /// [`Self::end_branding_modification`]: a span, never a stored status, so
     /// nothing is left for a later caller to clean up.
     pub modifying_branding: BTreeSet<(String, String)>,
+    /// The authorization codes a pool's hosted sign-in pages have handed out and
+    /// nothing has redeemed yet ([`AuthorizationCode`]), keyed by the opaque value
+    /// the client presents at the token endpoint.
+    ///
+    /// BOUNDED and swept against the clock, like every other store a caller can
+    /// grow: the ceiling and the eviction are at the growth site in
+    /// [`Self::issue_authorization_code`], and a redemption removes the entry — a
+    /// code is redeemable once.
+    pub authorization_codes: HashMap<String, AuthorizationCode>,
+    /// The browser sessions a pool's hosted sign-in pages have established
+    /// ([`HostedSession`]), keyed by the opaque id the browser carries one by, which
+    /// is what makes a second visit to the authorization endpoint single sign-on and
+    /// what `/logout` ends.
+    ///
+    /// BOUNDED and swept the same way, at the growth site in
+    /// [`Self::start_hosted_session`].
+    pub hosted_sessions: HashMap<String, HostedSession>,
 }
 
 impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {

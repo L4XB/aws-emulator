@@ -22,6 +22,15 @@ pub fn of(uri: &str) -> &str {
     }
 }
 
+/// The QUERY `uri` states, without its `?`, and the empty string for a URI that states none.
+///
+/// The browser-facing pages of a pool's hosted authorization server ([`super::hosted_ui`])
+/// take their request in the query (RFC 6749 §3.1), so the same reader that says which path
+/// was addressed says what was asked there.
+pub fn query(uri: &str) -> &str {
+    uri.split_once('?').map(|(_, query)| query).unwrap_or("")
+}
+
 /// Whether `uri` addresses the ROOT, which is the path every `awsJson` operation of this
 /// service is posted to.
 pub fn addresses_root(uri: &str) -> bool {

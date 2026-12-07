@@ -177,6 +177,11 @@ mod cors_preflight;
 /// endpoints — which the pool's own discovery document announces ([`oauth2::answer`]).
 mod oauth2;
 
+/// The BROWSER-facing endpoints the same domain serves — its authorization endpoint, its
+/// managed sign-in pages, its sign-out endpoint and its error page — which the same document
+/// announces ([`hosted_ui::answer`]).
+mod hosted_ui;
+
 /// Where the CSV upload target of a user import job is served — the OBJECT STORE this
 /// emulator serves, not this endpoint — and the claim boundary that keeps it there
 /// ([`user_import_csv`]).
@@ -372,6 +377,18 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// model declares, answering an error the way this endpoint is recorded answering one
     /// (see [`error_wire`]).
     protocol: error_wire::ErrorWireProtocol,
+    /// The credential store the OAuth2 plane mints a refresh token from.
+    ///
+    /// An operation reaches the emulator's credential store through its own
+    /// `OperationContext`, which is what mints every credential this service hands a caller.
+    /// The grants of a pool's hosted authorization server ([`oauth2`]) are answered at
+    /// [`EmulatedService::override_routing_error`] instead — they name no modelled operation,
+    /// so the router consults this seam for them and there is no operation context to reach —
+    /// so the store those grants mint from is held here, once per service, and the refresh
+    /// token of a hosted sign-in is minted by the emulator's own credential machinery exactly
+    /// as an operation's is (`crate::state::mint_refresh_token`, which hands the caller the
+    /// secret and leaves no credential behind in the store).
+    credentials: ::emulator_server::CredentialStore,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -390,6 +407,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             engine,
             audited,
             protocol: error_wire::ErrorWireProtocol::new(),
+            credentials: ::emulator_server::CredentialStore::default(),
         }
     }
 }
@@ -1428,6 +1446,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // those paths is therefore claimed here, so each endpoint answers where the
             // document said it would.
             || oauth2::is_endpoint(parts)
+            // The BROWSER-facing endpoints of the same hosted authorization server — the
+            // authorization endpoint, the managed sign-in pages, the sign-out endpoint and
+            // the error page — are visited by a browser following the addresses this service
+            // itself published: unsigned, with no `X-Amz-Target`, at the paths the pool's
+            // discovery document announces and the paths these pages redirect to
+            // ([`hosted_ui`]). A request to exactly one of those paths is therefore claimed
+            // here too.
+            || hosted_ui::claims(&*self.engine, parts)
     }
 
     fn override_operation(
@@ -1559,7 +1585,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // So the credential of this plane is checked by the module that owns the plane,
         // which is where the only credential it has is intelligible; the module docs above
         // state the rule.
-        if let Some(answered) = oauth2::answer(&*self.engine, req) {
+        if let Some(answered) = oauth2::answer(&*self.engine, &self.credentials, req) {
+            return Some(answered);
+        }
+        // The BROWSER-facing endpoints of the same hosted authorization server, which the same
+        // document announces and no routing key of this model names: the authorization
+        // endpoint's grants, the managed sign-in pages that authenticate the user authorizing
+        // one, the sign-out endpoint and the error page ([`hosted_ui`]).
+        //
+        // Their caller is a BROWSER rather than a SigV4 principal: it presents the user's own
+        // credential to the sign-in page and the session that sign-in established afterwards,
+        // neither of which this emulator's front door could verify, and the module that owns
+        // the plane verifies both before it issues any grant.
+        if let Some(answered) = hosted_ui::answer(&*self.engine, req) {
             return Some(answered);
         }
         // The CSV upload target of a user import job is NOT answered here: it is an

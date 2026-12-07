@@ -45,6 +45,10 @@
 //!   `client_credentials` answers the machine-to-machine access token of the app client
 //!   itself, carrying the scopes the grant authorizes
 //!   ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::issue_client_token`]).
+//!   `authorization_code` answers the tokens of the sign-in the presented code authorizes —
+//!   the code a pool's hosted sign-in pages handed this app client
+//!   ([`super::hosted_ui`]) — once, since a code is redeemable one time, and only to the app
+//!   client, the callback and the proof key it was issued for.
 //! * **userInfo** (`GET` or `POST`): the claims of the user whose access token the request
 //!   presents as a bearer credential, bounded by the attributes the app client that token was
 //!   issued for may read — the same bound `GetUser` applies to the same user.
@@ -90,6 +94,17 @@ const REFRESH_TOKEN_FIELD: &str = "refresh_token";
 const SCOPE_FIELD: &str = "scope";
 /// The field a revocation states the token it revokes in (RFC 7009 §2.1).
 const TOKEN_FIELD: &str = "token";
+/// The field the authorization-code grant states the code it redeems in (RFC 6749 §4.1.3).
+const CODE_FIELD: &str = "code";
+/// The field that grant states the callback the code was issued for in (RFC 6749 §4.1.3).
+const REDIRECT_URI_FIELD: &str = "redirect_uri";
+/// The field that grant states the proof key the code is bound to in (RFC 7636 §4.5).
+const CODE_VERIFIER_FIELD: &str = "code_verifier";
+
+/// The OAuth2 flow an app client's `AllowedOAuthFlows` has to carry for the
+/// `authorization_code` grant: "`code` Issue a code that your application can exchange for
+/// user pool tokens" (`CreateUserPoolClient` in this service's model).
+const CODE_FLOW: &str = "code";
 
 /// How the scopes of one grant travel: "a list of space-delimited, case-sensitive strings"
 /// (RFC 6749 §3.3).
@@ -247,7 +262,11 @@ pub fn is_endpoint(parts: &::http::request::Parts) -> bool {
 /// none of these endpoints, addresses one with a method it does not answer, or names a
 /// DOMAIN this emulator holds no pool under — each of which keeps whatever answer the caller
 /// would otherwise give.
-pub fn answer<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> Option<RtResponse> {
+pub fn answer<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    credentials: &::emulator_server::CredentialStore,
+    req: &RtRequest,
+) -> Option<RtResponse> {
     let (domain, endpoint) = addressed(request_path(req.uri()))?;
     if !endpoint.answers(req.method()) {
         return None;
@@ -295,7 +314,7 @@ pub fn answer<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> Opti
     };
     let mut guard = state.lock();
     Some(match endpoint {
-        Endpoint::Token => token(&mut guard, &user_pool_id, req, &fields, now),
+        Endpoint::Token => token(&mut guard, &user_pool_id, req, &fields, credentials, now),
         Endpoint::UserInfo => user_info(&guard, &user_pool_id, presented.as_deref(), now),
         Endpoint::Revoke => revoke(&mut guard, &user_pool_id, req, &fields),
     })
@@ -312,10 +331,18 @@ pub fn answer<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> Opti
 ///
 /// Empty for a request naming no host, and a host that names no labels of its own carries no
 /// prefix candidate — an address names no domain.
-fn addressed_domains(req: &RtRequest) -> [Option<&str>; 2] {
-    let Some(host) = req
-        .headers()
-        .get("host")
+///
+/// `pub(super)` because the BROWSER-facing pages of the same authorization server resolve the
+/// pool they answer for the same way ([`super::hosted_ui`]), so one reading of where a
+/// request carries a domain serves both planes.
+pub(super) fn addressed_domains(req: &RtRequest) -> [Option<&str>; 2] {
+    domains_of_host(req.headers().get("host"))
+}
+
+/// The same reading over the `Host` ALONE, for the claiming seam, which is handed the request's
+/// parts rather than the request dispatch builds ([`super::hosted_ui::claims`]).
+pub(super) fn domains_of_host(host: Option<&str>) -> [Option<&str>; 2] {
+    let Some(host) = host
         .map(::service_common::data_plane_addressing::host_only)
         .filter(|host| !host.is_empty())
     else {
@@ -372,7 +399,11 @@ fn unknown_client(endpoint: Endpoint) -> RtResponse {
 /// same-origin-only posture the core applies to every request it serves itself, so this seam
 /// cannot be a hole in that rule; a client that is no browser sets neither header and is
 /// served.
-fn cross_site_browser(req: &RtRequest) -> Option<RtResponse> {
+///
+/// `pub(super)` for the same reason [`addressed_domains`] is: the BROWSER-facing pages of the
+/// same authorization server ([`super::hosted_ui`]) are a form `POST` a page may send
+/// cross-site too, and they apply this one rule rather than a second reading of it.
+pub(super) fn cross_site_browser(req: &RtRequest) -> Option<RtResponse> {
     let header = |name: &str| req.headers().get(name).map(str::trim).filter(|v| !v.is_empty());
     let verdict = ::emulator_server::classify_browser_request(
         header("origin"),
@@ -396,19 +427,37 @@ fn cross_site_browser(req: &RtRequest) -> Option<RtResponse> {
 /// A body this emulator cannot read as a form carries no field, which each endpoint then
 /// refuses for the field it required.
 fn fields_of(req: &RtRequest) -> Vec<(String, String)> {
-    let body = req.body().bytes().unwrap_or_default();
-    ::url::form_urlencoded::parse(body)
+    parsed_form(req.body().bytes().unwrap_or_default())
+}
+
+/// `encoded` read as `application/x-www-form-urlencoded`, in the order it states its fields.
+///
+/// The ONE reader of that encoding in this plane: a request body here
+/// ([`fields_of`]) and a QUERY the browser-facing pages of the same authorization server take
+/// their request in ([`super::hosted_ui`], RFC 6749 §3.1) are the same encoding, so one reader
+/// serves both and neither reads a field the other would not.
+pub(super) fn parsed_form(encoded: &[u8]) -> Vec<(String, String)> {
+    ::url::form_urlencoded::parse(encoded)
         .map(|(name, value)| (name.into_owned(), value.into_owned()))
         .collect()
 }
 
 /// The value of the field `name`, where the request states a non-empty one.
-fn field<'f>(fields: &'f [(String, String)], name: &str) -> Option<&'f str> {
+///
+/// `pub(super)` for the reason [`parsed_form`] is: the browser-facing pages of the same
+/// authorization server read their parameters with it too.
+pub(super) fn field<'f>(fields: &'f [(String, String)], name: &str) -> Option<&'f str> {
+    stated_field(fields, name).filter(|value| !value.is_empty())
+}
+
+/// The value of the field `name` AS STATED, empty or not: a field a request carried empty is a
+/// field it carried, which is what tells a SUBMITTED sign-in form from a visited page
+/// ([`super::hosted_ui`]).
+pub(super) fn stated_field<'f>(fields: &'f [(String, String)], name: &str) -> Option<&'f str> {
     fields
         .iter()
         .find(|(stated, _)| stated == name)
         .map(|(_, value)| value.as_str())
-        .filter(|value| !value.is_empty())
 }
 
 /// The credential `req` presents in the `Authorization` header under `scheme`, where it
@@ -473,6 +522,7 @@ fn token(
     user_pool_id: &str,
     req: &RtRequest,
     fields: &[(String, String)],
+    credentials: &::emulator_server::CredentialStore,
     now: ::std::time::SystemTime,
 ) -> RtResponse {
     let Some(credential) = authenticated_client(req, fields) else {
@@ -501,13 +551,101 @@ fn token(
         CLIENT_CREDENTIALS_GRANT => {
             client_credentials_grant(state, user_pool_id, &client_id, fields, now)
         }
-        // A code is handed out by the hosted sign-in pages, and this authorization server has
-        // issued none: the code the request presents authorizes nothing here, which is the
-        // same answer a code that was never issued earns anywhere (RFC 6749 §5.2
-        // `invalid_grant`).
-        AUTHORIZATION_CODE_GRANT => error(400, INVALID_GRANT, None),
+        // The code a pool's hosted sign-in pages handed this app client
+        // ([`crate::service::hosted_ui`]), exchanged for the tokens of the sign-in that
+        // authorized it.
+        AUTHORIZATION_CODE_GRANT => {
+            authorization_code_grant(state, user_pool_id, &client_id, fields, credentials, now)
+        }
         _ => error(400, UNSUPPORTED_GRANT_TYPE, None),
     }
+}
+
+/// The `authorization_code` grant: the tokens of the sign-in the presented code authorizes.
+///
+/// "The authorization code grant ... exchanges an authorization code for user pool tokens"
+/// (Amazon Cognito Developer Guide, "Token endpoint"), and what the code authorizes is what
+/// the hosted sign-in pages recorded with it
+/// ([`crate::state::AuthorizationCode`]): one app client, one callback, one user and one set
+/// of scopes. Every reading is RFC 6749 §4.1.3's, and each one that fails is the
+/// `invalid_grant` of §5.2, since none of them authorizes the request:
+///
+/// * a value this authorization server issued no code for, one it has already redeemed — "the
+///   client MUST NOT use the authorization code more than once" (§4.1.2), which is why the
+///   redemption REMOVES it — and one the clock has expired;
+/// * a code issued to ANOTHER app client of the same pool, which this request is not;
+/// * a `redirect_uri` other than the one the code was issued for, which §4.1.3 requires to be
+///   "identical";
+/// * a proof key the code is bound to and the request does not satisfy (RFC 7636 §4.6).
+fn authorization_code_grant(
+    state: &mut State,
+    user_pool_id: &str,
+    client_id: &str,
+    fields: &[(String, String)],
+    credentials: &::emulator_server::CredentialStore,
+    now: ::std::time::SystemTime,
+) -> RtResponse {
+    let Some(code) = field(fields, CODE_FIELD) else {
+        return error(400, INVALID_REQUEST, None);
+    };
+    let serves_grant = state
+        .pool(user_pool_id)
+        .and_then(|pool| pool.clients.get(client_id))
+        .map(|client| {
+            client.allowed_oauth_flows_user_pool_client
+                && client
+                    .allowed_oauth_flows
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|flow| flow == CODE_FLOW)
+        });
+    if serves_grant != Some(true) {
+        // The grant is not one this app client was configured for, which is the
+        // "authorization grant type ... not authorized for this client" of RFC 6749 §5.2.
+        return error(400, "unauthorized_client", None);
+    }
+    // Taken out of the store whatever the rest of the reading decides: the code has been
+    // used, so it is redeemable no longer.
+    let Some(granted) = state.redeem_authorization_code(code, now) else {
+        return error(400, INVALID_GRANT, None);
+    };
+    if granted.user_pool_id != user_pool_id || granted.client_id != client_id {
+        return error(400, INVALID_GRANT, None);
+    }
+    // "`redirect_uri` REQUIRED, if the `redirect_uri` parameter was included in the
+    // authorization request ..., and their values MUST be identical" (RFC 6749 §4.1.3), so a
+    // grant the authorization request named an address for is redeemable only by an exchange
+    // that names the same one, and one it named none for — answered at the app client's own
+    // default — owes nothing here.
+    let states_redirect_uri = field(fields, REDIRECT_URI_FIELD);
+    if granted.redirect_uri_stated
+        && states_redirect_uri != Some(granted.redirect_uri.as_str())
+    {
+        return error(400, INVALID_GRANT, None);
+    }
+    if states_redirect_uri.is_some_and(|stated| stated != granted.redirect_uri) {
+        return error(400, INVALID_GRANT, None);
+    }
+    if !crate::state::proof_key_satisfied(&granted, field(fields, CODE_VERIFIER_FIELD)) {
+        return error(400, INVALID_GRANT, None);
+    }
+    let Some(result) = state.issue_authorized_code_tokens(&granted, now, credentials) else {
+        return error(400, INVALID_GRANT, None);
+    };
+    let mut answered = ::serde_json::Map::new();
+    if let Some(access_token) = result.access_token {
+        answered.insert("access_token".to_string(), access_token.into());
+    }
+    if let Some(id_token) = result.id_token {
+        answered.insert("id_token".to_string(), id_token.into());
+    }
+    if let Some(refresh_token) = result.refresh_token {
+        answered.insert("refresh_token".to_string(), refresh_token.into());
+    }
+    answered.insert("token_type".to_string(), BEARER_TOKEN_TYPE.into());
+    answered.insert("expires_in".to_string(), result.expires_in.into());
+    answered_json(200, ::serde_json::Value::Object(answered))
 }
 
 /// The `refresh_token` grant: new ID and access tokens for the sign-in the presented refresh
@@ -638,6 +776,11 @@ fn client_credentials_grant(
 /// each attribute the app client that token was issued for may read — the same bound `GetUser`
 /// applies to the same user ([`crate::state::UserPoolClient::reads_attribute`]).
 ///
+/// WHICH access tokens read them is the OpenID Connect reading of this endpoint
+/// ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::openid_claims_user`]):
+/// a token issued under the `openid` scope, which is what a hosted grant of this
+/// authorization server asks for, and a token of a sign-in made through this API.
+///
 /// A pure READ: the token is resolved against the clock and nothing is written.
 fn user_info(
     state: &State,
@@ -648,7 +791,7 @@ fn user_info(
     let Some(access_token) = presented else {
         return error(401, INVALID_TOKEN, Some(AuthScheme::Bearer));
     };
-    let Ok((pool, user)) = state.signed_in_user(access_token, now) else {
+    let Some((pool, user)) = state.openid_claims_user(access_token, now) else {
         return error(401, INVALID_TOKEN, Some(AuthScheme::Bearer));
     };
     // The token has to be one of THIS pool's: a token of another pool of the same emulator
@@ -780,7 +923,11 @@ fn server_fault_status() -> StatusCode {
 
 /// Set one response header, dropping a value the wire cannot carry rather than turning an
 /// answered request into a transport failure.
-fn set_header(response: &mut RtResponse, name: &'static str, value: &str) {
+///
+/// `pub(super)` so the browser-facing pages of the same authorization server
+/// ([`super::hosted_ui`]) set their `Location`, their media type and their session cookie the
+/// same way.
+pub(super) fn set_header(response: &mut RtResponse, name: &'static str, value: &str) {
     if let Err(refused) = response.headers_mut().try_insert(name, value.to_string()) {
         ::tracing::info!(
             header = name,

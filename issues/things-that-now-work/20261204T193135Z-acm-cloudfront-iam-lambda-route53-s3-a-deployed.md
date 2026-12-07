@@ -7,6 +7,47 @@ Issue-Commit: 6f7be74554f3a5a00f9f6795a4444f357525f788
 
 # acm__cloudfront__iam__lambda__route53__s3: a Deployed distribution's alternate domain name never answers at the edge, so the ACM viewer certificate and signed-URL enforcement are unreachable
 
+## Resolution
+
+The certificate half of this cause is implemented: a distribution's edge now terminates a
+viewer's TLS under the certificate its `ViewerCertificate` names, for the names that
+certificate covers, instead of under the emulator's own one process certificate
+(`services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/src/state/presented_certificate.rs`
+and the handshake decision in `src/state/edge_endpoint.rs`). A connection group's routing
+endpoint does the same with the certificate a tenant's `Customizations` name. Pinned by
+`tests/all/edge_presented_viewer_certificate.rs`, where a real `rustls` client that trusts only
+the authority which signed the certificate asks for the alternate domain name, is answered under
+that very leaf byte for byte, and then meets both outcomes of the private-content gate on that
+session — `403` with `<Code>MissingKey</Code>` unsigned, the origin's `200` under a canned-policy
+signature.
+
+What the replayed unit still stops on was MEASURED in the environment this report was filed
+from, by temporarily encoding what the emulator holds into a value the check reads back and by
+answering every request on the edge listener with the status and document the check polls for:
+
+* the address the distribution publishes is `127.0.0.1:<port>` — the authority of the listener
+  this emulator opened for that distribution (measured through the configuration echo the check
+  asserts before its poll);
+* with every handshake admitted and every request on that listener answered `403` with
+  `<Code>MissingKey</Code>`, the check's poll still never observes it, so no viewer request of
+  this check reaches that listener at all and nothing the edge data plane answers is observable
+  by it;
+* the same holds with the handshake handed to the core's own TLS server, so the client does not
+  accept a session whose certificate does not cover the name it asked for.
+
+That leaves one thing between this check and a verdict, and it is not in this service: the core
+owns exactly ONE process certificate (`vendor/server/src/tls_certificate_authority.rs`), a
+self-signed leaf covering `localhost`, `127.0.0.1`, `::1` and the operator's bind address. It is
+not a certificate authority, its key never leaves that crate, `covering` is crate-private and
+takes only IP addresses, and its names are fixed on first use — so no service can obtain, for a
+DNS name it publishes for a resource, a certificate that chains to the root a client of this
+emulator is given. A client that verifies the certificate it is answered with can therefore
+complete no handshake for a customer domain name, whichever service serves it (the same shape as
+the open load-balancer and custom-domain reports). The core change that would close it: let the
+process authority ISSUE a leaf for the names a service publishes — a certificate authority plus
+something like `TlsUpgrader::accept_presenting(names)` — so a per-resource listener can terminate
+TLS under a certificate the emulator's own published `ca.pem` covers.
+
 > _Note: this issue was identified against the code base at commit `6f7be74554f3a5a00f9f6795a4444f357525f788`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

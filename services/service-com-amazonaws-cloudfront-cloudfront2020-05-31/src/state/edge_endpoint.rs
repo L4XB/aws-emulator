@@ -28,12 +28,15 @@
 //! give it ([`super::ComAmazonawsCloudfrontCloudfront20200531State::allocate_domain_name`]) —
 //! the honest answer where this emulator has nothing to dial.
 //!
-//! WHICH viewers an address admits over TLS is the address's own
-//! ([`EdgeTarget::presents_a_certificate_for`]): a handshake completes only for a server name
-//! the address presents a certificate for, and every other name is refused in the handshake
+//! WHICH viewers an address admits over TLS, and under WHICH certificate, is the address's own
+//! ([`EdgeTarget::answers_the_handshake`]): a handshake completes only for a server name the
+//! address presents a certificate for, and every other name is refused in the handshake
 //! itself. A connection group's certificates are its TENANTS' own — the routing endpoint is
 //! only the address their domains are pointed at — so a viewer that addresses the routing
-//! endpoint itself gets no TLS session there at all.
+//! endpoint itself gets no TLS session there at all. A name the certificate the configuration
+//! NAMES covers is served under that very certificate ([`super::presented_certificate`]),
+//! because a viewer verifies the name it asked for against the certificate it is answered
+//! with.
 //!
 //! What makes the published name REACH its distribution is that the emulator answers on it
 //! wherever a request states it: the edge resolves a viewer request by the name the
@@ -48,10 +51,11 @@
 //!
 //! A viewer reaches either address over HTTP or over HTTPS — "viewers can use HTTP or
 //! HTTPS" is what `ViewerProtocolPolicy` is about — so both are served at that one address:
-//! the connection's first byte says which the client opened with, and a TLS record is handed
-//! to the core's own TLS server before the request is read
-//! ([`::service_common::in_band_tls`], so this service never touches a key or a
-//! certificate).
+//! the connection's first byte says which the client opened with, and a TLS record is handed to
+//! a TLS server before the request is read ([`::service_common::in_band_tls`]) — the core's
+//! own, or this address's own for a name the certificate the resource names covers, which is
+//! the one case where a key reaches this service at all and it is taken off the shared
+//! directory the certificate's holder published it to.
 //!
 //! The listener is the ADDRESS, not the data plane: everything a viewer request is answered
 //! BY — resolving the distribution, the geographic restriction, the cache behaviour, the
@@ -117,6 +121,8 @@ use std::time::Duration;
 use ::bytes::Bytes;
 use ::emulator_server::{listener_caps, BrowserVerdict, ListenerConn, RemoteOrigins, TlsUpgrader};
 use ::http_body_util::{BodyExt as _, Full, Limited};
+use ::service_common::acm_certificate_key_material::CertificateKeyMaterialDirectory;
+use ::service_common::in_band_tls::AnsweredBy;
 use ::smithy_server_runtime::EmbeddedEmulator;
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use aws_smithy_runtime_api::client::http::HttpConnector;
@@ -209,10 +215,58 @@ trait EdgeTarget: Send + Sync + 'static {
     /// The edge terminates a viewer's TLS under a certificate for the name that viewer asked
     /// for, so this decides which handshakes complete at all: a name no certificate of this
     /// address covers is refused during the handshake
-    /// ([`::service_common::in_band_tls::negotiated_scheme_for_covered_names`]) and the
+    /// ([`::service_common::in_band_tls::negotiated_scheme_answering`]) and the
     /// connection carries no HTTP. It says nothing about the `http://` half of the address,
     /// where no certificate is presented and no name is asked for.
     fn presents_a_certificate_for(&self, server_name: Option<&str>) -> bool;
+
+    /// The ARN of the certificate this address PRESENTS for the server name `server_name` — the
+    /// one the resource reached under that name names — or `None` for a resource that names
+    /// none.
+    ///
+    /// A certificate is another service's resource, so the ARN is all this service's own
+    /// records hold of it; the material a handshake needs is read from the shared directory the
+    /// holding service publishes it to ([`Self::key_material`]).
+    fn presented_certificate_arn(&self, server_name: &str) -> Option<String>;
+
+    /// The shared directory the serving material of the account's certificates lives in
+    /// ([`super::presented_certificate`]), as the create that opened this listener took it off
+    /// the engine.
+    fn key_material(&self) -> &::engine::ServiceState<CertificateKeyMaterialDirectory>;
+
+    /// WHOSE TLS server answers a viewer's handshake asking for `server_name`, and under which
+    /// certificate.
+    ///
+    /// The composition of the two readings above, stated ONCE so a distribution's own address
+    /// and a connection group's routing endpoint cannot differ in it:
+    ///
+    /// * a name this address presents no certificate for at all is refused in the handshake
+    ///   ([`Self::presents_a_certificate_for`]), so the connection carries no HTTP;
+    /// * a name covered by the certificate this address NAMES, whose serving material the
+    ///   holding service has published, is answered HERE under that certificate — a viewer
+    ///   verifies the name it asked for against the certificate it is answered with, so an
+    ///   alternate domain name is served only when the certificate the configuration named is
+    ///   the one presented;
+    /// * every other admitted name — the addresses of the interface the listener is bound on, a
+    ///   client that asks for no name, and a certificate this emulator holds no material for —
+    ///   is answered by the core's own TLS server under the emulator's own certificate, exactly
+    ///   as every address of this service was answered before.
+    fn answers_the_handshake(&self, server_name: Option<&str>) -> AnsweredBy {
+        if !self.presents_a_certificate_for(server_name) {
+            return AnsweredBy::NoCertificate;
+        }
+        let presented = server_name
+            .and_then(|name| self.presented_certificate_arn(name).map(|arn| (name, arn)))
+            .and_then(|(name, arn)| {
+                super::presented_certificate::presented_material(self.key_material(), &arn, name)
+            })
+            .as_ref()
+            .and_then(super::presented_certificate::presenting);
+        match presented {
+            Some(config) => AnsweredBy::ThisAddress(config),
+            None => AnsweredBy::TheCore,
+        }
+    }
 
     /// This service's own records, which is where everything this address decides is read
     /// from.
@@ -310,6 +364,9 @@ struct ServedDistribution {
     /// This service's own records, read for what the distribution this address serves
     /// GRANTS ([`EdgeTarget::granted_origins`]). Read, never written.
     state: ::engine::ServiceState<super::ComAmazonawsCloudfrontCloudfront20200531State>,
+    /// The serving material of the account's certificates, read for the certificate this
+    /// distribution's `ViewerCertificate` names ([`EdgeTarget::answers_the_handshake`]).
+    key_material: ::engine::ServiceState<CertificateKeyMaterialDirectory>,
     /// The grants already announced ([`EdgeTarget::announce`]).
     announced: Mutex<BTreeSet<String>>,
 }
@@ -357,6 +414,29 @@ impl EdgeTarget for ServedDistribution {
         })
     }
 
+    /// The certificate a distribution's own address presents is the one its own
+    /// `ViewerCertificate` names — "the Amazon Resource Name (ARN) of the ACM certificate" it
+    /// serves its alternate domain names under — whatever name the viewer asked for: ONE
+    /// distribution is served here, so there is one configuration to read it from.
+    fn presented_certificate_arn(&self, _server_name: &str) -> Option<String> {
+        let id = self.distribution.get()?;
+        let store = self.state.lock();
+        store
+            .distributions
+            .get(id)?
+            .config
+            .viewer_certificate
+            .as_ref()?
+            .acm_certificate_arn
+            .as_ref()
+            .map(|arn| arn.trim().to_string())
+            .filter(|arn| !arn.is_empty())
+    }
+
+    fn key_material(&self) -> &::engine::ServiceState<CertificateKeyMaterialDirectory> {
+        &self.key_material
+    }
+
     fn records(
         &self,
     ) -> &::engine::ServiceState<super::ComAmazonawsCloudfrontCloudfront20200531State> {
@@ -386,6 +466,9 @@ struct ServedConnectionGroup {
     /// This service's own records, the single source of truth for which tenant a domain is
     /// routed to.
     state: ::engine::ServiceState<super::ComAmazonawsCloudfrontCloudfront20200531State>,
+    /// The serving material of the account's certificates, read for the certificate the tenant
+    /// a viewer's domain reaches names ([`EdgeTarget::answers_the_handshake`]).
+    key_material: ::engine::ServiceState<CertificateKeyMaterialDirectory>,
     /// The grants already announced ([`EdgeTarget::announce`]).
     announced: Mutex<BTreeSet<String>>,
 }
@@ -439,6 +522,28 @@ impl EdgeTarget for ServedConnectionGroup {
     /// while the certificate covers the domain either way.
     fn presents_a_certificate_for(&self, server_name: Option<&str>) -> bool {
         server_name.is_some_and(|name| self.with_routed_tenant(name, |_tenant| ()).is_some())
+    }
+
+    /// The certificate a routing endpoint presents for a tenant's domain is the TENANT's own:
+    /// `Customizations$Certificate` is "the Certificate Manager (ACM) certificate" the tenant
+    /// overrides its distribution's with, so it is read off the tenant the viewer's domain
+    /// reaches — through the one lookup the handshake and the request served afterwards share.
+    ///
+    /// A tenant whose customizations name no certificate names none here: the CloudFront
+    /// managed certificate a tenant may request instead is this service's own record, which no
+    /// shared material directory holds a key for.
+    fn presented_certificate_arn(&self, server_name: &str) -> Option<String> {
+        self.with_routed_tenant(server_name, |tenant| {
+            tenant
+                .customization_certificate_arn()
+                .map(|arn| arn.trim().to_string())
+                .filter(|arn| !arn.is_empty())
+        })
+        .flatten()
+    }
+
+    fn key_material(&self) -> &::engine::ServiceState<CertificateKeyMaterialDirectory> {
+        &self.key_material
     }
 
     fn records(
@@ -552,6 +657,7 @@ async fn open_edge_endpoint<Eng: Send + Sync + 'static>(
         distribution: Arc::clone(&resource),
         address: Arc::clone(&address),
         state: shared.state(),
+        key_material: shared.state(),
         announced: Mutex::new(BTreeSet::new()),
     };
     open(shared, callback, resource, address, Arc::new(target)).await
@@ -575,6 +681,7 @@ pub async fn open_connection_group_endpoint<Eng: Send + Sync + 'static>(
         group: Arc::clone(&resource),
         address: Arc::clone(&address),
         state: shared.state(),
+        key_material: shared.state(),
         announced: Mutex::new(BTreeSet::new()),
     };
     open(shared, callback, resource, address, Arc::new(target)).await
@@ -651,8 +758,8 @@ impl ::emulator_server::NativeHandler for EdgeFrontDoor {
 ///
 /// The encryption is negotiated in band first ([`::service_common::in_band_tls`]), so one
 /// address serves the `http://` and the `https://` a viewer may dial — and the `https://`
-/// only for a server name this address presents a certificate for
-/// ([`EdgeTarget::presents_a_certificate_for`]), every other name being refused in the
+/// only for a server name this address presents a certificate for, under whichever TLS server
+/// presents it ([`EdgeTarget::answers_the_handshake`]), every other name being refused in the
 /// handshake. HTTP/1.1 only, as
 /// the emulator's own front door offers: every request is fully buffered, so nothing
 /// relies on HTTP/2 streaming. The header-read deadline and the body ceiling are the
@@ -669,12 +776,13 @@ async fn serve_connection(
     // request it is handed ([`forwarded`]), which is where the edge reads the viewer's
     // scheme from.
     let Some((conn, encrypted)) =
-        ::service_common::in_band_tls::negotiated_scheme_for_covered_names(conn, upgrader, {
-            // WHICH server names this address presents a certificate for is the address's own
-            // ([`EdgeTarget::presents_a_certificate_for`]); the handshake refusal for every
-            // other name is the shared reading's.
+        ::service_common::in_band_tls::negotiated_scheme_answering(conn, upgrader, {
+            // WHICH server names this address presents a certificate for, and WHOSE TLS
+            // server presents it, is the address's own
+            // ([`EdgeTarget::answers_the_handshake`]); the handshake refusal for every other
+            // name is the shared reading's.
             let named = Arc::clone(&target);
-            move |server_name| named.presents_a_certificate_for(server_name)
+            move |server_name| named.answers_the_handshake(server_name)
         })
         .await
     else {

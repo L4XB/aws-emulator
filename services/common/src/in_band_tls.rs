@@ -31,6 +31,12 @@
 //! handshake ITSELF rather than lending it to the core's one process certificate
 //! ([`negotiated_presenting`]) — the same sniff and the same replay, with that service's own
 //! TLS server on the other side of them.
+//!
+//! An address that does BOTH — its resource's own certificate for the names that certificate
+//! covers, the core's for the addresses the listener is bound on — decides it per handshake
+//! from the name the hello asked for ([`negotiated_scheme_answering`]), which is that same
+//! reading with the refusal, the core's server and its own all three reachable from one
+//! decision.
 
 use ::std::pin::Pin;
 use ::std::task::{Context, Poll};
@@ -140,7 +146,24 @@ pub async fn negotiated_presenting(
     if first[0] != TLS_RECORD_FIRST_BYTE {
         return Some(prefixed);
     }
-    let acceptor = ::tokio_rustls::TlsAcceptor::from(presented?);
+    accepted_presenting(&mut within, prefixed, presented?).await
+}
+
+/// Run the server side of ONE handshake on `prefixed` under `presented` — the TLS server of the
+/// address itself — inside the reading's own deadline `within`, and answer the decrypted stream.
+///
+/// Stated once, because two readings here end in it: the whole-connection one
+/// ([`negotiated_presenting`]) and the per-name one that chose this address's own server for the
+/// name a hello asked for ([`negotiated_scheme_answering`]).
+///
+/// `None` for a handshake that did not complete and for one that did not complete in time: in
+/// each case there is nothing to serve on the connection.
+async fn accepted_presenting(
+    within: &mut ReadingDeadline,
+    prefixed: ListenerConn,
+    presented: ::std::sync::Arc<::rustls::ServerConfig>,
+) -> Option<ListenerConn> {
+    let acceptor = ::tokio_rustls::TlsAcceptor::from(presented);
     match within.step(acceptor.accept(prefixed)).await {
         Some(Ok(stream)) => Some(Box::new(stream) as ListenerConn),
         Some(Err(error)) => {
@@ -338,12 +361,69 @@ impl DeadlineKeeper {
 /// client that did not get through the reading within its deadline ([`ReadingDeadline`]): in
 /// each case there is nothing to serve on the connection.
 pub async fn negotiated_scheme_for_covered_names<Covers>(
-    mut conn: ListenerConn,
+    conn: ListenerConn,
     upgrader: Option<TlsUpgrader>,
     covers: Covers,
 ) -> Option<(ListenerConn, bool)>
 where
     Covers: FnOnce(Option<&str>) -> bool,
+{
+    negotiated_scheme_answering(conn, upgrader, |asked_for| match covers(asked_for) {
+        true => AnsweredBy::TheCore,
+        false => AnsweredBy::NoCertificate,
+    })
+    .await
+}
+
+/// WHICH TLS server answers one handshake, decided by the server name the hello asked for.
+///
+/// An address whose certificates are the core's for some names and its RESOURCE's own for
+/// others answers this per handshake: the name a viewer asked for decides both whether there
+/// is a certificate for it at all and whose server presents it.
+pub enum AnsweredBy {
+    /// Nobody: this address holds no certificate for the name asked for, so the handshake is
+    /// refused with the fatal `handshake_failure` alert and no session.
+    NoCertificate,
+    /// The core's own TLS server, under the one certificate every listener of this process
+    /// presents.
+    TheCore,
+    /// This address's own TLS server, presenting the certificate its resource names.
+    ThisAddress(::std::sync::Arc<::rustls::ServerConfig>),
+}
+
+/// Which server answers, and nothing of the certificate it would present: the configuration
+/// carries a signing key, so no formatter of this type can reach one.
+impl ::std::fmt::Debug for AnsweredBy {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        let answered = match self {
+            Self::NoCertificate => "NoCertificate",
+            Self::TheCore => "TheCore",
+            Self::ThisAddress(_presented) => "ThisAddress",
+        };
+        formatter.write_str(answered)
+    }
+}
+
+/// [`negotiated_scheme_for_covered_names`] for an address that presents a certificate of its
+/// RESOURCE's own for some of the names it serves and lends the rest to the core.
+///
+/// The same reading, with the one step in front of the handshake widened from a yes/no to
+/// WHOSE server answers it ([`AnsweredBy`]): the server name the hello asks for is read once
+/// and handed to `decide`, and the handshake is then refused, lent to the core's own TLS
+/// server, or run here under the configuration `decide` chose. Every byte read while deciding
+/// is replayed either way, so the sniff and the replay stay written once.
+///
+/// `None` for a client that sent nothing, for a read that failed, for a hello this reading
+/// could not read, for a handshake it refused, for one that did not complete, and for a client
+/// that did not get through the reading within its deadline ([`ReadingDeadline`]): in each case
+/// there is nothing to serve on the connection.
+pub async fn negotiated_scheme_answering<Decide>(
+    mut conn: ListenerConn,
+    upgrader: Option<TlsUpgrader>,
+    decide: Decide,
+) -> Option<(ListenerConn, bool)>
+where
+    Decide: FnOnce(Option<&str>) -> AnsweredBy,
 {
     // ONE deadline for the whole reading, so a client that sends its hello one byte at a time
     // cannot extend it per chunk.
@@ -381,7 +461,8 @@ where
             Some(Ok(read)) => buffered.extend_from_slice(&chunk[..read]),
         }
     };
-    if !covers(server_name.as_deref()) {
+    let answered = decide(server_name.as_deref());
+    if matches!(answered, AnsweredBy::NoCertificate) {
         // The name a hello asks for that an address holds no certificate for is the one
         // outcome of this reading a client cannot tell from a network failure, so it is
         // recorded beside the ones below.
@@ -393,18 +474,30 @@ where
         refuse_the_handshake(&mut conn, &buffered, &mut within).await;
         return None;
     }
-    let upgrader = upgrader?;
-    // Every byte read while deciding is replayed, so the core's TLS server reads the hello as
-    // the client sent it. ALPN `None`: a client of such a plane offers `http/1.1` or nothing,
-    // and what follows is HTTP/1.1 either way.
+    // Every byte read while deciding is replayed, so whichever TLS server runs the handshake
+    // reads the hello as the client sent it. ALPN `None`: a client of such a plane offers
+    // `http/1.1` or nothing, and what follows is HTTP/1.1 either way.
     let prefixed: ListenerConn = Box::new(Prefixed::new(buffered, conn));
-    match within.step(upgrader.accept(prefixed, None)).await {
-        Some(Ok((upgraded, _negotiated))) => Some((upgraded, true)),
-        Some(Err(error)) => {
-            ::tracing::debug!(%error, "a TLS handshake on a data-plane listener was not completed");
-            None
+    match answered {
+        // Already refused above; stated so the match is exhaustive over the decision.
+        AnsweredBy::NoCertificate => None,
+        AnsweredBy::TheCore => {
+            let upgrader = upgrader?;
+            match within.step(upgrader.accept(prefixed, None)).await {
+                Some(Ok((upgraded, _negotiated))) => Some((upgraded, true)),
+                Some(Err(error)) => {
+                    ::tracing::debug!(
+                        %error,
+                        "a TLS handshake on a data-plane listener was not completed"
+                    );
+                    None
+                }
+                None => None,
+            }
         }
-        None => None,
+        AnsweredBy::ThisAddress(presented) => accepted_presenting(&mut within, prefixed, presented)
+            .await
+            .map(|conn| (conn, true)),
     }
 }
 

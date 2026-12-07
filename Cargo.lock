@@ -13415,6 +13415,7 @@ dependencies = [
  "reqwest",
  "rquickjs",
  "rust_iso3166",
+ "rustls",
  "serde_json",
  "service-com-amazonaws-acm-certificatemanager",
  "service-com-amazonaws-cloudfrontkeyvaluestore-cloudfrontkeyvaluestore",

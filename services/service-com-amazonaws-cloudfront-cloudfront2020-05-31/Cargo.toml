@@ -62,6 +62,13 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # which hosts it covers — is the record of the service that HOLDS it, read over the shared
 # engine (`state::viewer_certificate`).
 service-com-amazonaws-acm-certificatemanager = { workspace = true }
+# The TLS server an edge address answers a VIEWER's handshake with when the distribution's
+# `ViewerCertificate` names a certificate this emulator holds serving material for: the
+# certificate the viewer asked for by name has to be the one presented, which the core's one
+# process certificate cannot be (`state::presented_certificate`). The TLS implementation this
+# workspace already terminates every handshake with, at the workspace's own version, so no
+# second one arrives with this declaration.
+rustls = { workspace = true }
 # The CloudWatch store the EDGE publishes the per-distribution metrics of the viewer
 # requests it serves to (the `AWS/CloudFront` namespace, `service::edge_metrics`).
 # CloudWatch refuses a `PutMetricData` into a reserved `AWS/` namespace, so a service's own

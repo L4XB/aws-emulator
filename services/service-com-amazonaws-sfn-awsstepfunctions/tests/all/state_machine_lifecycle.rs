@@ -318,6 +318,22 @@ pub(crate) async fn start_execution(
     string(&started, "executionArn")
 }
 
+/// Give the state machine `state_machine_arn` names a run that has NOT completed, which
+/// is the one thing a deletion of it waits for: "a state machine is deleted only when all
+/// its executions are completed", so a state machine carrying one is reported `DELETING`
+/// from the delete rather than removed by it. Answers the execution's ARN.
+///
+/// `pub(crate)`, not private: `tests/all/main.rs` makes every suite of this target one
+/// crate, so a sibling suite that has to observe a deletion IN PROGRESS starts its run
+/// through this helper rather than carrying a second copy of the condition.
+pub(crate) async fn start_a_run_the_deletion_waits_for(
+    emulator: &Emulator,
+    state_machine_arn: &str,
+    name: &str,
+) -> String {
+    start_execution(emulator, state_machine_arn, name, "{}").await
+}
+
 pub(crate) async fn describe_execution(emulator: &Emulator, execution_arn: &str) -> Value {
     emulator
         .ok(
@@ -2042,8 +2058,10 @@ async fn stop_execution_aborts_a_running_execution() {
 // Deleting
 // ---------------------------------------------------------------------------
 
-/// `DeleteStateMachine` is asynchronous: the record reports `DELETING` from the
-/// call and is gone — with its executions — once the clock makes the removal due.
+/// `DeleteStateMachine` is asynchronous for as long as a run of the state machine
+/// has not completed ("a state machine is deleted only when all its executions are
+/// completed"): the record reports `DELETING` from the call and is gone — with its
+/// executions — once the termination those runs are owed falls due.
 #[tokio::test]
 async fn delete_state_machine_reports_deleting_then_removes_the_record() {
     let emulator = Emulator::new();

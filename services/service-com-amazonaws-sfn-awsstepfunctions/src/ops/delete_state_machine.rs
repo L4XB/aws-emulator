@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteStateMachine
-//! IMPLEMENTED: begins the documented asynchronous deletion — the state machine
-//! reports `DELETING` from this call and is removed from [`crate::state`] once the
-//! clock makes the removal due.
+//! IMPLEMENTED: performs the documented deletion — the state machine is removed from
+//! [`crate::state`] by this call when nothing is left for the deletion to wait for, and
+//! otherwise reports `DELETING` until the clock makes that wait's end due.
 //!
 //! A request this operation cannot serve is refused with one of the operation's own
 //! modelled errors; it never answers 501.
@@ -203,10 +203,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle(now);
         // "This is an asynchronous operation. It sets the state machine's status to
-        // DELETING and begins the deletion process." Deleting an ARN the store does
-        // not hold is a success all the same: the operation models no
-        // `StateMachineDoesNotExist`, and the post-condition the caller asked for
-        // already holds.
+        // DELETING and begins the deletion process", and "a state machine is deleted
+        // only when all its executions are completed" — so what the deletion waits for
+        // is that condition, and a state machine with nothing unfinished on it is
+        // removed here ([`crate::state::ComAmazonawsSfnAwsstepfunctionsState::begin_delete_state_machine`]).
+        // Deleting an ARN the store does not hold is a success all the same: the
+        // operation models no `StateMachineDoesNotExist`, and the post-condition the
+        // caller asked for already holds.
         store.begin_delete_state_machine(&input.state_machine_arn, now);
 
         Ok(DeleteStateMachineOutput {})

@@ -31,8 +31,8 @@ use service_com_amazonaws_sfn_awsstepfunctions::state::{
 };
 
 use crate::state_machine_lifecycle::{
-    create_machine, discriminated, string, Emulator, HELLO_DEFINITION, PAST_THE_DELETE_DELAY,
-    ROLE_ARN,
+    create_machine, discriminated, start_a_run_the_deletion_waits_for, string, Emulator,
+    HELLO_DEFINITION, ROLE_ARN,
 };
 
 /// Every value `LogLevel` declares, from the model
@@ -703,6 +703,10 @@ async fn update_state_machine_refuses_what_it_cannot_serve() {
     let emulator = Emulator::new();
     let arn = create_machine(&emulator, "refusals", HELLO_DEFINITION).await;
     let deleting = create_machine(&emulator, "refusals-deleting", HELLO_DEFINITION).await;
+    // "A state machine is deleted only when all its executions are completed": the state
+    // machine carries a run that has not completed, so its deletion is IN PROGRESS, which
+    // is the state the row below is about.
+    start_a_run_the_deletion_waits_for(&emulator, &deleting, "refusals-deleting-held").await;
     emulator
         .ok("DeleteStateMachine", &json!({ "stateMachineArn": &deleting }))
         .await;
@@ -755,9 +759,9 @@ async fn update_state_machine_refuses_what_it_cannot_serve() {
         "a refused update mints no revision, got {described:?}"
     );
 
-    // Once the deletion the clock owed has happened, the update is the modelled
-    // "does not exist" rather than "is being deleted".
-    std::thread::sleep(PAST_THE_DELETE_DELAY);
+    // Once the deletion has gone through, the update is the modelled "does not exist"
+    // rather than "is being deleted". The wait is for the RECORD, never for a span.
+    crate::error_messages::poll_until_absent(&emulator, &deleting).await;
     let (status, code) = emulator
         .err(
             "UpdateStateMachine",

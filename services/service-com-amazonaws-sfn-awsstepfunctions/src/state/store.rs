@@ -151,6 +151,10 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
     /// status they produced, and a state machine whose deletion came due is gone.
     /// Tasks settle before executions and executions before deletions, so an outcome
     /// owed before the machine disappeared is still recorded.
+    ///
+    /// A deletion is read off the RECORD it is about rather than off a list of what is
+    /// being deleted ([`StateMachine::delete_due_at`]), so the one field that says a
+    /// removal is due is also the only thing that has to survive for it to happen.
     pub fn settle(&mut self, now: SystemTime) {
         self.settle_activity_tasks(now);
         self.settle_callback_handovers(now);
@@ -210,33 +214,30 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         }
         self.pending_map_runs = still_running;
 
-        let mut still_deleting = Vec::with_capacity(self.deleting_state_machines.len());
-        for arn in std::mem::take(&mut self.deleting_state_machines) {
-            let due = self
-                .state_machines
-                .get(&arn)
-                .and_then(|machine| machine.delete_due_at);
-            let Some(due) = due else {
-                continue;
-            };
-            if due > now {
-                still_deleting.push(arn);
-                continue;
-            }
+        // Every state machine whose removal the clock has made due, read off the records
+        // THEMSELVES: the instant a deletion comes due lives on the record it is about
+        // ([`StateMachine::delete_due_at`]), so that one field is what makes the removal
+        // due and nothing else has to be in step with it for the record to go. The store
+        // holds at most [`MAX_STATE_MACHINES`] of them, so this is a bounded scan.
+        let due_now: Vec<String> = self
+            .state_machines
+            .iter()
+            .filter(|(_, machine)| machine.delete_due_at.is_some_and(|due| due <= now))
+            .map(|(arn, _)| arn.clone())
+            .collect();
+        for arn in due_now {
             // "A state machine is deleted only when all its executions are completed. On
             // the next state transition, the state machine's executions are terminated":
             // an execution that has not finished by the time the deletion comes due is
             // TERMINATED here, which is the transition the deletion owes it, and the
-            // record then goes because every execution of it is completed. So the span
-            // the deletion takes is its workflow type's own and never the longest wait
-            // one of its runs happens to declare — a run waiting out an interval of its
-            // own, or one suspended at a task somebody else has to answer, would
-            // otherwise keep the record reporting `DELETING` with no instant at which it
-            // could go.
+            // record then goes because every execution of it is completed. So a deletion
+            // waiting for a run is not held open by the longest wait that run happens to
+            // declare — a run waiting out an interval of its own, or one suspended at a
+            // task somebody else has to answer, would otherwise keep the record reporting
+            // `DELETING` with no instant at which it could go.
             self.terminate_executions_of(&arn, now);
             self.remove_state_machine(&arn);
         }
-        self.deleting_state_machines = still_deleting;
 
         // Every status the steps above materialised — an execution's terminal outcome
         // coming due, an activity task that ran out of time failing the execution
@@ -2385,21 +2386,67 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         })
     }
 
-    /// Begin deleting the state machine `arn` names: it reports `DELETING` from now
-    /// and is removed once the span its workflow type's deletion takes has passed
+    /// Delete the state machine `arn` names, as far as the deletion can go now: the
+    /// record is REMOVED when nothing is left for the deletion to wait for, and otherwise
+    /// reports `DELETING` until the instant that wait is owed to end
     /// ([`delete_settle_delay`]). `false` when nothing matched, which
     /// `DeleteStateMachine` answers as a success all the same.
+    ///
+    /// What the deletion waits for is published, and it is a CONDITION rather than a
+    /// duration: "a state machine is deleted only when all its executions are completed".
+    /// A state machine with no unfinished execution therefore has nothing to wait for — the
+    /// condition already holds when the call arrives — so the record goes with that call
+    /// and every later read of its ARN reports it absent, which is what a client tearing a
+    /// deployment down waits for. One whose runs have not finished keeps reporting
+    /// `DELETING`, and the transition the deletion owes those runs ("on the next state
+    /// transition, the state machine's executions are terminated") falls due at the stamped
+    /// instant, where they are terminated and the record goes with them.
+    ///
+    /// The EXPRESS workflow type is the one case the service publishes a SPAN for ("for
+    /// EXPRESS state machines, the deletion happens eventually (usually in less than a
+    /// minute)"), and an Express run is not a record whose completion can be waited for, so
+    /// such a record keeps reporting `DELETING` for that span whatever is running on it
+    /// ([`EXPRESS_DELETE_SETTLE_DELAY`]).
+    ///
+    /// A due instant is written onto the RECORD and nowhere else, so the removal it makes
+    /// due is owed by the record itself: every later settle reads it back off the record
+    /// ([`Self::settle`]), and no second list of what is being deleted can leave a record
+    /// reporting `DELETING` with no instant at which it goes.
     pub fn begin_delete_state_machine(&mut self, arn: &str, now: SystemTime) -> bool {
-        let Some(machine) = self.state_machines.get_mut(arn) else {
+        let Some(machine) = self.state_machines.get(arn) else {
             return false;
         };
         if machine.is_deleting() {
             return true;
         }
+        let waits = machine.sm_type == STATE_MACHINE_TYPE_EXPRESS
+            || self.has_unfinished_executions(arn);
+        if !waits {
+            self.remove_state_machine(arn);
+            return true;
+        }
+        let due_at = now + delete_settle_delay(&machine.sm_type);
+        let Some(machine) = self.state_machines.get_mut(arn) else {
+            return false;
+        };
         machine.status = STATE_MACHINE_STATUS_DELETING.to_string();
-        machine.delete_due_at = Some(now + delete_settle_delay(&machine.sm_type));
-        self.deleting_state_machines.push(arn.to_string());
+        machine.delete_due_at = Some(due_at);
         true
+    }
+
+    /// Whether any execution of the state machine `arn` names has not reached a terminal
+    /// status — the one condition a deletion of it waits for ("a state machine is deleted
+    /// only when all its executions are completed").
+    fn has_unfinished_executions(&self, arn: &str) -> bool {
+        self.executions_by_sm
+            .get(arn)
+            .into_iter()
+            .flatten()
+            .any(|execution_arn| {
+                self.executions
+                    .get(execution_arn)
+                    .is_some_and(|execution| !execution.is_terminal())
+            })
     }
 
     /// Terminate every execution of the state machine `arn` names that has not reached a
@@ -2410,8 +2457,8 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
     /// deletion comes due: a run of a state machine that is being removed is not left
     /// waiting for an outcome the record would have to outlive — an interval of its own,
     /// a `Wait` longer than the deletion, a reply nobody will send — so the deletion goes
-    /// through on the span its workflow type takes rather than on the longest wait one of
-    /// its runs happens to declare.
+    /// through at the instant it stamped rather than on the longest wait one of its runs
+    /// happens to declare.
     ///
     /// Each is terminated through the ONE path a stop of an execution takes
     /// ([`Self::stop_execution`]), so a run this ends carries the status, the stop date,

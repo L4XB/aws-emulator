@@ -67,10 +67,14 @@
 //!   execution with the language's own timeout error, and the job that task left
 //!   running is stopped, which the settle that closed the task queues for whoever
 //!   settled to hand over ([`run_a_job::stop_abandoned_jobs`]).
-//! * `DeleteStateMachine` is documented as asynchronous: it "sets the state machine's
-//!   status to `DELETING` and begins the deletion process", so the record moves to
-//!   `DELETING` now and is removed once the span its workflow type's deletion takes has
-//!   passed ([`delete_settle_delay`]).
+//! * `DeleteStateMachine` is documented as asynchronous, and what it waits for is a
+//!   CONDITION: it "sets the state machine's status to `DELETING` and begins the deletion
+//!   process", and "a state machine is deleted only when all its executions are
+//!   completed". A record with nothing unfinished on it is therefore removed by the call
+//!   itself; one whose runs have not finished reports `DELETING` until the instant the
+//!   termination those runs are owed falls due ([`delete_settle_delay`]), and the EXPRESS
+//!   workflow type — the one the service publishes a span for — reports `DELETING` for
+//!   that span whatever is running on it.
 //! * a map run a Distributed Map state started is `RUNNING` until the instant its
 //!   items were due, so a caller that lists or describes it straight after the start
 //!   sees it running, exactly as the execution around it is — and so is each child
@@ -440,24 +444,25 @@ pub const EVENT_EXECUTION_REDRIVEN: &str = "ExecutionRedriven";
 /// `StartExecution`'s documented same-name idempotency is observable.
 pub const EXECUTION_SETTLE_DELAY: Duration = Duration::from_millis(500);
 
-/// The SOONEST after `DeleteStateMachine` the state machine can be removed.
+/// How long after `DeleteStateMachine` the record of a state machine that still has
+/// UNFINISHED EXECUTIONS is removed.
 ///
-/// EMULATOR-CHOSEN: `DeleteStateMachine` documents only that it "sets the state machine's
-/// status to DELETING and begins the deletion process", with no published duration for a
-/// STANDARD workflow. It is deliberately non-zero, so a caller that reads the state
-/// machine straight after asking for its deletion still observes the `DELETING` status the
-/// operation documents, and the refusals every call on it answers while that lasts.
+/// What the deletion waits for is published, and it is not a duration: "a state machine is
+/// deleted only when all its executions are completed. On the next state transition, the
+/// state machine's executions are terminated". So a deletion is in progress exactly while
+/// a run of that state machine has not finished, and this is the span after which the
+/// deletion makes the transition it owes those runs: they are TERMINATED and the record
+/// goes with them ([`ComAmazonawsSfnAwsstepfunctionsState::settle`]) — the deletion is not
+/// held open by a run waiting out an interval of its own, which no instant would end.
 ///
-/// It is the WHOLE span: "a state machine is deleted only when all its executions are
-/// completed. On the next state transition, the state machine's executions are
-/// terminated", so one whose executions are still running has them terminated when this
-/// instant arrives and the record goes with them
-/// ([`ComAmazonawsSfnAwsstepfunctionsState::settle`]) — the deletion is not held open by a
-/// run waiting out an interval of its own, which no instant would end.
+/// The span itself is EMULATOR-CHOSEN, and it is deliberately non-zero, so a caller that
+/// reads a state machine whose runs the deletion is still waiting for straight after
+/// asking for the deletion observes the `DELETING` status the operation documents, and the
+/// refusals every call on it answers while that lasts.
 ///
-/// It is what everything WAITING for the deletion waits out, because every waiter waits
-/// for the RECORD to go: a caller polling `DescribeStateMachine`, and another service's
-/// provisioner polling that same read for a resource it deleted.
+/// A state machine with NO unfinished execution is a different case and takes no span at
+/// all: the condition the deletion waits for already holds when the call arrives, so the
+/// record goes with that call ([`ComAmazonawsSfnAwsstepfunctionsState::begin_delete_state_machine`]).
 pub const DELETE_SETTLE_DELAY: Duration = Duration::from_millis(500);
 
 /// How long after `DeleteStateMachine` an EXPRESS state machine's record is removed.
@@ -466,20 +471,19 @@ pub const DELETE_SETTLE_DELAY: Duration = Duration::from_millis(500);
 /// machines, the deletion happens eventually (usually in less than a minute)". An EXPRESS
 /// execution is not a record the deletion can wait for the completion of — nothing of it
 /// is held to be waited on — so this span, and not the executions, is what the record's
-/// `DELETING` status lasts for, and it is inside the published figure.
+/// `DELETING` status lasts for, and it is inside the published figure. It is therefore the
+/// one workflow type whose deletion takes a span even with nothing running on it.
 ///
 /// A client cannot tell "still deleting" from "gone" unless the status it reports outlasts
 /// one poll interval, so this is long enough that a caller polling a deleted EXPRESS
 /// machine reads the in-progress refusal several times over before it changes — which is
-/// what lets a teardown wait for the right one. It is well inside the published figure,
-/// because the span is what every waiter waits out ([`DELETE_SETTLE_DELAY`] states that
-/// rule).
+/// what lets a teardown wait for the right one. It is well inside the published figure.
 pub const EXPRESS_DELETE_SETTLE_DELAY: Duration = Duration::from_secs(10);
 
-/// How long after `DeleteStateMachine` the record of a state machine of `machine_type` is
-/// removed: the span the service publishes for the EXPRESS workflow type
-/// ([`EXPRESS_DELETE_SETTLE_DELAY`]), and the span every other deletion takes
-/// ([`DELETE_SETTLE_DELAY`]).
+/// How long after `DeleteStateMachine` the record of a state machine of `machine_type`
+/// whose deletion has something to WAIT for stands: the span the service publishes for the
+/// EXPRESS workflow type ([`EXPRESS_DELETE_SETTLE_DELAY`]), and for every other type the
+/// span after which the runs it is waiting for are terminated ([`DELETE_SETTLE_DELAY`]).
 #[must_use]
 pub fn delete_settle_delay(machine_type: &str) -> Duration {
     match machine_type == STATE_MACHINE_TYPE_EXPRESS {
@@ -2835,8 +2839,6 @@ pub struct ComAmazonawsSfnAwsstepfunctionsState {
     /// queued, so what a fan-out retains does not depend on how far through it the clock
     /// has got.
     pending_child_starts: Vec<PendingChildStart>,
-    /// The state machine ARNs that are `DELETING`, for the same reason.
-    deleting_state_machines: Vec<String>,
     /// The bytes every stored record holds together, so the bound on the store is a
     /// bound on the PRODUCT of the record counts and the caller-sized text each
     /// record carries, not on each factor alone. See [`MAX_STORE_BYTES`].

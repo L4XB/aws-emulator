@@ -45,10 +45,13 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/StepFunctionsRole";
 const HELLO_DEFINITION: &str =
     r#"{"StartAt":"Hello","States":{"Hello":{"Type":"Pass","Result":{"msg":"hi"},"End":true}}}"#;
 
-/// Long enough that a started state-machine deletion has fallen due, taken from
-/// the owning service's own span rather than guessed at.
-const PAST_THE_DELETE_DELAY: Duration =
-    owner_sfn::state::DELETE_SETTLE_DELAY.saturating_add(Duration::from_millis(300));
+/// How long a read waits for the owning service's deletion to be reflected here before
+/// giving up: generous, because what the loop waits for is the ANSWER CHANGING and never a
+/// span of the clock.
+const DELETION_DEADLINE: Duration = Duration::from_secs(90);
+
+/// How long one read pauses before looking again.
+const DELETION_POLL_PAUSE: Duration = Duration::from_millis(50);
 
 /// A router carrying the tagging API and Step Functions over ONE engine — the
 /// arrangement `core/router` builds.
@@ -671,9 +674,9 @@ async fn an_unresolvable_step_functions_arn_fails_with_that_services_refusal() {
     }
 }
 
-/// A state machine whose started deletion has fallen due is gone from the owning
-/// service, so this API stops reporting it — while the activity beside it, which
-/// no deletion touched, keeps its row.
+/// A state machine whose deletion has gone through is gone from the owning service, so
+/// this API stops reporting it — while the activity beside it, which no deletion touched,
+/// keeps its row.
 #[tokio::test]
 async fn a_state_machine_whose_deletion_came_due_leaves_the_index() {
     let router = emulator();
@@ -689,29 +692,29 @@ async fn a_state_machine_whose_deletion_came_due_leaves_the_index() {
     )
     .await;
 
-    // "This is an asynchronous operation": the deletion is not applied by the call
-    // that starts it, so the ARN is still reported until that span falls due.
-    let still_there = arns_of_type(&router, &["states:stateMachine"]).await;
-    assert_eq!(
-        still_there,
-        vec![machine.arn.clone()],
-        "case deletion started: expected {} to still be reported, got {still_there:?}",
-        machine.arn
-    );
+    // The owning service's deletion waits for the state machine's unfinished runs ("a state
+    // machine is deleted only when all its executions are completed"), and nothing was ever
+    // started on this one. The loop reads until the row is gone, under a bound that only
+    // fails a projection that never drops it.
+    let deadline = std::time::Instant::now() + DELETION_DEADLINE;
+    loop {
+        let reported = arns_of_type(&router, &["states:stateMachine"]).await;
+        if reported.is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case deletion through: expected the index to drop {}, got {reported:?}",
+            machine.arn
+        );
+        tokio::time::sleep(DELETION_POLL_PAUSE).await;
+    }
 
-    tokio::time::sleep(PAST_THE_DELETE_DELAY).await;
-
-    let after = arns_of_type(&router, &["states:stateMachine"]).await;
-    assert!(
-        after.is_empty(),
-        "case deletion due: expected the index to drop {}, got {after:?}",
-        machine.arn
-    );
     let activities = arns_of_type(&router, &["states:activity"]).await;
     assert_eq!(
         activities,
         vec![activity.arn.clone()],
-        "case deletion due: expected {} to be untouched, got {activities:?}",
+        "case deletion through: expected {} to be untouched, got {activities:?}",
         activity.arn
     );
 }

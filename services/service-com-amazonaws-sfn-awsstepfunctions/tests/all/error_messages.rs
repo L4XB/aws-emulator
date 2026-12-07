@@ -34,7 +34,8 @@ use service_com_amazonaws_sfn_awsstepfunctions::state::{
 };
 
 use crate::state_machine_lifecycle::{
-    create_machine, error_code, string, Emulator, ACCOUNT, HELLO_DEFINITION, REGION, ROLE_ARN,
+    create_machine, error_code, start_a_run_the_deletion_waits_for, string, Emulator, ACCOUNT,
+    HELLO_DEFINITION, REGION, ROLE_ARN,
 };
 
 /// This service's Smithy model, read at compile time so the fractional-member
@@ -308,15 +309,18 @@ async fn the_deleting_condition_is_stated_with_the_arn_too() {
     let emulator = Emulator::new();
 
     let arn = create_machine(&emulator, "msg-deleting", HELLO_DEFINITION).await;
+    // "A state machine is deleted only when all its executions are completed": the
+    // state machine carries a run that has not completed, so the deletion below is
+    // still IN PROGRESS — which is the state these errors report.
+    start_a_run_the_deletion_waits_for(&emulator, &arn, "msg-deleting-held").await;
     emulator
         .ok("DeleteStateMachine", &json!({ "stateMachineArn": arn }))
         .await;
-    // No sleep: the deletion is owed to the clock, so the record is normally
-    // still DELETING for the calls below — which is the state these errors
-    // report. A loaded machine could let the deletion settle first, and then the
-    // record is gone; BOTH outcomes are the template, so the assertion accepts
-    // the condition for the state the caller actually found rather than racing
-    // the clock.
+    // No sleep: the run the deletion waits for finishes on its own, and the record
+    // then goes. A loaded machine could let that happen before the calls below, and
+    // then the record is gone; BOTH outcomes are the template, so the assertion
+    // accepts the condition for the state the caller actually found rather than
+    // racing the clock.
     let owed: [(&str, String); 2] = [
         (
             "StateMachineDeleting",

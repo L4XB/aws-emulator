@@ -35,7 +35,7 @@ use service_com_amazonaws_sfn_awsstepfunctions::state::{
 };
 
 use crate::state_machine_lifecycle::{
-    error_code, string, Emulator, ACCOUNT, PAST_THE_DELETE_DELAY, REGION,
+    error_code, start_a_run_the_deletion_waits_for, string, Emulator, ACCOUNT, REGION,
 };
 use crate::state_machine_versions::machine_with_versions;
 
@@ -521,6 +521,10 @@ async fn an_alias_of_a_deleting_state_machine_is_refused() {
     let machine = machine_with_versions(&emulator, "deleting-aliases", 1).await;
     let routing = vec![route(&format!("{machine}:1"), 100)];
 
+    // "A state machine is deleted only when all its executions are completed": the state
+    // machine carries a run that has not completed, so its deletion is IN PROGRESS and
+    // the record the refusal is about is still there.
+    start_a_run_the_deletion_waits_for(&emulator, &machine, "deleting-aliases-held").await;
     emulator
         .ok("DeleteStateMachine", &json!({ "stateMachineArn": machine }))
         .await;
@@ -536,7 +540,9 @@ async fn an_alias_of_a_deleting_state_machine_is_refused() {
         "a create on a deleting state machine must be refused, got {status} with body {body:?}"
     );
 
-    std::thread::sleep(PAST_THE_DELETE_DELAY);
+    // Once the deletion has gone through, the versions it held are gone with it. The
+    // wait is for the RECORD, never for a span of the clock.
+    crate::error_messages::poll_until_absent(&emulator, &machine).await;
     let (status, body) = emulator
         .call(
             "CreateStateMachineAlias",
@@ -546,7 +552,7 @@ async fn an_alias_of_a_deleting_state_machine_is_refused() {
     assert_eq!(
         (status, error_code(&body).as_str()),
         (400, "ResourceNotFound"),
-        "once the deletion is due the versions are gone, got {status} with body {body:?}"
+        "once the deletion is through the versions are gone, got {status} with body {body:?}"
     );
 }
 
@@ -835,7 +841,8 @@ async fn describing_an_alias_changes_nothing_and_it_dies_with_its_state_machine(
     emulator
         .ok("DeleteStateMachine", &json!({ "stateMachineArn": machine }))
         .await;
-    std::thread::sleep(PAST_THE_DELETE_DELAY);
+    // The wait is for the RECORD going, never for a span of the clock.
+    crate::error_messages::poll_until_absent(&emulator, &machine).await;
     let (status, body) = emulator
         .call(
             "DescribeStateMachineAlias",

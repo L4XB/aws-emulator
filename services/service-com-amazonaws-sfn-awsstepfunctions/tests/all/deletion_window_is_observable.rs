@@ -17,9 +17,10 @@
 //!
 //! The rows differ along what the rule generalises over: WHICH call asks (the synchronous
 //! start, the asynchronous start, and the read of the record itself, which reports the
-//! status the two refusals are about), with a STANDARD machine as the control — the type the
-//! service publishes no span for, whose deletion is held only to this emulator's floor and
-//! whose own refusals are the same two.
+//! status the two refusals are about), with a STANDARD machine as the control — the type
+//! whose deletion waits for its unfinished runs instead of a span, and nothing was started
+//! on this one, so what the control shows is that the deletion still goes through and the
+//! same two refusals answer for it.
 //!
 //! Nothing here is asserted against the clock: each loop reads until the ANSWER CHANGES,
 //! pausing a fraction of the span the owning service publishes, and what is asserted is HOW
@@ -136,7 +137,7 @@ fn rows() -> Vec<Row> {
             published_span: true,
         },
         Row {
-            case: "the asynchronous start of a STANDARD workflow, whose span is unpublished",
+            case: "the asynchronous start of a STANDARD workflow, which waits for no span",
             operation: "StartExecution",
             machine_type: "STANDARD",
             in_progress: DELETING,
@@ -184,8 +185,9 @@ async fn the_answer_a_started_deletion_gives_outlasts_a_clients_poll_interval() 
 
         // The window the service publishes a span for outlasts a client's poll interval,
         // which is what lets that client settle on the in-progress answer at all.
-        // The control's own span is unpublished, so how many reads it survives is not what
-        // the rule is about: what it shows is that the floor still goes through.
+        // The control's deletion waits for runs rather than for a span and has none to wait
+        // for, so how many reads it survives is not what the rule is about: what it shows is
+        // that the deletion still goes through.
         if published_span {
             assert!(
                 in_progress_reads >= STABLE_READS,

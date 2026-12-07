@@ -40,7 +40,7 @@ use service_com_amazonaws_sfn_awsstepfunctions::state::{
 };
 
 use crate::error_messages::failure;
-use crate::state_machine_lifecycle::{string, Emulator};
+use crate::state_machine_lifecycle::{start_a_run_the_deletion_waits_for, string, Emulator};
 use crate::state_machine_versions::machine_with_versions;
 
 /// One row of the bad-token table: the case, the token sent, and the HTTP status,
@@ -447,10 +447,13 @@ async fn paging_changes_nothing_and_the_aliases_die_with_the_state_machine() {
         "paging reports the alias records, it does not change them"
     );
 
-    // The deletion the clock owes: the record is still there, so the listing still
-    // reports the aliases it holds — what a caller tearing a deployment down reads to
-    // find out what it still has. The refusal this operation models for that state is
-    // for the mutations of those aliases, not for reporting them.
+    // The deletion waits for the state machine's runs to complete ("a state machine is
+    // deleted only when all its executions are completed"), so one that has not
+    // completed is what keeps the record — and the aliases it holds — readable here:
+    // what a caller tearing a deployment down reads to find out what it still has. The
+    // refusal this operation models for that state is for the mutations of those
+    // aliases, not for reporting them.
+    start_a_run_the_deletion_waits_for(&emulator, &machine, "alias-report-held").await;
     emulator
         .ok("DeleteStateMachine", &json!({ "stateMachineArn": &machine }))
         .await;

@@ -41,8 +41,8 @@ use service_com_amazonaws_sfn_awsstepfunctions::state::{
 };
 
 use crate::state_machine_lifecycle::{
-    create_machine, error_code, string, Emulator, ACCOUNT, HELLO_DEFINITION,
-    PAST_THE_DELETE_DELAY, REGION, ROLE_ARN,
+    create_machine, error_code, start_a_run_the_deletion_waits_for, string, Emulator, ACCOUNT,
+    HELLO_DEFINITION, REGION, ROLE_ARN,
 };
 
 /// A second definition, so an update before a publish changes the snapshot.
@@ -690,6 +690,10 @@ async fn an_absent_or_deleting_state_machine_cannot_publish() {
 
     let never = format!("arn:aws:states:{REGION}:{ACCOUNT}:stateMachine:never-created");
     let deleting = create_machine(&emulator, "deleting-now", HELLO_DEFINITION).await;
+    // "A state machine is deleted only when all its executions are completed": the state
+    // machine carries a run that has not completed, so its deletion is IN PROGRESS for the
+    // row below.
+    start_a_run_the_deletion_waits_for(&emulator, &deleting, "deleting-now-held").await;
     emulator
         .ok(
             "DeleteStateMachine",
@@ -697,8 +701,8 @@ async fn an_absent_or_deleting_state_machine_cannot_publish() {
         )
         .await;
 
-    // A deletion is owed to the clock, so the record is still there, in `DELETING`,
-    // for a caller acting straight afterwards.
+    // The deletion waits for that run, so the record is still there, in `DELETING`, for a
+    // caller acting straight afterwards.
     for (case, arn, expected) in [
         (
             "a state machine that was never created",
@@ -725,9 +729,10 @@ async fn an_absent_or_deleting_state_machine_cannot_publish() {
         );
     }
 
-    // Once the clock has removed it, the same call reports a state machine that is
-    // gone rather than one that is being deleted.
-    std::thread::sleep(PAST_THE_DELETE_DELAY);
+    // Once the deletion has gone through, the same call reports a state machine that is
+    // gone rather than one that is being deleted. The wait is for the RECORD, never for a
+    // span of the clock.
+    crate::error_messages::poll_until_absent(&emulator, &deleting).await;
     let (status, body) = publish_call(&emulator, &deleting, json!({})).await;
     let code = error_code(&body);
     assert_eq!(

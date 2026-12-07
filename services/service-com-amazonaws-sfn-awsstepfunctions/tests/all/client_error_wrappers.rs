@@ -43,7 +43,8 @@ use service_com_amazonaws_sfn_awsstepfunctions::state::{
 
 use crate::error_messages::{failure, MODEL};
 use crate::state_machine_lifecycle::{
-    create_machine, string, Emulator, HELLO_DEFINITION, ROLE_ARN,
+    create_machine, start_a_run_the_deletion_waits_for, string, Emulator, HELLO_DEFINITION,
+    ROLE_ARN,
 };
 
 /// A definition that fails immediately, so the execution reaches a terminal
@@ -290,6 +291,10 @@ async fn a_redrive_refusal_names_the_execution_and_then_the_reason() {
     }
     for (machine, _, delete) in &started {
         if *delete {
+            // "A state machine is deleted only when all its executions are completed",
+            // so the state machine is given a run that has not completed: its deletion
+            // is then IN PROGRESS for the refusal below to be about.
+            start_a_run_the_deletion_waits_for(&emulator, machine, "wrap-redrive-held").await;
             emulator
                 .ok("DeleteStateMachine", &json!({ "stateMachineArn": machine }))
                 .await;

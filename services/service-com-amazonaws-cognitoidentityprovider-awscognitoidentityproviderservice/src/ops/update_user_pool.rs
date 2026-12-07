@@ -314,6 +314,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
+        // A tag key is a constrained value, and the validating walk in front of this
+        // operation reports nothing about a map's KEY, so the bound its shape declares is
+        // applied here ([`crate::state::tag_key_defect`]), before anything is stored.
+        if let Some(refusal) = input
+            .user_pool_tags
+            .as_ref()
+            .and_then(|tags| crate::state::tag_key_defect(USER_POOL_TAGS_MEMBER_PATH, tags))
+        {
+            return Err(invalid_parameter(refusal));
+        }
         // The configuration this update would leave the pool with, computed from
         // the request before anything is stored: each member's effective value is
         // the request's when it carries one and the service default when it does
@@ -711,6 +721,10 @@ fn invalid_email_role_access_policy(message: String) -> UpdateUserPoolError {
 
 /// This operation's `InvalidParameterException` for a pool configuration this
 /// update may not leave the pool in, carrying `message`.
+/// The validation path of the `UserPoolTags` member this operation carries the pool's tags
+/// in, as a clause names a member (lowerCamel).
+const USER_POOL_TAGS_MEMBER_PATH: &str = "userPoolTags";
+
 fn invalid_parameter(message: String) -> UpdateUserPoolError {
     UpdateUserPoolErrorModeled::InvalidParameterException(InvalidParameterException {
         message: Some(message),

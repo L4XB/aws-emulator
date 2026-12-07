@@ -186,6 +186,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // A tag key is a constrained value, and the validating walk in front of this
+        // operation reports nothing about a map's KEY, so the bound its shape declares is
+        // applied here ([`crate::state::tag_key_defect`]).
+        if let Some(refusal) = crate::state::tag_key_defect(TAGS_MEMBER_PATH, &input.tags) {
+            return Err(invalid_parameter(refusal));
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
         let Some(stored) = guard.pool_tags_mut(region, user_pool_id, now) else {
@@ -211,6 +218,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(TagResourceOutput {})
     }
 }
+
+/// The validation path of the `Tags` member this operation carries the pairs to assign in,
+/// as a clause names a member (lowerCamel).
+const TAGS_MEMBER_PATH: &str = "tags";
 
 /// This operation's `ResourceNotFoundException` for an ARN naming a user pool this
 /// service does not hold in the Region the ARN names.

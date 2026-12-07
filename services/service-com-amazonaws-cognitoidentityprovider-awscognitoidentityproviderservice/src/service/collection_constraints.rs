@@ -41,15 +41,21 @@
 //!   carries and only the request can answer ([`submitted_request_lists`] for a list, the
 //!   request's own body for a map), under the bounds those readings state.
 //!
-//! A member whose value the model marks `@sensitive` is never grouped: such a clause names
+//! A member whose value the model marks `@sensitive` is never QUOTED: such a clause names
 //! the member and the requirement alone ([`super::withholds_the_submitted_value`]), and a
-//! collection quoted at it would disclose exactly what that mark withholds.
+//! collection quoted at it would disclose exactly what that mark withholds. The clause is
+//! still stated at the COLLECTION the entry belongs to for a MAP the mark sits on — the
+//! grouping is about WHICH member a refusal names, which the mark says nothing about — so a
+//! marked map earns the member and the whole value set with no value between the quotes
+//! (`states_marked_maps` in [`stated_clauses`]).
 
 use ::std::collections::HashMap;
 
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
-use ::service_common::submitted_collections::{in_hashed_entry_order, stated_map_value_clauses};
+use ::service_common::submitted_collections::{
+    in_hashed_entry_order, stated_map_value_clauses_quoting, MapQuoting,
+};
 use ::service_common::validation::{
     list_of_element, quoted_echo_up_to, submitted_request_lists, MAX_VIOLATIONS,
 };
@@ -75,13 +81,20 @@ pub(super) fn stated_clauses<O: Operation>(
     // A map's values are the other collection grouping, read from the request body by the
     // one module that owns that sentence; the entries are stated in the order the table
     // holding them is walked, which is the order this endpoint states a hashed set in
-    // ([`MAP_ENTRY_ORDER`]).
-    clauses.extend(stated_map_value_clauses(
+    // ([`MAP_ENTRY_ORDER`]). The map is quoted up to the ceiling THIS service states for
+    // one clause ([`super::MAX_QUOTED_VALUE`]), which is above the largest member this
+    // model declares, and a map the model MARKS earns the grouped clause too, with no
+    // value between its quotes.
+    clauses.extend(stated_map_value_clauses_quoting(
         violations,
         req,
         &[O::INPUT_SCHEMA],
         map_value_pattern_as_stated,
         in_hashed_entry_order,
+        MapQuoting {
+            held_to: super::MAX_QUOTED_VALUE,
+            states_marked_maps: true,
+        },
     ));
     clauses
 }

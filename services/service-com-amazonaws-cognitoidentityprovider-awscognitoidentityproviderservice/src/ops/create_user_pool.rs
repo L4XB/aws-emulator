@@ -311,6 +311,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+        // A tag key is a constrained value, and the validating walk in front of this
+        // operation reports nothing about a map's KEY, so the bound its shape declares is
+        // applied here ([`crate::state::tag_key_defect`]), before anything is built or
+        // stored.
+        if let Some(refusal) = input
+            .user_pool_tags
+            .as_ref()
+            .and_then(|tags| crate::state::tag_key_defect(USER_POOL_TAGS_MEMBER_PATH, tags))
+        {
+            return Err(invalid_parameter(refusal));
+        }
         // A pool resolves the name a sign-in presents in ONE of the two ways its
         // configuration can describe, so a create that configures both is
         // refused before anything is built or stored
@@ -660,6 +671,10 @@ fn feature_unavailable_in_tier(message: String) -> CreateUserPoolError {
     )
     .into()
 }
+
+/// The validation path of the `UserPoolTags` member this operation carries the pool's tags
+/// in, as a clause names a member (lowerCamel).
+const USER_POOL_TAGS_MEMBER_PATH: &str = "userPoolTags";
 
 /// This operation's `InvalidParameterException` for a pool configuration the
 /// service cannot hold, such as a `Schema` asking for more custom attributes

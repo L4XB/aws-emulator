@@ -199,8 +199,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if links.is_empty() {
                 return Err(missing_links());
             }
-            if let Some(language) = crate::state::unsupported_link_language(links.keys()) {
-                return Err(unsupported_language(language));
+            if let Some(refusal) = crate::state::link_language_defect(links) {
+                return Err(unsupported_language(refusal));
             }
         }
 
@@ -311,12 +311,11 @@ fn missing_links() -> UpdateTermsError {
 }
 
 /// This operation's `InvalidParameterException` for a `Links` key that names no
-/// language managed login localizes.
-fn unsupported_language(language: &str) -> UpdateTermsError {
+/// language managed login localizes, worded as the map-key constraint clause
+/// that refusal carries ([`crate::state::link_language_defect`]).
+fn unsupported_language(refusal: String) -> UpdateTermsError {
     UpdateTermsErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some(format!(
-            "Links carries a language managed login does not localize: {language}."
-        )),
+        message: Some(refusal),
         reason_code: None,
     })
     .into()

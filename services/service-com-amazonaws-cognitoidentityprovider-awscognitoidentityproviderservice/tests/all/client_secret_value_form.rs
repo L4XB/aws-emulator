@@ -196,10 +196,18 @@ async fn grant_accepts(router: &MultiServiceRouter, client_id: &str, secret: &st
         );
         return true;
     }
+    // A grant the pool does not accept is refused as the credential it could not verify —
+    // except for a value past the CEILING a secret may have, which is more than a credential
+    // this API ever issued and is reported as that member position instead.
+    let expected = if secret.chars().count() > LONGEST {
+        "InvalidParameterException"
+    } else {
+        "NotAuthorizedException"
+    };
     assert_eq!(
         (status, error_code(&payload)),
-        (400, "NotAuthorizedException"),
-        "a refused grant is a 400 NotAuthorizedException, got {status} with {payload}"
+        (400, expected),
+        "a refused grant is a 400 {expected}, got {status} with {payload}"
     );
     false
 }

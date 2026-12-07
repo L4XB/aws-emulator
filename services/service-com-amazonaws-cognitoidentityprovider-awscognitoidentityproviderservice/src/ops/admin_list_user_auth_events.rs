@@ -182,12 +182,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Requests a history of user activity" (this operation's own doc): the events
         // the pool logged, newest first, rendered from what is STORED.
         let events = user.auth_events_newest_first();
+        // A `NextToken` this listing cannot resume from names no page of it, and Amazon
+        // Cognito answers such a request with the listing's FIRST page — the newest events —
+        // rather than refusing it: the token is a value the caller holds from an earlier
+        // page, and a history whose events have since rolled past it has no page to resume.
+        // So the listing is served from its start, which is what a client reading a history
+        // gets anyway.
         let page = crate::state::auth_events::page_of_history(
             &scope,
             &events,
             input.max_results,
             input.next_token.as_deref(),
         )
+        .or_else(|| {
+            crate::state::auth_events::page_of_history(&scope, &events, input.max_results, None)
+        })
         .ok_or_else(invalid_pagination_token)?;
 
         // A listing's result member is PRESENT and empty for a user nothing has been

@@ -155,6 +155,10 @@ mod locators;
 /// Minting the TOKENS of one sign-in, and resolving the user an access token
 /// names.
 mod token_minting;
+/// The constraints a model declares on a map's KEY SHAPE, applied where a handler is the
+/// only layer that can apply them.
+mod map_key_constraints;
+pub use map_key_constraints::*;
 /// The hosted sign-in of a pool's domain: the browser session its pages establish, the
 /// single-use authorization code they hand out, and the proof key its redemption is bound
 /// by.
@@ -4470,6 +4474,11 @@ pub const PAGINATION_TOKEN_INVALID_MESSAGE: &str = "Invalid pagination token giv
 /// [`PAGINATION_TOKEN_INVALID_MESSAGE`].
 pub const PAGINATION_TOKEN_INVALID_RETRY_MESSAGE: &str =
     "Provided pagination token is invalid. Check the token and try your request again.";
+
+/// The same refusal as the device listings and the terms listing word it: the sentence that
+/// reports the token as one the listing was PROVIDED rather than one it was given, and
+/// carries no full stop. See [`PAGINATION_TOKEN_INVALID_MESSAGE`].
+pub const PAGINATION_TOKEN_INVALID_PROVIDED_MESSAGE: &str = "Invalid pagination token provided";
 
 /// How many items a listing serves for `limit`.
 ///

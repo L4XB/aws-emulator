@@ -242,18 +242,18 @@ async fn a_clause_withholds_the_value_of_a_member_the_model_marks_sensitive() {
             withheld_value: Some(malformed_access_token.to_string()),
         },
         Row {
-            case: "a password carrying a space, outside its expression",
+            case: "a password carrying a TRAILING space, outside its expression",
             operation: "SignUp",
             body: json!({
                 "ClientId": WELL_FORMED_CLIENT_ID,
                 "Username": WELL_FORMED_USERNAME,
-                "Password": "two words",
+                "Password": "two words ",
             }),
             expected_message: one_validation_error(&withheld_clause(
                 "password",
                 &must_match(PASSWORD_EXPRESSION),
             )),
-            withheld_value: Some("two words".to_string()),
+            withheld_value: Some("two words ".to_string()),
         },
         Row {
             case: "an auth session under its length minimum",
@@ -347,11 +347,11 @@ async fn a_clause_withholds_the_value_of_a_member_the_model_marks_sensitive() {
             operation: "AdminGetUser",
             body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "Username": "" }),
             // The empty string breaks both of the member's constraints, so the refusal
-            // states a clause for each — the floor the value with no text falls short of
-            // ahead of the expression it does not match (`empty_value_constraint_clause.rs`).
+            // states a clause for each — the expression the value does not match ahead of
+            // the floor it falls short of (`empty_value_constraint_clause.rs`).
             expected_message: validation_errors(&[
-                withheld_clause("username", &at_least(1)),
                 withheld_clause("username", &must_match(USERNAME_EXPRESSION)),
+                withheld_clause("username", &at_least(1)),
             ]),
             withheld_value: None,
         },
@@ -390,6 +390,11 @@ async fn a_password_members_clause_quotes_the_expression_this_api_publishes() {
     // The expression a clause advertises follows the SHAPE the refused member targets, so
     // every member of this model that carries a password states the one expression this API
     // publishes for a password — not the `^[\S]+$` the model declares for `PasswordType`.
+    // That published expression is also what DECIDES such a request, so the value each row
+    // carries is one it refuses: whitespace at an END of the password. Whitespace INSIDE a
+    // password is admitted by the published expression and therefore served
+    // (`password_whitespace_rules.rs`).
+    //
     // The rows span those members and the operations that carry them, from
     // `smithy_query(query="operation",operation="SignUp,ConfirmForgotPassword,\
     // AdminSetUserPassword,AdminCreateUser,ChangePassword")`.
@@ -399,62 +404,62 @@ async fn a_password_members_clause_quotes_the_expression_this_api_publishes() {
     let access_token = "eyJhbGciOiJSUzI1NiIs.eyJzdWIiOiJqYW5lIn0.c2lnbmF0dXJl";
     let rows: Vec<(&str, &str, Value, &str)> = vec![
         (
-            "a password carrying a space on a self-service sign-up",
+            "a password carrying a leading space on a self-service sign-up",
             "SignUp",
             json!({
                 "ClientId": WELL_FORMED_CLIENT_ID,
                 "Username": WELL_FORMED_USERNAME,
-                "Password": "two words",
+                "Password": " twowords",
             }),
             "password",
         ),
         (
-            "a password carrying a space on a confirmed reset",
+            "a password carrying a trailing space on a confirmed reset",
             "ConfirmForgotPassword",
             json!({
                 "ClientId": WELL_FORMED_CLIENT_ID,
                 "Username": WELL_FORMED_USERNAME,
                 "ConfirmationCode": WELL_FORMED_CODE,
-                "Password": "two words",
+                "Password": "twowords ",
             }),
             "password",
         ),
         (
-            "a password carrying a space on an administrative set",
+            "a password carrying a leading tab on an administrative set",
             "AdminSetUserPassword",
             json!({
                 "UserPoolId": WELL_FORMED_POOL_ID,
                 "Username": WELL_FORMED_USERNAME,
-                "Password": "two words",
+                "Password": "\ttwowords",
             }),
             "password",
         ),
         (
-            "a temporary password carrying a space on an administrative create",
+            "a temporary password carrying a trailing space on an administrative create",
             "AdminCreateUser",
             json!({
                 "UserPoolId": WELL_FORMED_POOL_ID,
                 "Username": WELL_FORMED_USERNAME,
-                "TemporaryPassword": "two words",
+                "TemporaryPassword": "twowords ",
             }),
             "temporaryPassword",
         ),
         (
-            "a proposed password carrying a space on a change",
+            "a proposed password carrying a leading space on a change",
             "ChangePassword",
             json!({
                 "AccessToken": access_token,
-                "ProposedPassword": "two words",
+                "ProposedPassword": " twowords",
             }),
             "proposedPassword",
         ),
         (
-            "a previous password carrying a space on a change",
+            "a previous password carrying a trailing space on a change",
             "ChangePassword",
             json!({
                 "AccessToken": access_token,
                 "ProposedPassword": WELL_FORMED_PASSWORD,
-                "PreviousPassword": "two words",
+                "PreviousPassword": "twowords ",
             }),
             "previousPassword",
         ),

@@ -637,9 +637,10 @@ async fn an_arn_that_names_no_user_pool_of_this_service_is_refused() {
         }
     }
 
-    // A value past the LENGTH an ARN may have is refused by the member's own
-    // declared maximum instead, so a refusal of this service never quotes back
-    // more than an ARN's worth of what a caller sent.
+    // A value past the LENGTH an ARN may have is read as an ARN too, and reported as the
+    // user-pool ARN it is not — the same sentence every other unreadable value earns, quoting
+    // the value under the ceiling this service holds one clause to, so a refusal of this
+    // service never quotes back more than that.
     let past_the_maximum = "a".repeat(2049);
     for operation in TAGGING_OPERATIONS {
         let case = format!("{operation} against a value past the declared length maximum");
@@ -653,10 +654,10 @@ async fn an_arn_that_names_no_user_pool_of_this_service_is_refused() {
             payload.to_string().len()
         );
         let message = error_message(&payload);
-        assert!(
-            message.contains("Member must have length less than or equal to 2048"),
-            "case {case:?}: expected the member's declared maximum to be stated, got \
-             {} characters of message",
+        let expected = format!("Invalid user pool ARN: {past_the_maximum}");
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the invalid-ARN sentence, got {} characters of message",
             message.len()
         );
     }

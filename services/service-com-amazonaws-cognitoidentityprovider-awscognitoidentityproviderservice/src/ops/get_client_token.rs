@@ -320,7 +320,21 @@ fn resolve(
     let scopes = if requested.is_empty() {
         client.allowed_oauth_scopes.clone().unwrap_or_default()
     } else {
-        requested.to_vec()
+        // The scopes a token authorizes are a SET: "the scopes to authorize in the access
+        // token" name what the token may be used for, so a scope a request asks for twice
+        // is one scope in the token it is granted. The first mention keeps its place, so
+        // the token lists the scopes in the order the request named them — and what has
+        // been seen is held in a SET, so the work is proportional to the entries the
+        // request carried rather than to their square.
+        let mut seen: ::std::collections::HashSet<&str> =
+            ::std::collections::HashSet::with_capacity(requested.len());
+        let mut authorized: Vec<String> = Vec::with_capacity(requested.len());
+        for scope in requested {
+            if seen.insert(scope.as_str()) {
+                authorized.push(scope.clone());
+            }
+        }
+        authorized
     };
 
     // "Each scope must belong to a resource server in your user pool" (`Scopes`), so

@@ -5,10 +5,12 @@
 //! `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`).
 //!
 //! The rule under test: the number of allowed OAuth scopes an app client may be given is a
-//! QUOTA of the user pool, and a request past it is refused as a quota — HTTP 400
-//! `InvalidParameterException` with `The limit for user pool total allowed oauth scopes is:
-//! <the limit>.` — rather than as a constraint clause about the member, so the refusal names
-//! the bound it broke and carries none of the submitted list. The limit is the maximum the
+//! QUOTA of the user pool, and a request past it is refused as a quota — HTTP 400 with `The
+//! limit for user pool total allowed oauth scopes is: <the limit>.` — rather than as a
+//! constraint clause about the member, so the refusal names the bound it broke and carries
+//! none of the submitted list. The CODE follows the operation: the create that asks for a new
+//! app client past the quota is `LimitExceededException`, and the update of a client the pool
+//! already holds `InvalidParameterException`. The limit is the maximum the
 //! model declares for the member: `AllowedOAuthScopes` targets `ScopeListType`, `@length`
 //! 0..50 on both writes
 //! (`smithy_query(query="operation",operation="CreateUserPoolClient,UpdateUserPoolClient")`).
@@ -26,8 +28,14 @@ use serde_json::{json, Value};
 
 use crate::log_delivery_configuration::{call, error_code, error_message, router};
 
-/// The error every refusal below carries.
+/// The error a refusal of a bad parameter of this service carries, which is what a request
+/// breaking another member's rule earns.
 const INVALID_PARAMETER_EXCEPTION: &str = "InvalidParameterException";
+
+/// The error a request past a QUOTA of the resource it works on carries: "this exception is
+/// thrown when a user exceeds the limit for a requested Amazon Web Services resource"
+/// (`LimitExceededException` in this service's model).
+const LIMIT_EXCEEDED_EXCEPTION: &str = "LimitExceededException";
 
 /// The most allowed OAuth scopes a user pool admits for one app client: `ScopeListType`'s
 /// `@length` maximum (`smithy_query(query="shape",shape="ScopeListType")`).
@@ -56,8 +64,9 @@ fn scopes(count: usize) -> Vec<String> {
         .collect()
 }
 
-/// The two writes that carry `AllowedOAuthScopes`, each asking for `requested` scopes.
-fn requests(requested: &[String]) -> Vec<(&'static str, Value)> {
+/// The two writes that carry `AllowedOAuthScopes`, each asking for `requested` scopes, with
+/// the error code each words its quota refusal with.
+fn requests(requested: &[String]) -> Vec<(&'static str, Value, &'static str)> {
     vec![
         (
             "CreateUserPoolClient",
@@ -66,6 +75,7 @@ fn requests(requested: &[String]) -> Vec<(&'static str, Value)> {
                 "ClientName": CLIENT_NAME,
                 "AllowedOAuthScopes": requested,
             }),
+            LIMIT_EXCEEDED_EXCEPTION,
         ),
         (
             "UpdateUserPoolClient",
@@ -74,6 +84,7 @@ fn requests(requested: &[String]) -> Vec<(&'static str, Value)> {
                 "ClientId": CLIENT_ID,
                 "AllowedOAuthScopes": requested,
             }),
+            INVALID_PARAMETER_EXCEPTION,
         ),
     ]
 }
@@ -91,12 +102,12 @@ async fn a_request_past_the_scope_quota_is_refused_as_a_quota() {
     let expected = quota_sentence(SCOPE_QUOTA);
     for (case, requested) in rows {
         let asked = scopes(requested);
-        for (operation, body) in requests(&asked) {
+        for (operation, body, code) in requests(&asked) {
             let (status, payload) = call(&router, operation, &body).await;
             assert_eq!(
                 (status, error_code(&payload)),
-                (400, INVALID_PARAMETER_EXCEPTION),
-                "case {case:?} on {operation}: expected a 400 {INVALID_PARAMETER_EXCEPTION}, \
+                (400, code),
+                "case {case:?} on {operation}: expected a 400 {code}, \
                  got {status} with {payload}"
             );
             let message = error_message(&payload);
@@ -130,7 +141,7 @@ async fn a_request_within_the_scope_quota_is_not_refused_for_it() {
     ];
     let quota = quota_sentence(SCOPE_QUOTA);
     for (case, requested) in rows {
-        for (operation, body) in requests(&scopes(requested)) {
+        for (operation, body, _) in requests(&scopes(requested)) {
             let (_, payload) = call(&router, operation, &body).await;
             let message = error_message(&payload);
             assert_ne!(

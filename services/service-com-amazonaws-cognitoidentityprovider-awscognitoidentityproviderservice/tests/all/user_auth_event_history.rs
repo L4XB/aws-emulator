@@ -100,7 +100,6 @@ const FEEDBACK_TOKEN_INVALID_MESSAGE: &str = "Invalid session provided";
 const USER_NOT_FOUND_MESSAGE: &str = "User does not exist.";
 const INCORRECT_CREDENTIALS_MESSAGE: &str = "Incorrect username or password.";
 const EVENT_ID_INVALID_MESSAGE: &str = "EventId is invalid";
-const PAGINATION_TOKEN_INVALID_MESSAGE: &str = "Invalid pagination token given.";
 
 /// `QueryLimitType`'s modelled maximum, which is the page a request that asks for no
 /// `MaxResults` — or for zero — is served.
@@ -844,10 +843,11 @@ async fn the_history_is_paginated_newest_first() {
         "case \"named by the user's own sub\": expected UserNotFoundException, got {payload}"
     );
 
-    // A token this listing did not mint resumes nothing.
-    let payload = refused(
+    // A token this listing did not mint resumes nothing, and the listing SERVES such a
+    // request from its start rather than refusing it: the newest page of the history, which
+    // is what a client reading a history gets with no token at all.
+    let (status, payload) = dispatch(
         &router,
-        "a pagination token of no page",
         "AdminListUserAuthEvents",
         &json!({
             "UserPoolId": fixture.user_pool_id,
@@ -858,15 +858,21 @@ async fn the_history_is_paginated_newest_first() {
     )
     .await;
     assert_eq!(
-        error_code(&payload),
-        "InvalidParameterException",
-        "case \"a pagination token of no page\": expected InvalidParameterException, got {payload}"
+        status, 200,
+        "case \"a pagination token of no page\": the listing restarts at its newest page, got \
+         {status} with {payload}"
     );
+    let restarted = payload["AuthEvents"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the listing reports its events: {payload}"))
+        .len();
+    let (newest, _) = history(&router, &fixture.user_pool_id, USERNAME, None, None).await;
     assert_eq!(
-        error_message(&payload),
-        PAGINATION_TOKEN_INVALID_MESSAGE,
-        "case \"a pagination token of no page\": expected the pagination refusal \
-         sentence, got {payload}"
+        restarted,
+        newest.len(),
+        "case \"a pagination token of no page\": the restarted page is the one a request \
+         carrying no token gets, got {restarted} of {} events",
+        newest.len()
     );
 }
 

@@ -204,9 +204,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `LinksType`'s key is a `LanguageIdType`, which admits only the
         // languages managed login localizes: a URL for any other language is a
-        // link nothing would ever display.
-        if let Some(language) = crate::state::unsupported_link_language(links.keys()) {
-            return Err(unsupported_language(language));
+        // link nothing would ever display. The walk in front of this operation
+        // reports nothing about a map's KEY, so the expression is applied here
+        // and the refusal is the shared map-key clause
+        // ([`crate::state::link_language_defect`]).
+        if let Some(refusal) = crate::state::link_language_defect(links) {
+            return Err(unsupported_language(refusal));
         }
 
         let now = ::std::time::SystemTime::now();
@@ -315,12 +318,11 @@ fn missing_links() -> CreateTermsError {
 }
 
 /// This operation's `InvalidParameterException` for a `Links` key that names no
-/// language managed login localizes.
-fn unsupported_language(language: &str) -> CreateTermsError {
+/// language managed login localizes, worded as the map-key constraint clause
+/// that refusal carries ([`crate::state::link_language_defect`]).
+fn unsupported_language(refusal: String) -> CreateTermsError {
     CreateTermsErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some(format!(
-            "Links carries a language managed login does not localize: {language}."
-        )),
+        message: Some(refusal),
         reason_code: None,
     })
     .into()

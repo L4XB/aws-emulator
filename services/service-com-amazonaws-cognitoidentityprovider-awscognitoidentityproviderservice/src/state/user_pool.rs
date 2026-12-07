@@ -426,6 +426,30 @@ pub fn is_reserved_tag_key(key: &str) -> bool {
 pub const SYSTEM_TAG_MUTATION_MESSAGE: &str =
     "Caller is an end user and not allowed to mutate system tags";
 
+/// The minimum of the `@length` a tag key of a user pool is held to: the key shape of the
+/// map every tagging surface of this service carries is a `TagKeysType`, `@length` 1..128
+/// (`smithy_query(query="shape",shape="UserPoolTagsType")`).
+pub const TAG_KEY_MIN_LENGTH: i64 = 1;
+
+/// The maximum of that same `@length`.
+pub const TAG_KEY_MAX_LENGTH: i64 = 128;
+
+/// The refusal a tag map carrying a key outside that `@length` earns, or `None` when every
+/// key is within it.
+///
+/// A tag key is a CONSTRAINED value, and the validating walk in front of an operation reports
+/// nothing about a map's KEY, so the bound is applied by the handler that carries the map and
+/// the refusal is the shared map-key sentence ([`crate::state::key_length_defect`]): the
+/// member, the map the request carried and the key shape's whole declared set. `member` is
+/// the position the map arrived at, which differs between the tagging operation and the pool
+/// writes, so one reading serves every surface that carries tags.
+pub fn tag_key_defect(
+    member: &str,
+    tags: &::std::collections::HashMap<String, String>,
+) -> Option<String> {
+    crate::state::key_length_defect(member, tags, TAG_KEY_MIN_LENGTH, TAG_KEY_MAX_LENGTH)
+}
+
 /// The message a tagging request whose `ResourceArn` is not the ARN of a user
 /// pool is refused with.
 ///
@@ -434,9 +458,22 @@ pub const SYSTEM_TAG_MUTATION_MESSAGE: &str =
 /// ([`crate::state::user_pool_arn_parts`]) and reports a value it cannot read
 /// one out of as the invalid ARN it is. The fixed text is `Invalid user pool
 /// ARN: ` and the one variable part is the value the request submitted, so the
-/// caller sees which ARN was refused.
+/// caller sees which ARN was refused — quoted under the ceiling this service holds
+/// one clause to ([`crate::state::quoted_arn`]), so a request cannot amplify
+/// itself into an arbitrarily long refusal.
 pub fn invalid_user_pool_arn_message(resource_arn: &str) -> String {
-    format!("Invalid user pool ARN: {resource_arn}")
+    format!("Invalid user pool ARN: {}", quoted_arn(resource_arn))
+}
+
+/// `resource_arn` as that sentence quotes it: the value itself up to the largest
+/// one a clause of this service carries, and past it the elided rendering every
+/// other clause of this endpoint quotes a long value with
+/// ([`::service_common::validation::quoted_echo_up_to`]).
+fn quoted_arn(resource_arn: &str) -> ::std::borrow::Cow<'_, str> {
+    ::service_common::validation::quoted_echo_up_to(
+        resource_arn,
+        crate::service::MAX_QUOTED_VALUE,
+    )
 }
 
 /// The DNS zone this service's endpoints and token issuers are published in.

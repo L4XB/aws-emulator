@@ -428,6 +428,28 @@ impl UserPoolReplica {
 /// service's model), so the cap is the API's rather than this emulator's.
 pub const MAX_CLIENT_SECRETS_PER_CLIENT: usize = 2;
 
+/// The shortest a client secret may be: `ClientSecretType` is `@length` 24..64
+/// (`smithy_query(query="shape",shape="ClientSecretType")`).
+pub const MIN_CLIENT_SECRET_LENGTH: usize = 24;
+
+/// The refusal a SUPPLIED client secret SHORTER than one may be earns, or `None` when
+/// `secret` is at least that long.
+///
+/// Amazon Cognito reports a supplied secret under the floor as the credential it is rather
+/// than as a member position: the sentence names the length a secret must have, in
+/// characters, and quotes no part of the value — which a clause about that member would not
+/// quote either, the member being one the model marks. A value past the MAXIMUM keeps the
+/// constraint walk's own clause, which names the member and that bound.
+///
+/// The bound is the model's own ([`MIN_CLIENT_SECRET_LENGTH`]), so the sentence cannot drift
+/// from the shape that declares it.
+pub fn client_secret_length_defect(secret: &str) -> Option<String> {
+    let length = secret.chars().count();
+    (length < MIN_CLIENT_SECRET_LENGTH).then(|| {
+        format!("Client secret must be at least {MIN_CLIENT_SECRET_LENGTH} characters long.")
+    })
+}
+
 /// The message a `ResourceNotFoundException` carries when the `ClientSecretId` a
 /// request names is not one the named app client currently holds a secret for.
 ///

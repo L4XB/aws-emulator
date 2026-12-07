@@ -302,10 +302,11 @@ fn not_authorized(message: &str) -> ListDevicesError {
 
 /// This operation's `InvalidParameterException` for a `PaginationToken` that
 /// names no page of this listing
-/// ([`crate::state::PAGINATION_TOKEN_INVALID_MESSAGE`]).
+/// ([`crate::state::PAGINATION_TOKEN_INVALID_PROVIDED_MESSAGE`], the sentence the
+/// device listings answer).
 fn invalid_pagination_token() -> ListDevicesError {
     ListDevicesErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some(crate::state::PAGINATION_TOKEN_INVALID_MESSAGE.to_string()),
+        message: Some(crate::state::PAGINATION_TOKEN_INVALID_PROVIDED_MESSAGE.to_string()),
         // `reasonCode` is AWS's own classification of the bad parameter and this
         // service's model documents no value for it, so nothing is invented here.
         reason_code: None,

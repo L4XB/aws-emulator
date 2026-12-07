@@ -99,13 +99,49 @@ use smithy_server_runtime::{
 };
 
 use crate::validation::{
-    modelled_instant, quoted_echo, refusing_violations_with_mapped_echoes_printing, rendered_map,
-    InstantRendering, PrintedStructures,
+    modelled_instant, quoted_echo_up_to, refusing_violations_with_mapped_echoes_printing,
+    rendered_map, InstantRendering, PrintedStructures, MAX_RESTORED_ECHO,
 };
 use crate::validation_message::{
-    element_constraint_set, envelope_over, map_entry_count, map_value_set_requirement,
-    quoting_the_submitted_collection, requirement,
+    collection_clause, element_constraint_set, envelope_over, map_entry_count,
+    map_value_set_requirement, quoting_the_submitted_collection, requirement,
 };
+
+/// What a clause stated at a MAP member quotes of the map the request carried, and whether
+/// a map the model MARKS `@sensitive` earns such a clause at all.
+///
+/// Both answers belong to the SERVICE: the ceiling because a model may declare a member
+/// longer than this crate's shared one ([`MAX_RESTORED_ECHO`]), so a value past its bound
+/// can only be quoted whole under the service's own ceiling; the marked maps because
+/// `@sensitive` says what a service may DISCLOSE and not which clause it states — a service
+/// whose recordings show the grouped clause for a marked map states it with the map quoted
+/// nowhere, naming the member and the requirement alone.
+///
+/// [`MapQuoting::shared`] is what every service stated before either answer was asked for,
+/// and what [`stated_map_value_clauses`] still passes.
+#[derive(Clone, Copy, Debug)]
+pub struct MapQuoting {
+    /// The largest rendering of one map a clause may carry; past it the rendering is elided
+    /// with the submitted byte count, exactly as every other clause's echo is
+    /// ([`quoted_echo_up_to`]).
+    pub held_to: usize,
+    /// Whether a constraint one of a MARKED map's values broke is stated at that map — the
+    /// member and the requirement alone, the map quoted nowhere — rather than left to the
+    /// framework's own per-entry clause.
+    pub states_marked_maps: bool,
+}
+
+impl MapQuoting {
+    /// The answers this crate states for a service that asks for neither: the shared echo
+    /// ceiling, and the framework's own per-entry clause for a marked map.
+    #[must_use]
+    pub fn shared() -> Self {
+        Self {
+            held_to: MAX_RESTORED_ECHO,
+            states_marked_maps: false,
+        }
+    }
+}
 
 /// The order a service states a map's entries in inside a clause, over the entries as the
 /// REQUEST carried them — or `None` where that service's own rule declines to state an
@@ -615,23 +651,50 @@ pub fn stated_map_value_clauses(
     pattern: PatternRendering,
     order: MapEntryOrder,
 ) -> HashMap<String, String> {
+    stated_map_value_clauses_quoting(
+        violations,
+        req,
+        input_schemas,
+        pattern,
+        order,
+        MapQuoting::shared(),
+    )
+}
+
+/// [`stated_map_value_clauses`], with what a grouped clause quotes of the map — and whether
+/// a map the model MARKS earns one — stated by the SERVICE ([`MapQuoting`]).
+///
+/// The rule, the sentence, the set read off `input_schemas`, the per-member caching and the
+/// bound on how many paths one refusal reads the body for are the same body
+/// [`stated_map_value_clauses`] runs, so the two cannot word one map differently: `quoting`
+/// decides the echo CEILING and whether a marked map is stated at all, and nothing else.
+#[must_use]
+pub fn stated_map_value_clauses_quoting(
+    violations: &[Violation],
+    req: &RtRequest,
+    input_schemas: &[&'static Schema],
+    pattern: PatternRendering,
+    order: MapEntryOrder,
+    quoting: MapQuoting,
+) -> HashMap<String, String> {
     let mut submitted = SubmittedMaps::of(req);
     // What each map member earns, built the first time a violation names it — the NEGATIVE
     // answer included, so a member no clause can be stated at is decided once too.
     let mut stated: HashMap<String, Option<MemberClause>> = HashMap::new();
     let mut clauses: HashMap<String, String> = HashMap::new();
     for violation in violations.iter().take(crate::validation::MAX_VIOLATIONS) {
-        // A violation the walk marked `@sensitive` earns none: such a member is one the
-        // service never discloses, so the map it sat in is quoted nowhere — the clause that
-        // states no value at all is the framework's own, which this leaves in place.
-        if violation.sensitive {
+        // A violation the walk marked `@sensitive` earns none unless the service states
+        // one for a marked map: such a member is one the service never discloses, so the
+        // map it sat in is quoted nowhere — either the framework's own per-entry clause,
+        // which states no value at all, or the grouped clause with its value half dropped.
+        if violation.sensitive && !quoting.states_marked_maps {
             continue;
         }
         let Some((member, key)) = entry_of(&violation.path) else {
             continue;
         };
         if !stated.contains_key(member) {
-            let built = member_clause(member, &mut submitted, input_schemas, pattern, order);
+            let built = member_clause(member, &mut submitted, input_schemas, pattern, order, quoting);
             stated.insert(member.to_string(), built);
         }
         let Some(Some(member_clause)) = stated.get(member) else {
@@ -641,7 +704,12 @@ pub fn stated_map_value_clauses(
         // REQUEST carried under that member, which is a set lookup rather than a scan of
         // the map once per violation.
         if member_clause.keys.contains(key) {
-            clauses.insert(violation.path.clone(), member_clause.clause.clone());
+            let stated_clause = if violation.sensitive {
+                &member_clause.withheld
+            } else {
+                &member_clause.clause
+            };
+            clauses.insert(violation.path.clone(), stated_clause.clone());
         }
     }
     clauses
@@ -653,6 +721,9 @@ pub fn stated_map_value_clauses(
 struct MemberClause {
     /// The clause, identical for every violation under this member.
     clause: String,
+    /// The same clause with its value half dropped, for a violation the walk WITHHELD the
+    /// value of: the member and the requirement alone, the map quoted nowhere.
+    withheld: String,
     /// The keys the request's own map carried, as a set.
     keys: HashSet<String>,
 }
@@ -672,6 +743,7 @@ fn member_clause(
     input_schemas: &[&'static Schema],
     pattern: PatternRendering,
     order: MapEntryOrder,
+    quoting: MapQuoting,
 ) -> Option<MemberClause> {
     let declared = element_constraint_set(input_schemas, member)?;
     let entries = submitted.of_path(member)?;
@@ -681,12 +753,13 @@ fn member_clause(
         .into_iter()
         .map(|kind| stated_requirement(kind, pattern))
         .collect();
+    let requirement = map_value_set_requirement(&requirements);
     Some(MemberClause {
         clause: format!(
-            "Value '{}' at '{member}' failed to satisfy constraint: {}",
-            quoted_echo(&rendered_map(&pairs)),
-            map_value_set_requirement(&requirements),
+            "Value '{}' at '{member}' failed to satisfy constraint: {requirement}",
+            quoted_echo_up_to(&rendered_map(&pairs), quoting.held_to),
         ),
+        withheld: collection_clause(member, None, &requirement),
         keys,
     })
 }
@@ -708,7 +781,14 @@ fn stated_map_value_clause(
         return None;
     }
     let (member, key) = entry_of(&violation.path)?;
-    let stated = member_clause(member, submitted, input_schemas, pattern, order)?;
+    let stated = member_clause(
+        member,
+        submitted,
+        input_schemas,
+        pattern,
+        order,
+        MapQuoting::shared(),
+    )?;
     stated
         .keys
         .contains(key)

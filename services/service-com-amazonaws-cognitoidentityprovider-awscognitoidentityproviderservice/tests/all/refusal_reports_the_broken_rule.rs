@@ -329,16 +329,16 @@ async fn a_presented_client_secret_is_verified_rather_than_shape_checked() {
     )
     .await;
 
-    // The rows differ along WHICH declared rule the presented secret breaks —
-    // its `@pattern`, each bound of its `@length`, and none of them — because
-    // the grant verifies the value instead of judging its form.
+    // The rows differ along WHICH declared rule the presented secret breaks — its
+    // `@pattern`, its `@length` FLOOR, and none of them — because the grant verifies the
+    // value instead of judging its form. Its declared MAXIMUM is the one rule that does
+    // decide such a request, and it is asserted below.
     let secrets = [
         (
             "a secret outside the declared pattern",
             "garbage-secret-0000000000".to_string(),
         ),
         ("a secret under the declared minimum", "short1".to_string()),
-        ("a secret over the declared maximum", "x".repeat(65)),
         ("the empty secret", String::new()),
         (
             "a well-formed secret no app client holds",
@@ -363,6 +363,21 @@ async fn a_presented_client_secret_is_verified_rather_than_shape_checked() {
             "case {case:?}: the refusal must not quote the presented secret, got {payload}"
         );
     }
+
+    // The one rule that DOES decide such a request is the ceiling a secret may have: a
+    // value past it is more than a credential this API ever issued, so the grant reports it
+    // as the member position past its maximum rather than as a secret it could not verify —
+    // and the clause states no value, the member being one the model marks.
+    refused(
+        &router,
+        "a secret over the declared maximum",
+        "GetClientToken",
+        &json!({ "ClientId": client_id, "Secret": "x".repeat(65) }),
+        "InvalidParameterException",
+        "1 validation error detected: Value at 'secret' failed to satisfy constraint: Member \
+         must have length less than or equal to 64",
+    )
+    .await;
 
     // The control: the stored secret IS authenticated, so the refusals above
     // come from verifying the value rather than from refusing the operation.

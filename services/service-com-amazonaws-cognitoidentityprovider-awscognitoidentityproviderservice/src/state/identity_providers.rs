@@ -311,17 +311,45 @@ pub const LINK_LANGUAGES: [&str; 13] = [
     "cognito:chinese-traditional",
 ];
 
-/// The lowest-ordered key of a submitted `Links` map that is not one of
-/// [`LINK_LANGUAGES`], or `None` when every key names a language managed login
-/// localizes. Lowest-ordered so one request is refused over the same key every
-/// time, whatever order the map arrived in.
-pub fn unsupported_link_language<'links>(
-    links: impl IntoIterator<Item = &'links String>,
-) -> Option<&'links String> {
-    links
-        .into_iter()
-        .filter(|language| !LINK_LANGUAGES.contains(&language.as_str()))
-        .min()
+/// The validation path of the `Links` member a terms-document write carries the
+/// language-to-URL map in, as a clause names a member (lowerCamel).
+pub const LINKS_MEMBER_PATH: &str = "links";
+
+/// The expression `LinksType`'s KEY declares in this model
+/// (`smithy_query(query="shape",shape="LinksType")` puts the key in
+/// `LanguageIdType`), which is what decides a submitted key.
+pub const LINK_LANGUAGE_PATTERN_MODELLED: &str = concat!(
+    r"^cognito:(default|dutch|english|french|spanish|german|bahasa-indonesia|",
+    r"italian|japanese|korean|portuguese-brazil|chinese-(simplified|traditional))$"
+);
+
+/// The expression Amazon Cognito PUBLISHES for that key, which a clause about a
+/// `Links` key quotes: the same set of languages as the declared text admits,
+/// listed in the order this endpoint publishes them — which places `dutch` LAST
+/// rather than second. Quoted with the whole-value `^`/`$` pair, as the
+/// expression a whole key must match.
+pub const LINK_LANGUAGE_PATTERN_PUBLISHED: &str = concat!(
+    r"^cognito:(default|english|french|spanish|german|bahasa-indonesia|italian|",
+    r"japanese|korean|portuguese-brazil|chinese-(simplified|traditional)|dutch)$"
+);
+
+/// The refusal a `Links` map carrying a key that names no language managed login
+/// localizes earns, or `None` when every key names one.
+///
+/// A `Links` key is a CONSTRAINED value — `LanguageIdType`'s `@pattern` admits
+/// the languages managed login localizes and nothing else — and the validating
+/// walk in front of the operation reports nothing about a map's key, so the
+/// expression is applied here and the refusal is the shared map-key sentence
+/// ([`crate::state::key_pattern_defect`]): the member, the map the request
+/// carried and the key shape's whole declared set. `LanguageIdType` declares no
+/// `@length`, so no bound is listed beside the expression.
+pub fn link_language_defect(links: &HashMap<String, String>) -> Option<String> {
+    crate::state::key_pattern_defect(
+        LINKS_MEMBER_PATH,
+        links,
+        LINK_LANGUAGE_PATTERN_MODELLED,
+        LINK_LANGUAGE_PATTERN_PUBLISHED,
+    )
 }
 
 /// One stored set of terms documents of a user pool: what `CreateTerms` stored

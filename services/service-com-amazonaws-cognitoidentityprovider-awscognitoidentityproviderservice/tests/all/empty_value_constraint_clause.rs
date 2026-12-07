@@ -9,11 +9,11 @@
 //! '<member>' …`) — except where the model marks that member `@sensitive`, in which case
 //! the clause reads `Value at '<member>' failed to satisfy constraint: <requirement>` with
 //! no value between the two halves whatever that value was
-//! (`sensitive_member_refusal_values.rs` is that mark's own suite). The `@length` FLOOR an
-//! EMPTY value falls short of is stated before the `@pattern` expression it does not
-//! match.** Everything else is unchanged: the envelope, the member path and the requirement
-//! are the ones every other clause carries, a value that breaks more than its floor keeps
-//! the expression-first order
+//! (`sensitive_member_refusal_values.rs` is that mark's own suite). The `@pattern`
+//! expression an EMPTY value does not match is stated before the `@length` floor it falls
+//! short of, exactly as it is for a value that carries text.** Everything else is unchanged:
+//! the envelope, the member path and the requirement are the ones every other clause
+//! carries, a value that breaks more than one requirement keeps the expression-first order
 //! (`clause_order_states_the_expression_first.rs`), and an ABSENT member keeps the
 //! `Value null at …` an absence is stated with.
 //!
@@ -102,20 +102,20 @@ struct Row {
 }
 
 #[tokio::test]
-async fn an_empty_value_is_quoted_as_nothing_and_its_floor_stated_first() {
+async fn an_empty_value_is_quoted_as_nothing_and_its_expression_stated_first() {
     let router = router();
 
     // The expressions, as this service quotes one: the modelled text without the
     // whole-value anchors, except for a terms document's own members, which are quoted as
-    // the model writes them, and a member carrying a password, for which this API publishes
-    // an expression of its own.
+    // the model writes them, and a member carrying a password or naming a user attribute,
+    // for which this API publishes an expression of its own.
     let username_expression = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
     let pool_id_expression = r"[\w-]+_[0-9a-zA-Z]+";
     let client_id_expression = r"[\w+]+";
     let secret_hash_expression = r"[\w+=/]+";
     let password_expression = r"^[\S]+.*[\S]+$";
     let terms_name_expression = "^(terms-of-use|privacy-policy)$";
-    let attribute_name_expression = r"[\p{L}\p{M}\p{S}\p{N}\p{P}\t\n\r ]+";
+    let attribute_name_expression = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
 
     let rows = vec![
         Row {
@@ -123,8 +123,8 @@ async fn an_empty_value_is_quoted_as_nothing_and_its_floor_stated_first() {
             operation: "SignUp",
             body: json!({ "ClientId": WELL_FORMED_CLIENT_ID, "Username": "" }),
             expected: validation_errors(&[
-                valueless("username", &at_least(1)),
                 valueless("username", &must_match(username_expression)),
+                valueless("username", &at_least(1)),
             ]),
         },
         Row {
@@ -132,8 +132,8 @@ async fn an_empty_value_is_quoted_as_nothing_and_its_floor_stated_first() {
             operation: "ListUserPoolClients",
             body: json!({ "UserPoolId": "" }),
             expected: validation_errors(&[
-                quoted("", "userPoolId", &at_least(1)),
                 quoted("", "userPoolId", &must_match(pool_id_expression)),
+                quoted("", "userPoolId", &at_least(1)),
             ]),
         },
         Row {
@@ -141,8 +141,8 @@ async fn an_empty_value_is_quoted_as_nothing_and_its_floor_stated_first() {
             operation: "DescribeUserPoolClient",
             body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "ClientId": "" }),
             expected: validation_errors(&[
-                quoted("", "clientId", &at_least(1)),
                 quoted("", "clientId", &must_match(client_id_expression)),
+                quoted("", "clientId", &at_least(1)),
             ]),
         },
         Row {
@@ -150,8 +150,8 @@ async fn an_empty_value_is_quoted_as_nothing_and_its_floor_stated_first() {
             operation: "GetGroup",
             body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "GroupName": "" }),
             expected: validation_errors(&[
-                quoted("", "groupName", &at_least(1)),
                 quoted("", "groupName", &must_match(username_expression)),
+                quoted("", "groupName", &at_least(1)),
             ]),
         },
         Row {
@@ -164,8 +164,8 @@ async fn an_empty_value_is_quoted_as_nothing_and_its_floor_stated_first() {
                 "SecretHash": "",
             }),
             expected: validation_errors(&[
-                valueless("secretHash", &at_least(1)),
                 valueless("secretHash", &must_match(secret_hash_expression)),
+                valueless("secretHash", &at_least(1)),
             ]),
         },
         Row {
@@ -205,12 +205,12 @@ async fn an_empty_value_is_quoted_as_nothing_and_its_floor_stated_first() {
                 "UserAttributes": [{ "Name": "", "Value": "jane@example.test" }],
             }),
             expected: validation_errors(&[
-                quoted("", "userAttributes.1.member.name", &at_least(1)),
                 quoted(
                     "",
                     "userAttributes.1.member.name",
                     &must_match(attribute_name_expression),
                 ),
+                quoted("", "userAttributes.1.member.name", &at_least(1)),
             ]),
         },
     ];

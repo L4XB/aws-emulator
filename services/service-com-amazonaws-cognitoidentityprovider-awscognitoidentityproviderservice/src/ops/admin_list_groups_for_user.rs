@@ -233,10 +233,12 @@ fn user_not_found() -> AdminListGroupsForUserError {
 }
 
 /// This operation's `InvalidParameterException` for a `NextToken` that names no
-/// page of this listing ([`crate::state::PAGINATION_TOKEN_INVALID_MESSAGE`]).
+/// page of this listing
+/// ([`crate::state::PAGINATION_TOKEN_INVALID_RETRY_MESSAGE`], the sentence the group
+/// listings answer).
 fn invalid_next_token() -> AdminListGroupsForUserError {
     AdminListGroupsForUserErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some(crate::state::PAGINATION_TOKEN_INVALID_MESSAGE.to_string()),
+        message: Some(crate::state::PAGINATION_TOKEN_INVALID_RETRY_MESSAGE.to_string()),
         // `reasonCode` is AWS's own classification of the bad parameter and
         // this service's model documents no value for it, so nothing is
         // invented here.

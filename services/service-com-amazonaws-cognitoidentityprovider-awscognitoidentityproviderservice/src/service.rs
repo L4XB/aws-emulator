@@ -131,13 +131,14 @@ use aws_smithy_schema_server::ProtocolError;
 // which this service's own well-known routes answer with.
 use service_common::openid_discovery::WellKnownDocument;
 use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
+use service_common::submitted_collections::{in_hashed_entry_order, quoting_submitted_maps};
 use service_common::validation::{
-    refusing_violations_with_declared_echoes_quoting_up_to, submitted_request_leaves, unanchored,
-    SubmittedEcho,
+    quoted_echo_up_to, refusing_violations_with_declared_echoes_quoting_up_to,
+    submitted_request_leaves, unanchored, SubmittedEcho, MAX_VIOLATIONS,
 };
 use service_common::validation_message::{
-    envelope_over, in_hashed_enum_order, in_pattern_first_order, quoting_the_submitted_collection,
-    quoting_the_whole_submitted_value,
+    blob_byte_count, envelope_over, in_hashed_enum_order, in_pattern_first_order,
+    quoting_the_submitted_collection, quoting_the_whole_submitted_value,
 };
 use smithy_server_runtime::{
     http, BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
@@ -207,6 +208,31 @@ pub mod api_usage;
 /// TOGETHER and a client branches on the code.
 const INVALID_PARAMETER_EXCEPTION: &str = "InvalidParameterException";
 
+/// The error code Amazon Cognito answers a request past a QUOTA of the resource it works on
+/// with, as against a parameter it cannot read: "this exception is thrown when a user
+/// exceeds the limit for a requested Amazon Web Services resource"
+/// (`LimitExceededException` in this service's model). A number of entries past what a user
+/// pool admits is a request for more of the pool than the pool holds, not a value outside a
+/// form, so the sentence that names the limit travels under this code
+/// ([`scope_quota_sentence`]).
+const LIMIT_EXCEEDED_EXCEPTION: &str = "LimitExceededException";
+
+/// The operation whose request past the app-client scope quota is reported AS a quota: the
+/// create, which asks the pool for a NEW app client carrying more allowed scopes than the
+/// pool admits. The update changes a client the pool already holds, and Amazon Cognito
+/// reports the same sentence there as a bad parameter, so the code follows the operation
+/// while the sentence does not ([`scope_quota_code`]).
+const SCOPE_QUOTA_REPORTED_AS_A_QUOTA: &str = "CreateUserPoolClient";
+
+/// The error code the app-client scope-quota sentence travels under on `operation`.
+fn scope_quota_code(operation: &str) -> &'static str {
+    if operation == SCOPE_QUOTA_REPORTED_AS_A_QUOTA {
+        LIMIT_EXCEEDED_EXCEPTION
+    } else {
+        INVALID_PARAMETER_EXCEPTION
+    }
+}
+
 /// The member POSITIONS the echo-collecting walk may visit for one request of this
 /// service, stated from this model rather than taken from the shared default (256).
 ///
@@ -234,7 +260,7 @@ const LARGEST_DECLARED_LENGTH: usize = 131_072;
 /// bound is quoted whole while one clause can never carry request-sized content: a MODEL
 /// constant rather than a request-sized one. Past it the framework's own elided rendering
 /// stands, which is the fail-safe direction.
-const MAX_QUOTED_VALUE: usize = 2 * LARGEST_DECLARED_LENGTH;
+pub(crate) const MAX_QUOTED_VALUE: usize = 2 * LARGEST_DECLARED_LENGTH;
 
 /// The validation path of the `Domain` member every operation that names a user pool's
 /// hosted domain binds (`smithy_query(query="operation",operation="CreateUserPoolDomain")`),
@@ -264,6 +290,10 @@ const GET_CLIENT_TOKEN: &str = "GetClientToken";
 /// The validation path of the `Secret` member that grant presents its app client's secret
 /// in, as the framework spells a member path.
 const SECRET_MEMBER_PATH: &str = "secret";
+
+/// The validation path of the `Scopes` member that grant asks for its scopes in, as the
+/// framework spells a member path: see [`served_despite`].
+const SCOPES_MEMBER_PATH: &str = "scopes";
 
 /// The app-client listing, whose page size Amazon Cognito does not hold to the minimum its
 /// own model declares (`smithy_query(query="operation",operation="ListUserPoolClients")`
@@ -546,21 +576,45 @@ impl<O> WithSubmittedValues<O> {
 /// the member and the requirement and quotes nothing at all
 /// ([`withholds_the_submitted_value`]), so the submitted value reaches none of the
 /// renderings above. The one thing kept from the echo for such a member is whether the
-/// request submitted any TEXT there, which decides the order its clauses are stated in
-/// ([`noting_an_empty_submitted_value`]) and discloses nothing.
+/// request submitted any TEXT there ([`noting_an_empty_submitted_value`]), which discloses
+/// nothing.
 ///
 /// The one marked member whose value Amazon Cognito quotes anyway
 /// ([`VALUE_STATED_DESPITE_THE_MARK`]) is restored from the echo, the only place such a
 /// value survives the walk that withheld it ([`withheld_value_quoted`]).
 fn quoting_the_submitted_value(violation: Violation, echo: SubmittedEcho) -> Violation {
-    if withholds_the_submitted_value(&violation) {
-        return requirement_as_stated(&noting_an_empty_submitted_value(violation, &echo));
+    if withholds_the_submitted_value(&violation) || states_a_blobs_byte_count(&violation) {
+        // Withheld on the violation itself, which is what the renderer reads: the clause is
+        // spelled from the violation's own `sensitive` flag, so a member the WALK did not
+        // mark — one sitting inside a shape the model marks ([`MARKED_SHAPE_MEMBERS`]) —
+        // is marked here, and the value the walk recorded is dropped with it.
+        let withheld = Violation {
+            sensitive: true,
+            value: None,
+            ..violation
+        };
+        return requirement_as_stated(&noting_an_empty_submitted_value(withheld, &echo));
     }
     let quoted = quoting_the_whole_submitted_value(
         quoting_the_submitted_collection(withheld_value_quoted(violation, &echo), echo.clone()),
         &echo,
     );
     requirement_as_stated(&quoted)
+}
+
+/// Whether the value `violation` carries is the validating walk's own SUMMARY of a BLOB's
+/// size rather than anything a caller sent ([`blob_byte_count`]).
+///
+/// A blob has no text rendering at all, so the walk states `<n> bytes` where a clause would
+/// quote a value — and `<n> bytes` is not a value any caller submitted. Amazon Cognito states
+/// such a clause with no value at all: the member and the requirement, which is the same half
+/// a clause about a member whose value this endpoint withholds drops.
+fn states_a_blobs_byte_count(violation: &Violation) -> bool {
+    violation
+        .value
+        .as_deref()
+        .and_then(blob_byte_count)
+        .is_some()
 }
 
 /// `violation` with the REQUIREMENT half of its clause worded the way this endpoint words
@@ -599,68 +653,82 @@ fn requirement_as_stated(violation: &Violation) -> Violation {
 
 /// The clauses of one refusal in the order this endpoint states them: the members in the
 /// order the validating walk found them, and within ONE member the EXPRESSION its value has
-/// to match ahead of that member's other requirements — except for the floor an EMPTY value
-/// falls short of, which is stated ahead of that expression.
+/// to match ahead of that member's other requirements.
 ///
 /// Amazon Cognito reports the form of a value before any bound on it — a pool id that is
 /// both outside `UserPoolIdType`'s `@pattern` and past its `@length` maximum is reported as
-/// failing the expression first — where the framework's walk collects a member's violations
-/// in the order its constraints are CHECKED, which puts a length ahead of a pattern. The
-/// order is [`in_pattern_first_order`], the tree's one statement of it; only the owned
-/// vector the renderers take is rebuilt here.
+/// failing the expression first, and a member submitted EMPTY is reported as outside its
+/// expression before it is reported as under its floor — where the framework's walk collects
+/// a member's violations in the order its constraints are CHECKED, which puts a length ahead
+/// of a pattern. The order is [`in_pattern_first_order`], the tree's one statement of it;
+/// only the owned vector the renderers take is rebuilt here.
 ///
-/// A member the request submitted EMPTY is the one exception, and the recorded refusals of
-/// an empty `Username` and of an empty `EmailSubject` are where it comes from: a value with
-/// no text at all is reported as missing the `@length` floor FIRST and as outside the
-/// expression second — the value that is not there before the form it does not have. The
-/// lift is over that one clause of that one member, so every other member and every other
-/// requirement keep the order above.
+/// ONE member of this model is reported the other way round, and it is reported so by the
+/// SHAPE it targets rather than by the operation, the member position or the request
+/// ([`FLOOR_STATED_FIRST_FOR`]): a value of it submitted EMPTY is reported as under its
+/// floor first and as outside its expression second. The lift is over that one clause of
+/// that one member, so every other member and every other requirement keep the order above.
 ///
 /// Nothing but the order changes: each clause, its member path, the value it quotes and its
 /// requirement stay the ones [`requirement_as_stated`] and the framework's own walk wrote,
 /// and the set of clauses is the same one, so a request is never refused for more or fewer
 /// rules than it broke.
 fn in_stated_clause_order(violations: &[Violation]) -> Vec<Violation> {
-    let expression_first = in_pattern_first_order(violations);
+    let expression_first: Vec<Violation> = in_pattern_first_order(violations)
+        .into_iter()
+        .cloned()
+        .collect();
     // Each member's clauses sit together in that order already, so remembering where each
     // member was first stated is enough to lift one clause WITHIN its own member: the sort
     // is stable, so every clause this key cannot separate keeps the place the order above
     // gave it.
-    let mut first_stated_at: ::std::collections::HashMap<&str, usize> =
+    let mut first_stated_at: ::std::collections::HashMap<String, usize> =
         ::std::collections::HashMap::with_capacity(expression_first.len());
-    let mut keyed: Vec<((usize, bool), &Violation)> = expression_first
-        .iter()
+    let mut keyed: Vec<((usize, bool), Violation)> = expression_first
+        .into_iter()
         .enumerate()
         .map(|(position, violation)| {
             let member = *first_stated_at
-                .entry(violation.path.as_str())
+                .entry(violation.path.clone())
                 .or_insert(position);
-            ((member, !states_an_empty_value_floor(violation)), *violation)
+            let key = (member, !states_a_lifted_empty_value_floor(&violation));
+            (key, violation)
         })
         .collect();
     keyed.sort_by_key(|(key, _)| *key);
-    keyed
-        .into_iter()
-        .map(|(_, violation)| violation.clone())
-        .collect()
+    keyed.into_iter().map(|(_, violation)| violation).collect()
 }
 
-/// Whether `violation` is the `@length` FLOOR clause an EMPTY submitted value earns, which
-/// is the one clause [`in_stated_clause_order`] lifts ahead of its member's expression.
+/// The members of this model whose clause states the `@length` FLOOR an EMPTY value falls
+/// short of BEFORE the expression that value does not match, named as a clause names a
+/// member (lowerCamel): the key of a remembered device, which targets `DeviceKeyType`
+/// (`smithy_query(query="shape",shape="DeviceKeyType")`).
 ///
-/// Decided from the violation itself — the constraint it broke and the value it was found
-/// on — so no member, operation or request shape is named here.
-fn states_an_empty_value_floor(violation: &Violation) -> bool {
-    matches!(violation.kind, ViolationKind::MinLength(_)) && submitted_nothing(violation)
-}
+/// The order a pair of clauses about one member is stated in follows the SHAPE the member
+/// targets, as every other rendering of this file does, so every member targeting it is
+/// stated the same way whichever operation carries it. The set is keyed by the MEMBER NAME
+/// for the same reason [`PATTERN_PUBLISHED_FOR`] is — a violation carries the member and
+/// never its target — and `DeviceKey` is the name of exactly one member position of this
+/// model, whichever operation carries it. Every other member states the expression first
+/// ([`in_stated_clause_order`]).
+const FLOOR_STATED_FIRST_FOR: &[&str] = &["deviceKey"];
 
-/// Whether the value `violation` was found on is one with no text at all.
+/// Whether `violation` is the `@length` FLOOR clause an EMPTY submitted value earns at one
+/// of [`FLOOR_STATED_FIRST_FOR`], which is the one clause [`in_stated_clause_order`] lifts
+/// ahead of its member's expression.
 ///
-/// A member the request left out is NOT one: the walk hands such a violation over with no
-/// value, which the clause states as the `null` it was, and this is about a member that WAS
-/// submitted, carrying the empty string.
-fn submitted_nothing(violation: &Violation) -> bool {
-    violation.value.as_deref().is_some_and(str::is_empty)
+/// Decided from the violation itself — the constraint it broke, the value it was found on
+/// and the member it names — so no operation and no request shape is named here. The LAST
+/// segment of the path names the member, exactly as [`pattern_as_stated`] reads a path.
+fn states_a_lifted_empty_value_floor(violation: &Violation) -> bool {
+    let member = violation
+        .path
+        .split('.')
+        .next_back()
+        .unwrap_or(&violation.path);
+    matches!(violation.kind, ViolationKind::MinLength(_))
+        && violation.value.as_deref().is_some_and(str::is_empty)
+        && FLOOR_STATED_FIRST_FOR.contains(&member)
 }
 
 /// The report this endpoint states over `violations`: the framework's own envelope
@@ -762,6 +830,56 @@ const PATTERN_PUBLISHED_FOR: &[(&str, &str)] = &[
     ("proposedPassword", PASSWORD_PATTERN_PUBLISHED),
 ];
 
+/// The expression `AttributeNameType` declares in this model, which every member naming a
+/// user attribute targets (`AttributeType.Name`, `MFAOptionType.AttributeName` and the
+/// element of both attribute-name lists;
+/// `smithy_query(query="shape",shape="AttributeNameType")`).
+const ATTRIBUTE_NAME_PATTERN_MODELLED: &str = r"^[\p{L}\p{M}\p{S}\p{N}\p{P}\t\n\r ]+$";
+
+/// The expression Amazon Cognito publishes for a member naming a user attribute, which is
+/// the model's own account of what this endpoint holds such a name to: "in some older user
+/// pools, the regex pattern for acceptable values of this parameter is
+/// `[\p{L}\p{M}\p{S}\p{N}\p{P}]+`" (`AttributeType.Name` in this service's model) — the
+/// declared text without the whitespace characters, and without the whole-value anchors a
+/// clause drops.
+const ATTRIBUTE_NAME_PATTERN_PUBLISHED: &str = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
+
+/// The SHAPES of this model whose clause quotes an expression other than the text they
+/// declare, keyed by the DECLARED text — which is what a violation carries about the shape
+/// that refused the value, and which names exactly one shape wherever a row stands here.
+///
+/// [`PATTERN_PUBLISHED_FOR`] is the same rendering keyed by the MEMBER, for a shape whose
+/// declared text several shapes of this model share; a shape whose text is its own is keyed
+/// here instead, so every member that targets it — at any depth, in any operation, as a
+/// list's element as much as a structure's member — is rendered by the shape rather than by
+/// a list of the positions it appears at.
+const PATTERN_PUBLISHED_FOR_DECLARED: &[(&str, &str)] = &[(
+    ATTRIBUTE_NAME_PATTERN_MODELLED,
+    ATTRIBUTE_NAME_PATTERN_PUBLISHED,
+)];
+
+/// The expression this API PUBLISHES for the member at `path`, whose target shape declares
+/// `pattern`, or `None` where it publishes the declared text itself under one of the two
+/// renderings of it.
+///
+/// Two keys, because a violation carries exactly two facts about where the expression came
+/// from: the member it was broken at and the text that broke it. A shape whose declared text
+/// is shared with other shapes of this model is keyed by the MEMBER
+/// ([`PATTERN_PUBLISHED_FOR`]); one whose text is its own is keyed by that TEXT
+/// ([`PATTERN_PUBLISHED_FOR_DECLARED`]), which reaches every member targeting it.
+fn published_expression(path: &str, pattern: &str) -> Option<&'static str> {
+    let member = path.split('.').next_back().unwrap_or(path);
+    PATTERN_PUBLISHED_FOR
+        .iter()
+        .find(|(published_for, _)| *published_for == member)
+        .or_else(|| {
+            PATTERN_PUBLISHED_FOR_DECLARED
+                .iter()
+                .find(|(declared, _)| *declared == pattern)
+        })
+        .map(|(_, published)| *published)
+}
+
 /// The `@pattern` expression a clause about the member at `path` quotes, over the modelled
 /// `pattern` that refused the value.
 ///
@@ -769,16 +887,19 @@ const PATTERN_PUBLISHED_FOR: &[(&str, &str)] = &[
 /// model's declared text under one of two renderings, or — for the members this API publishes
 /// another expression for entirely — that expression:
 ///
-/// * for a member carrying a user's password ([`PATTERN_PUBLISHED_FOR`]) the expression this
-///   API publishes for it, which the model does not declare;
+/// * for a member this API publishes an expression of its own for
+///   ([`published_expression`]) that expression, which the model does not declare — a user's
+///   password, and the name of a user attribute;
 /// * for a terms document's members ([`PATTERN_QUOTED_AS_WRITTEN`]) the modelled text itself,
 ///   anchors and all;
 /// * for every other patterned member the modelled text without the whole-value `^`/`$` pair
 ///   ([`unanchored`]), which is the expression a value has to satisfy once the pair that
 ///   turns a find into a whole-string match is taken off.
 ///
-/// The CHECK is the model's pattern as written in ALL THREE cases: a value is refused by the
-/// anchored expression whatever the clause goes on to quote, so the renderings differ only in
+/// The published expression is also the one such a member's request is DECIDED by
+/// ([`satisfies_the_published_expression`]), so the expression a clause advertises cannot
+/// differ from the one that refused the value; for every other member the CHECK is the
+/// model's pattern as written, so the two renderings of the declared text differ only in
 /// what the message advertises.
 ///
 /// The LAST segment of the path names the member, so a member at any depth is rendered by
@@ -787,11 +908,8 @@ const PATTERN_PUBLISHED_FOR: &[(&str, &str)] = &[
 /// rendering.
 fn pattern_as_stated(path: &str, pattern: &str) -> String {
     let member = path.split('.').next_back().unwrap_or(path);
-    if let Some((_, published)) = PATTERN_PUBLISHED_FOR
-        .iter()
-        .find(|(published_for, _)| *published_for == member)
-    {
-        return (*published).to_string();
+    if let Some(published) = published_expression(path, pattern) {
+        return published.to_string();
     }
     if PATTERN_QUOTED_AS_WRITTEN.contains(&member) {
         return pattern.to_string();
@@ -814,7 +932,32 @@ fn pattern_as_stated(path: &str, pattern: &str) -> String {
 /// [`VALUE_STATED_DESPITE_THE_MARK`] is the one exception, and the recorded refusals behind
 /// it are why it exists.
 fn withholds_the_submitted_value(violation: &Violation) -> bool {
-    violation.sensitive && !states_the_value_despite_the_mark(&violation.path)
+    (violation.sensitive || sits_below_a_marked_shape(&violation.path))
+        && !states_the_value_despite_the_mark(&violation.path)
+}
+
+/// The members of this model that carry a MARKED SHAPE, whose every value a clause of this
+/// endpoint therefore states nothing of: `UserContextData`, "contextual data, such as the
+/// user's device fingerprint, IP address, or location"
+/// (`smithy_query(query="shape",shape="UserContextDataType")`, which carries the mark on the
+/// STRUCTURE and targets each of its own members at an unmarked `StringType`).
+///
+/// The validating walk reads the mark off the member it found the value AT, so a value
+/// sitting inside a marked shape reaches the renderers with nothing withheld — while
+/// `@sensitive` on a shape covers everything inside it, which is what marking a structure
+/// means. The set is keyed by the MEMBER the marked shape arrives in, as every other set of
+/// this file is and for the same reason, so a clause about any member below it states no
+/// value either.
+const MARKED_SHAPE_MEMBERS: &[&str] = &["userContextData"];
+
+/// Whether the member at `path` sits inside one of [`MARKED_SHAPE_MEMBERS`].
+///
+/// Read over every step of the path, so a marked shape nested at any depth withholds the
+/// values below it; the path of the marked member itself is one of those steps, which keeps
+/// a clause about the shape as a whole withheld too.
+fn sits_below_a_marked_shape(path: &str) -> bool {
+    path.split('.')
+        .any(|step| MARKED_SHAPE_MEMBERS.contains(&step))
 }
 
 /// The marked members of this model whose value a clause of this endpoint quotes anyway,
@@ -849,12 +992,9 @@ fn states_the_value_despite_the_mark(path: &str) -> bool {
 /// `violation`, carrying the one fact about a WITHHELD value this endpoint's report still
 /// reads: that the request submitted no text at all at that member.
 ///
-/// A member submitted EMPTY has its `@length` floor clause stated ahead of the expression it
-/// does not match ([`in_stated_clause_order`]), and that order is read off the value the
-/// violation carries ([`submitted_nothing`]) — which a withheld violation carries none of.
-/// The empty string is stored for such a member and nothing else ever is: it is no value a
-/// caller can be disclosed by, and the clause still states none at all, the withholding
-/// being left exactly as the walk recorded it.
+/// The withholding is left exactly as the walk recorded it, so the clause still states no
+/// value at all; the empty string is stored for such a member and nothing else ever is, and
+/// it is no value a caller can be disclosed by.
 ///
 /// A violation whose echo the bounds declined to render, and one whose member carried text,
 /// are handed back untouched.
@@ -979,6 +1119,10 @@ fn absent_user_pool_id_sentence<'v>(
 /// Keyed by the MEMBER rather than by the operation: the two app-client writes are the
 /// operations this model binds that member on, and each is held to the same quota.
 ///
+/// The code it travels under follows the OPERATION rather than the sentence
+/// ([`scope_quota_code`]): the create that asks for a new app client past the quota is
+/// refused as a quota, and the update of a client the pool already holds as a bad parameter.
+///
 /// The sentence is the WHOLE refusal, and only for a request refused for that quota and
 /// nothing else: a request that breaks another member's rule too is a refusal of more than
 /// this sentence reports, so the framework's envelope stands for it — the same boundary
@@ -1070,6 +1214,221 @@ fn attribute_value_ceiling_sentence<O: Operation>(
     ))
 }
 
+/// Whether the value the request submitted at the member `violation` reports satisfies the
+/// expression this API PUBLISHES for that member ([`published_expression`]), which is the
+/// expression a request about such a member is DECIDED by.
+///
+/// A member this API publishes an expression of its own for is held to THAT expression and
+/// not to the one this model declares for its target shape: where the published text admits
+/// a value the modelled text refuses, that value is one Amazon Cognito serves — a password
+/// carrying whitespace INSIDE it is stored, signs in and counts that character toward the
+/// policy's symbol requirement, where one carrying whitespace at either end is refused. A
+/// published text NARROWER than the modelled one admits nothing the model refused, so such
+/// a member is never served here. The published text is also the text the clause quotes
+/// ([`pattern_as_stated`]), so the expression a refusal advertises and the expression that
+/// decided the request cannot drift apart.
+///
+/// The value is read off the ECHO rather than off the violation, because the walk withholds
+/// the value of a marked member and a password is one. A violation of another class, about a
+/// member this API publishes no expression of its own for, or whose echo the bounds declined
+/// to render, is not one this serves.
+fn satisfies_the_published_expression(violation: &Violation, echo: &SubmittedEcho) -> bool {
+    let ViolationKind::Pattern(modelled) = &violation.kind else {
+        return false;
+    };
+    let Some(published) = published_expression(&violation.path, modelled) else {
+        return false;
+    };
+    let SubmittedEcho::Rendered(submitted) = echo else {
+        return false;
+    };
+    // The published text is the expression a CLAUSE quotes, which drops the whole-value
+    // `^`/`$` pair; the CHECK is about the whole value, so the pair is put back before the
+    // value is matched — otherwise a published expression would be satisfied by any value
+    // merely CONTAINING a run that matches it.
+    let whole_value = format!("^(?:{})$", unanchored(published));
+    ::regex::Regex::new(&whole_value).is_ok_and(|expression| expression.is_match(submitted))
+}
+
+/// The members of this model that carry a LIST of user-attribute NAMES, named as a clause
+/// names a member (lowerCamel): the names an attribute deletion removes
+/// (`AdminDeleteUserAttributes.UserAttributeNames`, `DeleteUserAttributes.UserAttributeNames`)
+/// and the names a user search asks for (`ListUsers.AttributesToGet`,
+/// `ListUsersInGroup.AttributesToGet`). Each element targets `AttributeNameType`
+/// (`smithy_query(query="shape",shape="AttributeNameListType,SearchedAttributeNamesListType")`).
+const ATTRIBUTE_NAME_LIST_MEMBERS: &[&str] = &["userAttributeNames", "attributesToGet"];
+
+/// The members of this model that carry a LIST of attribute name/value PAIRS, named the same
+/// way: the attributes a registration or an update submits and the pass-through pairs a
+/// pre-sign-up trigger is handed. Both are `AttributeListType`s over `AttributeType`, whose
+/// `Name` targets `AttributeNameType` (`smithy_query(query="shape",shape="AttributeType")`).
+const ATTRIBUTE_LIST_MEMBERS: &[&str] = &[USER_ATTRIBUTES_MEMBER_PATH, VALIDATION_DATA_MEMBER_PATH];
+
+/// Whether the value at `path` NAMES a user attribute, and is therefore held to the
+/// expression this API publishes for an attribute name ([`ATTRIBUTE_NAME_PATTERN_PUBLISHED`])
+/// rather than to the wider text this model declares for `AttributeNameType`.
+///
+/// Read off the path's two ends — the member the value arrived under and the position it sat
+/// at — so the element's own 1-based index and the collection step between them belong to the
+/// framework's spelling rather than to this rule, and a member of that name at any depth is
+/// decided by the shape it targets.
+fn names_a_user_attribute(path: &str) -> bool {
+    let mut segments = path.split('.');
+    let Some(member) = segments.next() else {
+        return false;
+    };
+    match segments.next_back() {
+        Some(COLLECTION_STEP) => ATTRIBUTE_NAME_LIST_MEMBERS.contains(&member),
+        Some(ATTRIBUTE_NAME_MEMBER_PATH) => ATTRIBUTE_LIST_MEMBERS.contains(&member),
+        _ => false,
+    }
+}
+
+/// The step the framework's own path spelling puts after a list element's position
+/// (`<collection>.<position>.member`), restated here because a path is all this reading has
+/// to go on.
+const COLLECTION_STEP: &str = "member";
+
+/// The violations a request earns for a value outside the expression this API PUBLISHES for
+/// the member it was sent for, where this model's own `@pattern` for that member's target
+/// shape ADMITTED it.
+///
+/// The other half of [`satisfies_the_published_expression`], and the same rule: a member this
+/// API publishes an expression of its own for is decided by THAT expression and not by the
+/// modelled one. Where the published text is wider, the modelled check refuses a value the
+/// API serves, and that violation is dropped; where it is NARROWER — an attribute name, whose
+/// published text carries none of the whitespace the modelled text admits — the modelled check
+/// reports nothing about a value the API refuses, and the violation is added here.
+///
+/// The clause such a violation earns is the one every other clause of this endpoint gets: the
+/// member path the walk would have reported it at, the value the request carried and the
+/// published expression ([`pattern_as_stated`]) — and, for a value inside a COLLECTION, the
+/// clause its collection earns with the whole declared set
+/// ([`collection_constraints`]). A value that breaks the MODELLED expression too earns the
+/// same clause twice, and one refusal states a clause once ([`stated_report`]), so no request
+/// is reported for more rules than it broke.
+///
+/// Bounded by [`MAX_VIOLATIONS`], the ceiling the framework's own walk collects under, over
+/// the leaves that walk's own deserializer read ([`submitted_request_leaves`]).
+fn refused_by_the_published_expression<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    let Ok(expression) = ::regex::Regex::new(ATTRIBUTE_NAME_WHOLE_VALUE) else {
+        return Vec::new();
+    };
+    submitted_request_leaves::<O>(protocol, req)
+        .into_iter()
+        .filter(|(path, value)| names_a_user_attribute(path) && !expression.is_match(value))
+        .take(MAX_VIOLATIONS)
+        .map(|(path, value)| Violation {
+            path,
+            kind: ViolationKind::Pattern(ATTRIBUTE_NAME_PATTERN_PUBLISHED.to_string()),
+            value: Some(value),
+            sensitive: false,
+        })
+        .collect()
+}
+
+/// The expression this API PUBLISHES for an attribute name, as the CHECK applies it: the
+/// whole-value form of [`ATTRIBUTE_NAME_PATTERN_PUBLISHED`].
+const ATTRIBUTE_NAME_WHOLE_VALUE: &str = r"^(?:[\p{L}\p{M}\p{S}\p{N}\p{P}]+)$";
+
+/// The longest a pagination token of a listing whose token targets `PaginationKey` may be,
+/// which is not the maximum this model declares for that shape.
+///
+/// `PaginationKey` is `@length` 1..131072 in this model
+/// (`smithy_query(query="shape",shape="PaginationKey")`), and such a listing is recorded
+/// refusing a token longer than this as past its maximum — the ceiling Amazon Cognito's own
+/// validation layer holds that member to. The CHECK and the clause both state this bound,
+/// so the maximum a refusal advertises is the one that refused the token.
+const PAGINATION_KEY_MAXIMUM_PUBLISHED: i64 = 65_535;
+
+/// The operations whose pagination token targets `PaginationKey`, and are therefore held to
+/// [`PAGINATION_KEY_MAXIMUM_PUBLISHED`]: the listings this model binds a `NextToken` of that
+/// shape on
+/// (`smithy_query(query="operation",operation="AdminListGroupsForUser,ListGroups,\
+/// ListUsersInGroup,ListUserPoolClients,ListWebAuthnCredentials,AdminListUserSessions,\
+/// ListUserSessions,ListUserPoolClientSecrets,AdminListUserAuthEvents")`). A listing whose
+/// token targets another shape — `ListTerms` carries a `StringType`, the device and pool
+/// listings a `SearchPaginationTokenType` or a `PaginationKeyType` — keeps the bound that
+/// shape declares.
+const PAGINATION_KEY_LISTINGS: &[&str] = &[
+    "AdminListGroupsForUser",
+    "ListGroups",
+    "ListUsersInGroup",
+    "ListUserPoolClients",
+    "ListWebAuthnCredentials",
+    "AdminListUserSessions",
+    "ListUserSessions",
+    "ListUserPoolClientSecrets",
+    "AdminListUserAuthEvents",
+];
+
+/// The validation path of the `NextToken` member those listings carry their pagination token
+/// in, as the framework spells a member path.
+const NEXT_TOKEN_MEMBER_PATH: &str = "nextToken";
+
+/// The violations a request earns for a pagination token longer than the maximum this API
+/// PUBLISHES for it, where this model declares a wider one.
+///
+/// The same rule as [`refused_by_the_published_expression`], over a `@length` rather than a
+/// `@pattern`: a member this API publishes a bound of its own for is decided by THAT bound.
+/// The clause is the one the walk would have written had the model declared it — the member,
+/// the token the request carried and the published maximum — so a caller reads the ceiling
+/// that refused the value.
+///
+/// A token the MODEL's own maximum already refused earns the model's clause as well, and one
+/// refusal states a clause once ([`stated_report`]), so the two cannot both be reported.
+fn refused_by_the_published_maximum<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    let _ = protocol;
+    if !PAGINATION_KEY_LISTINGS.contains(&O::NAME) {
+        return Vec::new();
+    }
+    let Some(submitted) = submitted_pagination_token(req) else {
+        return Vec::new();
+    };
+    if i64::try_from(submitted.chars().count()).unwrap_or(i64::MAX)
+        <= PAGINATION_KEY_MAXIMUM_PUBLISHED
+    {
+        return Vec::new();
+    }
+    vec![Violation {
+        path: NEXT_TOKEN_MEMBER_PATH.to_string(),
+        kind: ViolationKind::MaxLength(PAGINATION_KEY_MAXIMUM_PUBLISHED),
+        // The whole value is what the CHECK above needed; the CLAUSE quotes it under the
+        // ceiling this service holds every clause to ([`MAX_QUOTED_VALUE`]), so a token past
+        // that ceiling is quoted elided exactly as any other long value is and no refusal is
+        // sized by the request.
+        value: Some(quoted_echo_up_to(&submitted, MAX_QUOTED_VALUE).into_owned()),
+        sensitive: false,
+    }]
+}
+
+/// The pagination token the REQUEST carried, read off its body — or `None` when the body
+/// carries none, or none this reading can read.
+///
+/// Read from the body rather than from the leaves the shared walk collects
+/// ([`submitted_request_leaves`]), because that walk declines to carry a value past the
+/// ceiling it collects under and the token this is asked about is longer than any ceiling a
+/// CLAUSE would quote: the published maximum is what decides it, so the whole value has to
+/// be seen — and what a clause goes on to QUOTE of it is held to this service's own ceiling
+/// by the caller. The body is the one the framework has already buffered and deserialized,
+/// read over its top-level member of that name and nothing else.
+fn submitted_pagination_token(req: &RtRequest) -> Option<String> {
+    let body = req.body().bytes()?;
+    let read: ::serde_json::Value = ::serde_json::from_slice(body).ok()?;
+    read.get(NEXT_TOKEN_MEMBER_MODELLED)?
+        .as_str()
+        .map(ToString::to_string)
+}
+
+/// That same member as the MODEL names it, which is how the request's own body writes it.
+const NEXT_TOKEN_MEMBER_MODELLED: &str = "NextToken";
+
 /// Whether `violation` is one this service does NOT refuse on, because Amazon Cognito
 /// SERVES the request that carries it — the handler then answers it from stored state.
 ///
@@ -1117,11 +1476,11 @@ fn attribute_value_ceiling_sentence<O: Operation>(
 /// the invalid user-pool ARN it is ([`crate::state::invalid_user_pool_arn_message`]) — a
 /// sentence that names the resource the service was asked about, where the constraint walk
 /// can only state the member position and the expression the value missed. So a value
-/// outside the member's expression, and one under its minimum length, are served through to
-/// the handler, which reads the ARN. Its declared MAXIMUM still stands: the handler quotes
-/// the value it could not read back in that sentence, so a value past the ceiling an ARN may
-/// have keeps the constraint walk's own refusal — which bounds what a refusal of this
-/// service carries — and a request that omits the member carries no value to read at all.
+/// outside the member's expression, and one outside either of its declared length bounds,
+/// are served through to the handler, which reads the ARN and quotes the value it could not
+/// read in that sentence — under the ceiling this service holds one clause to
+/// ([`MAX_QUOTED_VALUE`]), which bounds what a refusal of this service carries. A request
+/// that omits the member carries no value to read at all.
 ///
 /// A sixth is the VALUE of one submitted `ValidationData` pair, past the maximum an
 /// attribute value may have ([`VALIDATION_DATA_OPERATIONS`]): that list is "temporary user
@@ -1138,21 +1497,50 @@ fn attribute_value_ceiling_sentence<O: Operation>(
 /// (that member in this service's model) is stored as the opaque credential it is and
 /// compared byte for byte when a client later presents it, so Amazon Cognito does not hold
 /// it to the character expression its shape publishes — the same value is accepted at the
-/// grant that PRESENTS one ([`GET_CLIENT_TOKEN`] above). Its declared LENGTH bounds still
-/// stand, and a request that omits the member asks for a generated secret instead.
-fn served_despite(operation: &str, violation: &Violation) -> bool {
-    let presented_value = !matches!(violation.kind, ViolationKind::MissingRequiredMember);
-    (DOMAIN_ADDRESSING_OPERATIONS.contains(&operation)
-        && violation.path == DOMAIN_MEMBER_PATH
-        && matches!(violation.kind, ViolationKind::Pattern(_)))
+/// grant that PRESENTS one ([`GET_CLIENT_TOKEN`] above). A value SHORTER than a client
+/// secret may be is served through too, because Amazon Cognito reports that one as the
+/// credential it is rather than as a member position
+/// ([`crate::state::client_secret_length_defect`], which the handler answers); its declared
+/// MAXIMUM keeps the constraint walk's own clause, and a request that omits the member asks
+/// for a generated secret instead.
+///
+/// An eighth is a member this API publishes an EXPRESSION OF ITS OWN for, whatever operation
+/// carries it ([`PATTERN_PUBLISHED_FOR`]): such a member is decided by the published
+/// expression rather than by the one this model declares for its target shape
+/// ([`satisfies_the_published_expression`]), so a value the modelled text refuses and the
+/// published text admits is served. Every other constraint on that member still stands, and
+/// a value outside the published expression keeps the constraint report — which quotes that
+/// same published text.
+///
+/// A ninth is the `Scopes` the machine-to-machine grant asks for ([`SCOPES_MEMBER_PATH`]):
+/// "the custom scopes to authorize in the access token … each scope must belong to a
+/// resource server in your user pool" (that member in this service's model), and what a
+/// grant may ask for is what its app client was PERMITTED — which the handler judges against
+/// the pool's resource servers and the client's own allowance — so the list's declared
+/// maximum is not what decides such a request. A request past it is served through, and the
+/// token it earns authorizes the DISTINCT scopes asked for, a scope named twice being one
+/// scope in a token.
+fn served_despite(operation: &str, violation: &Violation, echo: &SubmittedEcho) -> bool {
+    satisfies_the_published_expression(violation, echo)
+        || (DOMAIN_ADDRESSING_OPERATIONS.contains(&operation)
+            && violation.path == DOMAIN_MEMBER_PATH
+            && matches!(violation.kind, ViolationKind::Pattern(_)))
         || (operation == GET_CLIENT_TOKEN
             && violation.path == SECRET_MEMBER_PATH
-            && presented_value)
+            && matches!(
+                violation.kind,
+                ViolationKind::Pattern(_) | ViolationKind::MinLength(_)
+            ))
+        || (operation == GET_CLIENT_TOKEN
+            && violation.path == SCOPES_MEMBER_PATH
+            && matches!(violation.kind, ViolationKind::MaxLength(_)))
         || (TAGGING_OPERATIONS.contains(&operation)
             && violation.path == RESOURCE_ARN_MEMBER_PATH
             && matches!(
                 violation.kind,
-                ViolationKind::Pattern(_) | ViolationKind::MinLength(_)
+                ViolationKind::Pattern(_)
+                    | ViolationKind::MinLength(_)
+                    | ViolationKind::MaxLength(_)
             ))
         || (operation == LIST_USER_POOL_CLIENTS
             && violation.path == MAX_RESULTS_MEMBER_PATH
@@ -1165,7 +1553,10 @@ fn served_despite(operation: &str, violation: &Violation) -> bool {
             && states_a_submitted_attribute_value(&violation.path, VALIDATION_DATA_MEMBER_PATH))
         || (operation == ADD_USER_POOL_CLIENT_SECRET
             && violation.path == CLIENT_SECRET_MEMBER_PATH
-            && matches!(violation.kind, ViolationKind::Pattern(_)))
+            && matches!(
+                violation.kind,
+                ViolationKind::Pattern(_) | ViolationKind::MinLength(_)
+            ))
 }
 
 /// Whether `path` is the position of the VALUE of one entry of the attribute list submitted
@@ -1272,10 +1663,27 @@ where
             // noted, because the framework's own sequence WOULD refuse it.
             let served = collected
                 .iter()
-                .any(|(violation, _)| served_despite(O::NAME, violation));
+                .any(|(violation, echo)| served_despite(O::NAME, violation, echo));
             let refusing: Vec<(Violation, SubmittedEcho)> = collected
                 .into_iter()
-                .filter(|(violation, _)| !served_despite(O::NAME, violation))
+                .filter(|(violation, echo)| !served_despite(O::NAME, violation, echo))
+                .chain(
+                    // The other half of the published-expression rule: a value this model's
+                    // own `@pattern` admitted and the expression this API publishes for that
+                    // member refuses ([`refused_by_the_published_expression`]). The walk
+                    // reports nothing about such a value, so the violation is added here and
+                    // rendered exactly like one it did report.
+                    refused_by_the_published_expression::<O>(svc.definition().protocol(), req)
+                        .into_iter()
+                        .chain(refused_by_the_published_maximum::<O>(
+                            svc.definition().protocol(),
+                            req,
+                        ))
+                        .map(|violation| {
+                            let submitted = violation.value.clone().unwrap_or_default();
+                            (violation, SubmittedEcho::Rendered(submitted))
+                        }),
+                )
                 .collect();
             // Read off the violations this service REFUSES on, as the MODEL stated them and
             // before the clause renderings below requote the expression: the prose quotes the
@@ -1291,32 +1699,45 @@ where
                 .map(|(violation, _)| violation.clone())
                 .collect();
             let prose = absent_user_pool_id_sentence(refusing_violations.iter())
-                .or_else(|| scope_quota_sentence(&refusing_violations))
+                .map(|sentence| (INVALID_PARAMETER_EXCEPTION, sentence))
+                .or_else(|| {
+                    scope_quota_sentence(&refusing_violations)
+                        .map(|sentence| (scope_quota_code(O::NAME), sentence))
+                })
                 .or_else(|| {
                     attribute_value_ceiling_sentence::<O>(
                         svc.definition().protocol(),
                         req,
                         &refusing_violations,
                     )
+                    .map(|sentence| (INVALID_PARAMETER_EXCEPTION, sentence))
                 })
-                .or_else(|| domain_name_prose(&refusing));
+                .or_else(|| {
+                    domain_name_prose(&refusing)
+                        .map(|sentence| (INVALID_PARAMETER_EXCEPTION, sentence))
+                });
             // Stated in the order this endpoint states its clauses
             // ([`in_stated_clause_order`]), which is the order the refusal below reports
             // them in as well, so one request's clauses cannot be ordered one way here and
             // another there.
-            let refused: Vec<Violation> = in_stated_clause_order(
-                &refusing
+            let refused: Vec<Violation> = in_stated_clause_order(&quoting_submitted_maps(
+                refusing
                     .into_iter()
                     .map(|(violation, echo)| quoting_the_submitted_value(violation, echo))
                     .collect::<Vec<Violation>>(),
-            );
+                req,
+                in_hashed_entry_order,
+            ));
             // A constraint one of a COLLECTION's elements or values broke is stated at that
             // collection, with the whole set the element or value shape declares
             // ([`collection_constraints`]) — which needs the request the collection was
             // carried in, so it is read here rather than in the refusal seam.
             let grouped =
                 collection_constraints::stated_clauses::<O>(svc.definition().protocol(), req, &refused);
-            if let Some(message) = prose.or_else(|| stated_report(&refused, &grouped)) {
+            if let Some((code, message)) = prose.or_else(|| {
+                stated_report(&refused, &grouped)
+                    .map(|message| (INVALID_PARAMETER_EXCEPTION, message))
+            }) {
                 // The framework renders the refusal in this service's own envelope; the
                 // one thing it does not state on an awsJson error is the error shape in
                 // `x-amzn-errortype`, which this service answers on EVERY error, so the
@@ -1325,12 +1746,12 @@ where
                     svc.definition().refusal_response(
                         ProtocolError::Invalid(refused),
                         Some(Refused {
-                            code: INVALID_PARAMETER_EXCEPTION.to_string(),
+                            code: code.to_string(),
                             message,
                         }),
                         req,
                     ),
-                    INVALID_PARAMETER_EXCEPTION,
+                    code,
                 );
             }
             // Nothing left to refuse. A request carrying a violation this service serves

@@ -194,8 +194,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The client secret value you want to use. If you don't provide this
         // parameter, Amazon Cognito generates a secure secret for you"
-        // (`ClientSecret`). The modelled constraints on a supplied value are
-        // already refused before this handler runs, and a generated one is minted
+        // (`ClientSecret`). A SUPPLIED value is held to the bounds a client secret
+        // may have, and Amazon Cognito reports a value outside them as the secret it
+        // is rather than as a member position: the sentence names the bound the value
+        // missed and quotes no part of the credential
+        // ([`crate::state::client_secret_length_defect`]). A generated one is minted
         // the way every other client secret of this emulator is.
         //
         // An app client that holds NO secret yet is served the same way: this is
@@ -203,6 +206,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no refusal for a client that holds none — the one count-based refusal it
         // declares is the limit asked above.
         let supplied = input.client_secret;
+        if let Some(refusal) = supplied
+            .as_deref()
+            .and_then(crate::state::client_secret_length_defect)
+        {
+            return Err(invalid_parameter(refusal));
+        }
         let generated = supplied.is_none();
         let value = supplied.unwrap_or_else(crate::state::new_client_secret);
         let stored = client.add_client_secret(value, now);
@@ -249,6 +258,16 @@ fn client_not_found(message: String) -> AddUserPoolClientSecretError {
 fn limit_exceeded(message: String) -> AddUserPoolClientSecretError {
     AddUserPoolClientSecretErrorModeled::LimitExceededException(LimitExceededException {
         message: Some(message),
+    })
+    .into()
+}
+
+/// This operation's `InvalidParameterException` for a supplied `ClientSecret` outside the
+/// bounds a client secret may have.
+fn invalid_parameter(message: String) -> AddUserPoolClientSecretError {
+    AddUserPoolClientSecretErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+        reason_code: None,
     })
     .into()
 }

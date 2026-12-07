@@ -9,11 +9,12 @@
 //!
 //! * a value outside a bound the MODEL publishes (`TagKey`'s `@length(min: 1, max: 128)`,
 //!   `TagValue`'s `@length(min: 0, max: 256)`) is refused with the request-validation
-//!   sentence — the member the value arrived on, that member's value echoed, and both
-//!   published bounds — and that sentence is the whole value of the error's own `message`
-//!   member: PROSE, with the apostrophes it quotes a value and a member name with written
-//!   plain, framed once by the `{"message": "…"}` error document the protocol serializes
-//!   around that member and never a second time inside it;
+//!   report — the member the value arrived on, that member's value echoed, and both
+//!   published bounds — carried the way the layer that WORDED that report carries one:
+//!   inside the tagging layer's own one-member document when the member it names is that
+//!   layer's own, and as the sentence alone when it is the member the model declares
+//!   ([`the_tagging_layers_report_is_passed_on_in_its_document`] and
+//!   [`the_services_own_report_is_the_sentence_alone`] own that rule);
 //! * a rule the model expresses NOWHERE (the prefix AWS reserves for its own tags, the
 //!   documented tag character set) has no validation report to pass on: the message is the
 //!   fixed documented sentence itself, bare, interpolating nothing from the request;
@@ -59,14 +60,74 @@ const MIN_TAG_VALUE_LEN: usize = 0;
 const TAG_RULE_CODE: &str = "BadRequestException";
 const MODELLED_CODE: &str = "ValidationException";
 
-/// The member each write's request validation reports a refused tag at: `TagResource`
-/// names the tags it merges `addedTags`, `UntagResource` names the keys it removes
-/// `removedTagKeys`, and `CreatePipe` names them as the model does. A map VALUE outside
-/// its bound is found by the boundary validator, which places a violation by its path
-/// alone and so knows the member only as the model names it.
-const ADDED_TAGS: &str = "addedTags";
-const REMOVED_TAG_KEYS: &str = "removedTagKeys";
-const MODEL_TAGS: &str = "tags";
+/// The member each write's request validation reports a refused tag at: the tagging layer
+/// names the tags a `TagResource` merges `addedTags` and the keys an `UntagResource` removes
+/// `removedTagKeys` — neither of them a member this model declares, which is what tells that
+/// layer's report from the service's own — and a `CreatePipe` is reported at the member the
+/// model does declare. A map VALUE outside its bound is found by the boundary validator,
+/// which places a violation by its path alone and so knows the member only as the model
+/// names it.
+pub(crate) const ADDED_TAGS: &str = "addedTags";
+/// See [`ADDED_TAGS`].
+pub(crate) const REMOVED_TAG_KEYS: &str = "removedTagKeys";
+/// See [`ADDED_TAGS`].
+pub(crate) const MODEL_TAGS: &str = "tags";
+
+/// The opening and the closing of the one-member document the tagging layer passes a
+/// validation report on in.
+const DOCUMENT_OPENING: &str = "{\"message\": \"";
+const DOCUMENT_CLOSING: &str = "\"}";
+
+/// Whether a report named at `member` is one the tagging LAYER worded: that layer reports a
+/// refused tag at its own name for the member it arrived on, the service at the model's.
+pub(crate) fn the_tagging_layer_words(member: &str) -> bool {
+    [ADDED_TAGS, REMOVED_TAG_KEYS].contains(&member)
+}
+
+/// `report` as the tagging layer passes it on: the report as the one `message` member of a
+/// document. The member is encoded as a JSON string, so every character a JSON string
+/// cannot hold raw is escaped as JSON escapes it, and ON TOP of that the apostrophe the
+/// report quotes a value and a member name with is escaped as well — the layer's own
+/// quoting, which JSON does not ask for and a client undoes before it parses the document
+/// ([`report_of`]).
+pub(crate) fn document(report: &str) -> String {
+    let encoded = serde_json::Value::from(report).to_string();
+    format!("{{\"message\": {}}}", encoded.replace('\'', "\\'"))
+}
+
+/// `report` as the value of a refusal's `message` member, for a report named at `member`:
+/// the tagging layer's document when that layer worded it, the report itself when the
+/// service did.
+pub(crate) fn carried_at(member: &str, report: &str) -> String {
+    if the_tagging_layer_words(member) {
+        return document(report);
+    }
+    report.to_string()
+}
+
+/// The report a `message` member named at `member` carries, recovered the way a CLIENT
+/// recovers it: for a report the tagging layer worded, undo that layer's apostrophe quoting
+/// and parse the document, which is then a JSON document like any other; for the service's
+/// own report, the member itself. Panics naming `case` when what arrived is not that
+/// document, because a document a client cannot read back carries no diagnosis at all.
+pub(crate) fn report_of(case: &str, member: &str, carried: &str) -> String {
+    if !the_tagging_layer_words(member) {
+        return carried.to_string();
+    }
+    assert!(
+        carried.starts_with(DOCUMENT_OPENING) && carried.ends_with(DOCUMENT_CLOSING),
+        "case {case:?}: expected the report inside the tagging layer's document \
+         {DOCUMENT_OPENING}…{DOCUMENT_CLOSING}, got {carried:?}"
+    );
+    let parsed: Value = serde_json::from_str(&carried.replace("\\'", "'")).unwrap_or_else(|error| {
+        panic!("case {case:?}: {carried:?} must parse once its apostrophes are undone: {error}")
+    });
+    parsed
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: the document frames a message member, got {carried:?}"))
+        .to_string()
+}
 
 /// The member a refused `@httpQuery` value is named by: the model's member name as a
 /// validation path spells it (`tagKeys` is `UntagResource`'s `@httpQuery("tagKeys")`),
@@ -78,30 +139,15 @@ const MAX_ECHOED_BYTES: usize = 256;
 
 /// The one tag every fixture pipe below starts out carrying, so a refused call can be
 /// shown to have removed nothing and added nothing.
-fn stored() -> Value {
+pub(crate) fn stored() -> Value {
     json!({"keep": "value"})
 }
 
-/// Whether `message` is a JSON document rather than prose. No report the tagging layer
-/// passes on is one: the report is the sentence itself, and the `{"message": "…"}` document a
-/// client reads it out of is the error document the protocol writes AROUND that member — so
-/// this is what pins the messages that ARE documents of their own (the modelled
-/// `ValidationException`'s field list) apart from the prose ones.
+/// Whether `message` is a JSON document a client parses, rather than a sentence: the
+/// modelled `ValidationException`'s field list is one, a fixed documented tag sentence is
+/// not — which is what this tells apart.
 fn is_a_json_document(message: &str) -> bool {
     serde_json::from_str::<Value>(message).is_ok_and(|parsed| parsed.is_object())
-}
-
-/// The sentence `message` carries, which is `message` itself: the report the tagging layer
-/// passes on is prose, so reading it is reading the member and no unwrapping is left for a
-/// client to do. Panics naming `case` when the value arrived framed as a JSON document of its
-/// own, because the report not being nested inside one is the refusal's contract.
-fn carried_sentence(case: &str, message: &str) -> String {
-    assert!(
-        !is_a_json_document(message),
-        "case {case:?}: expected the validation report as prose, got a JSON document \
-         nested in the message member: {message:?}"
-    );
-    message.to_string()
 }
 
 /// Which published `@length` a row breaks, and the constraint class request validation
@@ -133,16 +179,17 @@ impl Bound {
         )
     }
 
-    /// The whole MESSAGE such a refusal carries, which is [`Self::sentence`] itself: the
-    /// report is the value of the error's `message` member, in prose.
+    /// The whole MESSAGE such a refusal carries: [`Self::sentence`] as the layer that worded
+    /// it passes it on — inside the tagging layer's document when the member is that layer's
+    /// own, as the sentence alone when it is the model's.
     fn message(self, member: &str, shown: &str) -> String {
-        self.sentence(member, shown)
+        carried_at(member, &self.sentence(member, shown))
     }
 }
 
 /// Which call carries one row's tags.
 #[derive(Debug, Clone)]
-enum Write {
+pub(crate) enum Write {
     /// `TagResource` merging a map into a pipe that already exists.
     Merge(Value),
     /// `CreatePipe` carrying the same map as `Tags`.
@@ -154,12 +201,17 @@ enum Write {
 /// Issue one row's write and read the reply. `Merge` and `Remove` address the pipe `name`,
 /// which the caller has already created; `Create` is itself the call that would create it.
 /// [`issue_http`] is this without the parse, so one place maps a write to its request path.
-async fn issue(router: &MultiServiceRouter, name: &str, write: &Write) -> Reply {
+pub(crate) async fn issue(router: &MultiServiceRouter, name: &str, write: &Write) -> Reply {
     reply_of(issue_http(router, name, write).await)
 }
 
 /// The fixture one row needs: for every write but `Create`, a pipe carrying [`stored`].
-async fn fixture(router: &MultiServiceRouter, name: &str, case: &str, write: &Write) {
+pub(crate) async fn fixture(
+    router: &MultiServiceRouter,
+    name: &str,
+    case: &str,
+    write: &Write,
+) {
     if matches!(write, Write::Create(_)) {
         return;
     }
@@ -171,7 +223,7 @@ async fn fixture(router: &MultiServiceRouter, name: &str, case: &str, write: &Wr
 }
 
 /// Assert that the row's refused call left the store exactly as it was.
-async fn assert_nothing_changed(
+pub(crate) async fn assert_nothing_changed(
     router: &MultiServiceRouter,
     name: &str,
     case: &str,
@@ -190,9 +242,9 @@ async fn assert_nothing_changed(
 }
 
 /// RULE: a tag value outside a bound the model publishes is refused with 400
-/// `BadRequestException` whose message is the request-validation sentence itself — the member
-/// the value arrived on, that member's value, and both published bounds, in prose — and
-/// nothing is stored.
+/// `BadRequestException` whose message carries the request-validation report — the member
+/// the value arrived on, that member's value, and both published bounds — and nothing is
+/// stored.
 ///
 /// The rows span what the rule generalises over: which bound was broken (`TagKey`'s
 /// maximum and its minimum, `TagValue`'s maximum), by how much (one character past, far
@@ -200,8 +252,9 @@ async fn assert_nothing_changed(
 /// which write carries that collection (`TagResource`, `CreatePipe`, `UntagResource`), how
 /// many tags travel beside the broken one, whether the value is ASCII or unicode (the
 /// bound counts characters, the echo elides bytes), and whether the echoed value carries
-/// characters a JSON string must escape — which the error body's serializer quotes, so the
-/// sentence a client decodes is the same prose either way.
+/// characters a JSON string must escape. How the report is CARRIED — the tagging layer's own
+/// document or the sentence alone — follows the member it names, which
+/// [`the_tagging_layers_report_is_passed_on_in_its_document`] owns.
 #[tokio::test]
 async fn a_bound_outside_the_model_is_refused_with_the_validation_sentence() {
     let router = router();
@@ -338,17 +391,17 @@ async fn a_bound_outside_the_model_is_refused_with_the_validation_sentence() {
         );
 
         let sentence = bound.sentence(member, &echoed);
-        // The sentence is the message, byte for byte...
+        // The message is the report as its layer carries it, byte for byte...
         assert_eq!(
             reply.message(),
             bound.message(member, &echoed),
-            "case {case:?}: expected the validation sentence {sentence:?} as the message, \
+            "case {case:?}: expected the validation sentence {sentence:?} as the report, \
              got {reply:?}"
         );
-        // ...and it is prose, whose apostrophes quote a value and a member name as they
-        // stand, with no document of its own nested inside the member.
+        // ...and the report a client recovers from it is that sentence, whose apostrophes
+        // quote a value and a member name as they stand.
         assert_eq!(
-            carried_sentence(case, &reply.message()),
+            report_of(case, member, &reply.message()),
             sentence,
             "case {case:?}: expected the message to carry {sentence:?}, got {reply:?}"
         );
@@ -358,10 +411,16 @@ async fn a_bound_outside_the_model_is_refused_with_the_validation_sentence() {
 }
 
 /// RULE, pinned ONCE with nothing shared with the code that builds it: the whole message a
-/// refused tag carries, spelled out literally — the count, the echoed map, the member and
-/// both bounds, and not one character more — so an error in the wording cannot be mirrored in
-/// the expectation that checks it. The key's length is this one row's example; the table above
-/// is what spans the class.
+/// refused tag carries, spelled out literally — the tagging layer's document, the count, the
+/// echoed value, the member and both bounds, and not one character more — so an error in the
+/// wording, in the framing or in the escaping cannot be mirrored in the expectation that
+/// checks it.
+///
+/// Three rows, because the framing is what they pin: the map a `TagResource` merges, the key
+/// list an `UntagResource` names (whose clause and member differ), and a key carrying the
+/// characters the document has to escape — the one input that tells the layer's own quoting
+/// apart from an escaping applied twice. The lengths and the filler are these rows' examples;
+/// the tables above are what span the class.
 #[tokio::test]
 async fn the_bytes_of_one_refusal_are_spelled_out_whole() {
     let router = router();
@@ -382,24 +441,76 @@ async fn the_bytes_of_one_refusal_are_spelled_out_whole() {
     assert_eq!(
         reply.message(),
         format!(
-            "1 validation error detected: Value '{{{key}=irrelevant}}' at 'addedTags' failed \
-             to satisfy constraint: Map keys must satisfy constraint: [Member must have \
-             length less than or equal to 128, Member must have length greater than or equal \
-             to 1]"
+            "{{\"message\": \"1 validation error detected: Value \\'{{{key}=irrelevant}}\\' \
+             at \\'addedTags\\' failed to satisfy constraint: Map keys must satisfy \
+             constraint: [Member must have length less than or equal to 128, Member must \
+             have length greater than or equal to 1]\"}}"
         ),
-        "the refusal's bytes must be the validation sentence itself, got {reply:?}"
+        "the refusal's bytes must be the tagging layer's document carrying the validation \
+         sentence, got {reply:?}"
+    );
+
+    // The removal leg, spelled out the same way: the same document, the list form of the
+    // echoed value, the layer's own member for the keys being removed, and the Member clause.
+    let removal = untag(&router, &pipe_arn(name), &[key.as_str()]).await;
+    assert_eq!(
+        (removal.status, removal.error_code.as_str()),
+        (400, TAG_RULE_CODE),
+        "an over-long key named for removal must be refused with 400 {TAG_RULE_CODE}, \
+         got {removal:?}"
+    );
+    assert_eq!(
+        removal.message(),
+        format!(
+            "{{\"message\": \"1 validation error detected: Value \\'[{key}]\\' at \
+             \\'removedTagKeys\\' failed to satisfy constraint: Member must satisfy \
+             constraint: [Member must have length less than or equal to 128, Member must \
+             have length greater than or equal to 1]\"}}"
+        ),
+        "the removal refusal's bytes must be the tagging layer's document carrying the \
+         validation sentence, got {removal:?}"
+    );
+
+    // A key of 129 characters ending in the three the document must deal with: a quote and a
+    // backslash, which JSON escapes, and an apostrophe, which only this layer escapes. The
+    // length rule is read before the character-set one, so the key is refused for its length
+    // and reaches the echoed value as sent.
+    let filler = "k".repeat(MAX_TAG_KEY_LEN - 2);
+    let quoting_key = format!("{filler}\"\\'");
+    let quoting = tag(&router, &pipe_arn(name), &one_tag(&quoting_key, "v")).await;
+    assert_eq!(
+        (quoting.status, quoting.error_code.as_str()),
+        (400, TAG_RULE_CODE),
+        "an over-long key of those characters must be refused with 400 {TAG_RULE_CODE}, \
+         got {quoting:?}"
+    );
+    // The same three characters as the document carries them: `\"`, `\\` and `\'`.
+    let quoting_key_in_document = format!("{filler}{}", r#"\"\\\'"#);
+    assert_eq!(
+        quoting.message(),
+        format!(
+            concat!(
+                r#"{{"message": "1 validation error detected: Value \'{{{}=v}}\' at "#,
+                r#"\'addedTags\' failed to satisfy constraint: Map keys must satisfy "#,
+                r#"constraint: [Member must have length less than or equal to 128, "#,
+                r#"Member must have length greater than or equal to 1]"}}"#,
+            ),
+            quoting_key_in_document
+        ),
+        "the document must escape the quote and the backslash as JSON does and the \
+         apostrophe as the layer does, got {quoting:?}"
     );
 
     assert_tags_agree(&router, "nothing-stored", name, &tag_map(&stored())).await;
 }
 
 /// RULE: the message of EVERY constraint-validation refusal of the tagging surface carries
-/// the validation sentence — whichever member the value arrived on and whichever collection's
-/// bound it broke — as the prose value of its own `message` member.
+/// the validation report — whichever member the value arrived on and whichever collection's
+/// bound it broke.
 ///
 /// The rows span each validated tag member of the surface: the map a `TagResource` merges
 /// (its keys), the map a `CreatePipe` carries (its values), and the key list an
-/// `UntagResource` names (its members). What they add to the table above is that the sentence
+/// `UntagResource` names (its members). What they add to the table above is that the report
 /// is READ clause by clause — its opening, the member and the constraint class it names, and
 /// the bounds it ends in — rather than compared to one built the way the service builds it.
 #[tokio::test]
@@ -452,7 +563,7 @@ async fn every_constraint_validated_tag_member_carries_the_validation_sentence()
             (400, TAG_RULE_CODE),
             "case {case:?}: expected 400 {TAG_RULE_CODE}, got {reply:?}"
         );
-        let carried = carried_sentence(case, &reply.message());
+        let carried = report_of(case, member, &reply.message());
         assert!(
             carried.starts_with("1 validation error detected: Value '"),
             "case {case:?}: expected the validation sentence, got {carried:?}"
@@ -763,19 +874,19 @@ async fn issue_http(
     }
 }
 
-/// RULE: the validation sentence is the whole VALUE of the refusal's `message` member, and
-/// the error body the protocol writes frames that member once — so a client that reads the
-/// member reads the sentence, with no second document to parse out of it, and the escaping in
-/// the body is the serializer's own.
+/// RULE: the report is the whole VALUE of the refusal's `message` member, and the error body
+/// the protocol writes frames that member ONCE — so a client that parses the body reads the
+/// member whole, and the escaping in the body is the serializer's own.
 ///
-/// Read off the response BYTES, which is where a second framing would show: the body is
-/// parsed and its `message` member compared to the sentence. The rows span which write
-/// carries the broken value (`TagResource`, `UntagResource`, `CreatePipe`), which
-/// collection's bound it broke (a map's keys, a list's members, a map's values), and whether
-/// the echoed value carries characters a JSON string cannot hold literally — which the body
-/// escapes on its own, so the sentence survives the parse.
+/// Read off the response BYTES, which is where a framing of the PROTOCOL's would show twice:
+/// the body is parsed and its `message` member compared to what the layer that worded the
+/// report handed on. The rows span which write carries the broken value (`TagResource`,
+/// `UntagResource`, `CreatePipe`), which collection's bound it broke (a map's keys, a list's
+/// members, a map's values), and whether the echoed value carries characters a JSON string
+/// cannot hold literally — which the body escapes on its own, so the member survives the
+/// parse.
 #[tokio::test]
-async fn the_sentence_is_the_message_member_and_the_body_frames_it_once() {
+async fn the_report_is_the_message_member_and_the_body_frames_it_once() {
     let router = router();
 
     let past_key = "k".repeat(MAX_TAG_KEY_LEN + 1);
@@ -851,24 +962,25 @@ async fn the_sentence_is_the_message_member_and_the_body_frames_it_once() {
         assert_eq!(
             carried,
             bound.message(member, &echoed),
-            "case {case:?}: expected the body's message member to carry the sentence \
+            "case {case:?}: expected the body's message member to carry the report of \
              {sentence:?}, got {body:?}"
         );
-        // The frame is written ONCE around that member, and what it frames is prose: there
-        // is no second document inside it to unwrap.
+        // The protocol's frame is written ONCE around that member: what the member carries is
+        // what the layer that worded the report handed on, and the report comes back out of
+        // it whole.
         assert_eq!(
-            carried_sentence(case, carried),
+            report_of(case, member, carried),
             sentence,
             "case {case:?}: expected the member to carry {sentence:?}, got {body:?}"
         );
-        // The apostrophes the sentence quotes the member name with travel plain; the only
-        // escaping on the wire is the one the body's own serializer applied.
+        // The apostrophes the report quotes the member name with stand plain inside the
+        // report itself, whatever the layer that handed it on escaped around them.
         assert!(
-            carried.contains(&format!("'{member}'")),
+            report_of(case, member, carried).contains(&format!("'{member}'")),
             "case {case:?}: expected plain apostrophes around {member:?}, got {carried:?}"
         );
         assert!(
-            carried_sentence(case, &reply.message()).contains(&format!("at '{member}'")),
+            report_of(case, member, &reply.message()).contains(&format!("at '{member}'")),
             "case {case:?}: expected the parsed message to name {member:?} in prose, \
              got {:?}",
             reply.message()
@@ -878,19 +990,19 @@ async fn the_sentence_is_the_message_member_and_the_body_frames_it_once() {
     }
 }
 
-/// RULE: a constraint-validation refusal of the tagging surface reports its
-/// request-validation sentence as PROSE in its `message` member — plain apostrophes, no
-/// document of its own nested inside it — so a client that reads such a refusal the way AWS
-/// serializes it is handed the sentence and nothing to unwrap.
+/// RULE: a constraint-validation refusal of the tagging surface reports the whole
+/// request-validation report in its `message` member — as the layer that worded it hands it
+/// on — and the report that comes back out of it quotes a value and a member name with plain
+/// apostrophes, so a client matching or logging it reads the diagnosis.
 ///
 /// The rows span what the rule generalises over: which write carries the broken tag
 /// (`TagResource`, `UntagResource`, `CreatePipe`), which collection's bound it broke (a map's
 /// keys, a map's values, a list's members), how far past the bound the value is, and whether
 /// the echoed value carries characters a JSON string cannot hold literally (a quote, a
-/// backslash, a control character) or characters outside ASCII — each of which the body that
-/// frames the member escapes, and none of which may turn the report into a document.
+/// backslash, a control character) or characters outside ASCII — none of which may change
+/// which framing the report arrives in.
 #[tokio::test]
-async fn a_constraint_refusal_reports_its_sentence_as_prose() {
+async fn a_constraint_refusal_carries_the_report_its_layer_words() {
     let router = router();
 
     let past_key = "k".repeat(MAX_TAG_KEY_LEN + 1);
@@ -990,35 +1102,37 @@ async fn a_constraint_refusal_reports_its_sentence_as_prose() {
         );
 
         let message = reply.message();
-        // The whole message is the sentence, byte for byte...
+        // The whole message is the report as its layer carries it, byte for byte...
         assert_eq!(
             message,
             bound.message(member, &echoed),
-            "case {case:?}: expected the validation sentence as the message, got {message:?}"
+            "case {case:?}: expected the report its layer carries as the message, got \
+             {message:?}"
         );
-        // ...it is prose rather than a document of its own, whatever characters the echoed
-        // value carried...
+        // ...the report comes back out of it whole, whatever characters the echoed value
+        // carried...
+        let report = report_of(case, member, &message);
         assert_eq!(
-            carried_sentence(case, &message),
+            report,
             bound.sentence(member, &echoed),
             "case {case:?}: expected the message to carry the validation sentence, got \
              {message:?}"
         );
         // ...and the apostrophes it quotes a value and a member name with are plain, which
-        // is what a client matching or logging the message sees.
+        // is what a client matching or logging the report sees.
         assert!(
-            !message.contains("\\'"),
-            "case {case:?}: expected plain apostrophes in the sentence, got {message:?}"
+            !report.contains("\\'") && report.contains(&format!("at '{member}'")),
+            "case {case:?}: expected plain apostrophes in the report, got {report:?}"
         );
 
         assert_nothing_changed(&router, &name, case, &write).await;
     }
 }
 
-/// RULE: ONE parse of the error body hands a client the whole report — the body is the
-/// `{"message": …}` document the protocol writes, its `message` member is the validation
-/// sentence in prose, and that member is not itself a document, so nothing is left to unwrap
-/// or to un-escape.
+/// RULE: ONE parse of the error body hands a client the whole `message` member — the body is
+/// the `{"message": …}` document the protocol writes, and that member carries the report as
+/// the layer that worded it handed it on, so nothing of the BODY's own framing is left to
+/// un-escape.
 ///
 /// The counterpart of the suites above, read from the CLIENT's side: each row parses the
 /// response bytes exactly once, as an SDK does, and judges what that parse produced. The rows
@@ -1026,8 +1140,8 @@ async fn a_constraint_refusal_reports_its_sentence_as_prose() {
 /// which published `@length` it breaks (`TagKey`'s maximum, `TagValue`'s maximum), which
 /// collection carries it (a map's keys, a map's values, a list's members), which member the
 /// report names (`addedTags`, `removedTagKeys`, `tags`), and whether the echoed value carries
-/// characters a JSON string cannot hold literally — the one input a second framing would
-/// escape twice, so a row carrying them is what tells one framing from two.
+/// characters a JSON string cannot hold literally — the one input a framing applied twice
+/// would escape twice, so a row carrying them is what tells one framing from two.
 #[tokio::test]
 async fn one_parse_of_the_error_body_yields_the_whole_report() {
     let router = router();
@@ -1118,22 +1232,285 @@ async fn one_parse_of_the_error_body_yields_the_whole_report() {
 
         assert_eq!(
             reported,
+            bound.message(member, &echoed),
+            "case {case:?}: expected the member the layer handed on as the parsed message, \
+             got {reported:?}"
+        );
+        // Nothing of the PROTOCOL's framing is left in it: the report comes out of the member
+        // by undoing only what the layer that worded it escaped.
+        assert_eq!(
+            report_of(case, member, reported),
             bound.sentence(member, &echoed),
-            "case {case:?}: expected the validation sentence as the parsed message, got \
+            "case {case:?}: expected the validation sentence inside the member, got \
              {reported:?}"
         );
-        // Nothing is left to parse out of it: a member that is itself a document is the
-        // nesting this rule forbids.
+        // And the report itself quotes the value and the member name with plain apostrophes.
         assert!(
-            !is_a_json_document(reported),
-            "case {case:?}: expected prose, got a document nested in the message member: \
-             {reported:?}"
-        );
-        // And nothing is left to un-escape: the sentence quotes the value and the member name
-        // with plain apostrophes.
-        assert!(
-            reported.contains(&format!("at '{member}'")) && !reported.contains("\\'"),
+            report_of(case, member, reported).contains(&format!("at '{member}'")),
             "case {case:?}: expected plain apostrophes around {member:?}, got {reported:?}"
+        );
+
+        assert_nothing_changed(&router, &name, case, &write).await;
+    }
+}
+
+/// The most characters of a refused tag KEY a report of the MERGED map echoes before eliding
+/// it, and how the elision is marked. Source: `crate::state`'s own ceiling on an echoed key,
+/// which a map's keys reach unbounded because no modelled constraint walks them.
+const MAX_ECHOED_KEY: usize = 256;
+
+/// A tag KEY as a report of the merged map echoes it: itself, or its first
+/// [`MAX_ECHOED_KEY`] characters marked as elided.
+fn echoed_key(key: &str) -> String {
+    if key.chars().count() <= MAX_ECHOED_KEY {
+        return key.to_string();
+    }
+    let kept: String = key.chars().take(MAX_ECHOED_KEY).collect();
+    format!("{kept}...")
+}
+
+/// RULE: a report the resource-tagging LAYER words — the one naming its own member for the
+/// tags a write merges or the keys one names for removal, and stating both published bounds —
+/// is passed on inside that layer's one-member document, with the quoting inside it escaped,
+/// and it is that document the refusal's `message` member carries.
+///
+/// So the framing follows WHOSE report it is: it is the same for every row, because every row
+/// breaks the same published bound through that layer. The rows differ along which write
+/// carries the tag (`TagResource`, `UntagResource`), which collection's bound it breaks (a
+/// map's keys, a list's members), which END of the bound it breaks (the maximum, the
+/// minimum), how far past it the key is (one character, far past, past the length a report
+/// echoes at all), how many tags travel beside the broken one, whether the key is ASCII or
+/// unicode, and whether it carries the characters the document escapes.
+#[tokio::test]
+async fn the_tagging_layers_report_is_passed_on_in_its_document() {
+    let router = router();
+
+    let past_maximum = "k".repeat(MAX_TAG_KEY_LEN + 1);
+    let far_past_maximum = "k".repeat(MAX_TAG_KEY_LEN + 72);
+    let past_the_echo = "k".repeat(MAX_ECHOED_KEY + 44);
+    let unicode_past_maximum = "é".repeat(MAX_TAG_KEY_LEN + 1);
+    let unicode_echo = format!(
+        "{}... [{} bytes]",
+        "é".repeat(MAX_ECHOED_BYTES / "é".len()),
+        unicode_past_maximum.len(),
+    );
+    // 132 characters of exactly the three characters the document escapes. The length rule is
+    // read before the character-set one, so such a key is refused for its length and reaches
+    // the echoed value as sent.
+    let quoting = "\\\"'".repeat(MAX_TAG_KEY_LEN / 3 + 1);
+
+    // (the case, the write, the member the report names, the bound it breaks, the value that
+    // member is echoed as).
+    let rows: Vec<(&str, Write, &str, Bound, String)> = vec![
+        (
+            "merge-a-key-one-character-past-the-maximum",
+            Write::Merge(one_tag(&past_maximum, "irrelevant")),
+            ADDED_TAGS,
+            Bound::MapKey,
+            shown(&[(&past_maximum, "irrelevant")]),
+        ),
+        (
+            "merge-a-key-far-past-the-maximum",
+            Write::Merge(one_tag(&far_past_maximum, "v")),
+            ADDED_TAGS,
+            Bound::MapKey,
+            shown(&[(&far_past_maximum, "v")]),
+        ),
+        (
+            "merge-a-key-past-the-length-a-report-echoes",
+            Write::Merge(one_tag(&past_the_echo, "v")),
+            ADDED_TAGS,
+            Bound::MapKey,
+            shown(&[(&echoed_key(&past_the_echo), "v")]),
+        ),
+        (
+            "merge-an-empty-key-breaking-the-minimum",
+            Write::Merge(one_tag("", "prod")),
+            ADDED_TAGS,
+            Bound::MapKey,
+            shown(&[("", "prod")]),
+        ),
+        (
+            // The report echoes the whole MEMBER, not only the entry that broke the bound.
+            "merge-a-broken-key-beside-two-legal-tags",
+            Write::Merge(tags_of(vec![
+                ("env".to_string(), "prod".to_string()),
+                (past_maximum.clone(), "x".to_string()),
+                ("team".to_string(), "core".to_string()),
+            ])),
+            ADDED_TAGS,
+            Bound::MapKey,
+            shown(&[("env", "prod"), (&past_maximum, "x"), ("team", "core")]),
+        ),
+        (
+            "merge-a-unicode-key-past-the-maximum",
+            Write::Merge(one_tag(&unicode_past_maximum, "prod")),
+            ADDED_TAGS,
+            Bound::MapKey,
+            shown(&[(&unicode_past_maximum, "prod")]),
+        ),
+        (
+            "merge-a-key-of-the-characters-the-document-escapes",
+            Write::Merge(one_tag(&quoting, "irrelevant")),
+            ADDED_TAGS,
+            Bound::MapKey,
+            shown(&[(&quoting, "irrelevant")]),
+        ),
+        (
+            "remove-a-key-one-character-past-the-maximum",
+            Write::Remove(vec![past_maximum.clone()]),
+            REMOVED_TAG_KEYS,
+            Bound::ListMember,
+            format!("[{past_maximum}]"),
+        ),
+        (
+            "remove-a-key-far-past-the-maximum",
+            Write::Remove(vec![far_past_maximum.clone()]),
+            REMOVED_TAG_KEYS,
+            Bound::ListMember,
+            format!("[{far_past_maximum}]"),
+        ),
+        (
+            "remove-a-broken-key-beside-a-stored-one",
+            Write::Remove(vec!["keep".to_string(), past_maximum.clone()]),
+            REMOVED_TAG_KEYS,
+            Bound::ListMember,
+            format!("[{past_maximum}]"),
+        ),
+        (
+            "remove-a-unicode-key-past-the-maximum",
+            Write::Remove(vec![unicode_past_maximum.clone()]),
+            REMOVED_TAG_KEYS,
+            Bound::ListMember,
+            format!("[{unicode_echo}]"),
+        ),
+        (
+            "remove-a-key-of-the-characters-the-document-escapes",
+            Write::Remove(vec![quoting.clone()]),
+            REMOVED_TAG_KEYS,
+            Bound::ListMember,
+            format!("[{quoting}]"),
+        ),
+    ];
+
+    for (index, (case, write, member, bound, echoed)) in rows.into_iter().enumerate() {
+        let name = format!("tagframing{index}");
+        fixture(&router, &name, case, &write).await;
+
+        let reply = issue(&router, &name, &write).await;
+        assert_eq!(
+            (reply.status, reply.error_code.as_str()),
+            (400, TAG_RULE_CODE),
+            "case {case:?}: expected 400 {TAG_RULE_CODE}, got {reply:?}"
+        );
+
+        let report = bound.sentence(member, &echoed);
+        let message = reply.message();
+        // The message is that layer's document carrying the report, byte for byte...
+        assert_eq!(
+            message,
+            document(&report),
+            "case {case:?}: expected the tagging layer's document carrying {report:?}, got \
+             {message:?}"
+        );
+        // ...and a client that unwraps it reads the report back whole.
+        assert_eq!(
+            report_of(case, member, &message),
+            report,
+            "case {case:?}: expected the document to carry {report:?}, got {message:?}"
+        );
+
+        assert_nothing_changed(&router, &name, case, &write).await;
+    }
+}
+
+/// RULE, the other side of the one above: a report the SERVICE itself words — the one naming
+/// the member the model declares — is the sentence alone, framed only by the error document
+/// the protocol writes around it. So the framing follows whose report it is and not which
+/// operation was called.
+///
+/// The rows span both ends of `TagKey`'s bound as a `CreatePipe` breaks them and
+/// `TagValue`'s maximum as either write breaks it — every report the boundary validator or
+/// this service's own create places at the model's member, because neither names the member
+/// the tagging layer reports at.
+///
+/// The last row is why this is a rule about the REPORT and not about the operation: a
+/// `TagResource` whose tag VALUE breaks its bound is reported at the model's member too,
+/// even though a key of the same request is reported at the tagging layer's. The value is
+/// found by the boundary validator, which places its violation by the member's PATH and
+/// names no operation (`src/service.rs`, `TAG_CONTENT_MEMBERS`), and the member `tags` is
+/// bound by `TagResource` AND by `CreatePipe`, so the refusal seam cannot attribute it to
+/// either. No recording of this service covers a value past its bound, so what is pinned
+/// here is what the emulator can attribute rather than a wording any recording shows: a
+/// recorded value refusal naming the layer's member would make this row the layer's voice,
+/// and attributing it needs an operation-aware refusal seam, which is its own change.
+#[tokio::test]
+async fn the_services_own_report_is_the_sentence_alone() {
+    let router = router();
+
+    let past_maximum = "k".repeat(MAX_TAG_KEY_LEN + 1);
+    let past_value_maximum = "v".repeat(MAX_TAG_VALUE_LEN + 1);
+    let key_bounds = format!(
+        "Map keys must satisfy constraint: [Member must have length less than or equal to \
+         {MAX_TAG_KEY_LEN}, Member must have length greater than or equal to {MIN_TAG_KEY_LEN}]"
+    );
+    let value_bounds = format!(
+        "Map value must satisfy constraint: [Member must have length less than or equal to \
+         {MAX_TAG_VALUE_LEN}, Member must have length greater than or equal to \
+         {MIN_TAG_VALUE_LEN}]"
+    );
+
+    // (the case, the write, the clause the report must end in).
+    let rows: Vec<(&str, Write, String)> = vec![
+        (
+            "create-with-a-key-past-the-maximum",
+            Write::Create(one_tag(&past_maximum, "irrelevant")),
+            key_bounds.clone(),
+        ),
+        (
+            "create-with-an-empty-key-breaking-the-minimum",
+            Write::Create(one_tag("", "irrelevant")),
+            key_bounds.clone(),
+        ),
+        (
+            "create-with-a-value-past-its-maximum",
+            Write::Create(one_tag("env", &past_value_maximum)),
+            value_bounds.clone(),
+        ),
+        (
+            "merge-a-value-past-its-maximum",
+            Write::Merge(one_tag("env", &past_value_maximum)),
+            value_bounds.clone(),
+        ),
+    ];
+
+    for (index, (case, write, clause)) in rows.into_iter().enumerate() {
+        let name = format!("tagserviceframing{index}");
+        fixture(&router, &name, case, &write).await;
+
+        let reply = issue(&router, &name, &write).await;
+        assert_eq!(
+            (reply.status, reply.error_code.as_str()),
+            (400, TAG_RULE_CODE),
+            "case {case:?}: expected 400 {TAG_RULE_CODE}, got {reply:?}"
+        );
+
+        let message = reply.message();
+        assert!(
+            message.starts_with("1 validation error detected: Value '")
+                && message.ends_with(&clause),
+            "case {case:?}: expected the sentence alone, ending in {clause:?}, got {message:?}"
+        );
+        assert!(
+            message.contains(&format!("at '{MODEL_TAGS}'")),
+            "case {case:?}: expected the report at the model's own member {MODEL_TAGS:?}, \
+             got {message:?}"
+        );
+        // Nothing frames it a second time: the apostrophes it quotes a value and a member
+        // name with stand plain, which is what a client matching or logging it reads.
+        assert!(
+            !message.contains("\\'"),
+            "case {case:?}: expected the sentence alone, got {message:?}"
         );
 
         assert_nothing_changed(&router, &name, case, &write).await;

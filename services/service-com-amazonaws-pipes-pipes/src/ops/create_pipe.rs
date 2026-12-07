@@ -296,7 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .map(|(key, value)| (key.as_str(), value.as_str())),
                 );
                 return Err(CreatePipeError::bad_request(crate::state::tag_refusal(
-                    crate::state::CREATE_TAGS_MEMBER,
+                    crate::state::CREATE_TAGS_REPORT,
                     violation,
                     &shown,
                 )));

@@ -10,6 +10,49 @@ Issue-Commit: 754ab7a8e669a5b7bf59104b6c4607779e50b4a2
 
 > _Note: this issue was identified against the code base at commit `754ab7a8e669a5b7bf59104b6c4607779e50b4a2`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## SUPERSEDED — read this before changing the wording again
+
+The resolution of 20261207T094636Z-pipes-2-net-new-causes-the-tagresource-and.md established that the
+expectation below — the bare validation sentence as the whole value of `message` — is the STALE
+reading of this refusal, and restored the document this issue asked to be removed. Do NOT flip it
+back on the strength of this report alone; the evidence against it is:
+
+* The refusal is worded by the resource-tagging layer that fronts the ARN-addressed tagging
+  operations, not by the service. The member it reports at, `addedTags`, is declared by NO model —
+  not this service's and not any other's (`smithy_query(query="operation",operation="TagResource")`
+  binds `tags`) — and the clause states BOTH published bounds of `TagKey`'s `@length` as a map
+  constraint, which the framework's own constraint envelope never does. Both are that layer's
+  fingerprint.
+* That layer's recorded behaviour is to pass its report on INSIDE its own one-member
+  `{"message": "<report>"}` document, with the apostrophes it quotes a value and a member name with
+  escaped. Two checks of this very service record it that way
+  (pipes.tag-resource-invalid-key-validation-rejected and
+  pipes.untag-resource-malformed-key-validation-rejected, the two causes of 094636Z), and so does
+  another service the SAME layer fronts, at the same `addedTags` member with the same both-bounds
+  map clause and the same escaping — see
+  `services/service-com-amazonaws-eks-awswesleyfrontend/src/service/tag_contract.rs` and its
+  `tests/all/tag_map_constraint_message.rs`. The rendering now lives once, in
+  `services/common/src/tagging_refusal.rs`, for every service that layer fronts.
+* The two TagResource recordings of this one refusal differ only in filler — a 129- versus a
+  200-character key, the value `irrelevant` versus `v`, a resource that already carries a tag versus
+  one that does not. No rule of the service, and nothing in the model, makes the ENCODING of a
+  response depend on any of those, so a branch keyed on them would be a case fitted to one recorded
+  request rather than a rule.
+
+What this issue correctly observed is that the report must not be *nested* inside the layer's
+document a second time: the `message` member carries ONE document, which the wire protocol then
+serializes once, and the report comes back out of it by undoing the layer's apostrophe quoting and
+parsing it. That is what `crate::state::TagReport` now implements, and
+`tests/all/tagging_refusal_wording.rs` pins both halves — the layer's document for the members it
+reports at, and the sentence alone for the member the model declares (`CreatePipe`'s `tags`, which
+is the service's own report and is unchanged by all of this).
+
+A re-replay of the three checks together is the one thing that could overturn this: it was not
+available when this record was written (the replay tool answers "the pointer names no corpus" for
+both issues). If a later run shows pipes.tag-resource-invalid-key-rejected still red AND the other
+two green, the request property that selects the framing has to be found first — reversing the
+branch only moves the failure, which is how this pair has already flip-flopped twice.
+
 ## Operation
 TagResource
 

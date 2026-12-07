@@ -299,15 +299,12 @@ struct EntryClause {
     clause: String,
 }
 
-/// One half of an entry as the refusal DOCUMENT carries it: elided at that half's
-/// own [`EntryHalf::echo_limit`], with the two characters a JSON string cannot hold
-/// raw escaped so the document a caller parses stays well formed whatever the request
-/// put in the map, and with the quote this document escapes everywhere escaped too.
-fn in_document(value: &str, half: EntryHalf) -> String {
+/// One half of an entry as the clause ECHOES it: elided at that half's own
+/// [`EntryHalf::echo_limit`], and otherwise exactly as sent. The quoting a JSON string
+/// cannot hold raw is escaped once, by the one renderer of the document the clause is
+/// carried in ([`validation_document`]), so nothing is escaped twice here.
+fn echoed_in_clause(value: &str, half: EntryHalf) -> String {
     elided(value, half.echo_limit())
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\'', "\\'")
 }
 
 /// The clause one entry earns when `half` falls outside the modelled `@length` of the
@@ -325,12 +322,12 @@ fn entry_clause(key: &str, value: &str, half: EntryHalf) -> Option<EntryClause> 
     let kind = broken_bound(shown, min, max)?;
     let entry = format!(
         "{{{}={}}}",
-        in_document(key, EntryHalf::Key),
-        in_document(value, EntryHalf::Value)
+        echoed_in_clause(key, EntryHalf::Key),
+        echoed_in_clause(value, EntryHalf::Value)
     );
     let subject = half.subject();
     let clause = format!(
-        "Value \\'{entry}\\' at \\'{ADDED_TAGS_MEMBER}\\' failed to satisfy constraint: \
+        "Value '{entry}' at '{ADDED_TAGS_MEMBER}' failed to satisfy constraint: \
          {subject} must satisfy constraint: \
          [Member must have length less than or equal to {max}, \
          Member must have length greater than or equal to {min}]"
@@ -364,19 +361,23 @@ fn tag_map_clauses(tags: &HashMap<String, String>) -> Vec<EntryClause> {
 }
 
 /// The validation envelope as the tagging front end CARRIES it: a JSON document in
-/// the message, with every quote inside it escaped.
+/// the message, with the quoting inside it escaped.
 ///
 /// The count prefix is the envelope's own
 /// (`aws_smithy_schema_server::constraints::envelope`), restated here because that
 /// renderer words each clause in the scalar-member form and this wording states a map
-/// constraint instead — the prefix is all the two share.
+/// constraint instead — the prefix is all the two share. The DOCUMENT around it is
+/// `service_common`'s one rendering of it, shared with every other service this front end
+/// fronts, so two of them cannot word one front end's document differently.
 fn validation_document(clauses: &[String]) -> Option<String> {
     let detected = match clauses.len() {
         0 => return None,
         1 => format!("1 validation error detected: {}", clauses[0]),
         n => format!("{n} validation errors detected: {}", clauses.join("; ")),
     };
-    Some(format!("{{\"message\": \"{detected}\"}}"))
+    Some(service_common::tagging_refusal::validation_report_document(
+        &detected,
+    ))
 }
 
 /// How this service refuses a tag map whose entries break the per-entry bounds the

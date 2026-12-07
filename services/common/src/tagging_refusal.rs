@@ -19,6 +19,12 @@
 //! echoes a value of the request and neither carries the members a service's own
 //! not-found error declares.
 //!
+//! The layer also words the request-validation REPORT of a tag outside a bound the serving
+//! model publishes, and [`validation_report_document`] is the one rendering of the document
+//! it passes such a report on in. The report itself is the serving service's to build: which
+//! member that layer names its tags at, and which clause the broken rule earns, differ per
+//! service.
+//!
 //! Neither shape is in any model, so both are spelled here in the `smithy.framework`
 //! namespace the scaffold reserves for a shape no model declares, and they live in this
 //! shared crate for the reason the rest of this module tree does: two services answering
@@ -234,4 +240,28 @@ impl SerializableStruct for TaggingRefusal {
         serializer.write_string(self.class.message_member, self.message.as_str())?;
         Ok(())
     }
+}
+
+/// A request-validation report as the resource-tagging layer PASSES IT ON: the report as the
+/// one `message` member of the layer's own document, which is what becomes the value of the
+/// refusal's `message` member — the layer hands on the document it rendered, not the report
+/// inside it.
+///
+/// `report` is the report in prose, with the apostrophes it quotes a value and a member name
+/// with written plain. The string is encoded by `serde_json`, so every character a JSON
+/// string cannot hold raw — the double quote, the backslash, a control character — is
+/// escaped as JSON escapes it, whatever a refused request put in the value the report echoes.
+/// On top of that the layer escapes the APOSTROPHE as well, which JSON does not ask for: a
+/// client undoes that one quoting before it parses the document.
+///
+/// It lives here for the reason the rest of this module does: this is one layer's rendering,
+/// in front of every service it fronts, so two of those services must not word it
+/// differently. Each service still builds its own report — the member that layer names its
+/// tags at and the clause the broken rule earns are the service's to state.
+#[must_use]
+pub fn validation_report_document(report: &str) -> String {
+    // `Value`'s rendering of a string is infallible, which a `to_string` of the `&str`
+    // itself is not: it is the same encoding without a `Result` to answer for.
+    let encoded = serde_json::Value::from(report).to_string();
+    format!("{{\"message\": {}}}", encoded.replace('\'', "\\'"))
 }

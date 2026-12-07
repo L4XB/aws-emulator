@@ -1166,7 +1166,8 @@ pub mod sql_row_locks;
 /// confined in-process SQL engine its statements run against.
 pub mod sql_wire_planes;
 /// The ONE home for the two refusals the resource-tagging layer in front of a service
-/// answers with, for every service whose recordings show that layer's own error classes.
+/// answers with, and for the document that layer passes a request-validation report on in,
+/// for every service whose recordings show that layer's own error classes.
 pub mod tagging_refusal;
 /// The ONE catalog of the media types a body travels as TEXT under, for every plane that
 /// hands a caller's body to a handler in a JSON event document that has to state whether the

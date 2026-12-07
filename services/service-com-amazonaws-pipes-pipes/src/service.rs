@@ -74,9 +74,9 @@
 //! because the layer is not the service. `crate::state::tag_refusal` states the same
 //! sentences for the rules the handlers enforce themselves, so one tag rule is worded one
 //! way whichever layer catches it. A rule the model states as a `@length` is reported as the
-//! request-validation sentence itself — prose, as the value of the refusal's own `message`
-//! member, which the protocol serializes into the error document a client reads it out of —
-//! while a rule the model states nowhere is the documented sentence itself — see
+//! request-validation report that layer words and PASSES ON in its own one-member document,
+//! which is what the refusal's `message` member then carries, while a rule the model states
+//! nowhere is the documented sentence itself — see `crate::state::TagReport` and
 //! `crate::state::tag_refusal` for both.
 //!
 //! # How an answer that carries no content is framed
@@ -175,13 +175,13 @@ fn tag_content_clause(violation: &Violation) -> Option<String> {
         // dot of its own). A [`Refusal`] carries only the value that broke the rule, so
         // the entry it broke is the whole of the member's value this can echo.
         "tags" => Some(crate::state::tag_refusal(
-            crate::state::CREATE_TAGS_MEMBER,
+            crate::state::CREATE_TAGS_REPORT,
             crate::state::TagViolation::ValueLength,
             &crate::state::echoed_tags(std::iter::once((inside, value))),
         )),
         // `tagKeys.<position>.member`: that key is outside `TagKey`'s bound.
         "tagKeys" => Some(crate::state::tag_key_refusal(
-            crate::state::REMOVED_TAG_KEYS_MEMBER,
+            crate::state::REMOVED_TAG_KEYS_REPORT,
             value,
         )),
         _ => None,

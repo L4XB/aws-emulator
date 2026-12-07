@@ -40,3 +40,48 @@ Actual (emulator): the result queue produces no messages for the whole window �
 3. sqs.send_message(QueueUrl=SourceQueueUrl, MessageBody='{"type":"drop","marker":"<drop-marker>"}') then sqs.send_message(QueueUrl=SourceQueueUrl, MessageBody='{"type":"keep","marker":"<keep-marker>"}').
 4. Poll sqs.receive_message(QueueUrl=ResultQueueUrl, MaxNumberOfMessages=10, WaitTimeSeconds=5) for ~90 s, deleting each received message, collecting the `marker` of every JSON body seen.
 5. Expect the collected set to contain the keep marker and NOT the drop marker, and the source queue to be drained of both. On the emulator the set stays empty and the check is killed with `Check timed out after 60.0s`.
+
+## Resolution
+
+SERVED, and NOT REPRODUCIBLE as reported. Nothing in this change repairs a data-plane defect, so a
+later reader must NOT take the pipes data plane or the `AWS::Pipes::Pipe` provider as having been
+repaired here: the non-delivery this report names — a template-provisioned pipe that reports healthy
+while performing no source receive and no target invocation — was not found in any configuration the
+report's own scenario can be driven in. What the report asks for is served, and the two axes of it
+that no suite covered are now pinned.
+
+What was driven, and what each leg answered:
+
+1. The report's whole deployment, with every detail it states — a template naming NO resource (so
+   every physical id, the pipe's name included, is the deployment's own), both IAM capabilities, an
+   execution role granting `sqs:SendMessage` on the result queue beside `logs:*` on `*`, an
+   inline-`ZipFile` python3.12 forwarder whose `Handler` names its module's `handler` attribute with a
+   30-second `Timeout` and `RESULT_QUEUE_URL` from `{"Ref": "ResultQueue"}`, the pipe's execution
+   role, and the pipe itself with `SqsQueueParameters.BatchSize` 1, the declared `FilterCriteria`, a
+   `LambdaFunctionParameters.InvocationType` of `REQUEST_RESPONSE` and no `DesiredState` — reaches
+   `CREATE_COMPLETE`; the declared pipe reports `RUNNING` on a read taken ONCE at that instant with
+   no wait of any kind; the drop-marked record is consumed from the source without reaching the
+   target; the keep-marked record reaches the Lambda target and the body the handler forwards reads
+   back off the result queue.
+2. The axis no suite covered is WHO drives the deployment. Every suite that already pins this chain
+   polls `DescribeStacks` every hundred milliseconds, and a reporting operation of CloudFormation
+   materialises what the clock owes before it answers — so all of them would pass even if a
+   deployment only ever advanced inside a read, while a client whose cadence is tens of seconds
+   would see it take one span per read.
+   `core/router/tests/all/cfn_unread_deployments_pipe_delivers_on_the_clock.rs` makes NO
+   CloudFormation call at all between `CreateStack` and the delivery — it reaches the stack's queues
+   through `sqs GetQueueUrl` on the names the template declares — and asserts the filtered delivery,
+   the dropped record's absence and the drained source through those queues alone, reading the
+   stack's own status and the pipe's `CurrentState` only afterwards.
+   `core/router/tests/all/cfn_unnamed_pipe_filter_delivers_to_its_lambda_target.rs` pins the other
+   axis: a stack does not report an `AWS::Pipes::Pipe` created before that pipe is polling, so
+   `DescribePipe` is read once, straight after the terminal `StackStatus`, and has to answer
+   `RUNNING` already.
+
+The check's own replay key is unchanged: a harness `Timeout` with no assertion reached, which
+reports no status, error code, error message or member that differs. The replay carries no
+step-level evidence of which leg stalls, and every leg the scenario drives is served and asserted
+green by the suites above beside the ones that already pinned this chain
+(`core/router/tests/all/cloudformation_deployed_pipe_filter_lambda_target.rs`,
+`core/router/tests/all/cfn_declared_pipe_filter_delivery_to_a_polling_client.rs`,
+`core/router/tests/all/pipes_declared_filter_delivery_to_a_polling_client_on_a_started_emulator.rs`).

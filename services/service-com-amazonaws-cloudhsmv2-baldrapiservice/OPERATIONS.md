@@ -89,7 +89,7 @@ contents — read that shape in the model above when you need its own members.
 ## InitializeCluster
 
 - **Input:** `ClusterId` (string, pattern ^cluster-[2-7a-zA-Z]{11,16}$, required), `SignedCert` (string, len 0..20000, pattern ^[a-zA-Z0-9+-/=\s]*$, required), `TrustAnchor` (string, len 0..20000, pattern ^[a-zA-Z0-9+-/=\s]*$, required)
-- **Output:** `State` (ClusterState, one of: ACTIVE | CREATE_IN_PROGRESS | DEGRADED | DELETED | DELETE_IN_PROGRESS | INITIALIZED | INITIALIZE_IN_PROGRESS | MODIFY_IN_PROGRESS | ROLLBACK_IN_PROGRESS | UNINITIALIZED | UPDATE_IN_PROGRESS), `StateMessage` (string, len 0..300, pattern .*)
+- **Output:** `State` (ClusterState, one of: ACTIVE | CREATE_IN_PROGRESS | DEGRADED | DELETED | DELETE_IN_PROGRESS | INITIALIZED | INITIALIZE_IN_PROGRESS | MODIFY_IN_PROGRESS | PENDING_ROLLBACK | ROLLBACK_IN_PROGRESS | UNINITIALIZED | UPDATE_IN_PROGRESS), `StateMessage` (string, len 0..300, pattern .*)
 - **Errors:** `CloudHsmAccessDeniedException (HTTP 400)`, `CloudHsmInternalFailureException (HTTP 500)`, `CloudHsmInvalidRequestException (HTTP 400)`, `CloudHsmResourceNotFoundException (HTTP 400)`, `CloudHsmServiceException (HTTP 400)`
 
 ## ListTags

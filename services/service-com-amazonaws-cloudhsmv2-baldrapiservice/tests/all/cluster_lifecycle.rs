@@ -175,7 +175,7 @@ pub(crate) const REGION: &str = "us-east-1";
 
 /// Whether `value` is one of the cloudhsm ids modelled as
 /// `^<prefix>[2-7a-zA-Z]{11,16}$`.
-fn is_modelled_id(value: &str, prefix: &str) -> bool {
+pub(crate) fn is_modelled_id(value: &str, prefix: &str) -> bool {
     let Some(body) = value.strip_prefix(prefix) else {
         return false;
     };
@@ -186,7 +186,7 @@ fn is_modelled_id(value: &str, prefix: &str) -> bool {
 }
 
 /// Whether `value` is one of the ids modelled as `^<prefix>[0-9a-fA-F]{8,17}$`.
-fn is_hex_id(value: &str, prefix: &str) -> bool {
+pub(crate) fn is_hex_id(value: &str, prefix: &str) -> bool {
     let Some(body) = value.strip_prefix(prefix) else {
         return false;
     };

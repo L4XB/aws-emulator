@@ -27,6 +27,12 @@
 //! 6. Rule 1 holds in either protocol this model declares: the same request is refused
 //!    with the same code and the same words over the RPC v2 CBOR wire, in that wire's own
 //!    envelope.
+//! 7. Every structure this service projects stays inside the shape the model declares for
+//!    it: a `Cluster`, its `Hsm`s, its `Certificates`, its `BackupRetentionPolicy` and its
+//!    `Tag`s carry only the members their shapes declare, each enum-valued member reports
+//!    a value its enum declares (asserted against the value sets rendered FROM the model,
+//!    so a name this service spells by hand and the model no longer declares fails), and
+//!    every value this service mints for one satisfies that member's modelled constraint.
 //!
 //! Every case drives the real wire path (`POST /` with
 //! `X-Amz-Target: BaldrApiService.<Operation>` through the multi-service router, or
@@ -37,7 +43,14 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use crate::cluster_lifecycle::{error_code, Emulator, SMITHY_PROTOCOL, REGION};
+use service_com_amazonaws_cloudhsmv2_baldrapiservice::ops::types::shared_types::{
+    BACKUP_POLICY_VALUES, BACKUP_RETENTION_TYPE_VALUES, CLUSTER_MODE_VALUES, CLUSTER_STATE_VALUES,
+    HSM_STATE_VALUES, NETWORK_TYPE_VALUES,
+};
+
+use crate::cluster_lifecycle::{
+    error_code, is_hex_id, is_modelled_id, poll_until, Emulator, REGION, SMITHY_PROTOCOL,
+};
 
 /// The value the `smithy-protocol` header carries on every request and response of the
 /// RPC v2 CBOR wire this model declares beside its awsJson1_1 one.
@@ -738,4 +751,684 @@ async fn subnets_in_two_different_vpcs_cannot_hold_one_cluster() {
         error_message(&response).contains("same virtual private cloud"),
         "expected the refusal to state the one-VPC rule, got {response}"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// RULE 7: every structure this service projects stays inside the shapes the model declares
+// ---------------------------------------------------------------------------------------
+
+/// Every member the model declares for `Cluster`
+/// (`smithy_query(query="shape",shape="Cluster",model_path="services/service-com-amazonaws-cloudhsmv2-baldrapiservice/smithy-model/com-amazonaws-cloudhsmv2-baldrapiservice.json")`).
+///
+/// A projection carrying a member outside this set answers a generated client a field its
+/// deserializer does not have; one that drops a member this service knows answers nothing
+/// where the model says there is a value.
+const CLUSTER_MEMBERS: &[&str] = &[
+    "BackupPolicy",
+    "BackupRetentionPolicy",
+    "Certificates",
+    "ClusterId",
+    "CreateTimestamp",
+    "Hsms",
+    "HsmType",
+    "HsmTypeRollbackExpiration",
+    "Mode",
+    "NetworkType",
+    "PreCoPassword",
+    "SecurityGroup",
+    "SourceBackupId",
+    "State",
+    "StateMessage",
+    "SubnetMapping",
+    "TagList",
+    "VpcId",
+];
+
+/// The `Cluster` members this service knows for EVERY cluster it holds, whatever the
+/// request that created it said: each is either computed from the request, read off the
+/// network the cluster was placed in, or one of the documented defaults.
+const CLUSTER_MEMBERS_ALWAYS: &[&str] = &[
+    "BackupPolicy",
+    "BackupRetentionPolicy",
+    "Certificates",
+    "ClusterId",
+    "CreateTimestamp",
+    "Hsms",
+    "HsmType",
+    "Mode",
+    "NetworkType",
+    "SecurityGroup",
+    "State",
+    "SubnetMapping",
+    "VpcId",
+];
+
+/// Every member the model declares for `Hsm`
+/// (`smithy_query(query="shape",shape="Hsm")`).
+const HSM_MEMBERS: &[&str] = &[
+    "AvailabilityZone",
+    "ClusterId",
+    "EniId",
+    "EniIp",
+    "EniIpV6",
+    "HsmId",
+    "HsmType",
+    "State",
+    "StateMessage",
+    "SubnetId",
+];
+
+/// The `Hsm` members this service knows for every HSM it holds. `EniIpV6` is not one of
+/// them: the model documents it as "the IPv6 address (if any)", which a cluster restricted
+/// to IPv4 has none of.
+const HSM_MEMBERS_ALWAYS: &[&str] = &[
+    "AvailabilityZone",
+    "ClusterId",
+    "EniId",
+    "EniIp",
+    "HsmId",
+    "HsmType",
+    "State",
+    "SubnetId",
+];
+
+/// Every member the model declares for `Certificates`
+/// (`smithy_query(query="shape",shape="Certificates")`). None is known before the cluster
+/// is initialized, so the structure is reported with as few as none of them.
+const CERTIFICATES_MEMBERS: &[&str] = &[
+    "AwsHardwareCertificate",
+    "ClusterCertificate",
+    "ClusterCsr",
+    "HsmCertificate",
+    "ManufacturerHardwareCertificate",
+];
+
+/// Both members the model declares for `BackupRetentionPolicy`
+/// (`smithy_query(query="shape",shape="BackupRetentionPolicy")`), each of which a reported
+/// policy carries.
+const BACKUP_RETENTION_POLICY_MEMBERS: &[&str] = &["Type", "Value"];
+
+/// Both members the model declares for `Tag` (`smithy_query(query="shape",shape="Tag")`),
+/// both `@required`.
+const TAG_MEMBERS: &[&str] = &["Key", "Value"];
+
+/// The length the model allows a `StateMessage` (`len 0..300`).
+const STATE_MESSAGE_MAX: usize = 300;
+
+/// The lengths the model allows a `PreCoPassword` (`len 7..32`).
+const PRE_CO_PASSWORD_MIN: usize = 7;
+/// See [`PRE_CO_PASSWORD_MIN`].
+const PRE_CO_PASSWORD_MAX: usize = 32;
+
+/// The length the model allows an `IpV6Address` (`len 0..100`).
+const ENI_IP_V6_MAX: usize = 100;
+
+/// The lengths the model allows a `BackupRetentionValue` (`len 1..3`, `^[0-9]+$`).
+const RETENTION_VALUE_MIN: usize = 1;
+/// See [`RETENTION_VALUE_MIN`].
+const RETENTION_VALUE_MAX: usize = 3;
+
+/// The most tags one `TagList` carries (`len 1..50`).
+const TAG_LIST_MAX: usize = 50;
+
+/// The `NetworkType` whose HSMs also carry an IPv6 ENI address, as `NetworkType` spells it
+/// (`smithy_query(query="shape",shape="NetworkType")`).
+const DUALSTACK: &str = "DUALSTACK";
+
+/// The one `HsmType` a cluster can be created with here.
+const SERVED_HSM_TYPE: &str = "hsm2m.medium";
+
+/// The state a cluster reaches once the create it is owed comes due, where it waits for
+/// `InitializeCluster`.
+const UNINITIALIZED: &str = "UNINITIALIZED";
+
+/// The state an HSM reaches once its own create comes due.
+const HSM_ACTIVE: &str = "ACTIVE";
+
+/// The state `DeleteCluster` leaves a cluster in until the delete comes due.
+const DELETING: &str = "DELETE_IN_PROGRESS";
+
+/// One row of the projection table: a `CreateCluster` request, and how many HSMs the
+/// cluster then gets.
+struct ShapeCase {
+    name: &'static str,
+    /// The `Mode` the request states, or `None` to leave the service's default.
+    mode: Option<&'static str>,
+    /// The `NetworkType` it states, or `None` for the same reason.
+    network_type: Option<&'static str>,
+    /// The `BackupRetentionPolicy` it states, as (`Type`, `Value`), or `None`.
+    retention: Option<(&'static str, &'static str)>,
+    /// How many of the account's subnets the cluster is placed in.
+    subnet_count: usize,
+    /// The tags it is created with.
+    tags: &'static [(&'static str, &'static str)],
+    /// How many HSMs are added to it, one per mapped Availability Zone.
+    hsms: usize,
+}
+
+/// The table. Rows differ along everything the projection is computed from — the cluster's
+/// mode, its network type (the member that decides whether an HSM has an IPv6 address at
+/// all), the retention policy at each published bound, how many subnets the cluster spans,
+/// whether it carries tags, and how many HSMs it holds — because the rule is about the
+/// SHAPES every projection stays inside rather than about any one cluster.
+fn shape_cases() -> Vec<ShapeCase> {
+    vec![
+        ShapeCase {
+            name: "every optional member left to the service's defaults, and no HSM",
+            mode: None,
+            network_type: None,
+            retention: None,
+            subnet_count: 1,
+            tags: &[],
+            hsms: 0,
+        },
+        ShapeCase {
+            name: "a FIPS IPv4 cluster at the retention lower bound, tagged, two zones \
+                   and one HSM in each",
+            mode: Some("FIPS"),
+            network_type: Some("IPV4"),
+            retention: Some(("DAYS", "7")),
+            subnet_count: 2,
+            tags: &[("owner", "the projection table"), ("tier", "crypto")],
+            hsms: 2,
+        },
+        ShapeCase {
+            name: "a NON_FIPS DUALSTACK cluster at the retention upper bound, with one HSM",
+            mode: Some("NON_FIPS"),
+            network_type: Some(DUALSTACK),
+            retention: Some(("DAYS", "379")),
+            subnet_count: 1,
+            tags: &[("owner", "the projection table")],
+            hsms: 1,
+        },
+    ]
+}
+
+/// RULE: every structure this service projects carries only the members the model declares
+/// for its shape, and every enum-valued member of it reports a value that enum declares.
+///
+/// The shapes are re-rendered from the model whenever it changes; the records behind them
+/// and the state names they report are written by hand, so they are what a model change
+/// can leave behind. The value sets asserted against are the ones rendered FROM the model
+/// (`CLUSTER_STATE_VALUES` and the rest), so a state this service spells by hand and the
+/// model no longer declares fails here rather than reaching a client.
+///
+/// Each row is driven through every projection of a `Cluster` this crate serves —
+/// `CreateCluster`, `DescribeClusters`, `ModifyCluster`, `DeleteCluster` — and through the
+/// `Hsm` that `CreateHsm` answers and that its cluster reports, at each stage of the
+/// lifecycle: while the create is still owed, once it and the HSM creates have come due,
+/// and once the delete has.
+#[tokio::test]
+async fn every_cluster_and_hsm_this_service_projects_stays_inside_the_modelled_shapes() {
+    let emulator = Emulator::new();
+    let held = emulator.subnets_in(REGION).await;
+    assert!(
+        held.len() >= 2,
+        "the account must have subnets in two zones of {REGION}, got {held:?}"
+    );
+
+    for case in shape_cases() {
+        let placed_in: Vec<(String, String)> =
+            held.iter().take(case.subnet_count).cloned().collect();
+        let mut request = json!({
+            "HsmType": SERVED_HSM_TYPE,
+            "SubnetIds": placed_in
+                .iter()
+                .map(|(_, subnet_id)| subnet_id.clone())
+                .collect::<Vec<String>>(),
+        });
+        if let Some(mode) = case.mode {
+            request["Mode"] = json!(mode);
+        }
+        if let Some(network_type) = case.network_type {
+            request["NetworkType"] = json!(network_type);
+        }
+        if let Some((retention_type, value)) = case.retention {
+            request["BackupRetentionPolicy"] = json!({ "Type": retention_type, "Value": value });
+        }
+        if !case.tags.is_empty() {
+            request["TagList"] = json!(case
+                .tags
+                .iter()
+                .map(|(key, value)| json!({ "Key": key, "Value": value }))
+                .collect::<Vec<Value>>());
+        }
+
+        let created = emulator.ok(case.name, "CreateCluster", &request).await;
+        let cluster = created["Cluster"].clone();
+        assert_cluster_inside_the_model(&cluster, case.name, "CreateCluster");
+        let cluster_id = cluster["ClusterId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {:?}: no ClusterId in {cluster}", case.name))
+            .to_string();
+
+        for (zone, _) in placed_in.iter().take(case.hsms) {
+            let created_hsm = emulator
+                .ok(
+                    case.name,
+                    "CreateHsm",
+                    &json!({ "ClusterId": cluster_id, "AvailabilityZone": zone }),
+                )
+                .await;
+            assert_hsm_inside_the_model(&created_hsm["Hsm"], &cluster, case.name, "CreateHsm");
+        }
+
+        let described = described_cluster(&emulator, case.name, &cluster_id)
+            .await
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: DescribeClusters must report {cluster_id}",
+                    case.name
+                )
+            });
+        assert_cluster_inside_the_model(&described, case.name, "DescribeClusters");
+
+        // The projection is computed from the request rather than from the shape alone:
+        // what the row stated is what the stored cluster reports back.
+        if let Some(mode) = case.mode {
+            assert_eq!(
+                described["Mode"].as_str(),
+                Some(mode),
+                "case {:?}: expected the stated Mode, got {described}",
+                case.name
+            );
+        }
+        if let Some(network_type) = case.network_type {
+            assert_eq!(
+                described["NetworkType"].as_str(),
+                Some(network_type),
+                "case {:?}: expected the stated NetworkType, got {described}",
+                case.name
+            );
+        }
+        if let Some((retention_type, value)) = case.retention {
+            assert_eq!(
+                (
+                    described["BackupRetentionPolicy"]["Type"].as_str(),
+                    described["BackupRetentionPolicy"]["Value"].as_str(),
+                ),
+                (Some(retention_type), Some(value)),
+                "case {:?}: expected the stated BackupRetentionPolicy, got {described}",
+                case.name
+            );
+        }
+        assert_eq!(
+            described["TagList"]
+                .as_array()
+                .map(Vec::len)
+                .unwrap_or_default(),
+            case.tags.len(),
+            "case {:?}: expected the tags the cluster was created with, got {described}",
+            case.name
+        );
+
+        assert_eq!(
+            hsms_of(&described).len(),
+            case.hsms,
+            "case {:?}: expected the cluster to report its {} HSMs, got {described}",
+            case.name,
+            case.hsms
+        );
+        for hsm in hsms_of(&described) {
+            assert_hsm_inside_the_model(&hsm, &described, case.name, "DescribeClusters");
+        }
+
+        // Every transition the clock owes this cluster and its HSMs, materialised: look
+        // again until they are all there rather than waiting for the span.
+        poll_until(case.name, || async {
+            let Some(settling) = described_cluster(&emulator, case.name, &cluster_id).await else {
+                return false;
+            };
+            settling["State"] == json!(UNINITIALIZED)
+                && hsms_of(&settling)
+                    .iter()
+                    .all(|hsm| hsm["State"] == json!(HSM_ACTIVE))
+        })
+        .await;
+        let settled = described_cluster(&emulator, case.name, &cluster_id)
+            .await
+            .unwrap_or_else(|| panic!("case {:?}: the cluster must still be there", case.name));
+        assert_cluster_inside_the_model(
+            &settled,
+            case.name,
+            "DescribeClusters, once the transitions came due",
+        );
+        for hsm in hsms_of(&settled) {
+            assert_hsm_inside_the_model(
+                &hsm,
+                &settled,
+                case.name,
+                "DescribeClusters, once the transitions came due",
+            );
+        }
+
+        // A modification answers the cluster as it now stands, which is a projection of
+        // the same shape.
+        let modified = emulator
+            .ok(
+                case.name,
+                "ModifyCluster",
+                &json!({
+                    "ClusterId": cluster_id,
+                    "BackupRetentionPolicy": { "Type": "DAYS", "Value": "90" },
+                }),
+            )
+            .await;
+        assert_cluster_inside_the_model(&modified["Cluster"], case.name, "ModifyCluster");
+        assert_eq!(
+            modified["Cluster"]["BackupRetentionPolicy"]["Value"].as_str(),
+            Some("90"),
+            "case {:?}: expected the modified retention window, got {}",
+            case.name,
+            modified["Cluster"]
+        );
+
+        // A cluster is deletable only once its HSMs are gone ("Before you can delete a
+        // cluster, you must delete all HSMs in the cluster"), so each HSM is deleted and
+        // the removals the clock owes are waited out before the cluster itself is.
+        for hsm in hsms_of(&settled) {
+            let hsm_id = hsm["HsmId"].as_str().unwrap_or_default().to_string();
+            emulator
+                .ok(
+                    case.name,
+                    "DeleteHsm",
+                    &json!({ "ClusterId": cluster_id, "HsmId": hsm_id }),
+                )
+                .await;
+        }
+        poll_until(case.name, || async {
+            described_cluster(&emulator, case.name, &cluster_id)
+                .await
+                .is_some_and(|cluster| hsms_of(&cluster).is_empty())
+        })
+        .await;
+
+        let deleted = emulator
+            .ok(
+                case.name,
+                "DeleteCluster",
+                &json!({ "ClusterId": cluster_id }),
+            )
+            .await;
+        assert_cluster_inside_the_model(&deleted["Cluster"], case.name, "DeleteCluster");
+        assert_eq!(
+            deleted["Cluster"]["State"].as_str(),
+            Some(DELETING),
+            "case {:?}: expected an accepted delete to report the cluster deleting, got {}",
+            case.name,
+            deleted["Cluster"]
+        );
+
+        // And the terminal state the delete comes due in is inside the model too, for as
+        // long as the store still reports the deleted cluster.
+        poll_until(case.name, || async {
+            described_cluster(&emulator, case.name, &cluster_id)
+                .await
+                .is_none_or(|cluster| cluster["State"] != json!(DELETING))
+        })
+        .await;
+        if let Some(terminal) = described_cluster(&emulator, case.name, &cluster_id).await {
+            assert_cluster_inside_the_model(
+                &terminal,
+                case.name,
+                "DescribeClusters, once the delete came due",
+            );
+        }
+    }
+}
+
+/// The cluster `DescribeClusters` reports for `cluster_id` — through the service's own
+/// `clusterIds` filter, so a row reads back the cluster it created and nothing else — or
+/// `None` once the store no longer holds it.
+async fn described_cluster(emulator: &Emulator, case: &str, cluster_id: &str) -> Option<Value> {
+    let described = emulator
+        .ok(
+            case,
+            "DescribeClusters",
+            &json!({ "Filters": { "clusterIds": [cluster_id] } }),
+        )
+        .await;
+    described["Clusters"]
+        .as_array()
+        .and_then(|clusters| clusters.first().cloned())
+}
+
+/// The HSMs a projected cluster reports.
+fn hsms_of(cluster: &Value) -> Vec<Value> {
+    cluster["Hsms"].as_array().cloned().unwrap_or_default()
+}
+
+/// Assert `value` carries only members `modelled` declares and every member of `always`.
+fn assert_members(value: &Value, modelled: &[&str], always: &[&str], case: &str, what: &str) {
+    let members = value.as_object().unwrap_or_else(|| {
+        panic!("case {case:?}: expected {what} to be a structure, got {value}")
+    });
+    for member in members.keys() {
+        assert!(
+            modelled.contains(&member.as_str()),
+            "case {case:?}: {what} carries {member:?}, which the model does not declare for \
+             it; got {value}"
+        );
+    }
+    for member in always {
+        assert!(
+            members.contains_key(*member),
+            "case {case:?}: expected {what} to carry {member}, got {value}"
+        );
+    }
+}
+
+/// Assert `member` of `value` reports one of `values`: the set that enum declares, as
+/// rendered from the model.
+fn assert_modelled_enum(value: &Value, member: &str, values: &[&str], case: &str, what: &str) {
+    let reported = value.get(member).and_then(Value::as_str).unwrap_or_else(|| {
+        panic!("case {case:?}: expected {what} to carry {member}, got {value}")
+    });
+    assert!(
+        values.contains(&reported),
+        "case {case:?}: {what} reports {member} {reported:?}, which is not one the model \
+         declares ({values:?})"
+    );
+}
+
+/// Assert `cluster`, as `seen_through` projected it, is inside the modelled `Cluster`.
+fn assert_cluster_inside_the_model(cluster: &Value, case: &str, seen_through: &str) {
+    let what = format!("the Cluster {seen_through} projects");
+    assert_members(
+        cluster,
+        CLUSTER_MEMBERS,
+        CLUSTER_MEMBERS_ALWAYS,
+        case,
+        &what,
+    );
+
+    assert_modelled_enum(cluster, "State", CLUSTER_STATE_VALUES, case, &what);
+    assert_modelled_enum(cluster, "Mode", CLUSTER_MODE_VALUES, case, &what);
+    assert_modelled_enum(cluster, "NetworkType", NETWORK_TYPE_VALUES, case, &what);
+    assert_modelled_enum(cluster, "BackupPolicy", BACKUP_POLICY_VALUES, case, &what);
+
+    let cluster_id = cluster["ClusterId"].as_str().unwrap_or_default();
+    assert!(
+        is_modelled_id(cluster_id, "cluster-"),
+        "case {case:?}: {what} reports ClusterId {cluster_id:?}, outside the modelled \
+         ^cluster-[2-7a-zA-Z]{{11,16}}$"
+    );
+    let security_group = cluster["SecurityGroup"].as_str().unwrap_or_default();
+    assert!(
+        is_hex_id(security_group, "sg-"),
+        "case {case:?}: {what} reports SecurityGroup {security_group:?}, outside the modelled \
+         ^sg-[0-9a-fA-F]{{8,17}}$"
+    );
+    assert!(
+        cluster["CreateTimestamp"]
+            .as_f64()
+            .is_some_and(|created_at| created_at > 0.0),
+        "case {case:?}: {what} must report when the cluster was created, got {}",
+        cluster["CreateTimestamp"]
+    );
+    assert!(
+        cluster["SubnetMapping"]
+            .as_object()
+            .is_some_and(|mapped| !mapped.is_empty()),
+        "case {case:?}: {what} must map every zone the cluster is placed in, got {}",
+        cluster["SubnetMapping"]
+    );
+
+    let retention = &cluster["BackupRetentionPolicy"];
+    let retention_is = format!("{what}'s BackupRetentionPolicy");
+    assert_members(
+        retention,
+        BACKUP_RETENTION_POLICY_MEMBERS,
+        BACKUP_RETENTION_POLICY_MEMBERS,
+        case,
+        &retention_is,
+    );
+    assert_modelled_enum(
+        retention,
+        "Type",
+        BACKUP_RETENTION_TYPE_VALUES,
+        case,
+        &retention_is,
+    );
+    let days = retention["Value"].as_str().unwrap_or_default();
+    assert!(
+        (RETENTION_VALUE_MIN..=RETENTION_VALUE_MAX).contains(&days.len())
+            && days.bytes().all(|digit| digit.is_ascii_digit()),
+        "case {case:?}: {retention_is} reports Value {days:?}, outside the modelled \
+         len {RETENTION_VALUE_MIN}..{RETENTION_VALUE_MAX} ^[0-9]+$"
+    );
+
+    assert_members(
+        &cluster["Certificates"],
+        CERTIFICATES_MEMBERS,
+        &[],
+        case,
+        &format!("{what}'s Certificates"),
+    );
+
+    if let Some(message) = cluster.get("StateMessage").and_then(Value::as_str) {
+        assert!(
+            message.len() <= STATE_MESSAGE_MAX,
+            "case {case:?}: {what} reports a StateMessage of {} characters, past the modelled \
+             {STATE_MESSAGE_MAX}",
+            message.len()
+        );
+    }
+    if let Some(password) = cluster.get("PreCoPassword").and_then(Value::as_str) {
+        assert!(
+            (PRE_CO_PASSWORD_MIN..=PRE_CO_PASSWORD_MAX).contains(&password.len()),
+            "case {case:?}: {what} reports a PreCoPassword of {} characters, outside the \
+             modelled len {PRE_CO_PASSWORD_MIN}..{PRE_CO_PASSWORD_MAX}",
+            password.len()
+        );
+    }
+    if let Some(tags) = cluster.get("TagList") {
+        let listed = tags.as_array().unwrap_or_else(|| {
+            panic!("case {case:?}: expected {what} to report a TagList, got {tags}")
+        });
+        assert!(
+            !listed.is_empty() && listed.len() <= TAG_LIST_MAX,
+            "case {case:?}: {what} reports {} tags, outside the modelled len 1..{TAG_LIST_MAX}",
+            listed.len()
+        );
+        for tag in listed {
+            assert_members(
+                tag,
+                TAG_MEMBERS,
+                TAG_MEMBERS,
+                case,
+                &format!("{what}'s Tag"),
+            );
+        }
+    }
+
+    // Two members the model documents as conditional, and the conditions this emulator
+    // cannot meet: `SourceBackupId` "exists only when the cluster was created from a
+    // backup", and nothing here mints a backup to create one from; and
+    // `HsmTypeRollbackExpiration` is "the timestamp until when the cluster can be rolled
+    // back to its original HSM type", which only a cluster whose type was MOVED to another
+    // one has — while the one type a cluster can be created with is the only type
+    // `ModifyCluster` accepts for it.
+    assert!(
+        cluster.get("SourceBackupId").is_none(),
+        "case {case:?}: {what} reports a SourceBackupId for a cluster created from no \
+         backup, got {cluster}"
+    );
+    assert!(
+        cluster.get("HsmTypeRollbackExpiration").is_none(),
+        "case {case:?}: {what} reports a rollback window for a cluster whose HSM type was \
+         never moved, got {cluster}"
+    );
+}
+
+/// Assert `hsm`, as `seen_through` projected it, is inside the modelled `Hsm` and belongs
+/// to the `cluster` that reported it.
+fn assert_hsm_inside_the_model(hsm: &Value, cluster: &Value, case: &str, seen_through: &str) {
+    let what = format!("the Hsm {seen_through} projects");
+    assert_members(hsm, HSM_MEMBERS, HSM_MEMBERS_ALWAYS, case, &what);
+    assert_modelled_enum(hsm, "State", HSM_STATE_VALUES, case, &what);
+
+    let hsm_id = hsm["HsmId"].as_str().unwrap_or_default();
+    assert!(
+        is_modelled_id(hsm_id, "hsm-"),
+        "case {case:?}: {what} reports HsmId {hsm_id:?}, outside the modelled \
+         ^hsm-[2-7a-zA-Z]{{11,16}}$"
+    );
+    let eni_id = hsm["EniId"].as_str().unwrap_or_default();
+    assert!(
+        is_hex_id(eni_id, "eni-"),
+        "case {case:?}: {what} reports EniId {eni_id:?}, outside the modelled \
+         ^eni-[0-9a-fA-F]{{8,17}}$"
+    );
+    let eni_ip = hsm["EniIp"].as_str().unwrap_or_default();
+    let octets: Vec<&str> = eni_ip.split('.').collect();
+    assert!(
+        octets.len() == 4
+            && octets.iter().all(|octet| {
+                (1..=3).contains(&octet.len()) && octet.bytes().all(|digit| digit.is_ascii_digit())
+            }),
+        "case {case:?}: {what} reports EniIp {eni_ip:?}, outside the modelled \
+         ^\\d{{1,3}}\\.\\d{{1,3}}\\.\\d{{1,3}}\\.\\d{{1,3}}$"
+    );
+
+    // The HSM belongs to the cluster that reported it, in one of that cluster's zones and
+    // in the subnet the cluster maps that zone to.
+    assert_eq!(
+        hsm["ClusterId"].as_str(),
+        cluster["ClusterId"].as_str(),
+        "case {case:?}: {what} names another cluster, got {hsm}"
+    );
+    assert_eq!(
+        hsm["HsmType"].as_str(),
+        cluster["HsmType"].as_str(),
+        "case {case:?}: {what} reports another HSM type than its cluster's, got {hsm}"
+    );
+    let zone = hsm["AvailabilityZone"].as_str().unwrap_or_default();
+    assert_eq!(
+        hsm["SubnetId"].as_str(),
+        cluster["SubnetMapping"][zone].as_str(),
+        "case {case:?}: {what} must sit in the subnet its cluster maps {zone} to, got {hsm}"
+    );
+
+    // "The IPv6 address (if any) of the HSM's elastic network interface (ENI)": a cluster
+    // whose NetworkType restricts it to IPv4 has none, a DUALSTACK one has one.
+    let dualstack = cluster["NetworkType"] == json!(DUALSTACK);
+    match hsm.get("EniIpV6").and_then(Value::as_str) {
+        Some(address) => {
+            assert!(
+                dualstack,
+                "case {case:?}: {what} reports EniIpV6 {address:?} for a cluster that is not \
+                 {DUALSTACK}, got {cluster}"
+            );
+            assert!(
+                address.contains(':') && address.len() <= ENI_IP_V6_MAX,
+                "case {case:?}: {what} reports EniIpV6 {address:?}, which is no IPv6 address \
+                 inside the modelled len 0..{ENI_IP_V6_MAX}"
+            );
+        }
+        None => assert!(
+            !dualstack,
+            "case {case:?}: {what} reports no EniIpV6 for a {DUALSTACK} cluster, got {hsm}"
+        ),
+    }
 }

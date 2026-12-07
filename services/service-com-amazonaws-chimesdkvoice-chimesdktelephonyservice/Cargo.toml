@@ -35,6 +35,9 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # `automod::dir!` is what `tests/all/main.rs` declares this crate's suites with.
 automod = { workspace = true }
+# `proptest`: the generator behind the drawn Voice Connector ids of the
+# termination-credentials not-found sentence suite.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 sha2 = { workspace = true }
 hex = { workspace = true }
 

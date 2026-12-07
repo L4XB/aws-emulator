@@ -59,9 +59,12 @@
 //! account has been opted into or out of, which `EnableRegion` and
 //! `DisableRegion` write and `GetRegionOptStatus` and `ListRegions` report.
 //! [`REGION_CATALOG`] is what decides whether a Region has an opt status at all
-//! and what it reports before any opt call, and [`region_opt_target`] is the one
+//! and what it reports before any opt call, [`region_opt_target`] is the one
 //! place that reads it to answer whether a Region can be the TARGET of an opt
-//! call — the question `EnableRegion` and `DisableRegion` both decide by.
+//! call, and [`Account::start_region_opt`] is the one place that decides what an
+//! opt call in a given direction ([`RegionOptDirection`]) then does to the
+//! stored status — the two questions `EnableRegion` and `DisableRegion` both
+//! decide by.
 //!
 //! The primary contact structure carries rules of the same kind, which the model
 //! states in prose rather than in constraints: which two-letter strings are
@@ -701,7 +704,9 @@ pub fn region_kind(region_name: &str) -> Option<RegionKind> {
 /// taken whole before a handler decides anything of its own, and before the
 /// store is touched, so a refused call writes nothing — so which Regions count
 /// as opt targets, and which refusal every other case earns, changes here alone
-/// and cannot drift between the two operations.
+/// and cannot drift between the two operations. What an admitted call then does
+/// to the Region's stored status is the other half of that decision, stated once
+/// the same way in [`Account::start_region_opt`].
 pub fn region_opt_target(region_name: &str) -> Result<(), ValidationException> {
     match region_kind(region_name) {
         None => Err(unknown_region(region_name)),
@@ -779,6 +784,53 @@ impl RegionOptState {
             Self::Disabling { ready_at } if now >= ready_at => Self::Disabled,
             other => other,
         }
+    }
+}
+
+/// Which way a Region-opt call asks a Region's opt status to move: the one thing
+/// that differs between the two opt operations.
+///
+/// `EnableRegion` asks for [`In`](Self::In) and `DisableRegion` for
+/// [`Out`](Self::Out); everything else about the transition — the status it may
+/// start from, the transient status it writes, the due instant it writes with
+/// and the status it conflicts with — follows from the direction, which is what
+/// lets [`Account::start_region_opt`] state the whole decision once for both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionOptDirection {
+    /// Opt the account IN: `DISABLED` starts `ENABLING` and settles to
+    /// `ENABLED`.
+    In,
+    /// Opt the account OUT: `ENABLED` starts `DISABLING` and settles to
+    /// `DISABLED`.
+    Out,
+}
+
+impl RegionOptDirection {
+    /// The terminal status this direction starts FROM: the one status a Region
+    /// has to be in for a call in this direction to have anything to do.
+    fn source(self) -> RegionOptState {
+        match self {
+            Self::In => RegionOptState::Disabled,
+            Self::Out => RegionOptState::Enabled,
+        }
+    }
+
+    /// The transient status a call in this direction writes, due at `ready_at`.
+    fn in_flight(self, ready_at: SystemTime) -> RegionOptState {
+        match self {
+            Self::In => RegionOptState::Enabling { ready_at },
+            Self::Out => RegionOptState::Disabling { ready_at },
+        }
+    }
+
+    /// Whether `status` is the OPPOSITE direction still in flight — the one
+    /// status a call in this direction conflicts with.
+    fn conflicts_with(self, status: RegionOptState) -> bool {
+        matches!(
+            (self, status),
+            (Self::In, RegionOptState::Disabling { .. })
+                | (Self::Out, RegionOptState::Enabling { .. })
+        )
     }
 }
 
@@ -1253,6 +1305,45 @@ impl Account {
                 .unwrap_or(RegionOptState::Disabled)
                 .settled(now),
         }
+    }
+
+    /// Start the Region-opt transition `direction` asks for on `region_name` as
+    /// of `now`: from the terminal status that direction starts at, the
+    /// transient status is written with its terminal one due
+    /// [`REGION_OPT_TRANSITION`] later; from the OPPOSITE direction still in
+    /// flight, the call is refused with [`region_opt_in_progress`]; from every
+    /// other status the call asks for the status the Region already has or is
+    /// already heading to, so there is nothing to write and nothing to refuse.
+    ///
+    /// The ONE statement of that rule — the sibling of [`region_opt_target`],
+    /// which decides whether a Region can be an opt target at all. `EnableRegion`
+    /// and `DisableRegion` both decide the transition through it, each keeping
+    /// only the mapping into its own operation's error enum, so the due instant,
+    /// which status may start a transition and which status earns the conflict
+    /// change here alone and cannot drift between the two operations.
+    ///
+    /// The status decided on is the SETTLED one
+    /// ([`settle_region_opts`](Self::settle_region_opts) runs first), so the
+    /// decision never depends on whether anybody wrote a terminal status back.
+    /// A refused call writes nothing but that settlement, which the clock
+    /// already owed.
+    pub fn start_region_opt(
+        &mut self,
+        region_name: &str,
+        direction: RegionOptDirection,
+        now: SystemTime,
+    ) -> Result<(), ConflictException> {
+        self.settle_region_opts(now);
+        let status = self.region_opt_state(region_name, RegionKind::OptIn, now);
+        if status == direction.source() {
+            self.region_opt_status.insert(
+                region_name.to_string(),
+                direction.in_flight(now + REGION_OPT_TRANSITION),
+            );
+        } else if direction.conflicts_with(status) {
+            return Err(region_opt_in_progress(region_name, status.as_wire()));
+        }
+        Ok(())
     }
 
     /// The `RegionOptStatus` this account reports for `region_name` as of `now`:

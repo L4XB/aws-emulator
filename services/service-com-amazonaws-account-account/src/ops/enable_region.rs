@@ -85,7 +85,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::{RegionKind, RegionOptState};
+use crate::state::RegionOptDirection;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -229,33 +229,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let account = store
             .creatable_account_mut(&account_id, now)
             .map_err(EnableRegionErrorModeled::AccessDeniedException)?;
-        account.settle_region_opts(now);
-        match account.region_opt_state(&region_name, RegionKind::OptIn, now) {
-            // Not opted in: the opt-in starts now and completes once the clock
-            // reaches the stored instant.
-            RegionOptState::Disabled => {
-                account.region_opt_status.insert(
-                    region_name,
-                    RegionOptState::Enabling {
-                        ready_at: now + crate::state::REGION_OPT_TRANSITION,
-                    },
-                );
-            }
-            // "this happens if you try to enable a Region that is currently
-            // being disabled (in a status of DISABLING)" — ConflictException.
-            status @ RegionOptState::Disabling { .. } => {
-                return Err(EnableRegionErrorModeled::ConflictException(
-                    crate::state::region_opt_in_progress(&region_name, status.as_wire()),
-                )
-                .into())
-            }
-            // Already opted in, or already opting in: enabling it again asks
-            // for the state it is already heading to, so there is nothing to
-            // write and nothing to refuse. `ENABLED_BY_DEFAULT` is not among
-            // the statuses that reach here: the opt-target rule above refused
-            // every Region that carries it.
-            _ => {}
-        }
+        // What an opt call then does to the stored status — settle what the
+        // clock owes, start the transition from the terminal status this
+        // direction begins at, refuse the opposite direction still in flight
+        // ("this happens if you try to enable a Region that is currently being
+        // disabled (in a status of DISABLING)" — ConflictException), and do
+        // nothing for a Region already in or heading to the asked-for status —
+        // is ONE rule both opt operations decide by, stated once in
+        // `state::Account::start_region_opt`. This handler keeps only the
+        // mapping into its own error enum. `ENABLED_BY_DEFAULT` never reaches
+        // it: the opt-target rule above refused every Region that carries it.
+        account
+            .start_region_opt(&region_name, RegionOptDirection::In, now)
+            .map_err(EnableRegionErrorModeled::ConflictException)?;
 
         Ok(EnableRegionOutput)
     }

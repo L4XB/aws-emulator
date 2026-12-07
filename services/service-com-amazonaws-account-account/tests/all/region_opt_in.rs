@@ -17,6 +17,11 @@
 //! one row of that rule, spanning both catalog columns, every one of the five
 //! statuses, both opt calls, repeated calls, two accounts and a value that is
 //! not a Region code.
+//!
+//! The last case takes the TRANSITION half of that rule — what an opt call does
+//! to the stored status, which both opt operations decide through one statement
+//! of it — over every starting status in both directions at once, so a rule that
+//! held in one direction only would fail it.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -551,4 +556,200 @@ async fn reading_a_status_does_not_change_what_a_later_caller_sees() {
              {second}"
         );
     }
+}
+
+/// One DIRECTION of the Region-opt transition rule: the operation that asks for
+/// it, the terminal status a call in it starts FROM, the transient status such a
+/// call writes, the terminal status that transient one settles to, and the
+/// transient status of the OPPOSITE direction — the one status a call in this
+/// direction conflicts with.
+struct OptDirection {
+    operation: &'static str,
+    uri: &'static str,
+    source: &'static str,
+    in_flight: &'static str,
+    terminal: &'static str,
+    opposite_in_flight: &'static str,
+}
+
+/// The two directions, from the two opt operations' documented transitions
+/// (`smithy_query(query="operation", operation="EnableRegion")` and
+/// `operation="DisableRegion"`).
+const OPT_DIRECTIONS: [OptDirection; 2] = [
+    OptDirection {
+        operation: "EnableRegion",
+        uri: "/enableRegion",
+        source: DISABLED,
+        in_flight: ENABLING,
+        terminal: ENABLED,
+        opposite_in_flight: DISABLING,
+    },
+    OptDirection {
+        operation: "DisableRegion",
+        uri: "/disableRegion",
+        source: ENABLED,
+        in_flight: DISABLING,
+        terminal: DISABLED,
+        opposite_in_flight: ENABLING,
+    },
+];
+
+/// Opt-in Regions of this partition's catalog, one per row below so no row sees
+/// another's record. From the AWS General Reference table "Available Regions"
+/// (<https://docs.aws.amazon.com/general/latest/gr/rande-manage.html>), all
+/// marked "Must be enabled", and none of them one the cases above drive.
+const TRANSITION_ROW_REGIONS: [&str; 8] = [
+    "ap-east-1",
+    "ca-west-1",
+    "eu-south-2",
+    "me-south-1",
+    "me-central-1",
+    "ap-south-2",
+    "ap-southeast-3",
+    "eu-south-1",
+];
+
+/// What the Region code and the status value are folded into before two
+/// conflict messages are compared: what is left is the message's FIXED text,
+/// which one statement of the rule produces for either direction.
+const REGION_PLACEHOLDER: &str = "{RegionName}";
+const STATUS_PLACEHOLDER: &str = "{RegionOptStatus}";
+
+/// Drive `region` into `status` on the caller's own account, through the opt
+/// operations themselves — the only callers that write an opt status.
+async fn driven_to(router: &MultiServiceRouter, region: &str, status: &str) {
+    let steps: &[&str] = match status {
+        DISABLED => &[],
+        ENABLING | ENABLED => &["/enableRegion"],
+        DISABLING => &["/enableRegion", "/disableRegion"],
+        other => panic!("case {region:?}: {other} is not a status an opt call can arrange"),
+    };
+    for uri in steps {
+        if *uri == "/disableRegion" {
+            // The opt-in this opt-out needs must have COMPLETED: the setup
+            // waits for that status, never for a span of time.
+            assert_eq!(
+                settled_status(router, region, ENABLING).await,
+                ENABLED,
+                "case {region:?}: the setup opt-in must settle to {ENABLED} before the opt-out"
+            );
+        }
+        let answer = call(router, uri, json!({ "RegionName": region })).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {region:?}: the setup call POST {uri} must answer 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+    }
+    if status == ENABLED {
+        assert_eq!(
+            settled_status(router, region, ENABLING).await,
+            ENABLED,
+            "case {region:?}: the setup opt-in must settle to {ENABLED}"
+        );
+    } else {
+        assert_eq!(
+            status_of(router, region).await,
+            status,
+            "case {region:?}: the setup must leave the Region {status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn both_opt_directions_decide_the_transition_through_one_rule() {
+    // One rule decides what an opt call does to the stored status, whichever
+    // direction asks: from the terminal status that direction starts at, the
+    // transient status is written and settles to the direction's terminal one;
+    // from the OPPOSITE direction in flight the call is refused 409 and writes
+    // nothing; from any other status it asks for what the Region already has or
+    // is already heading to, which is a 200 that changes nothing. Every row of
+    // that rule, in both directions.
+    let mut conflicts: Vec<(String, String)> = Vec::new();
+    let mut row = 0;
+
+    for direction in &OPT_DIRECTIONS {
+        for start in [DISABLED, ENABLING, ENABLED, DISABLING] {
+            let region = TRANSITION_ROW_REGIONS[row];
+            row += 1;
+            let case = format!("{} from {start} on {region}", direction.operation);
+            let router = emulator();
+            driven_to(&router, region, start).await;
+
+            let answer = call(&router, direction.uri, json!({ "RegionName": region })).await;
+
+            if start == direction.opposite_in_flight {
+                assert_eq!(
+                    answer.status, 409,
+                    "case {case}: the opposite direction in flight must be refused 409, got {} \
+                     with {:?}",
+                    answer.status, answer.body
+                );
+                assert_eq!(
+                    answer.error_code(),
+                    "ConflictException",
+                    "case {case}: expected ConflictException, got {:?}",
+                    answer.body
+                );
+                let message = answer.member("message").to_string();
+                assert!(
+                    message.contains(region) && message.contains(start),
+                    "case {case}: the conflict must name the Region and the status in flight, \
+                     got {message:?}"
+                );
+                conflicts.push((
+                    case.clone(),
+                    message
+                        .replace(region, REGION_PLACEHOLDER)
+                        .replace(start, STATUS_PLACEHOLDER),
+                ));
+                // The refusal wrote nothing: the transition in flight still
+                // settles to ITS OWN terminal status, which is the one this
+                // direction starts from.
+                assert_eq!(
+                    settled_status(&router, region, start).await,
+                    direction.source,
+                    "case {case}: a refused call must leave the transition in flight alone"
+                );
+                continue;
+            }
+
+            assert_eq!(
+                answer.status, 200,
+                "case {case}: a call this rule admits must answer 200, got {} with {:?}",
+                answer.status, answer.body
+            );
+            if start == direction.source {
+                // The due instant is never the call's own instant, so the
+                // transient status this direction writes is observable — in
+                // both directions.
+                assert_eq!(
+                    status_of(&router, region).await,
+                    direction.in_flight,
+                    "case {case}: the status straight after the call must be {}",
+                    direction.in_flight
+                );
+            }
+            assert_eq!(
+                settled_status(&router, region, direction.in_flight).await,
+                direction.terminal,
+                "case {case}: the Region must end up {}",
+                direction.terminal
+            );
+        }
+    }
+
+    // One statement of the rule produces one conflict payload: with the Region
+    // code and the status value folded out, the two directions' messages are the
+    // same text.
+    assert_eq!(
+        conflicts.len(),
+        2,
+        "every direction must have refused exactly one row, got {conflicts:?}"
+    );
+    assert_eq!(
+        conflicts[0].1, conflicts[1].1,
+        "case {} and case {}: both directions must refuse with one statement of the rule",
+        conflicts[0].0, conflicts[1].0
+    );
 }

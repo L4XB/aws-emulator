@@ -3394,3 +3394,203 @@ async fn a_metadata_put_accepts_the_field_spelling_of_a_reserved_keyword() {
         }
     }
 }
+
+/// The three metadata routes, which share one schema-validation path.
+const METADATA_ROUTES: [&str; 3] = ["/items", "/users", "/actions"];
+
+/// A dataset schema declaring the record's key column and `extra_field` verbatim, so a row
+/// can state exactly the `type` member it wants a column declared with. The key column
+/// (`ITEM_ID` / `USER_ID` / `ACTION_ID`) is the one the service fills from the record's own
+/// member, so no `properties` map is asked for it and `extra_field` is the only column a
+/// record is judged against.
+fn schema_declaring(route: &str, extra_field: &str) -> String {
+    let (record, key_column) = match route {
+        "/items" => ("Items", "ITEM_ID"),
+        "/users" => ("Users", "USER_ID"),
+        "/actions" => ("Actions", "ACTION_ID"),
+        other => panic!("{other} is not a metadata route"),
+    };
+    format!(
+        r#"{{"type":"record","name":"{record}",
+        "namespace":"com.amazonaws.personalize.schema","fields":[
+        {{"name":"{key_column}","type":"string"}},
+        {extra_field}],"version":"1.0"}}"#
+    )
+}
+
+/// A one-record metadata request for `route`: the record carries `properties` as written,
+/// or carries no `properties` member at all for `None`.
+fn metadata_body_carrying(route: &str, properties: Option<&str>) -> Value {
+    let (dataset, member, id_member, id) = match route {
+        "/items" => (ITEMS_DATASET, "items", "itemId", "item-1"),
+        "/users" => (USERS_DATASET, "users", "userId", "user-1"),
+        "/actions" => (ACTIONS_DATASET, "actions", "actionId", "action-1"),
+        other => panic!("{other} is not a metadata route"),
+    };
+    let mut record = json!({ id_member: id });
+    if let Some(properties) = properties {
+        record["properties"] = json!(properties);
+    }
+    json!({ "datasetArn": dataset, member: [record] })
+}
+
+/// Field declarations whose `type` member states no Avro type name this emulator can read:
+/// a nested type object carrying no `type` of its own, no `type` member at all, a `type`
+/// that is not a type at all (a number, a boolean, a null), an empty union, a nested object
+/// whose own `type` is unreadable in turn, and a union with one unreadable branch. The
+/// forms are the ones a `type` member can take in an Avro record document — a name, a union
+/// of them, or a nested type object (`smithy_query(query="doc", shape="User",
+/// member="properties")` ties a record's properties to its dataset's schema fields).
+const UNREADABLE_TYPE_DECLARATIONS: [&str; 8] = [
+    r#"{"name":"TAGS","type":{"items":"string"}}"#,
+    r#"{"name":"TAGS"}"#,
+    r#"{"name":"TAGS","type":7}"#,
+    r#"{"name":"TAGS","type":true}"#,
+    r#"{"name":"TAGS","type":null}"#,
+    r#"{"name":"TAGS","type":[]}"#,
+    r#"{"name":"TAGS","type":{"type":{"items":"string"}}}"#,
+    r#"{"name":"TAGS","type":["string",{"items":"string"}]}"#,
+];
+
+/// The `properties` a record can send for that column: a value of each JSON type, an
+/// explicit `null`, an absent key, an empty map, and no `properties` member at all.
+const RECORD_PROPERTIES: [Option<&str>; 8] = [
+    Some(r#"{"tags":"a|b"}"#),
+    Some(r#"{"TAGS":"a|b"}"#),
+    Some(r#"{"tags":7}"#),
+    Some(r#"{"tags":true}"#),
+    Some(r#"{"tags":null}"#),
+    Some(r#"{"genre":"drama"}"#),
+    Some("{}"),
+    None,
+];
+
+/// A column whose declared type the validator cannot read states no rule, so it judges no
+/// record: whatever JSON type a record sends for such a column — and whether it sends one
+/// at all — the put is served and the record stored. Refusing here would invent both a
+/// required column and a type constraint the schema document never stated.
+#[tokio::test]
+async fn a_column_whose_declared_type_cannot_be_read_judges_no_record() {
+    for route in METADATA_ROUTES {
+        let (dataset, kind) = metadata_target(route);
+        for declaration in UNREADABLE_TYPE_DECLARATIONS {
+            for properties in RECORD_PROPERTIES {
+                let case = format!("{route} schema field {declaration} record {properties:?}");
+                let emulator = Emulator::new();
+                seed_dataset_with_schema(&emulator, dataset, &schema_declaring(route, declaration));
+                let reply = emulator
+                    .post(route, &metadata_body_carrying(route, properties))
+                    .await;
+
+                assert_accepted(&case, &reply);
+                assert_eq!(
+                    emulator.stored_records(dataset, kind).len(),
+                    1,
+                    "case {case:?}: the unjudged column stores the record, got {:?}",
+                    emulator.stored_records(dataset, kind)
+                );
+            }
+        }
+    }
+}
+
+/// The bound of that rule, so it does not swallow the one thing a type NAME always states:
+/// a name the validator does not match on is still a name, and a non-union column of one
+/// does not admit `null`, so a record leaving it unset is refused while any value it does
+/// send fits. The names are Avro's own complex-type names (`array`, `map`, `enum`, `fixed`,
+/// `bytes`), none of which this emulator judges a value by.
+#[tokio::test]
+async fn an_unrecognised_type_name_still_requires_a_value_and_accepts_any() {
+    let required_columns = [
+        r#"{"name":"TAGS","type":"bytes"}"#,
+        r#"{"name":"TAGS","type":"enum"}"#,
+        r#"{"name":"TAGS","type":{"type":"array","items":"string"}}"#,
+        r#"{"name":"TAGS","type":{"type":"map","values":"long"}}"#,
+        r#"{"name":"TAGS","type":"fixed"}"#,
+    ];
+    let carried = [
+        r#"{"tags":"a|b"}"#,
+        r#"{"tags":7}"#,
+        r#"{"tags":true}"#,
+        r#"{"tags":["a","b"]}"#,
+    ];
+    let unset: [Option<&str>; 4] = [
+        Some(r#"{"tags":null}"#),
+        Some(r#"{"genre":"drama"}"#),
+        Some("{}"),
+        None,
+    ];
+
+    for route in METADATA_ROUTES {
+        let (dataset, kind) = metadata_target(route);
+        for declaration in required_columns {
+            for properties in carried {
+                let case = format!("{route} schema field {declaration} carries {properties}");
+                let emulator = Emulator::new();
+                seed_dataset_with_schema(&emulator, dataset, &schema_declaring(route, declaration));
+                let reply = emulator
+                    .post(route, &metadata_body_carrying(route, Some(properties)))
+                    .await;
+                assert_accepted(&case, &reply);
+                assert_eq!(
+                    emulator.stored_records(dataset, kind).len(),
+                    1,
+                    "case {case:?}: a value of an unjudged type fits, got {:?}",
+                    emulator.stored_records(dataset, kind)
+                );
+            }
+
+            for properties in unset {
+                let case = format!("{route} schema field {declaration} unset {properties:?}");
+                let expected = "Schema validation failed with tags: missing required attribute";
+                let emulator = Emulator::new();
+                seed_dataset_with_schema(&emulator, dataset, &schema_declaring(route, declaration));
+                let reply = emulator
+                    .post(route, &metadata_body_carrying(route, properties))
+                    .await;
+                assert_refused(&case, &reply, 400, "InvalidInputException");
+                assert_eq!(
+                    refusal_message(&reply),
+                    expected,
+                    "case {case:?}: expected the message {expected:?}, got {:?}",
+                    reply.body
+                );
+                assert!(
+                    emulator.stored_records(dataset, kind).is_empty(),
+                    "case {case:?}: a refused batch stores nothing, got {:?}",
+                    emulator.stored_records(dataset, kind)
+                );
+            }
+        }
+    }
+}
+
+/// And a union pairing `"null"` with such a name is the optional column it declares: the
+/// `null` branch is readable, so the column is not required, and the other branch judges
+/// no value.
+#[tokio::test]
+async fn a_union_of_null_and_an_unrecognised_type_name_is_an_optional_column() {
+    for route in METADATA_ROUTES {
+        let (dataset, kind) = metadata_target(route);
+        for declaration in [
+            r#"{"name":"TAGS","type":["null","bytes"]}"#,
+            r#"{"name":"TAGS","type":["null",{"type":"array","items":"string"}]}"#,
+        ] {
+            for properties in RECORD_PROPERTIES {
+                let case = format!("{route} schema field {declaration} record {properties:?}");
+                let emulator = Emulator::new();
+                seed_dataset_with_schema(&emulator, dataset, &schema_declaring(route, declaration));
+                let reply = emulator
+                    .post(route, &metadata_body_carrying(route, properties))
+                    .await;
+                assert_accepted(&case, &reply);
+                assert_eq!(
+                    emulator.stored_records(dataset, kind).len(),
+                    1,
+                    "case {case:?}: an optional column stores the record, got {:?}",
+                    emulator.stored_records(dataset, kind)
+                );
+            }
+        }
+    }
+}

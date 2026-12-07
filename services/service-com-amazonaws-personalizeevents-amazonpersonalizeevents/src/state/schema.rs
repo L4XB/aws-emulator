@@ -32,7 +32,10 @@
 //!
 //! A column whose declared type this module cannot judge is not judged: the point is to
 //! refuse what certainly does not fit, never to invent a constraint the document does not
-//! state.
+//! state. That covers both ways a declared type can be unjudgeable — an Avro type NAME
+//! this module does not match on, and a `type` member it cannot read a name off at all
+//! ([`DeclaredType::Unreadable`]) — so such a column is neither required of a record nor
+//! checked against the value one carries for it.
 
 use serde_json::Value;
 
@@ -81,26 +84,62 @@ pub fn column_in_message(column: &str) -> String {
     field_characters(column).collect()
 }
 
+/// One type a schema field declares: the Avro type name, when the document states it in a
+/// form this module can read one off, and [`DeclaredType::Unreadable`] for a `type` member
+/// — or one branch of a union — it cannot.
+///
+/// The unreadable case is kept rather than dropped because dropping it would turn "this
+/// module cannot say" into "nothing fits": a column left with no declared type at all
+/// would admit neither an absent value nor a present one, and so refuse every record of
+/// the dataset for a rule the document never stated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredType {
+    /// An Avro type the document names, whether or not [`type_admits`] matches on it.
+    Named(String),
+    /// A `type` member this module could not read a name off: absent, a number, a boolean,
+    /// a null, an empty union, or a nested type object carrying no `type` of its own.
+    Unreadable,
+}
+
+impl DeclaredType {
+    /// Whether this declared type admits no value: the Avro `null` does, and a type this
+    /// module could not read is left unjudged rather than made to require one.
+    fn admits_null(&self) -> bool {
+        match self {
+            DeclaredType::Named(name) => name == "null",
+            DeclaredType::Unreadable => true,
+        }
+    }
+
+    /// Whether this declared type holds `value`'s JSON type ([`type_admits`]); a type this
+    /// module could not read is left unjudged rather than made to refuse every value.
+    fn admits(&self, value: &Value) -> bool {
+        match self {
+            DeclaredType::Named(name) => type_admits(name, value),
+            DeclaredType::Unreadable => true,
+        }
+    }
+}
+
 /// One column of a dataset schema: the field's name as the document declares it, and the
-/// Avro type names it admits (a union is flattened, so `["null","string"]` is two).
+/// Avro types it admits (a union is flattened, so `["null","string"]` is two).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaColumn {
     pub name: String,
-    pub types: Vec<String>,
+    pub types: Vec<DeclaredType>,
 }
 
 impl SchemaColumn {
     /// Whether the column admits no value — an Avro union that includes `"null"`, which is
-    /// how a Personalize schema declares a column a record need not carry.
+    /// how a Personalize schema declares a column a record need not carry, or a declared
+    /// type this module cannot read, which states no requirement at all.
     pub fn admits_null(&self) -> bool {
-        self.types.iter().any(|declared| declared == "null")
+        self.types.iter().any(DeclaredType::admits_null)
     }
 
     /// Whether `value`'s JSON type is one this column's declared type(s) hold.
     pub fn admits(&self, value: &Value) -> bool {
-        self.types
-            .iter()
-            .any(|declared| type_admits(declared, value))
+        self.types.iter().any(|declared| declared.admits(value))
     }
 }
 
@@ -153,17 +192,27 @@ pub fn schema_columns(schema_document: &str) -> Vec<SchemaColumn> {
         .collect()
 }
 
-/// The type names a field's `type` member declares, flattened: one name, the names of a
-/// union, or the name a nested type object carries.
-fn declared_types(declared: Option<&Value>) -> Vec<String> {
-    match declared {
-        Some(Value::String(name)) => vec![name.clone()],
+/// The types a field's `type` member declares, flattened: one name, the types of a union,
+/// or the type a nested type object carries.
+///
+/// Never empty: a member this module cannot read a name off declares
+/// [`DeclaredType::Unreadable`], so the column carries "this module cannot say" instead of
+/// carrying nothing — which is what keeps it unjudged rather than unsatisfiable.
+fn declared_types(declared: Option<&Value>) -> Vec<DeclaredType> {
+    let declared = match declared {
+        Some(Value::String(name)) => vec![DeclaredType::Named(name.clone())],
         Some(Value::Array(members)) => members
             .iter()
             .flat_map(|member| declared_types(Some(member)))
             .collect(),
         Some(Value::Object(object)) => declared_types(object.get("type")),
-        _ => Vec::new(),
+        _ => vec![DeclaredType::Unreadable],
+    };
+    if declared.is_empty() {
+        // An empty union names no type, so it states no rule either.
+        vec![DeclaredType::Unreadable]
+    } else {
+        declared
     }
 }
 
@@ -173,7 +222,9 @@ fn declared_types(declared: Option<&Value>) -> Vec<String> {
 ///
 /// `properties` is the parsed object the record submitted, or `None` for a record that
 /// sent none at all — which is a record carrying no column, not a record exempt from the
-/// schema. An empty column list constrains nothing.
+/// schema. An empty column list constrains nothing, and neither does a column whose
+/// declared type this module cannot read ([`DeclaredType::Unreadable`]): both of its rules
+/// are read off the declared type, so a column that declares none states neither.
 ///
 /// The columns are walked in the order the document declared them, so a record breaking
 /// two rules is always reported for the same one: the first column of the dataset it does

@@ -274,6 +274,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             network_interfaces: crate::state::gateway_network_interfaces(sequence),
             tags: input.tags.unwrap_or_default(),
             activated_at: now,
+            // A gateway is activated having set no LDAPS transport and stored no CA
+            // certificate bundle, which is what `DescribeSMBSettings` reports the two
+            // documented defaults from (`LDAP`, and no certificate list at all).
+            ldaps: crate::state::LdapsSettings::default(),
         };
         store.gateways.insert(arn.clone(), gateway);
 

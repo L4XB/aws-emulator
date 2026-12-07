@@ -23982,6 +23982,7 @@ dependencies = [
 name = "service-com-amazonaws-storagegateway-storagegateway-20130630"
 version = "0.1.0"
 dependencies = [
+ "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",
@@ -23995,6 +23996,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "rcgen",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
@@ -24002,6 +24004,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
+ "x509-cert",
 ]
 
 [[package]]

@@ -107,6 +107,7 @@ pub mod update_maintenance_start_time_types;
 pub mod update_nfs_file_share_types;
 pub mod update_smb_file_share_types;
 pub mod update_smb_file_share_visibility_types;
+pub mod update_smb_ldaps_settings_types;
 pub mod update_smb_local_groups_types;
 pub mod update_smb_security_strategy_types;
 pub mod update_snapshot_schedule_types;
@@ -298,6 +299,8 @@ pub use update_nfs_file_share_types::*;
 pub use update_smb_file_share_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_smb_file_share_visibility_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_smb_ldaps_settings_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_smb_local_groups_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

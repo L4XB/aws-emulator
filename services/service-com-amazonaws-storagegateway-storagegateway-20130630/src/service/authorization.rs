@@ -5,7 +5,7 @@
 //! this service's state.
 //!
 //! Every operation of this service is signed (`smithy_query(query="service_info")`:
-//! `authSchemes: [sigv4]`, and the model marks none of the 96 `@optionalAuth`), so every
+//! `authSchemes: [sigv4]`, and the model marks none of the 97 `@optionalAuth`), so every
 //! call is made by a principal — and a principal may only do what a policy in force on it
 //! ALLOWS. AWS takes that decision at the IAM layer, ahead of the service looking at the
 //! request's own input, so a caller whose identity-based policies do not grant the action

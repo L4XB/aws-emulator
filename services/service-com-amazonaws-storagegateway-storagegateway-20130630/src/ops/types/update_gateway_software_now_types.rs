@@ -15,11 +15,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-storagegateway-storageg
 #[derive(Debug, Clone, Default)]
 pub struct UpdateGatewaySoftwareNowInput {
     pub gateway_arn: String,
+    pub target_software_version: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.storagegateway#UpdateGatewaySoftwareNowOutput")]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateGatewaySoftwareNowOutput {
     pub gateway_arn: Option<String>,
+    pub target_software_version: Option<String>,
 }
 

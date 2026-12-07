@@ -385,6 +385,7 @@ async fn violations_under<Eng: Send + Sync + 'static>(
         update_nfs_file_share::UpdateNFSFileShare,
         update_smb_file_share::UpdateSMBFileShare,
         update_smb_file_share_visibility::UpdateSMBFileShareVisibility,
+        update_smb_ldaps_settings::UpdateSMBLdapsSettings,
         update_smb_local_groups::UpdateSMBLocalGroups,
         update_smb_security_strategy::UpdateSMBSecurityStrategy,
         update_snapshot_schedule::UpdateSnapshotSchedule,

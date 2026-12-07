@@ -27,5 +27,22 @@ pub struct DescribeSMBSettingsOutput {
     pub smb_security_strategy: Option<String>,
     pub file_shares_visible: Option<bool>,
     pub smb_local_groups: Option<SMBLocalGroups>,
+    pub smb_ldaps_settings: Option<SMBLdapsSettings>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.storagegateway#SMBLdapsSettings")]
+#[derive(Debug, Clone, Default)]
+pub struct SMBLdapsSettings {
+    pub transport: Option<String>,
+    pub certificates: Option<Vec<SMBLdapsCertificateInfo>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.storagegateway#SMBLdapsCertificateInfo")]
+#[derive(Debug, Clone, Default)]
+pub struct SMBLdapsCertificateInfo {
+    pub common_name: Option<String>,
+    pub issuer: Option<String>,
+    pub expires_at: Option<::aws_smithy_types::DateTime>,
+    pub imported_at: Option<::aws_smithy_types::DateTime>,
 }
 

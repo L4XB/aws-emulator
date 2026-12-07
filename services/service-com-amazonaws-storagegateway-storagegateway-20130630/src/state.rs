@@ -21,8 +21,10 @@
 //! `DescribeGatewayInformationOutput`, `FileShareInfo`, `NFSFileShareInfo`) is
 //! built here, from the stored record, so no handler invents a value.
 
+mod smb_ldaps;
 mod tape_pools;
 
+pub use smb_ldaps::*;
 pub use tape_pools::*;
 
 use std::collections::BTreeMap;
@@ -238,6 +240,10 @@ pub struct Gateway {
     pub network_interfaces: Vec<NetworkInterface>,
     pub tags: Vec<Tag>,
     pub activated_at: SystemTime,
+    /// How this gateway reaches its Active Directory domain controllers, as
+    /// `UpdateSMBLdapsSettings` set it: the transport and the stored CA certificate
+    /// bundle. See [`smb_ldaps`].
+    pub ldaps: LdapsSettings,
 }
 
 impl Gateway {

@@ -31,6 +31,11 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# `x509-cert`: the X.509 parser `UpdateSMBLdapsSettings` validates an LDAPS CA certificate
+# bundle with, and reads each certificate's subject, issuer and expiry off for
+# `DescribeSMBSettings` to report. Nothing here decodes a certificate by hand. The `pem`
+# feature (on by default) is the RFC 7468 framing the bundle carries them in.
+x509-cert = "0.2"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -43,6 +48,13 @@ hex = { workspace = true }
 # operations, so the documents this service's gate reads are the ones they wrote.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# One test target rooted at `tests/all/main.rs`, which compiles every `tests/all/<name>.rs`
+# as a suite.
+automod = { workspace = true }
+# Mints the X.509 CA certificates `tests/all/smb_ldaps_settings.rs` builds its bundles from,
+# so the subject, issuer and expiry a reading reports are a certificate's own rather than a
+# literal this crate holds.
+rcgen = "0.13"
 
 [lints]
 workspace = true

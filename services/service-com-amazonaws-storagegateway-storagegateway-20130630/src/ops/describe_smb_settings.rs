@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeSMBSettings
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeSMBSettings`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeSMBSettings::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -81,6 +72,12 @@
 //! * `SMBGuestPasswordSet` (Boolean) — This value is true if a password for the guest user
 //!   smbguest is set, otherwise false. Only supported for S3 File Gateways. Valid Values:
 //!   true | false
+//! * `SMBLdapsSettings` (SMBLdapsSettings) — Describes how an Amazon S3 file gateway
+//!   communicates with your Active Directory domain controllers, as configured by
+//!   UpdateSMBLdapsSettings: the `Transport` of the last successful call (LDAP if the
+//!   transport was never set) and one `Certificates` entry per certificate in the bundle the
+//!   gateway stores (absent if the gateway has no stored bundle). The certificate contents
+//!   are never returned.
 //! * `SMBLocalGroups` (SMBLocalGroups) — A list of Active Directory users and groups that
 //!   have special permissions for SMB file shares on the gateway.
 //! * `SMBSecurityStrategy` (SMBSecurityStrategy, one of: ClientSpecified |
@@ -174,18 +171,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeSMBSettings` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeSMBSettingsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeSMBSettings"))
+        // AWS decides authorization at the IAM layer, ahead of the service looking at the
+        // request's own input, so a caller whose identity-based policies do not allow this
+        // action on the gateway it names is told that rather than anything about the
+        // gateway.
+        if let Some(denied) = crate::service::authorization::denied_on(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.gateway_arn,
+        ) {
+            return Err(denied);
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DescribeSMBSettingsErrorModeled::InternalServerError(InternalServerError {
+                    message: Some("the storage gateway store is unavailable".to_string()),
+                    error: None,
+                })
+                .into(),
+            );
+        };
+
+        // Reporting only: the answer is computed from the stored gateway record and this
+        // call writes nothing.
+        let store = state.lock();
+        let Some(gateway) = store.gateways.get(&input.gateway_arn) else {
+            return Err(DescribeSMBSettingsErrorModeled::InvalidGatewayRequestException(
+                crate::state::gateway_not_found(),
+            )
+            .into());
+        };
+        // SMB is a file gateway's protocol: "This operation is only supported for file
+        // gateways", which are the two file gateway types.
+        if !crate::state::FILE_GATEWAY_TYPES.contains(&gateway.gateway_type.as_str()) {
+            return Err(DescribeSMBSettingsErrorModeled::InvalidGatewayRequestException(
+                crate::state::invalid_gateway_request(
+                    crate::state::ERROR_CODE_NOT_SUPPORTED,
+                    format!(
+                        "DescribeSMBSettings is only supported for {} gateways.",
+                        crate::state::FILE_GATEWAY_TYPES.join(" and ")
+                    ),
+                ),
+            )
+            .into());
+        }
+
+        Ok(DescribeSMBSettingsOutput {
+            gateway_arn: Some(gateway.arn.clone()),
+            // The LDAPS settings `UpdateSMBLdapsSettings` stored, projected from the
+            // gateway's own record: the transport of its last successful update, and one
+            // entry per certificate of the bundle it last accepted.
+            smb_ldaps_settings: Some(gateway.ldaps.to_smb_ldaps_settings()),
+            // "The name of the domain that the gateway is joined to", and the status of
+            // that membership: this gateway is a member of no domain — the store holds no
+            // domain join for it — so there is no name to report and the status is the one
+            // documented for a gateway that is not joined.
+            domain_name: None,
+            active_directory_status: Some(
+                crate::state::ACTIVE_DIRECTORY_STATUS_DETACHED.to_string(),
+            ),
+            // "true if a password for the guest user smbguest is set, otherwise false" —
+            // the store holds none for this gateway. "Only supported for S3 File
+            // Gateways", so an FSx File Gateway reports nothing here.
+            smb_guest_password_set: (gateway.gateway_type
+                == crate::state::S3_FILE_GATEWAY_TYPE)
+                .then_some(false),
+            // The remaining members are each another operation's to set
+            // (`UpdateSMBSecurityStrategy`, `UpdateSMBFileShareVisibility`,
+            // `UpdateSMBLocalGroups`), and none of them is implemented yet, so the store
+            // holds no value for them and this reading reports none rather than inventing
+            // one.
+            smb_security_strategy: None,
+            file_shares_visible: None,
+            smb_local_groups: None,
+        })
     }
 }

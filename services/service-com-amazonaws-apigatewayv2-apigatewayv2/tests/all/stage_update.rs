@@ -12,13 +12,13 @@
 //!   and a patch that rewrote the record moves `Stage$LastUpdatedDate` ("The timestamp
 //!   when the stage was last updated") to the instant it resolved at.
 //! * A request the service cannot satisfy is REFUSED with the modelled error and
-//!   rewrites nothing: an api or a stage that does not exist is a 404, a `DeploymentId`
-//!   naming no deployment of the api a 404, and a member breaking a documented rule —
-//!   a `Description` past its shape's bound, a stage variable outside the documented
-//!   alphabets, an `AccessLogSettings$Format` selecting no request id, a
-//!   WebSocket-only member on an HTTP api, or a `DeploymentId` on a stage whose
-//!   deployments the service releases ("Can't be updated if autoDeploy is enabled") —
-//!   a 400.
+//!   rewrites nothing: an api or a stage that does not exist is a 404, and a member
+//!   breaking a documented rule — a `Description` past its shape's bound, a stage
+//!   variable outside the documented alphabets, an `AccessLogSettings$Format` selecting
+//!   no request id, a WebSocket-only member on an HTTP api, a `DeploymentId` naming no
+//!   deployment of the api (see `stage_deployment_reference`, the table for that rule),
+//!   or a `DeploymentId` on a stage whose deployments the service releases ("Can't be
+//!   updated if autoDeploy is enabled") — a 400.
 //! * An auto-deploying stage has its deployments released BY THE SERVICE ("Specifies
 //!   whether a deployment was automatically released", `Deployment$AutoDeployed`), so a
 //!   patch that leaves the stage auto-deploying with nothing to serve releases one and
@@ -476,8 +476,8 @@ fn refusal_rows() -> Vec<RefusalRow> {
             stage_name: None,
             patch: json!({}),
             deployment: DeploymentRef::Unminted,
-            status: 404,
-            code: "NotFoundException",
+            status: 400,
+            code: "BadRequestException",
         },
         RefusalRow {
             case: "a DeploymentId on a stage the patch leaves auto-deploying",

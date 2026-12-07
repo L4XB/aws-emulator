@@ -38,8 +38,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
     integration_response_not_found_message, invalid_api_identifier_message,
     invalid_identifier_message, invalid_model_identifier_message,
-    portal_product_not_found_message, AUTHORIZER_RESOURCE, DEPLOYMENT_RESOURCE,
-    INTEGRATION_RESOURCE, INVALID_NEXT_TOKEN_MESSAGE, MAX_PAGE_SIZE, ROUTE_RESOURCE,
+    portal_product_not_found_message, AUTHORIZER_RESOURCE,
+    DEPLOYMENT_ID_DOES_NOT_EXIST_MESSAGE, DEPLOYMENT_RESOURCE, INTEGRATION_RESOURCE,
+    INVALID_NEXT_TOKEN_MESSAGE, MAX_PAGE_SIZE, ROUTE_RESOURCE,
     ROUTE_RESPONSE_NOT_FOUND_MESSAGE, STAGE_RESOURCE, VPC_LINK_RESOURCE,
 };
 use service_com_amazonaws_apigatewayv2_apigatewayv2::state::paging::MAX_RESULTS_NOT_AN_INTEGER_MESSAGE;
@@ -278,6 +279,16 @@ fn not_found(message: &str) -> Refusal<'_> {
     Refusal {
         status: 404,
         code: "NotFoundException",
+        message,
+    }
+}
+
+/// The modelled 400 `BadRequestException` ("The request is not valid, for example, the
+/// input is incomplete or incorrect"), carrying `message`.
+fn bad_request(message: &str) -> Refusal<'_> {
+    Refusal {
+        status: 400,
+        code: "BadRequestException",
         message,
     }
 }
@@ -546,8 +557,8 @@ async fn a_create_whose_parent_is_missing_names_the_parent_that_resolved_to_noth
         )
         .await;
 
-        // A member of the BODY that names a resource follows the same rule: the stage a
-        // deployment is released to, and the deployment a stage is to serve.
+        // A member of the BODY that names a resource the operation RESOLVES follows the
+        // same rule: the stage a deployment is released to.
         assert_refusal(
             &emulator,
             &format!("CreateDeployment to stage {id:?}"),
@@ -558,13 +569,17 @@ async fn a_create_whose_parent_is_missing_names_the_parent_that_resolved_to_noth
         )
         .await;
 
+        // The `DeploymentId` a stage is to serve is NOT such a member: the api it is sent
+        // to is there, so it is the VALUE that is wrong and the refusal is the value's own
+        // 400 rather than a deployment's not-found — see `stage_deployment_reference`, the
+        // table for that rule.
         assert_refusal(
             &emulator,
             &format!("CreateStage serving deployment {id:?}"),
             "POST",
             &format!("/v2/apis/{api_id}/stages"),
             Some(json!({ "stageName": format!("s{}", id.to_lowercase()), "deploymentId": id })),
-            not_found(&invalid_identifier_message(DEPLOYMENT_RESOURCE)),
+            bad_request(DEPLOYMENT_ID_DOES_NOT_EXIST_MESSAGE),
         )
         .await;
     }

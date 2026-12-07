@@ -360,17 +360,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .to_string(),
                 ));
             }
-            // The stage serves ONE deployment of its own api: a `DeploymentId` naming no
-            // deployment of this api names a resource that is not there — which an empty
-            // one does not either, so it is refused rather than read as a clear.
+            // The stage serves ONE deployment of its OWN api, and the `DeploymentId` is a
+            // VALUE the patch carries rather than the resource it addresses: one that
+            // names no deployment of this api — never minted, already deleted, or minted
+            // by some other api — is refused as this operation's `BadRequestException` in
+            // the value's own fixed sentence, exactly as `CreateStage` refuses it. An
+            // empty one names no deployment either, so it is refused rather than read as a
+            // clear.
             if !api.deployments.contains_key(&deployment_id) {
-                return Err(UpdateStageErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::invalid_identifier_message(
-                        crate::state::DEPLOYMENT_RESOURCE,
-                    )),
-                    resource_type: ::std::option::Option::None,
-                })
-                .into());
+                return Err(bad_request(
+                    crate::state::DEPLOYMENT_ID_DOES_NOT_EXIST_MESSAGE.to_string(),
+                ));
             }
             updated.deployment_id = Some(deployment_id);
         }

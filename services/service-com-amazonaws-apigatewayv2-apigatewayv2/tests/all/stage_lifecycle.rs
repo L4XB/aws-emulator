@@ -18,9 +18,10 @@
 //!   deployment is `DEPLOYED` and auto-released; a stage that did not ask for
 //!   auto-deploy, and named no deployment, reports none.
 //! * A request the service cannot satisfy is REFUSED with the modelled error rather
-//!   than creating a stage: an api or a `DeploymentId` that does not exist is a 404, a
-//!   `StageName` that already names a stage of the api a 409, a request member that
-//!   breaks a documented rule a 400, and the api's stage quota a 429.
+//!   than creating a stage: an api that does not exist is a 404, a `DeploymentId` naming
+//!   no deployment of the api a 400 (see `stage_deployment_reference`, the table for that
+//!   rule), a `StageName` that already names a stage of the api a 409, a request member
+//!   that breaks a documented rule a 400, and the api's stage quota a 429.
 //! * An `AccessLogSettings$Format` must select the request id ("The format must include
 //!   at least $context.requestId"), so a format that selects none is refused 400 and
 //!   stores nothing, while a settings block that names no format at all configures no
@@ -568,8 +569,8 @@ async fn a_stage_the_service_cannot_create_is_refused_rather_than_created() {
             "a DeploymentId naming no deployment of this api",
             api_id.clone(),
             json!({ "stageName": "detached", "deploymentId": "nosuchdep0" }),
-            404,
-            "NotFoundException",
+            400,
+            "BadRequestException",
         ),
         (
             "a StageName one character past the upper bound of its shape",

@@ -335,17 +335,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The stage serves ONE deployment of its own api: a `DeploymentId` naming no
-        // deployment of this api names a resource that is not there.
+        // The stage serves ONE deployment of its OWN api, and the `DeploymentId` is a
+        // VALUE the request carries rather than the resource it addresses: one that names
+        // no deployment of this api — never minted, already deleted, or minted by some
+        // other api — is an input the caller has to fix, so it is refused as this
+        // operation's `BadRequestException` in the value's own fixed sentence
+        // (`crate::state::DEPLOYMENT_ID_DOES_NOT_EXIST_MESSAGE`), not as the not-found of
+        // a deployment the request addressed.
         if let Some(deployment_id) = input.deployment_id.as_ref() {
             if !api.deployments.contains_key(deployment_id) {
-                return Err(CreateStageErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::invalid_identifier_message(
-                        crate::state::DEPLOYMENT_RESOURCE,
-                    )),
-                    resource_type: ::std::option::Option::None,
-                })
-                .into());
+                return Err(bad_request(
+                    crate::state::DEPLOYMENT_ID_DOES_NOT_EXIST_MESSAGE.to_string(),
+                ));
             }
         }
 

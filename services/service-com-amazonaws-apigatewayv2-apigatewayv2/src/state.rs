@@ -2421,8 +2421,24 @@ pub fn route_settings_not_found_message(route_key: &str) -> String {
 }
 
 /// How [`invalid_identifier_message`] names a DEPLOYMENT of an api ("Invalid Deployment
-/// identifier specified").
+/// identifier specified"). This is the sentence for a `DeploymentId` that ADDRESSES the
+/// deployment — the one in the request's URI — which is a resource the service could not
+/// resolve; a `DeploymentId` the request carries as a VALUE is refused with
+/// [`DEPLOYMENT_ID_DOES_NOT_EXIST_MESSAGE`] instead.
 pub const DEPLOYMENT_RESOURCE: &str = "Deployment";
+
+/// The sentence this service answers `BadRequestException` with for a `DeploymentId` the
+/// request CARRIES as a VALUE — the deployment a stage is to serve, on the create and on
+/// the patch — that names no deployment of the api the request addresses, including one
+/// minted by another api.
+///
+/// A DIFFERENT sentence, and a different error, from [`invalid_identifier_message`] for
+/// [`DEPLOYMENT_RESOURCE`], because it states a different fact: the resource the call
+/// addresses is there and it is the VALUE that is wrong, so the caller has to fix the
+/// request rather than wait for a resource to appear. Entirely fixed text — it quotes
+/// back neither the rejected id, nor the api, nor the stage — and one copy, so every
+/// operation that takes such a value words it the same way.
+pub const DEPLOYMENT_ID_DOES_NOT_EXIST_MESSAGE: &str = "Deployment id does not exist";
 
 /// How [`invalid_identifier_message`] names an INTEGRATION of an api.
 pub const INTEGRATION_RESOURCE: &str = "Integration";

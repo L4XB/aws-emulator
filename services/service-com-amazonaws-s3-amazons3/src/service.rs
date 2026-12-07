@@ -909,16 +909,22 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
             crate::state::INVALID_BUCKET_NAME_CODE,
             crate::state::INVALID_BUCKET_NAME_MESSAGE.to_string(),
         ),
-        // The `ChecksumAlgorithm` every write that may checksum its payload binds — the
-        // `x-amz-checksum-algorithm` of the two copies and the `x-amz-sdk-checksum-algorithm`
-        // of the others: S3 publishes its OWN refusal for a value outside the set it
-        // implements, naming every algorithm it does
-        // ([`crate::state::unsupported_checksum_algorithm_message`]), which is the only thing
-        // that tells a caller which value to send instead — where the generic enum clause
-        // names the member path the value travelled on and no set to choose from. The CODE is
-        // its own too: the request names a parameter S3 cannot carry out
+        // The `ChecksumAlgorithm` an operation binds as a PARAMETER of its own — the
+        // `x-amz-checksum-algorithm` of the two copies and the multipart initiation, which
+        // names the algorithm S3 is to compute and store for the OBJECT: S3 publishes its
+        // OWN refusal for a value outside the set it implements, naming every algorithm it
+        // does ([`crate::state::unsupported_checksum_algorithm_message`]), which is the only
+        // thing that tells a caller which value to send instead — where the generic enum
+        // clause names the member path the value travelled on and no set to choose from. The
+        // CODE is its own too: the request names a parameter S3 cannot carry out
         // ([`crate::state::INVALID_REQUEST_CODE`]), which a client branches on separately
         // from a bad argument.
+        //
+        // The `x-amz-sdk-checksum-algorithm` of the request-checksum writes never reaches
+        // here: that value is the CLIENT's choice of which checksum to compute rather than a
+        // parameter of the operation, so a value outside the set is withheld from the codec
+        // ([`wire::CLIENT_CHOSEN_CHECKSUM_HEADERS`]) and the request is judged on the checksum
+        // it actually carried.
         "checksumAlgorithm" if matches!(violation.kind, ViolationKind::EnumValue(_)) => (
             crate::state::INVALID_REQUEST_CODE,
             crate::state::unsupported_checksum_algorithm_message(),

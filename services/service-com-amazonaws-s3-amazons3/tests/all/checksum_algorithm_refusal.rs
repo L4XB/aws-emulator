@@ -7,17 +7,25 @@
 //! internals.
 //!
 //! The rule under test, asserted over a SET of inputs rather than one request: the algorithm a
-//! request asks its payload to be checksummed under is bound to one modelled enum
-//! (`ChecksumAlgorithm`, carried by `x-amz-checksum-algorithm` on the copy and the multipart
-//! initiation and by `x-amz-sdk-checksum-algorithm` on every other write), and S3 answers a
-//! value outside it with its OWN refusal — `InvalidRequest` naming every algorithm it does
-//! implement — rather than with the generic enum-constraint error, which carries a different
+//! request asks S3 to COMPUTE and store for an object — `x-amz-checksum-algorithm`, a
+//! parameter of the copy and of the multipart initiation, bound to the modelled
+//! `ChecksumAlgorithm` enum — names an implementation S3 has to have, so S3 answers a value
+//! outside that enum with its OWN refusal (`InvalidRequest` naming every algorithm it does
+//! implement) rather than with the generic enum-constraint error, which carries a different
 //! code, a different sentence and no set a caller could choose from. Nothing is stored.
 //!
-//! The rows differ along what the rule generalises over: the OPERATION (and so the header the
-//! value travels in and the method), and the VALUE (a digest family S3 has no implementation
-//! of, a wrong SPELLING of one it does implement, a list where one value belongs, and a
-//! near-miss of a published name) — the recorded case is ONE row.
+//! The rows differ along what the rule generalises over: the OPERATION (and so the method and
+//! the payload), and the VALUE (a digest family S3 has no implementation of, a wrong SPELLING
+//! of one it does implement, a list where one value belongs, and a near-miss of a published
+//! name).
+//!
+//! The `x-amz-sdk-checksum-algorithm` of the writes whose checksum covers the REQUEST PAYLOAD
+//! is NOT that parameter — it is the hint the SDK reads to decide which checksum to compute,
+//! "will not provide any additional functionality if you don't use the SDK"
+//! (`PutObjectRequest$ChecksumAlgorithm`) and is judged by no rule of the service — so a value
+//! outside the enum there earns no refusal of its own: that rule is pinned by
+//! [`super::request_checksum_algorithm_hint`], and the rows below drive the hint only with the
+//! values the model publishes.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -52,9 +60,9 @@ fn unsupported_algorithm_message() -> String {
 /// list where one value belongs, a near-miss of a published name, and a name of another hash
 /// entirely.
 ///
-/// A value that differs from a published one only in CASE is deliberately not here: AWS's own
-/// clients send `crc32` for the `x-amz-sdk-checksum-algorithm` member and S3 serves them, so
-/// the set is matched there without regard to ASCII case and such a value is not outside it.
+/// A value that differs from a published one only in CASE is deliberately not here: whether S3
+/// reads this parameter without regard to ASCII case is a separate question, which this suite
+/// does not pin \u2014 every value below is outside the published set however it is cased.
 const UNSUPPORTED: [&str; 5] = ["SHA3-256", "CRC32,CRC32C", "SHA-256", "BLAKE3", "CRC33"];
 
 /// The bytes the object this suite copies from holds.
@@ -171,7 +179,10 @@ async fn an_unsupported_checksum_algorithm_is_refused_with_the_published_set() {
         text(&stored)
     );
 
-    for call in calls() {
+    for call in calls()
+        .into_iter()
+        .filter(|call| call.header != SDK_ALGORITHM_HEADER)
+    {
         for algorithm in UNSUPPORTED {
             let case = format!("{} naming {algorithm:?}", call.operation);
             let answered = send_call(&router, &call, Some(algorithm), None).await;
@@ -198,30 +209,25 @@ async fn an_unsupported_checksum_algorithm_is_refused_with_the_published_set() {
         }
     }
 
-    // Nothing any refused row asked for is there afterwards: no copied object, no written
-    // object, no upload and no tag set.
-    for (case, method, uri) in [
-        ("the copy's target", "HEAD", format!("/{BUCKET}/copied/target.txt")),
-        ("the write's key", "HEAD", format!("/{BUCKET}/written/target.txt")),
-    ] {
-        let read = send(&router, method, &uri, &[], "").await;
-        assert_eq!(
-            read.status, 404,
-            "case {case:?}: a refused call must store nothing, got {} for the read",
-            read.status
-        );
-    }
+    // Nothing any refused row asked for is there afterwards: no copied object and no upload.
+    let read = send(
+        &router,
+        "HEAD",
+        &format!("/{BUCKET}/copied/target.txt"),
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(
+        read.status, 404,
+        "case {:?}: a refused call must store nothing, got {} for the read",
+        "the copy's target", read.status
+    );
     let uploads = send(&router, "GET", &format!("/{BUCKET}?uploads"), &[], "").await;
     assert!(
         !text(&uploads).contains("initiated/target.txt"),
         "a refused initiation must record no upload, got {:?}",
         text(&uploads)
-    );
-    let tagging = send(&router, "GET", &format!("/{BUCKET}?tagging"), &[], "").await;
-    assert_ne!(
-        tagging.status, 200,
-        "a refused tag write must leave the bucket with no tag set, got body {:?}",
-        text(&tagging)
     );
 }
 

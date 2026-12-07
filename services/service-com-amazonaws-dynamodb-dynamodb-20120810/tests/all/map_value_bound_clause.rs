@@ -3,20 +3,14 @@
 //! How this service reports a bound the model declares on a MAP member's VALUES, over the
 //! one map input whose values carry one: a batched write's `RequestItems`.
 //!
-//! ONE RULE WITH TWO ENDS, driven over a table of inputs rather than one recorded request. A
-//! value the map holds under one key that is outside the bound declared for it is refused
-//! with HTTP 400 `ValidationException`, and WHICH clause states it follows the end of the
-//! bound the value broke:
-//!
-//! * a list PAST the maximum is stated at THAT value — named by the path down to it, the
-//!   member as the model spells it on the wire, the key the caller held it under and the
-//!   `member` segment that path uses for what a collection holds — with the maximum it broke
-//!   and nothing of the request echoed. A map with several such entries earns a clause for
-//!   each, because each value is its own member;
-//! * an EMPTY list is stated at the MAP member, by the lowerCamel path the request validator
-//!   builds, quoting the map the request carried and listing the value shape's WHOLE declared
-//!   requirement set inside AWS's `Map value must satisfy constraint: [ … ]` sentence,
-//!   maximum first.
+//! ONE RULE, driven over a table of inputs rather than one recorded request. A value the map
+//! holds under one key that is outside the bound declared for it — at EITHER end — is refused
+//! with HTTP 400 `ValidationException` and ONE clause about the MAP member: the lowerCamel
+//! path the request validator builds for it, the map the request carried quoted in the object
+//! rendering a refused request map is quoted in, and the value shape's WHOLE declared
+//! requirement set inside AWS's `Map value must satisfy constraint: [ … ]` sentence, maximum
+//! first. The clause names no key: the member it is about is violated once, however many of
+//! the map's entries broke it.
 //!
 //! An entry outside the bound is refused whatever the map's other entries carry.
 //!
@@ -29,15 +23,15 @@
 //! The rows differ along what the rule generalises over: which end of the bound was broken,
 //! how far past the maximum the list went (one past it and half again as many), the shape of
 //! the write requests the list carries (puts, deletes and both together), how many entries
-//! the map has (one and two), whether the map's other entry is itself inside the bound, and
-//! how many entries broke the maximum at once. At the bound the request is served, and a map
-//! whose every entry is inside the bound but whose operations sum past what one call may
-//! carry states the CALL's own fixed sentence instead, which names no member and echoes
-//! nothing of the request.
+//! the map has (one and two), whether the map's other entry is itself inside the bound, how
+//! many entries broke the bound at once, and the order the entries were sent in. At the bound
+//! the request is served, and a map whose every entry is inside the bound but whose
+//! operations sum past what one call may carry states the CALL's own fixed sentence instead,
+//! which names no member and echoes nothing of the request.
 
 use serde_json::{json, Value};
 
-use crate::emulator::{call, emulator, error_code, message, ok, validation_envelope};
+use crate::emulator::{call, emulator, error_code, message, ok};
 use crate::table_items::create_active_table;
 
 /// The bound the model declares for a `RequestItems` value, read off the shape named in the
@@ -157,8 +151,8 @@ fn rendered_request_items(entries: &[(&str, Vec<Write>)]) -> String {
     format!("{{{}}}", rendered.join(", "))
 }
 
-/// The WHOLE message a map holding an EMPTY value earns: the clause at the map member,
-/// quoting the map and stating the value shape's whole set.
+/// The WHOLE message a map holding a value OUTSIDE the bound earns: the clause at the map
+/// member, quoting the map and stating the value shape's whole set.
 fn map_value_refusal(entries: &[(&str, Vec<Write>)]) -> String {
     format!(
         "1 validation error detected: Value '{}' at '{MEMBER}' failed to satisfy constraint: \
@@ -168,33 +162,23 @@ fn map_value_refusal(entries: &[(&str, Vec<Write>)]) -> String {
     )
 }
 
-/// The clause the value held under `table` earns for being past the maximum.
-fn past_the_maximum(table: &str) -> String {
-    format!(
-        "Value at 'RequestItems.{table}.member' failed to satisfy constraint: Member must have \
-         length less than or equal to {MOST}"
-    )
-}
-
 #[tokio::test]
-async fn a_map_value_past_its_declared_maximum_is_stated_at_that_value() {
+async fn a_map_value_past_its_declared_maximum_is_stated_at_the_map_member() {
     let router = emulator();
     create_active_table(&router, FIRST, &[("pk", "HASH", "S")]).await;
     create_active_table(&router, SECOND, &[("pk", "HASH", "S")]).await;
 
-    // Each row: the case, the map the request sends, and the clauses its refusal must state
-    // in order — one per entry whose value is past the maximum, in the order the service
-    // states the entries (by key).
-    let rows: Vec<(&str, Entries<'_>, Vec<String>)> = vec![
+    // Each row: the case and the map the request sends. Every one of them earns the one
+    // clause about the map member, whichever of its entries broke the bound and however many
+    // did.
+    let rows: Vec<(&str, Entries<'_>)> = vec![
         (
             "one table given one put past the maximum",
             vec![(FIRST, puts("over-", MOST + 1))],
-            vec![past_the_maximum(FIRST)],
         ),
         (
             "one table given one delete past the maximum",
             vec![(FIRST, deletes("gone-", MOST + 1))],
-            vec![past_the_maximum(FIRST)],
         ),
         (
             "one table given puts and deletes together, one past the maximum",
@@ -204,12 +188,10 @@ async fn a_map_value_past_its_declared_maximum_is_stated_at_that_value() {
                 writes.extend(deletes("mixed-gone-", MOST + 1 - half));
                 writes
             })],
-            vec![past_the_maximum(FIRST)],
         ),
         (
             "one table given half again past the maximum",
             vec![(FIRST, puts("far-", MOST + MOST / 2))],
-            vec![past_the_maximum(FIRST)],
         ),
         (
             // The entry past the maximum is refused beside an entry inside the bound, and
@@ -220,31 +202,28 @@ async fn a_map_value_past_its_declared_maximum_is_stated_at_that_value() {
                 (FIRST, puts("both-", MOST + 1)),
                 (SECOND, deletes("both-gone-", 1)),
             ],
-            vec![past_the_maximum(FIRST)],
         ),
         (
-            // Two entries past the maximum: each value is its own member, so each earns a
-            // clause, and the two are counted together.
+            // Two entries past the maximum: the member they are values of is violated once,
+            // so the refusal still states one clause.
             "two tables, both past the maximum",
             vec![
                 (FIRST, puts("two-a-", MOST + 1)),
                 (SECOND, puts("two-b-", MOST + 2)),
             ],
-            vec![past_the_maximum(FIRST), past_the_maximum(SECOND)],
         ),
         (
-            // The entries written in the order the request did NOT list them: the clauses
-            // follow the keys, so one submitted map earns one refusal.
+            // The entries written in the order the request did NOT list them: the clause
+            // states the map in name order, so one submitted map earns one refusal.
             "the entries sent in reverse name order",
             vec![
                 (SECOND, puts("rev-b-", MOST + 1)),
                 (FIRST, puts("rev-a-", MOST + 1)),
             ],
-            vec![past_the_maximum(FIRST), past_the_maximum(SECOND)],
         ),
     ];
 
-    for (case, entries, clauses) in rows {
+    for (case, entries) in rows {
         let (status, body) = call(
             &router,
             "BatchWriteItem",
@@ -258,19 +237,11 @@ async fn a_map_value_past_its_declared_maximum_is_stated_at_that_value() {
             "case {case:?}: expected 400 ValidationException, got {status} {code} with \
              {stated:?}"
         );
-        let expected = validation_envelope(&clauses);
+        let expected = map_value_refusal(&entries);
         assert_eq!(
             stated, expected,
             "case {case:?}: expected the message {expected:?}, got {stated:?}"
         );
-        // The clause states none of the collection it is about: the keys the rows wrote
-        // reach the caller through no part of this refusal.
-        for leaked in ["over-0", "gone-0", "WriteRequest", "AttributeValue"] {
-            assert!(
-                !stated.contains(leaked),
-                "case {case:?}: the clause must not state {leaked:?}, got {stated:?}"
-            );
-        }
     }
 }
 

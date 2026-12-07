@@ -3237,9 +3237,9 @@ enum DataSourceOutcome {
 /// weighed against, and what the called service answered — which the step's response half runs
 /// over and decides.
 fn requested_outcome(error_type: &str, failure: Failure) -> DataSourceOutcome {
-    match error_type == super::data_source_role::REQUEST_FAULT_ERROR_TYPE {
-        true => DataSourceOutcome::NotCalled(failure),
-        false => DataSourceOutcome::Answered(failure),
+    match super::data_source_role::call_was_made(error_type) {
+        true => DataSourceOutcome::Answered(failure),
+        false => DataSourceOutcome::NotCalled(failure),
     }
 }
 
@@ -4323,11 +4323,18 @@ const ERROR_DATA_MEMBER: &str = "data";
 
 /// The named type a reference resolves to, whatever it is wrapped in: a list of non-null
 /// `Post`s is still a reference to `Post`.
+///
+/// The wrappers are unwrapped ITERATIVELY. How deeply a reference is wrapped is a fact of the
+/// schema text a caller submitted, so a recursive unwrap would spend stack a request chose —
+/// and a stack this process runs out of is not a failure one request pays for.
 fn named_type(reference: &crate::state::TypeRef) -> String {
-    match reference {
-        crate::state::TypeRef::Named(name) => name.clone(),
-        crate::state::TypeRef::List(inner) | crate::state::TypeRef::NonNull(inner) => {
-            named_type(inner)
+    let mut reference = reference;
+    loop {
+        match reference {
+            crate::state::TypeRef::Named(name) => return name.clone(),
+            crate::state::TypeRef::List(inner) | crate::state::TypeRef::NonNull(inner) => {
+                reference = inner;
+            }
         }
     }
 }
@@ -4438,7 +4445,7 @@ const NOT_ONE_RESULT: &str =
 /// error of a Lambda data source is reported under. Read by the one other place this endpoint
 /// invokes a function a resolver names, the conflict handler of a versioned data source
 /// ([`super::dynamodb::versioned`]), so a failed invocation is reported one way.
-pub(super) const LAMBDA_INVOCATION_ERROR_TYPE: &str = "Lambda:IllegalArgument";
+pub(crate) const LAMBDA_INVOCATION_ERROR_TYPE: &str = "Lambda:IllegalArgument";
 
 #[cfg(test)]
 mod tests;

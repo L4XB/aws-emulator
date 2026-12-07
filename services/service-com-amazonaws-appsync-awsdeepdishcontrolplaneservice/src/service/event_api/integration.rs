@@ -51,6 +51,7 @@ use super::handlers::HandlerRun;
 use super::PlaneContext;
 use crate::ops::evaluate_code::appsync_js::{self, Outcome};
 use crate::ops::types::HandlerConfig;
+use crate::service::graphql_api::execution::LAMBDA_INVOCATION_ERROR_TYPE;
 use crate::service::graphql_api::{
     data_source_role, dynamodb, event_bridge, http_endpoint, lambda, relational_database,
 };
@@ -105,6 +106,12 @@ const EVENT_INVOKE_TYPE: &str = "EVENT";
 /// `ctx.result`, which is what a resolver's response function reads too.
 const RESULT_MEMBER: &str = "result";
 
+/// The member it reads what WENT WRONG with that call off: `ctx.error`, carrying the
+/// `message` of the refusal and the `type` it is of, which is the one member a handler reads
+/// to turn a data source's refusal into its own answer — the same member a resolver's
+/// response half reads it off ([`crate::service::graphql_api::execution`]).
+const ERROR_MEMBER: &str = "error";
+
 /// What one of a namespace's handlers is configured to do, as the publish path resolved it
 /// under the one pass of the store it makes.
 ///
@@ -153,6 +160,17 @@ impl Configured {
 /// The answer is a [`HandlerRun`], the same reading a namespace's own code handler is
 /// answered through, so the publish path interprets one outcome whether the events were
 /// decided by code alone, by code around a data source, or by the data source itself.
+///
+/// A data source that was CALLED and REFUSED the call is not the end of the handler: the
+/// refusal is handed to the handler's own `ctx.error` — the class the refusal is of and the
+/// sentence the called service worded it with — and the RESPONSE half still runs over it,
+/// so whatever that half returns is what the publish reports for each event. It is the one
+/// place an application turns such a refusal into its own answer, and it is the same reading
+/// a resolver's step takes of its own data source
+/// ([`crate::service::graphql_api::data_source_role::call_was_made`] tells the two apart):
+/// only a refusal NO call was made for — a request object the data source cannot act on, an
+/// integration naming a resource nothing resolves — fails the publish, because there is no
+/// answer for a handler to decide anything about.
 pub async fn on_publish(
     context: &PlaneContext,
     configured: &Configured,
@@ -167,10 +185,11 @@ pub async fn on_publish(
     };
     if configured.behavior == DIRECT_BEHAVIOR {
         // AppSync forms the call itself: the publish's own document IS what the data source
-        // is called with, and what it answers is the events to publish.
+        // is called with, and what it answers is the events to publish. There is no handler
+        // code in this behavior, so there is no response half for a refusal to reach.
         return match called(context, configured, source, handler_context).await {
             Ok(answered) => HandlerRun::Returned(answered),
-            Err(reason) => HandlerRun::Failed(reason),
+            Err(refused) => HandlerRun::Failed(refused.message),
         };
     }
     // `CODE`: the namespace's own code forms the call. A namespace carrying no code at all
@@ -190,22 +209,127 @@ pub async fn on_publish(
         Mapped::Failed(reason) => return HandlerRun::Failed(reason),
     };
     let answered = match called(context, configured, source, &requested).await {
-        Ok(answered) => answered,
-        Err(reason) => return HandlerRun::Failed(reason),
+        Ok(answered) => Answered::Result(answered),
+        // A call the data source's own service answered with a REFUSAL is what the handler's
+        // response half decides; one no call was made for is not.
+        Err(refused) if refused.made => Answered::Refused(refused),
+        Err(refused) => return HandlerRun::Failed(refused.message),
     };
-    // The response half is handed that answer as its own `ctx.result`, which is the one
-    // member a response function reads the call's answer off.
+    // The response half is handed the call's answer as its own `ctx.result` and what went
+    // wrong with it as its own `ctx.error`, which are the two members a response function
+    // reads a call's outcome off.
     let mut response_context = handler_context.clone();
     if let Some(members) = response_context.as_object_mut() {
-        members.insert(RESULT_MEMBER.to_string(), answered.clone());
+        members.insert(RESULT_MEMBER.to_string(), answered.result());
+        members.insert(ERROR_MEMBER.to_string(), answered.reported());
     }
     match evaluated(code, RESPONSE_FUNCTION, &response_context).await {
         Mapped::Returned(returned) | Mapped::Ended(returned) => HandlerRun::Returned(returned),
         // A handler whose request half ran and whose response half is not declared published
-        // what the call answered: there is nothing else left to read it with.
-        Mapped::NotDeclared => HandlerRun::Returned(answered),
+        // what the call answered: there is nothing else left to read it with — and nothing to
+        // read a refusal with either, so a refused call is what the publish failed on.
+        Mapped::NotDeclared => match answered {
+            Answered::Result(result) => HandlerRun::Returned(result),
+            Answered::Refused(refused) => HandlerRun::Failed(refused.message),
+        },
         Mapped::Refused => HandlerRun::Refused,
         Mapped::Failed(reason) => HandlerRun::Failed(reason),
+    }
+}
+
+/// What ONE data-source call came to: the result it answered, or the refusal it answered
+/// instead.
+enum Answered {
+    /// The data source answered this result.
+    Result(Json),
+    /// The data source was called and REFUSED the call.
+    Refused(CallRefusal),
+}
+
+impl Answered {
+    /// The response half's own `ctx.result`: the value the call answered, and the value a
+    /// refusal reports BESIDE its sentence — the row an unresolved condition reports as the
+    /// server holds it, the per-entry reasons a cancelled transaction carries — for one that
+    /// reports any. `null` for a refusal that reports none: a call that failed produced no
+    /// value.
+    fn result(&self) -> Json {
+        match self {
+            Self::Result(result) => result.clone(),
+            Self::Refused(refused) => refused
+                .result
+                .as_deref()
+                .cloned()
+                .unwrap_or(Json::Null),
+        }
+    }
+
+    /// The response half's own `ctx.error`: the `message` of what went wrong and the `type` it
+    /// is of, which is what a handler reads to decide the events itself. `null` for a call
+    /// that answered, which went wrong in no way.
+    fn reported(&self) -> Json {
+        match self {
+            Self::Result(_) => Json::Null,
+            Self::Refused(refused) => ::serde_json::json!({
+                "message": refused.message,
+                "type": refused.error_type.clone(),
+            }),
+        }
+    }
+}
+
+/// Why one data-source call did not answer a result.
+struct CallRefusal {
+    /// The sentence the call did not answer with, as the service that refused it worded it.
+    message: String,
+    /// The class the refusal is of, which is what `ctx.error.type` carries, or `None` for a
+    /// refusal no class was stated for.
+    error_type: Option<String>,
+    /// What the refusal reports BESIDE its sentence, or `None` for one reporting nothing of
+    /// its own.
+    ///
+    /// BOXED: a refusal travels as the `Err` of every reading of a call, so what it costs to
+    /// carry one is paid by every one of those results.
+    result: Option<Box<Json>>,
+    /// Whether the data source was CALLED at all: a call that was made and refused is one the
+    /// handler's response half decides, and a refusal no call was made for is not
+    /// ([`on_publish`]).
+    made: bool,
+}
+
+impl CallRefusal {
+    /// A refusal of the call the data source's own service ANSWERED, or that the permissions
+    /// the call was weighed against produced: whether it is one a call was made for follows
+    /// the class it is of, under the ONE reading every calling data source of this service
+    /// shares ([`data_source_role::call_was_made`]).
+    fn answered(message: String, error_type: String, result: Option<Box<Json>>) -> Self {
+        Self {
+            message,
+            made: data_source_role::call_was_made(&error_type),
+            error_type: Some(error_type),
+            result,
+        }
+    }
+
+    /// A refusal a call WAS made for, whose class the refusing service stated (the error a
+    /// function's own handler raised) or did not (a function this endpoint could not reach).
+    fn invoked(message: String, error_type: Option<String>) -> Self {
+        Self {
+            message,
+            error_type,
+            result: None,
+            made: true,
+        }
+    }
+
+    /// A call that was never MADE: the integration names a resource nothing resolves, or a
+    /// type this integration does not call, so no service answered anything about it.
+    fn unmade(message: String) -> Self {
+        Self {
+            message,
+            error_type: None,
+            result: None,
+            made: false,
+        }
     }
 }
 
@@ -333,7 +457,7 @@ async fn called(
     configured: &Configured,
     source: &DataSourceRecord,
     requested: &Json,
-) -> Result<Json, String> {
+) -> Result<Json, CallRefusal> {
     let calls = &context.calls;
     match source.r#type.as_str() {
         // "There is no data source": the request's own payload is its answer.
@@ -378,7 +502,9 @@ async fn called(
                 requested,
             )
             .await
-            .map_err(|refused| refused.message)
+            .map_err(|refused| {
+                CallRefusal::answered(refused.message, refused.error_type, refused.data)
+            })
         }
         EVENT_BRIDGE_DATA_SOURCE => event_bridge::published(
             calls,
@@ -393,7 +519,7 @@ async fn called(
             requested,
         )
         .await
-        .map_err(|refused| refused.message),
+        .map_err(|refused| CallRefusal::answered(refused.message, refused.error_type, None)),
         HTTP_DATA_SOURCE => {
             let http_config = source.http_config.as_ref();
             let authorization = http_config.and_then(|config| config.authorization_config.as_ref());
@@ -413,7 +539,9 @@ async fn called(
                 requested,
             )
             .await
-            .map_err(|refused| refused.message)
+            .map_err(|refused| {
+                CallRefusal::answered(refused.message, refused.error_type, None)
+            })
         }
         RELATIONAL_DATABASE_DATA_SOURCE => {
             let relational = source.relational_database_config.as_ref();
@@ -436,9 +564,14 @@ async fn called(
                 requested,
             )
             .await
-            .map_err(|refused| refused.message)
+            .map_err(|refused| {
+                CallRefusal::answered(refused.message, refused.error_type, None)
+            })
         }
-        other => Err(not_called_message(other, &source.name)),
+        other => Err(CallRefusal::unmade(not_called_message(
+            other,
+            &source.name,
+        ))),
     }
 }
 
@@ -457,17 +590,19 @@ async fn invoked(
     configured: &Configured,
     source: &DataSourceRecord,
     requested: &Json,
-) -> Result<Json, String> {
+) -> Result<Json, CallRefusal> {
     let calls = &context.calls;
     let Some(function_arn) = source
         .lambda_config
         .as_ref()
         .map(|config| config.lambda_function_arn.clone())
     else {
-        return Err(crate::state::missing_data_source_config_message(LAMBDA_CONFIG_MEMBER));
+        return Err(CallRefusal::unmade(
+            crate::state::missing_data_source_config_message(LAMBDA_CONFIG_MEMBER),
+        ));
     };
     let Some(target) = lambda::function_target(&function_arn) else {
-        return Err(not_a_function_message(&function_arn));
+        return Err(CallRefusal::unmade(not_a_function_message(&function_arn)));
     };
     if let Some(role_arn) = source
         .service_role_arn
@@ -476,22 +611,30 @@ async fn invoked(
         .filter(|role_arn| !role_arn.is_empty())
     {
         if let Some(refused) = data_source_role::unassumable(calls, role_arn).await {
-            return Err(refused);
+            return Err(CallRefusal::invoked(
+                refused,
+                Some(data_source_role::UNAUTHORIZED_ERROR_TYPE.to_string()),
+            ));
         }
     }
     if let Some(refused) =
         lambda::role_refusal(&calls.engine, source.service_role_arn.as_deref(), &target.arn)
     {
-        return Err(refused);
+        return Err(CallRefusal::invoked(
+            refused,
+            Some(LAMBDA_INVOCATION_ERROR_TYPE.to_string()),
+        ));
     }
     let event = event_of(requested);
     let ran = lambda::invoke(&calls.callback, &target, &event)
         .await
-        .map_err(|unreached| unreached.reason())?;
+        .map_err(|unreached| CallRefusal::invoked(unreached.reason(), None))?;
     if waits_for_the_answer(configured.invoke_type.as_deref()) {
         if ran.failed() {
-            let (_class, message) = ran.raised();
-            return Err(message);
+            // The function WAS the call, so the error its own handler raised is what the
+            // call came to: the class the runtime named for it and its own sentence.
+            let (class, message) = ran.raised();
+            return Err(CallRefusal::invoked(message, Some(class)));
         }
         return Ok(ran.value());
     }
@@ -570,6 +713,72 @@ mod tests {
     use ::serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_refusal_the_call_came_to_is_the_response_halfs_own_error() {
+        // The rows span the classes a data source's refusal carries: the one every calling
+        // data source states for a request object it cannot act on (no call was made), the
+        // class a called service's own answer is reported under, and the class a denied
+        // permission is. Source: `data_source_role::REQUEST_FAULT_ERROR_TYPE` and
+        // `data_source_role::UNAUTHORIZED_ERROR_TYPE`.
+        let cases: [(&str, &str, bool); 4] = [
+            (
+                "a request object the data source cannot act on",
+                data_source_role::REQUEST_FAULT_ERROR_TYPE,
+                false,
+            ),
+            (
+                "an error the called service models for the operation",
+                "DynamoDB:ConditionalCheckFailedException",
+                true,
+            ),
+            (
+                "an answer the called service's model declares no error for",
+                "DynamoDB:DynamoDbException",
+                true,
+            ),
+            (
+                "a call the data source's permissions did not admit",
+                data_source_role::UNAUTHORIZED_ERROR_TYPE,
+                true,
+            ),
+        ];
+        for (case, error_type, expected) in cases {
+            let refusal = CallRefusal::answered("refused".to_string(), error_type.to_string(), None);
+            assert_eq!(
+                refusal.made, expected,
+                "case {case:?}: expected the call to have been made to be {expected}, got {}",
+                refusal.made
+            );
+            let reported = Answered::Refused(refusal).reported();
+            assert_eq!(
+                reported,
+                json!({"message": "refused", "type": error_type}),
+                "case {case:?}: expected the sentence and the class as `ctx.error`, got \
+                 {reported:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_that_answered_leaves_the_response_half_no_error() {
+        // The rows span what a call can answer: a document, and the empty answer a call that
+        // wrote something reports.
+        for (case, answered) in [
+            ("a call that answered a document", json!({"data": {"id": "1"}})),
+            ("a call that answered nothing of its own", Json::Null),
+        ] {
+            let outcome = Answered::Result(answered.clone());
+            assert_eq!(
+                (outcome.result(), outcome.reported()),
+                (answered.clone(), Json::Null),
+                "case {case:?}: expected the answer as `ctx.result` and no `ctx.error`, got \
+                 {:?} and {:?}",
+                outcome.result(),
+                outcome.reported()
+            );
+        }
+    }
 
     #[test]
     fn only_an_event_invocation_leaves_the_functions_answer_unread() {

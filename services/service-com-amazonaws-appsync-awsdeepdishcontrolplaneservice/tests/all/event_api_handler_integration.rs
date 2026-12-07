@@ -44,19 +44,22 @@ use crate::graphql_api_iam_realtime_dynamodb_flow::{create_role, dynamodb};
 
 /// The Region every call of this suite is signed for, which is also the Region the table and
 /// the API live in.
-const REGION: &str = "us-west-2";
+///
+/// `pub(crate)`: shared with the suite that asserts what an integration's REFUSALS come to
+/// ([`crate::event_api_handler_integration_refusals`]), so one topology is written once.
+pub(crate) const REGION: &str = "us-west-2";
 
 /// The channel every publish of this suite addresses: its first segment is the namespace.
 const NAMESPACE: &str = "orders";
 const CHANNEL: &str = "/orders/created";
 
 /// The data source name the namespace's handler integration points at.
-const DATA_SOURCE: &str = "ordersTable";
+pub(crate) const DATA_SOURCE: &str = "ordersTable";
 
 /// A router with the services this topology spans, over ONE engine: DynamoDB holds the table
 /// the integration writes to, IAM and STS hold the data source's service role, CloudWatch the
 /// series the publish path reports, and AppSync the API whose namespace is integrated.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // What a case pins is what the endpoints ANSWER for the material a call presents, never
@@ -151,10 +154,10 @@ const PLAIN_HANDLER: &str = "export function onPublish(ctx) {\n\
 
 /// The `code` a publish reports an event the namespace's own handler answered with an error
 /// under. Source: the service's own `service::event_api::publish::HANDLER_ERROR_CODE`.
-const HANDLER_ERROR_CODE: &str = "CustomError";
+pub(crate) const HANDLER_ERROR_CODE: &str = "CustomError";
 
 /// Create one Event API with an API key.
-async fn created_api(router: &MultiServiceRouter, name: &str) -> EventApi {
+pub(crate) async fn created_api(router: &MultiServiceRouter, name: &str) -> EventApi {
     create_configured_event_api(router, name, api_key_event_config()).await
 }
 
@@ -189,7 +192,7 @@ async fn create_integrated_namespace(
 
 /// Create the `AMAZON_DYNAMODB` data source the namespace's integration names, reached under
 /// its own service role.
-async fn create_dynamodb_data_source(
+pub(crate) async fn create_dynamodb_data_source(
     router: &MultiServiceRouter,
     api_id: &str,
     table: &str,
@@ -212,7 +215,7 @@ async fn create_dynamodb_data_source(
 
 /// The ARN Amazon DynamoDB holds `table` under, read from that service's own description of
 /// it: the resource the data source's role is granted over.
-async fn table_arn(router: &MultiServiceRouter, table: &str) -> String {
+pub(crate) async fn table_arn(router: &MultiServiceRouter, table: &str) -> String {
     let described = dynamodb(router, "DescribeTable", json!({"TableName": table})).await;
     described["Table"]["TableArn"]
         .as_str()
@@ -222,7 +225,7 @@ async fn table_arn(router: &MultiServiceRouter, table: &str) -> String {
 
 /// The row `table` holds under `id`, as Amazon DynamoDB's own `GetItem` reports it, or
 /// `Value::Null` when it holds none.
-async fn stored_row(router: &MultiServiceRouter, table: &str, id: &str) -> Value {
+pub(crate) async fn stored_row(router: &MultiServiceRouter, table: &str, id: &str) -> Value {
     let read = dynamodb(
         router,
         "GetItem",

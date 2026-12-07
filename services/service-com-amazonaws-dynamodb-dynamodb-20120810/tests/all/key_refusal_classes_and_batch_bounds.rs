@@ -654,27 +654,20 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
     create_active_table(&router, "Bounded", &[("pk", "HASH", "S")]).await;
     create_active_table(&router, "Bounded2", &[("pk", "HASH", "S")]).await;
 
-    // The member path the request validator builds for that map, which the clause about an
-    // EMPTY value names.
+    // The member path the request validator builds for that map, which the clause about a
+    // value OUTSIDE its bound names.
     let member = "requestItems";
     // The bound the model declares for the list one table is given
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#WriteRequests")` gives
     // @length min 1 max 25, and `BatchWriteItemRequestMap` the same for its entries).
     let (least, most) = (1usize, 25usize);
-    // The requirement a clause about that map states for an EMPTY value: the
-    // value shape's whole declared set, maximum first, inside AWS's map-value sentence.
+    // The requirement a clause about that map states for a value outside that bound, at
+    // either end: the value shape's whole declared set, maximum first, inside AWS's map-value
+    // sentence.
     let value_set = format!(
         "Map value must satisfy constraint: [Member must have length less than or equal to \
          {most}, Member must have length greater than or equal to {least}]"
     );
-    // The clause a list PAST that maximum earns instead: the path down to the list the key
-    // held, and the one end of the bound it broke, echoing nothing.
-    let past_the_maximum = |table: &str| {
-        format!(
-            "Value at 'RequestItems.{table}.member' failed to satisfy constraint: Member must \
-             have length less than or equal to {most}"
-        )
-    };
 
     // Each row: the case, the map the request sends, and the refusal it must earn — `None`
     // for a map inside both the bound and the ceiling, which is served. The rows span both
@@ -724,12 +717,12 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
         (
             "one request past the bound for one table",
             json!({"Bounded": write_requests(most + 1)}),
-            Some(Refusal::Clauses(vec![past_the_maximum("Bounded")])),
+            Some(Refusal::MapValueSet),
         ),
         (
             "half again past the bound for one table",
             json!({"Bounded": write_requests(most + most / 2)}),
-            Some(Refusal::Clauses(vec![past_the_maximum("Bounded")])),
+            Some(Refusal::MapValueSet),
         ),
         (
             // Every list inside its own bound, and the operations summed past the call's
@@ -775,13 +768,6 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
                 "case {case:?}: expected one clause naming {member:?} and {value_set:?}, got \
                  {stated:?}"
             ),
-            Refusal::Clauses(clauses) => {
-                let expected = crate::emulator::validation_envelope(&clauses);
-                assert_eq!(
-                    stated, expected,
-                    "case {case:?}: expected {expected:?}, got {stated:?}"
-                );
-            }
             Refusal::Whole(expected) => assert_eq!(
                 stated, expected,
                 "case {case:?}: expected the message {expected:?}, got {stated:?}"
@@ -793,11 +779,8 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
 /// What a refused batched write's message must be.
 enum Refusal {
     /// One clause about the `RequestItems` member, stating the value shape's whole declared
-    /// set: the refusal an EMPTY list earns.
+    /// set: the refusal a list OUTSIDE that bound earns, at either end of it.
     MapValueSet,
-    /// The clauses its envelope counts, in order: one per list the request sent that is
-    /// PAST the maximum declared for it.
-    Clauses(Vec<String>),
     /// The whole message, fixed text: the call's own aggregate ceiling, which names no
     /// member and echoes nothing of the request.
     Whole(&'static str),

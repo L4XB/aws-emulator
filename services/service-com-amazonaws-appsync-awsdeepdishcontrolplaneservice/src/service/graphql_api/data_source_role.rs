@@ -189,6 +189,21 @@ const DEFAULT_PARTITION: &str = "aws";
 /// calling data source shares, so two of them cannot spell it differently.
 pub const REQUEST_FAULT_ERROR_TYPE: &str = "Code";
 
+/// Whether a refusal of the class `error_type` is one the CALL came to.
+///
+/// A request object the data source cannot act on is a fault of the calling definition's own
+/// code rather than anything a call came to ([`REQUEST_FAULT_ERROR_TYPE`]), so no call was
+/// made for it; everything else is what the call came to — the permissions it was weighed
+/// against, and what the called service answered. The two are read apart in ONE place because
+/// the distinction decides the same thing wherever a data source is called: a refusal a call
+/// was made for is handed to the calling code's own `ctx.error`, over which its response half
+/// still runs and whose answer decides the operation, while one no call was made for is
+/// reported to the caller — answering a client whose work was never attempted with whatever a
+/// response half happened to return would report a success for work nothing did.
+pub fn call_was_made(error_type: &str) -> bool {
+    error_type != REQUEST_FAULT_ERROR_TYPE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

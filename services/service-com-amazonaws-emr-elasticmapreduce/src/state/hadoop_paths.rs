@@ -29,7 +29,11 @@
 //! own error, and Hadoop's filesystem shell reports that error against the path it was given
 //! ([`HadoopRefusal::reported`]), so the error TEXT is the shared one this workspace states once
 //! ([`::service_common::posix_shell_files::FileRefusal`]) rather than a second wording of the
-//! same errors.
+//! same errors. That holds for the filesystem over the OBJECT STORE as well: the store answering
+//! that it holds nothing at an address is this filesystem's own `No such file or directory` about
+//! the path the command was given — what a client library made of that answer is no account of a
+//! path at all — and only an answer that is about something else is reported as the detail it is
+//! ([`HadoopRefusal::Detail`]).
 
 use ::std::time::SystemTime;
 
@@ -201,8 +205,14 @@ pub enum HadoopRefusal {
 impl HadoopRefusal {
     /// This refusal as the filesystem shell reports it for the command `command` on `path`:
     /// the shell writes the command, the path it was given and the error, in that order.
+    ///
+    /// The command is named as the SHELL names it in a diagnostic — `cat`, `put`, `ls` — which
+    /// is the command's own name rather than the word the line selected it with: the leading
+    /// `-` of that word is how the shell's first operand spells a command, not part of the
+    /// name the command reports itself under.
     #[must_use]
     pub fn reported(&self, command: &str, path: &str) -> String {
+        let command = command.strip_prefix('-').unwrap_or(command);
         match self {
             Self::Path(refusal) => format!("{command}: `{path}': {}", refusal.message()),
             Self::Detail(detail) => format!("{command}: `{path}': {detail}"),
@@ -255,9 +265,16 @@ impl HadoopFileSystems {
                     bucket: bucket.clone(),
                     key: key.clone(),
                 };
+                // The store ANSWERING that it holds nothing at that address is the
+                // filesystem's own `No such file or directory` about the path the command was
+                // given — the same error a read of an absent path of any other filesystem
+                // answers — rather than a client library's rendering of the store's refusal,
+                // which is no account of the path at all. Every other answer the store gave is
+                // the detail the command reports.
                 self.objects()?
-                    .get_object(&address)
-                    .map_err(HadoopRefusal::Detail)
+                    .read_object(&address)
+                    .map_err(HadoopRefusal::Detail)?
+                    .ok_or(HadoopRefusal::Path(FileRefusal::NotFound))
             }
             HadoopPath::Local(path) => files
                 .read(path)

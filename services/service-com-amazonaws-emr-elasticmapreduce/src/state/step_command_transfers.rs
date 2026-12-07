@@ -785,14 +785,40 @@ impl StepObjectCli {
         *held = held.saturating_add(taken);
     }
 
-    /// The object's own text, read whole and bounded by [`MAX_TRANSFERRED_BYTES`].
+    /// The object's own text, read whole and bounded by [`MAX_TRANSFERRED_BYTES`] — with the
+    /// store's own sentence about an address it holds nothing at as the failure of the read,
+    /// which is what the CLI reports for it.
     ///
     /// `pub(super)` because the Hadoop filesystem CLI a step's command line also provides
     /// ([`super::hadoop_cli`]) reads an object through the SAME program, under the same
     /// credential and the same budget, rather than opening a second path to the store.
     pub(super) fn get_object(&self, address: &S3Object) -> Result<String, String> {
+        match self.read_answer(address)? {
+            ReadAnswer::Text(text) => Ok(text),
+            ReadAnswer::Absent(answered) => Err(answered),
+        }
+    }
+
+    /// [`Self::get_object`] for a caller that has to tell the store ANSWERING that it holds
+    /// nothing at that address from every other refusal: `Ok(None)` is that answer, exactly as
+    /// [`Self::object_facts`] reports it for a `HEAD`.
+    ///
+    /// `pub(super)` because the cluster's filesystem over the store
+    /// ([`super::hadoop_paths`]) reports an object the store holds nothing of as the
+    /// filesystem's own error about the PATH rather than as the store's sentence, and reads it
+    /// through this same program.
+    pub(super) fn read_object(&self, address: &S3Object) -> Result<Option<String>, String> {
+        match self.read_answer(address)? {
+            ReadAnswer::Text(text) => Ok(Some(text)),
+            ReadAnswer::Absent(_answered) => Ok(None),
+        }
+    }
+
+    /// The ONE read both of the forms above are: the object's bytes as text, or the store's
+    /// own answer that it holds nothing at that address.
+    fn read_answer(&self, address: &S3Object) -> Result<ReadAnswer, String> {
         self.made(|| async {
-            let read = self
+            let read = match self
                 .client()?
                 .get_object()
                 .bucket(&address.bucket)
@@ -802,7 +828,28 @@ impl StepObjectCli {
                 .range(format!("bytes=0-{MAX_TRANSFERRED_BYTES}"))
                 .send()
                 .await
-                .map_err(|error| store_answered("GetObject", &error))?;
+            {
+                Ok(read) => read,
+                Err(error) => {
+                    let answered = store_answered("GetObject", &error);
+                    // Every read here starts at byte 0, so the only object a span of it can lie
+                    // OUTSIDE of is one holding no bytes at all: that answer is the store
+                    // serving an empty object, which a read answers with no bytes, rather than
+                    // a refusal of the read.
+                    if error.code() == Some(RANGE_OUTSIDE_THE_OBJECT) {
+                        return Ok(ReadAnswer::Text(String::new()));
+                    }
+                    // The store SAYING there is nothing there is the answer
+                    // [`ReadAnswer::Absent`] stands for; every other refusal is one the
+                    // command reports as its own failure.
+                    if ::service_common::s3_object_read::answered_refusal(&error)
+                        == ::service_common::s3_object_read::ObjectRead::Absent
+                    {
+                        return Ok(ReadAnswer::Absent(answered));
+                    }
+                    return Err(answered);
+                }
+            };
             let bytes = read
                 .body
                 .collect()
@@ -815,6 +862,7 @@ impl StepObjectCli {
                 ));
             }
             String::from_utf8(bytes.to_vec())
+                .map(ReadAnswer::Text)
                 .map_err(|_| "The object is not text, so no file was written.".to_string())
         })
     }
@@ -1013,6 +1061,24 @@ impl StepObjectCli {
         })
     }
 }
+
+/// What ONE read of an object answered: its bytes, or the store's own account of holding
+/// nothing at that address.
+///
+/// The two are kept apart because the callers word them differently: the CLI reports the store's
+/// sentence as the failure of the transfer, while a FILESYSTEM over the store reports its own
+/// error about the path ([`super::hadoop_paths`]).
+enum ReadAnswer {
+    /// The store served the object, and this is its text.
+    Text(String),
+    /// The store answered that it holds nothing at that address, in these words.
+    Absent(String),
+}
+
+/// The code the object store answers a RANGED read with when the span it was given lies outside
+/// the object: "InvalidRange", of the published "Error responses" list. Every read here starts at
+/// byte 0, so it is the answer for an object holding NO bytes and for no other object.
+const RANGE_OUTSIDE_THE_OBJECT: &str = "InvalidRange";
 
 /// What the command answered: a status and the one line it wrote about the transfer.
 fn reported(status: i32, line: String) -> ProgramOutcome {

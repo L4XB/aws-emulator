@@ -93,7 +93,12 @@ fn stack_resource_summary(
 ) -> StackResourceSummary {
     StackResourceSummary {
         logical_resource_id: deployed.resource.logical_id.clone(),
-        physical_resource_id: Some(deployed.resource.physical_resource_id.clone()),
+        // `StackResourceSummary$PhysicalResourceId` is OPTIONAL, and a resource the owning
+        // service never created has none: read through the SAME
+        // `crate::state::physical_resource_id` the two `Describe` views read it through, so a
+        // record with no identifier is reported with the member ABSENT by every reader of it
+        // rather than with an empty one here.
+        physical_resource_id: crate::state::physical_resource_id(&deployed.resource),
         resource_type: deployed.resource.resource_type.clone(),
         last_updated_timestamp: crate::state::timestamp(deployed.status_timestamp),
         resource_status: deployed.status.clone(),

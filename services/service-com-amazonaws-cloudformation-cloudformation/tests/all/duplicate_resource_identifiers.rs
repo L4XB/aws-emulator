@@ -32,8 +32,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_cloudformation_cloudformation::state::{resource_status, status};
 
+use crate::harness::failed_resource_reason;
 use crate::stack_lifecycle::{
     acknowledging_iam, call, create_stack, iam, member, router, wait_for_the_transition, xml_text,
+    REGION,
 };
 use crate::update_rollback_recovery::{
     parameter, parameter_value, stack_events, status_of, template,
@@ -59,8 +61,8 @@ struct Row {
     /// The status the SECOND declaration must reach.
     second_settles_to: &'static str,
     /// The identifier BOTH declarations claim, which is what the first resource must report
-    /// as its physical id — and what the second must report too, since it asked for exactly
-    /// that resource.
+    /// as its physical id — and what the second's own REFUSAL must name, since it asked for
+    /// exactly that resource.
     claimed: &'static str,
 }
 
@@ -211,11 +213,32 @@ async fn a_second_declaration_claiming_one_identifier_fails_the_resource() {
             "case {case:?}: expected A to carry the name its declaration states, got {first:?}"
         );
         if failed {
+            // Nothing was created for B: the name it claims is the instance the FIRST
+            // resource holds, so B has no physical instance of its own and the stack reports
+            // no identifier for it at all (`refused_create_leaves_no_physical_id.rs` is the
+            // suite of that rule).
             let second = physical_id(&router, row.stack, "B").await;
             assert_eq!(
-                second, row.claimed,
-                "case {case:?}: expected B's declaration to resolve to the identifier it \
-                 claims, got {second:?}"
+                second, "",
+                "case {case:?}: nothing was created for B, so the stack must report no \
+                 identifier for it, got {second:?}"
+            );
+            // What B's declaration RESOLVED to is what its own refusal NAMES: the identifier
+            // the first resource carries, never a generated one.
+            let reason = failed_resource_reason(
+                case,
+                &router,
+                REGION,
+                row.stack,
+                "B",
+                resource_status::CREATE_FAILED,
+            )
+            .await;
+            assert!(
+                reason.contains(row.claimed),
+                "case {case:?}: expected B's refusal to name the identifier it claims ({:?}), \
+                 got {reason:?}",
+                row.claimed
             );
         }
 

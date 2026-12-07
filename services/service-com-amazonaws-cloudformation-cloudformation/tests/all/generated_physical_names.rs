@@ -35,7 +35,6 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::stack_lifecycle::{
     call, create_stack, describe_stack, iam, member, router, wait_for_the_transition, xml_text,
-    xml_texts,
 };
 
 /// How many characters the unique segment of a generated name carries
@@ -261,8 +260,10 @@ fn template(declared: &[Declared<'_>]) -> String {
 
 /// The `(logical id, physical id)` pairs the stack reports.
 ///
-/// Read as the two lists `DescribeStackResources` carries, in document order: every
-/// resource of every template here has a physical id, so the pairing cannot slip.
+/// Read per REPORTED RESOURCE rather than as two lists of the whole answer, so a record that
+/// carries no `PhysicalResourceId` at all — one whose create the owning service refused, which
+/// has no physical instance to name — cannot shift the pairing of the records that do carry
+/// one.
 async fn reported_names(router: &MultiServiceRouter, stack: &str) -> Vec<(String, String)> {
     let (code, body) = call(
         router,
@@ -274,15 +275,12 @@ async fn reported_names(router: &MultiServiceRouter, stack: &str) -> Vec<(String
         code, 200,
         "DescribeStackResources({stack:?}) must answer 200, got {code}: {body}"
     );
-    let logical = xml_texts(&body, "LogicalResourceId");
-    let physical = xml_texts(&body, "PhysicalResourceId");
-    assert_eq!(
-        logical.len(),
-        physical.len(),
-        "every reported resource must carry a physical id, got {logical:?} against \
-         {physical:?}"
-    );
-    logical.into_iter().zip(physical).collect()
+    crate::stack_resources::wire_resources(&body)
+        .iter()
+        .filter_map(|resource| {
+            Some((resource.logical_id.clone()?, resource.physical_id.clone()?))
+        })
+        .collect()
 }
 
 /// `(the stack-name segment, the logical-id segment, the unique segment)` of a generated
@@ -519,35 +517,75 @@ async fn a_generated_name_is_fitted_to_the_owning_services_naming_rules() {
     names_are_fitted_to_the_owning_service("the longest stack name", &longest).await;
 }
 
+/// The `ResourceProperties` the stack's event stream reports for one logical resource —
+/// "BLOB of the properties used to create the resource", which is the document the owning
+/// service was really asked with.
+///
+/// The channel a resource whose create that service REFUSED is still read through: nothing
+/// was created for it, so it has no physical instance and no `PhysicalResourceId`
+/// (`refused_create_leaves_no_physical_id.rs` pins that), while the properties the create
+/// carried are what say the declared name reached that service as written.
+async fn created_with(
+    router: &MultiServiceRouter,
+    case: &str,
+    stack: &str,
+    logical_id: &str,
+) -> Value {
+    let (code, body) = call(router, "DescribeStackEvents", &[member("StackName", stack)]).await;
+    assert_eq!(
+        code, 200,
+        "case {case:?}: DescribeStackEvents({stack:?}) must answer 200, got {code}: {body}"
+    );
+    let blob = crate::harness::xml_blocks(&body, "member")
+        .iter()
+        .filter(|event| {
+            crate::stack_resources::element(event, "LogicalResourceId").as_deref()
+                == Some(logical_id)
+        })
+        .find_map(|event| crate::stack_resources::element(event, "ResourceProperties"))
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected an event of {logical_id} carrying its properties")
+        });
+    serde_json::from_str(&blob)
+        .unwrap_or_else(|_| panic!("case {case:?}: expected a JSON blob, got {blob:?}"))
+}
+
 #[tokio::test]
 async fn a_name_the_template_declares_is_not_fitted() {
     // The other half of the rule: a name the TEMPLATE supplied is the caller's, so it is
     // used exactly as written even where the owning service would refuse it — the refusal
     // is that service's to answer, and silently rewriting it would create a different
-    // resource than the one the template asked for. The rows differ in the declared name's
-    // case and length; the type is one this emulator records rather than provisions, so
-    // what is read back is the name CloudFormation kept.
+    // resource than the one the template asked for.
     let router = router();
     let past_the_bound = format!("declared-alarm-{}", "x".repeat(300));
-    let cases: &[(&str, &str, &str)] = &[
-        ("a short declared alarm name", "Declared", "declared-config-alarm"),
+    // `(case, logical id, the declared name, whether the owning service ACCEPTS that name)`.
+    let cases: &[(&str, &str, &str, bool)] = &[
+        (
+            "a short declared alarm name",
+            "Declared",
+            "declared-config-alarm",
+            true,
+        ),
         (
             // Upper case, which the generated-name rule lowercases for a type whose owning
             // service admits none: a DECLARED name keeps its case either way.
             "a declared alarm name carrying upper case",
             "DeclaredMixed",
             "Declared-Config-Alarm",
+            true,
         ),
         (
             // Past Amazon CloudWatch's 255 characters (`PutMetricAlarm.AlarmName`,
-            // `@length(max: 255)`): still the caller's name.
+            // `@length(max: 255)`): still the caller's name, and that service's own refusal
+            // — so this is the row whose create produces no alarm at all.
             "a declared alarm name past the bound",
             "DeclaredLong",
             &past_the_bound,
+            false,
         ),
     ];
     let mut resources = serde_json::Map::new();
-    for (_, logical_id, declared) in cases {
+    for (_, logical_id, declared, _) in cases {
         resources.insert(
             (*logical_id).to_string(),
             json!({"Type": "AWS::CloudWatch::Alarm", "Properties": {"AlarmName": declared}}),
@@ -562,7 +600,21 @@ async fn a_name_the_template_declares_is_not_fitted() {
     wait_for_the_transition().await;
 
     let reported = reported_names(&router, "declared-names").await;
-    for (case, logical_id, declared) in cases {
+    for (case, logical_id, declared, accepted) in cases {
+        // Whether the owning service took the name or refused it, the name it was ASKED with
+        // is the one the template declared — never one CloudFormation fitted.
+        let asked = created_with(&router, case, "declared-names", logical_id).await;
+        assert_eq!(
+            asked.get("AlarmName").and_then(Value::as_str),
+            Some(*declared),
+            "case {case:?}: expected the create to carry the declared name {declared:?}, got \
+             {asked}"
+        );
+        if !accepted {
+            // ...and a name that service refused created nothing, so the record carries no
+            // identifier to report.
+            continue;
+        }
         let name = reported
             .iter()
             .find(|(logical, _)| logical == logical_id)

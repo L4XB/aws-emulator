@@ -3467,6 +3467,7 @@ pub async fn reconcile(
                 reporting.failed,
                 refused,
             ));
+            forget_uncreated_identity(&mut resource, reporting);
             outcome.resources.push(resource);
             continue;
         }
@@ -3542,6 +3543,9 @@ pub async fn reconcile(
                 reporting.failed,
                 reason,
             ));
+            // The name belongs to the resource that already holds it, and nothing was created
+            // under it for THIS one.
+            forget_uncreated_identity(&mut resource, reporting);
             outcome.resources.push(resource);
             continue;
         }
@@ -3563,6 +3567,7 @@ pub async fn reconcile(
                     reporting.failed,
                     reason.to_string(),
                 ));
+                forget_uncreated_identity(&mut resource, reporting);
                 outcome.resources.push(resource);
                 continue;
             }
@@ -3624,6 +3629,7 @@ pub async fn reconcile(
                         reporting.failed,
                         handler_failure_reason(None, &refusal, &resource.physical_resource_id),
                     ));
+                    forget_uncreated_identity(&mut resource, reporting);
                     outcome.resources.push(resource);
                     continue;
                 }
@@ -3657,6 +3663,7 @@ pub async fn reconcile(
                 reporting.failed,
                 reason,
             ));
+            forget_uncreated_identity(&mut resource, reporting);
             outcome.resources.push(resource);
             continue;
         }
@@ -3674,6 +3681,7 @@ pub async fn reconcile(
                 reporting.failed,
                 reason.to_string(),
             ));
+            forget_uncreated_identity(&mut resource, reporting);
             outcome.resources.push(resource);
             continue;
         }
@@ -3880,7 +3888,7 @@ pub async fn reconcile(
                 outcome
                     .transitions
                     .push(ResourceTransition::failed(&resource, reporting.failed, reason));
-                forget_unassigned_identity(&mut resource, reporting);
+                forget_uncreated_identity(&mut resource, reporting);
                 outcome.resources.push(resource);
                 continue;
             }
@@ -4158,28 +4166,25 @@ fn name_no_instance_where_the_identifier_was_kept(
     }
 }
 
-/// Forget the identifier the naming rules computed for a resource whose FIRST create the
-/// owning service REFUSED, where the identity of its type is one that service assigns.
+/// Forget the identifier the naming rules computed for a resource whose FIRST create never
+/// produced a physical instance.
 ///
 /// `StackResource$PhysicalResourceId` is "the name or unique identifier associated with the
-/// physical instance of the resource", and for such a type the only value that is ever is the
-/// one the owning service answered with: the computed value is a STAND-IN a reference was
-/// resolved against until the create answered ([`super::template::return_values`]), and the
-/// create was refused, so no instance exists and nothing assigned an identifier for it. The
-/// resource is therefore reported with none — which is exactly what its failed EVENT already
-/// reports ([`ResourceTransition::failed`]) — rather than with an identifier that resolves to
-/// nothing in the service that would own it.
+/// physical instance of the resource", and a create that did not happen — one the owning
+/// service refused, one CloudFormation itself refused before asking anybody — made no such
+/// instance: the computed value was only a STAND-IN a reference was resolved against until the
+/// create answered ([`super::template::return_values`]), and nothing ever answered. The
+/// resource is therefore reported with NO identifier — which is exactly what its failed EVENT
+/// already reports ([`ResourceTransition::failed`]) — rather than with one that resolves to
+/// nothing in the service that would own it. That is also what tells a refused create apart
+/// from a resource that WAS created and then taken down by the rollback, which goes on
+/// reporting the identifier its create really had.
 ///
 /// Only a FIRST create, judged by the status the resource's failure is reported under: a
 /// refused REPLACEMENT leaves the resource the stack already has in place, under the identity
-/// it really carries, and that identity is not this deployment's to forget. A type whose
-/// identity CloudFormation itself decides keeps its computed name, which is the name the
-/// create was attempted under and the one a client looks for.
-fn forget_unassigned_identity(resource: &mut StoredResource, reporting: Reporting) {
+/// it really carries, and that identity is not this deployment's to forget.
+fn forget_uncreated_identity(resource: &mut StoredResource, reporting: Reporting) {
     if reporting.failed != super::resource_status::CREATE_FAILED {
-        return;
-    }
-    if !super::template::identity_is_service_assigned(&resource.resource_type) {
         return;
     }
     resource.physical_resource_id.clear();

@@ -8,8 +8,55 @@ Issue-Trace-Ids: cloudfront-create-distribution-origin-config-bounds-rejected
 Issue-Shape-Id: com.amazonaws.cloudfront#Cloudfront2020_05_31
 Issue-Key: cloudfront|CreateDistribution|2xx->2xx|$.Distribution.DistributionConfig
 Issue-Commit: c20ea590b5d8cafac06d56e7f4aa636cefcfb9cf
+Issue-Resolution: DECLINED — the echoed configuration already is the stored one, member for member; the only element that differs is the ORDER of the two Origin items, which the recording discloses and no modelled member derives, so the replay key stays still_failing (see "Resolution" below)
 
 # CloudFront CreateDistribution echoes a DistributionConfig that is not the configuration AWS reports
+
+## Resolution — the one cause was DECLINED, and no handler changed
+
+The rule this report formulates — the 201 carries "the submitted configuration AS THE SERVICE
+RESOLVED IT ... the caller's members echoed unchanged and in the order submitted, plus every
+member the service materialises on the way in" — is what the service already does, and the one
+element of the subtree that still differs from the recording is the ORDER of the two `Origin`
+items, nothing else.
+
+That was established by experiment rather than by inference. With the two origins SWAPPED in the
+stored and echoed configuration, every one of the fixture's 11 steps replays clean (the key is
+reported `fixed`); with them in the order the request stated, the create's echo is the only
+divergence the fixture reports. So every other element this report enumerates —
+`Aliases{Quantity 0}`, `DefaultRootObject ''`, each origin's `OriginPath ''`,
+`CustomHeaders{Quantity n}`, `ConnectionAttempts`, `ConnectionTimeout`,
+`OriginShield{Enabled false}`, `OriginAccessControlId ''` and `CustomOriginConfig` with
+`OriginSslProtocols{Quantity 3, TLSv1/TLSv1.1/TLSv1.2}` beside the submitted ports, protocol
+policy and timeouts; the origin group's `FailoverCriteria` statuses, its two `Members` and the
+supplied `SelectionCriteria 'default'`; and the default behaviour's `TrustedSigners`,
+`TrustedKeyGroups` and emitted method order — already agrees with the recording.
+
+The recorded REQUEST of that step states its origins as `primary` first (the origin carrying the
+one `OriginCustomHeader` and the explicit connection and timeout members) and `secondary` second
+(stating none of them); the recorded RESPONSE reports `secondary` first. The order AWS reported is
+therefore neither the submitted one nor the ascending order of the origin ids or of their domain
+names (`...origin-primary-...` sorts before `...origin-secondary-...`), and it follows from no
+member the model defines: `Origins$Items` is a list with no stated reordering, and nothing in
+`CreateDistribution`'s, `Origins`' or `Origin`'s documentation says the service permutes it. Only
+a choice with no rule behind it — reversing the caller's list, or sorting it descending —
+reproduces that order, on the evidence of this one two-element recording; the order carries no
+semantics either, since a cache behaviour resolves its target by `TargetOriginId` and never by
+position. Writing such a permutation in would be a rule fitted to the recorded instance, and it
+would contradict the order every other projection and every existing suite asserts.
+
+No refusal and no message is involved: both sides answer 201 with the member present and
+well-formed, and the status, the `ETag` and the `Location` all match.
+
+The replay key `cloudfront|CreateDistribution|2xx->2xx|$.Distribution.DistributionConfig`
+therefore remains `still_failing`. The rule itself is pinned: the ORDER half now by
+`services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/tests/all/echoed_list_order.rs`
+(`the_reported_list_order_follows_the_submitted_one` — three and four origins submitted in an
+order that is neither the one their ids sort in nor its reverse, plus two origins under an origin
+group, asserted on the create's echo, on `GetDistribution`, on `GetDistributionConfig` and again
+after an `UpdateDistribution` that submits the same elements rotated), and the per-member half by
+`tests/all/origin_connection_members.rs` (RULE 2) and `tests/all/cache_behavior_target_origin.rs`
+(RULE 2). A change that sorted, reversed or canonicalised a submitted list now fails those suites.
 
 > _Note: this issue was identified against the code base at commit `c20ea590b5d8cafac06d56e7f4aa636cefcfb9cf`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

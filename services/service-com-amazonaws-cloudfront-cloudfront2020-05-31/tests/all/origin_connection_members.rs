@@ -519,13 +519,9 @@ fn echo_rows() -> Vec<EchoRow> {
     ]
 }
 
-/// The `Origin` elements of a configuration element, in the order it carries them.
-fn echoed_origins(config: &Node) -> Vec<&Node> {
-    config
-        .at("Origins/Items")
-        .map(|items| items.children_named("Origin"))
-        .unwrap_or_default()
-}
+// The `Origin` elements of a configuration element, in the order it carries them: the one walk
+// `cache_behavior_target_origin` holds, reached from here rather than copied.
+use crate::cache_behavior_target_origin::echoed_origins;
 
 /// Hold one projection of the accepted configuration to RULE 2: every member the row stated is
 /// reported with the value it stated, and every member it left out with the value the service

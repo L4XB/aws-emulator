@@ -311,7 +311,11 @@ fn expected_members() -> Vec<(&'static str, &'static str)> {
 }
 
 /// The `Origin` elements of a configuration element, in the order it carries them.
-fn echoed_origins(config: &Node) -> Vec<&Node> {
+///
+/// `pub(crate)` so the suite that states the ORDER half of RULE 2 over a reordering write
+/// (`crate::echoed_list_order`) reads a configuration's origins through this one walk rather
+/// than carrying a copy of it.
+pub(crate) fn echoed_origins(config: &Node) -> Vec<&Node> {
     config
         .at("Origins/Items")
         .map(|items| items.children_named("Origin"))

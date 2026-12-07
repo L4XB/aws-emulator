@@ -487,7 +487,9 @@ fn revision_output(
         // (`crate::state::latest_data_point_forms`): a series belongs to the asset, so
         // a new revision neither adds to it nor drops it. Omitted for an asset nothing
         // has been imported for.
-        latest_time_series_data_point_forms_output: crate::state::latest_data_point_forms(asset),
+        latest_time_series_data_point_forms_output: crate::state::latest_data_point_forms(
+            domain, asset,
+        ),
         prediction_configuration: revision.prediction_configuration.as_ref().map(|config| {
             PredictionConfiguration {
                 business_name_generation: config.business_name_generation.as_ref().map(

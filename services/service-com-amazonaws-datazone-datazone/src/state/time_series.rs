@@ -20,6 +20,11 @@
 //! under its name and is gone once the form is deleted, so a read addressing a form name
 //! the entity has no series for is a miss ([`time_series_form_not_found_message`]) rather
 //! than an empty answer.
+//!
+//! The same stored content is rendered TWO ways, decided by the form type the point names:
+//! complete by the read of one data point, and as the SUMMARY of the point — the members
+//! that type marks as summarised ([`summary_content_of`]) — by the post that imports it
+//! and by every operation that reports a summary form of a series.
 
 use std::collections::BTreeMap;
 
@@ -34,7 +39,8 @@ pub const TIME_SERIES_ENTITY_TYPE_LISTING: &str = "LISTING";
 /// `contentSummary`'s modelled `@length` ceiling (smithy_query
 /// shape="TimeSeriesDataPointSummaryFormOutput" member="contentSummary": max 20000),
 /// which is a fraction of what `content` itself admits (max 500000) — so the summary a
-/// listing reports is the stored content cut to this many characters.
+/// listing reports is the point's summary content ([`summary_content_of`]) cut to this
+/// many characters.
 pub const CONTENT_SUMMARY_MAX_LEN: usize = 20_000;
 
 /// How many time series FORMS this emulator keeps for one entity.
@@ -114,8 +120,7 @@ impl TimeSeriesDataPoint {
     }
 
     /// This point as the modelled `TimeSeriesDataPointFormOutput` — the full form, with
-    /// its content — which is what the post that imports one and
-    /// `GetTimeSeriesDataPoint` both report.
+    /// its COMPLETE content — which is what `GetTimeSeriesDataPoint` reports.
     #[must_use]
     pub fn form_output(&self) -> crate::ops::types::TimeSeriesDataPointFormOutput {
         crate::ops::types::TimeSeriesDataPointFormOutput {
@@ -128,17 +133,38 @@ impl TimeSeriesDataPoint {
         }
     }
 
-    /// This point as the modelled `TimeSeriesDataPointSummaryFormOutput` — the form with
-    /// its content SUMMARISED ([`CONTENT_SUMMARY_MAX_LEN`]) — which is what a listing of
-    /// the series and the latest-points member of an entity read both report.
+    /// This point as the modelled `TimeSeriesDataPointFormOutput` with its content
+    /// SUMMARISED ([`summary_content_of`]) — which is what the post that imports it
+    /// reports, and what tells that answer from the complete form a read of the point
+    /// serves.
     #[must_use]
-    pub fn summary_output(&self) -> crate::ops::types::TimeSeriesDataPointSummaryFormOutput {
+    pub fn posted_form_output(
+        &self,
+        domain: &Domain,
+    ) -> crate::ops::types::TimeSeriesDataPointFormOutput {
+        crate::ops::types::TimeSeriesDataPointFormOutput {
+            content: summary_content_of(domain, self),
+            ..self.form_output()
+        }
+    }
+
+    /// This point as the modelled `TimeSeriesDataPointSummaryFormOutput` — the form with
+    /// its content summarised the same way ([`summary_content_of`]), within the member's
+    /// own ceiling ([`CONTENT_SUMMARY_MAX_LEN`]) — which is what a listing of the series
+    /// and the latest-points member of an entity read both report.
+    #[must_use]
+    pub fn summary_output(
+        &self,
+        domain: &Domain,
+    ) -> crate::ops::types::TimeSeriesDataPointSummaryFormOutput {
         crate::ops::types::TimeSeriesDataPointSummaryFormOutput {
             form_name: self.form_name.clone(),
             type_identifier: self.type_identifier.clone(),
             type_revision: Some(self.type_revision.clone()),
             timestamp: date_time(self.timestamp_ms),
-            content_summary: self.content.as_deref().map(content_summary),
+            content_summary: summary_content_of(domain, self)
+                .as_deref()
+                .map(content_summary),
             id: Some(self.id.clone()),
         }
     }
@@ -229,11 +255,14 @@ impl EntityTimeSeries {
     /// member="latestTimeSeriesDataPointFormsOutput"), as the summary form each is
     /// reported with.
     #[must_use]
-    pub fn latest_forms(&self) -> Vec<crate::ops::types::TimeSeriesDataPointSummaryFormOutput> {
+    pub fn latest_forms(
+        &self,
+        domain: &Domain,
+    ) -> Vec<crate::ops::types::TimeSeriesDataPointSummaryFormOutput> {
         self.forms
             .values()
             .filter_map(|series| series.values().next_back())
-            .map(TimeSeriesDataPoint::summary_output)
+            .map(|point| point.summary_output(domain))
             .collect()
     }
 
@@ -280,9 +309,10 @@ impl EntityTimeSeries {
 /// a read and a revision cannot describe one asset's series differently.
 #[must_use]
 pub fn latest_data_point_forms(
+    domain: &Domain,
     asset: &Asset,
 ) -> Option<Vec<crate::ops::types::TimeSeriesDataPointSummaryFormOutput>> {
-    let latest = asset.time_series.latest_forms();
+    let latest = asset.time_series.latest_forms(domain);
     (!latest.is_empty()).then_some(latest)
 }
 
@@ -360,6 +390,48 @@ pub fn form_type_not_registered_message(domain_id: &str, form_type_name: &str) -
 #[must_use]
 pub fn content_summary(content: &str) -> String {
     content.chars().take(CONTENT_SUMMARY_MAX_LEN).collect()
+}
+
+/// The content of `point` as the SUMMARY of the point: the document holding just the
+/// members its form type marks as summarised ([`super::summary_content`]).
+///
+/// What the post that imports a point and every summary form of a series report, against
+/// the complete document a read of the point serves — the same stored content, rendered by
+/// the form type the point names rather than by the operation.
+///
+/// The content stands UNPROJECTED when there is nothing to project it onto: a form type
+/// neither the domain nor the service has a model for, a revision of it the store no longer
+/// holds, a model no member set could be read from, or a content that is not a document of
+/// members. A point that carries no content at all summarises to none.
+#[must_use]
+pub fn summary_content_of(domain: &Domain, point: &TimeSeriesDataPoint) -> Option<String> {
+    let content = point.content.as_deref()?;
+    let Some((name, model)) = form_type_model(domain, &point.type_identifier, &point.type_revision)
+    else {
+        return Some(content.to_string());
+    };
+    Some(
+        super::summary_content(name, model, content).unwrap_or_else(|| content.to_string()),
+    )
+}
+
+/// The model of the form type a data point's content is an instance of: the revision the
+/// point was imported at, of the form type the domain holds under the name the point's
+/// `typeIdentifier` resolves to, else the model of the form type the SERVICE defines under
+/// that name ([`super::managed_form_type`]) — a type in its namespace is registered in
+/// every domain whether or not a record of it is stored.
+fn form_type_model<'a>(
+    domain: &'a Domain,
+    type_identifier: &str,
+    type_revision: &str,
+) -> Option<(&'a str, &'a str)> {
+    let name = super::form_type_reference_name(type_identifier);
+    match domain.form_types.get(name) {
+        Some(form_type) => form_type
+            .revision(type_revision)
+            .map(|revision| (form_type.name.as_str(), revision.model_smithy.as_str())),
+        None => super::managed_form_type(name).map(|managed| (managed.name, managed.model_smithy)),
+    }
 }
 
 /// The pagination token a page of a series ends with: the cursor of the last point it

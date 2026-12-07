@@ -11,6 +11,11 @@
 //! member of `TimeSeriesEntityType` alone: a listing is the catalog's record of an
 //! entity, not where its series lives, so a call addressing one is refused.
 //!
+//! Each form this call answers with carries the point's content SUMMARISED by the form
+//! type the point names (`crate::state::summary_content_of`) — the members that type
+//! marks as summarised and no others. The complete posted document is stored, and
+//! `GetTimeSeriesDataPoint` is what serves it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -289,7 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     forms: Some(
                         already
                             .iter()
-                            .map(|point| point.form_output())
+                            .map(|point| point.posted_form_output(domain))
                             .collect::<Vec<_>>(),
                     ),
                 });
@@ -382,6 +387,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             asset.time_series.import(point);
         }
 
+        // The response is read back off the stored series, through the DOMAIN: how a
+        // point's content is rendered is decided by the form type the point names, which
+        // is a record of the domain, so both are read here rather than while the series
+        // was being written.
+        let Some(domain) = store.domains.get(&input.domain_identifier) else {
+            return Err(PostTimeSeriesDataPointsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store lost the domain mid-request".to_string(),
+                },
+            )
+            .into());
+        };
+        let asset = time_series_entity(domain, &input.entity_identifier).ok_or_else(|| {
+            PostTimeSeriesDataPointsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store lost the entity mid-request".to_string(),
+                },
+            )
+        })?;
+
         let mut forms = Vec::with_capacity(imported.len());
         for (form_name, cursor) in &imported {
             let stored = asset
@@ -394,7 +419,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     )
                 })?;
-            forms.push(stored.form_output());
+            // The post answers each form with its content SUMMARISED by the form type
+            // the point names (`crate::state::summary_content_of`): the complete document
+            // is what a read of the data point serves.
+            forms.push(stored.posted_form_output(domain));
         }
         Ok(PostTimeSeriesDataPointsOutput {
             domain_id: Some(asset.domain_id.clone()),

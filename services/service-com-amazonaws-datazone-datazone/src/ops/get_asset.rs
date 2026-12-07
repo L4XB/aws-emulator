@@ -282,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`crate::state::latest_data_point_forms`); omitted for an asset nothing
             // has been imported for.
             latest_time_series_data_point_forms_output: crate::state::latest_data_point_forms(
-                asset,
+                domain, asset,
             ),
             // The asset's most recent ownership transfer, as the asset records it: the
             // member is omitted for an asset that has never had one.

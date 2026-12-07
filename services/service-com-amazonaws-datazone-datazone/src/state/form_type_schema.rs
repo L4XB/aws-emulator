@@ -1,19 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The SCHEMA of a metadata form type: which members the type declares, and how a form
-//! instance whose content document carries a member the type does not declare is refused.
+//! The SCHEMA of a metadata form type: which members the type declares, which of them it
+//! marks as summarised, and how a form instance whose content document carries a member
+//! the type does not declare is refused.
 //!
 //! A metadata form is an instance OF a form type, and the type's model is the schema of
 //! that instance: `CreateFormType` takes a Smithy structure as the type's `model.smithy`
 //! (smithy_query shape="Model" — `smithy` is the union's only member) and a read of the
 //! type reports that same structure back, so the members the structure declares are the
 //! members an instance may carry. Nothing in the model text is interpreted beyond those
-//! member NAMES: the schema of a member's TARGET shape is not part of a form type's
-//! stored model, so only the top level of a content document is decided here.
+//! member names and the TRAITS annotating them: the schema of a member's TARGET shape is
+//! not part of a form type's stored model, so only the top level of a content document is
+//! decided here.
 //!
 //! The service reports a document carrying an undeclared member as a schema violation
 //! against the form's node of the schema ([`form_schema_node`]), and a violation is
 //! refused BEFORE anything is stored, so a refused call leaves the store as it was.
+//!
+//! A time series form type also marks which of its members are SUMMARISED
+//! ([`SUMMARY_MEMBER_TRAIT`]), and that marking is what decides the summary document of a
+//! form instance ([`summary_content`]) — the projection of the stored content the
+//! operations that report a summary of a data point serve.
 
 use std::collections::BTreeSet;
 
@@ -76,6 +83,18 @@ fn unqualified_name(form_type_name: &str) -> &str {
         .unwrap_or(form_type_name)
 }
 
+/// The trait DataZone annotates a time series form type's SUMMARISED members with, as a
+/// read of such a type reports it in its `model.smithy`: the members it marks are the ones
+/// a summary of a data point of that form carries, and the members it does not mark are
+/// served only by a read of the whole data point.
+///
+/// SOURCE: the trait is DataZone's own (it is not declared by the service model, which
+/// models the form-type API rather than the traits a form type's model may use); it is the
+/// annotation the user guide documents for the summarised attributes of a time series form
+/// and the one the service's own data quality form type carries
+/// ([`super::MANAGED_FORM_TYPES`]).
+pub const SUMMARY_MEMBER_TRAIT: &str = "amazon.datazone#timeSeriesSummary";
+
 /// The members the form type's model declares, when the model declares a structure to read
 /// them from.
 ///
@@ -90,13 +109,73 @@ pub fn declared_form_members(
     expected_structure: &str,
     model_smithy: &str,
 ) -> Option<BTreeSet<String>> {
-    let bodies = structure_bodies(model_smithy);
-    let body = bodies
+    let body = form_structure_body(expected_structure, model_smithy)?;
+    let mut members = BTreeSet::new();
+    read_statements(body, |statement| {
+        if let Some(member) = statement.member {
+            members.insert(member.to_string());
+        }
+    })?;
+    Some(members)
+}
+
+/// The members the form type's model marks as SUMMARISED ([`SUMMARY_MEMBER_TRAIT`]), when
+/// the model declares a structure to read them from.
+///
+/// An EMPTY set for a readable model that marks none: the type then has no summarised
+/// member, which is a member set the summary of its forms holds nothing from, as distinct
+/// from the `None` of a model no member set at all could be read from.
+#[must_use]
+pub fn summary_form_members(
+    expected_structure: &str,
+    model_smithy: &str,
+) -> Option<BTreeSet<String>> {
+    let body = form_structure_body(expected_structure, model_smithy)?;
+    let mut members = BTreeSet::new();
+    read_statements(body, |statement| {
+        if let Some(member) = statement.member {
+            if statement.annotated_with(SUMMARY_MEMBER_TRAIT) {
+                members.insert(member.to_string());
+            }
+        }
+    })?;
+    Some(members)
+}
+
+/// `content` as the SUMMARY document of the form type it is an instance of: the JSON
+/// object holding just those of its members the type marks as summarised
+/// ([`summary_form_members`]), each with the value the stored document carries for it.
+///
+/// `None` when there is nothing to project onto — a model no member set could be read from
+/// ([`declared_form_members`]), or a content that is not a document of members — so the
+/// stored content stands as it is instead of being replaced by a projection that was never
+/// computed. A type that declares members but marks none as summarised projects onto the
+/// EMPTY document, which is the summary of a form whose type summarises nothing.
+#[must_use]
+pub fn summary_content(form_type_name: &str, model_smithy: &str, content: &str) -> Option<String> {
+    let summarised = summary_form_members(unqualified_name(form_type_name), model_smithy)?;
+    let document: serde_json::Value = serde_json::from_str(content).ok()?;
+    let members = document.as_object()?;
+    let projected: serde_json::Map<String, serde_json::Value> = members
         .iter()
-        .find(|(name, _)| *name == expected_structure)
-        .or_else(|| bodies.first())?
-        .1;
-    declared_members(body)
+        .filter(|(member, _)| summarised.contains(member.as_str()))
+        .map(|(member, value)| (member.clone(), value.clone()))
+        .collect();
+    serde_json::to_string(&serde_json::Value::Object(projected)).ok()
+}
+
+/// The body of the structure a form of this type is an instance of: the one named after the
+/// form type, else the first the model declares (the others are the shapes its members
+/// target).
+fn form_structure_body<'a>(expected_structure: &str, model_smithy: &'a str) -> Option<&'a str> {
+    let bodies = structure_bodies(model_smithy);
+    Some(
+        bodies
+            .iter()
+            .find(|(name, _)| *name == expected_structure)
+            .or_else(|| bodies.first())?
+            .1,
+    )
 }
 
 /// The `ValidationException` message a form whose content document carries a member its
@@ -269,19 +348,46 @@ impl Quoting {
     }
 }
 
-/// The member names a structure's body declares.
+/// One statement of a structure's body: its whole text, and the member it declares when it
+/// declares one.
 ///
-/// A member is `name: Target`, optionally preceded by trait annotations, and the members
-/// are separated by a newline or a comma; a trait's own arguments are nested, so only a
-/// separator and a `:` at the body's own level are read. A statement that carries no
-/// member name — a trait on a line of its own, a comment, a blank line — contributes
-/// nothing, and a body nesting deeper than [`MAX_MODEL_NESTING`] states no member set at
-/// all (`None`), so the content of a form naming it is checked against nothing. A quoted
-/// span is text, so nothing in it separates or nests ([`Quoting`]).
-fn declared_members(body: &str) -> Option<BTreeSet<String>> {
-    let mut members = BTreeSet::new();
+/// A member is `name: Target`, optionally preceded by trait annotations; the statements are
+/// separated by a newline or a comma, so a trait on a line of its own is a statement that
+/// declares NO member and annotates the next one that does ([`Statement::annotated_with`]).
+#[derive(Debug, Clone, Copy)]
+struct Statement<'a> {
+    text: &'a str,
+    member: Option<&'a str>,
+    /// The statements standing between the previous member and this one — a trait on a line
+    /// of its own is one of them — so the traits ahead of a member are read with it. Filled
+    /// by [`read_statements`], which is what sees the run.
+    leading: &'a str,
+}
+
+impl<'a> Statement<'a> {
+    /// Whether the traits annotating this statement's member apply `trait_id`: the traits in
+    /// the statement itself, and those of the trait-only statements standing ahead of it.
+    fn annotated_with(&self, trait_id: &str) -> bool {
+        applies_trait(self.text, trait_id) || applies_trait(self.leading, trait_id)
+    }
+}
+
+/// Hand every statement a structure's body holds to `read`, in the order the body declares
+/// them, each with the run of trait-only statements standing ahead of it.
+///
+/// ONE pass over the body, keeping NOTHING: a reading of the body holds only what it takes
+/// from a statement, so the memory one model costs is the member set it states and not the
+/// text it is written in. A trait's own arguments are nested, so only a separator and a `:`
+/// at the body's own level are read, and a body nesting deeper than [`MAX_MODEL_NESTING`]
+/// states no statements at all (`None`), so the content of a form naming it is checked
+/// against nothing. A quoted span is text, so nothing in it separates or nests
+/// ([`Quoting`]).
+fn read_statements<'a>(body: &'a str, mut read: impl FnMut(Statement<'a>)) -> Option<()> {
     let mut depth = 0usize;
     let mut statement_at = 0usize;
+    // Where the run of statements that have declared no member since the last one did
+    // begins, so each member's statement carries the traits standing ahead of it.
+    let mut leading_at = 0usize;
     let mut colon_at: Option<usize> = None;
     let mut quoting = Quoting::default();
     for (at, character) in body.char_indices() {
@@ -298,19 +404,84 @@ fn declared_members(body: &str) -> Option<BTreeSet<String>> {
             '}' | ']' | ')' => depth = depth.saturating_sub(1),
             ':' if depth == 0 && colon_at.is_none() => colon_at = Some(at),
             '\n' | ',' if depth == 0 => {
-                if let Some(member) = member_name(body, statement_at, colon_at) {
-                    members.insert(member.to_string());
+                let statement = statement_of(body, statement_at, leading_at, colon_at, at);
+                if statement.member.is_some() {
+                    leading_at = at + character.len_utf8();
                 }
+                read(statement);
                 statement_at = at + character.len_utf8();
                 colon_at = None;
             }
             _ => {}
         }
     }
-    if let Some(member) = member_name(body, statement_at, colon_at) {
-        members.insert(member.to_string());
+    read(statement_of(
+        body,
+        statement_at,
+        leading_at,
+        colon_at,
+        body.len(),
+    ));
+    Some(())
+}
+
+/// One statement of `body`, spanning `statement_at..end`, with the run of statements that
+/// have declared no member since `leading_at` as the traits standing ahead of it.
+fn statement_of(
+    body: &str,
+    statement_at: usize,
+    leading_at: usize,
+    colon_at: Option<usize>,
+    end: usize,
+) -> Statement<'_> {
+    Statement {
+        text: &body[statement_at..end],
+        member: member_name(body, statement_at, colon_at),
+        leading: &body[leading_at..statement_at],
     }
-    Some(members)
+}
+
+/// Whether `text` applies the trait `trait_id` — written as the id itself or with the
+/// namespace the IDL lets a `use` statement drop, so `@amazon.datazone#aTrait` and
+/// `@aTrait` are the same application.
+///
+/// A `@` inside a QUOTED span is text (a documentation trait may carry one), so quoted
+/// spans are walked past rather than read as applications ([`Quoting`]).
+fn applies_trait(text: &str, trait_id: &str) -> bool {
+    let wanted = trait_shorthand(trait_id);
+    let mut quoting = Quoting::default();
+    for (at, character) in text.char_indices() {
+        if quoting.consumes(character) {
+            continue;
+        }
+        if character != '@' {
+            continue;
+        }
+        let rest = &text[at + character.len_utf8()..];
+        let len = rest
+            .find(|c: char| !is_trait_id_char(c))
+            .unwrap_or(rest.len());
+        if len > 0 && trait_shorthand(&rest[..len]) == wanted {
+            return true;
+        }
+    }
+    false
+}
+
+/// A trait id's own name, without the namespace a qualified application carries: what an
+/// application written with the namespace and one written without it have in common.
+fn trait_shorthand(trait_id: &str) -> &str {
+    let after_namespace = trait_id.rsplit('#').next().unwrap_or(trait_id);
+    after_namespace
+        .split('.')
+        .next_back()
+        .unwrap_or(after_namespace)
+}
+
+/// Whether `c` may appear in a trait's id — a shape id, i.e. a name, the `.` of a namespace
+/// and the `#` that separates the two.
+fn is_trait_id_char(c: char) -> bool {
+    is_name_char(c) || c == '.' || c == '#'
 }
 
 /// The member one statement of a structure body declares: the last word before the
@@ -356,6 +527,124 @@ mod tests {
             members.iter().map(String::as_str).collect::<Vec<_>>(),
             vec!["region", "tableName"],
             "a trait's arguments are not members, got {members:?}"
+        );
+    }
+
+    /// The summarised members of a model are the ones its text ANNOTATES, however the
+    /// annotation is written: on a line of its own, inline ahead of the member, beside
+    /// another trait, or with the namespace a `use` statement lets the IDL drop. A trait
+    /// NAME inside a quoted span is text, and a trait annotating one member does not reach
+    /// the next.
+    #[test]
+    fn the_summarised_members_are_the_annotated_ones() {
+        for (label, model, expected) in [
+            (
+                "the service's own data quality form type",
+                super::super::managed_form_type("amazon.datazone.DataQualityResultFormType")
+                    .expect("the service defines the data quality form type")
+                    .model_smithy
+                    .to_string(),
+                vec!["evaluationsCount", "passingPercentage"],
+            ),
+            (
+                "an annotation inline ahead of its member",
+                "structure Inline {\n    @amazon.datazone#timeSeriesSummary rows: Integer\n    note: String\n}".to_string(),
+                vec!["rows"],
+            ),
+            (
+                "an annotation beside another trait",
+                "structure Beside {\n    @amazon.datazone#searchable\n    @amazon.datazone#timeSeriesSummary\n    rows: Integer\n\n    note: String\n}".to_string(),
+                vec!["rows"],
+            ),
+            (
+                "the annotation written without its namespace",
+                "structure Short {\n    @timeSeriesSummary\n    rows: Integer\n\n    note: String\n}".to_string(),
+                vec!["rows"],
+            ),
+            (
+                "members separated by commas",
+                "structure Commas { @amazon.datazone#timeSeriesSummary rows: Integer, note: String }".to_string(),
+                vec!["rows"],
+            ),
+            (
+                "the trait NAME inside a documentation trait",
+                "structure Quoted {\n    @documentation(\"not @amazon.datazone#timeSeriesSummary\")\n    rows: Integer\n}".to_string(),
+                Vec::new(),
+            ),
+            (
+                "a model that annotates nothing",
+                "structure Plain {\n    rows: Integer\n}".to_string(),
+                Vec::new(),
+            ),
+        ] {
+            let structure = model
+                .split_whitespace()
+                .nth(1)
+                .expect("the model names its structure")
+                .to_string();
+            let summarised = summary_form_members(&structure, &model)
+                .unwrap_or_else(|| panic!("case {label:?}: the model declares a structure"));
+            assert_eq!(
+                summarised.iter().map(String::as_str).collect::<Vec<_>>(),
+                expected,
+                "case {label:?}: expected the summarised members {expected:?}, got {summarised:?}"
+            );
+        }
+    }
+
+    /// The summary document of a form instance holds exactly the members its type marks as
+    /// summarised and that the stored content carries, in the order the stored document
+    /// declares them — whatever else that document carries. Content there is nothing to
+    /// project (not a document of members) states no projection, so the stored content
+    /// stands.
+    #[test]
+    fn the_summary_document_holds_only_the_summarised_members() {
+        let model = super::super::managed_form_type("amazon.datazone.DataQualityResultFormType")
+            .expect("the service defines the data quality form type")
+            .model_smithy;
+        for (label, content, expected) in [
+            (
+                "every member of the form",
+                "{\"evaluations\":[{\"status\":\"PASS\"}],\"passingPercentage\":100.0,\"evaluationsCount\":1}",
+                Some("{\"passingPercentage\":100.0,\"evaluationsCount\":1}"),
+            ),
+            (
+                "one summarised member only",
+                "{\"evaluationsCount\":7}",
+                Some("{\"evaluationsCount\":7}"),
+            ),
+            (
+                "no summarised member at all",
+                "{\"evaluations\":[]}",
+                Some("{}"),
+            ),
+            ("an empty document", "{}", Some("{}")),
+            ("content that is not a document of members", "not json", None),
+        ] {
+            assert_eq!(
+                summary_content("amazon.datazone.DataQualityResultFormType", model, content)
+                    .as_deref(),
+                expected,
+                "case {label:?}: expected the summary {expected:?}, got {:?}",
+                summary_content("amazon.datazone.DataQualityResultFormType", model, content)
+            );
+        }
+        // A type that declares members but marks none summarises to the empty document,
+        // which is distinct from a model no member set could be read from at all.
+        assert_eq!(
+            summary_content(
+                "QualityMetricsForm",
+                "structure QualityMetricsForm {\n    score: Double\n}",
+                "{\"score\":0.5}"
+            )
+            .as_deref(),
+            Some("{}"),
+            "a type that marks no member summarises to the empty document"
+        );
+        assert_eq!(
+            summary_content("Unreadable", "", "{\"score\":0.5}"),
+            None,
+            "a model no member set could be read from states no projection"
         );
     }
 

@@ -81,8 +81,9 @@ pub use time_series::*;
 mod managed_form_types;
 pub use managed_form_types::*;
 
-/// The SCHEMA of a metadata form type: the members its stored model declares, and the
-/// refusal a form instance whose content carries a member the type does not declare is due.
+/// The SCHEMA of a metadata form type: the members its stored model declares, which of them
+/// it marks as summarised, and the refusal a form instance whose content carries a member
+/// the type does not declare is due.
 /// A concern of its own, so it lives in its own module beside this one; everything it
 /// declares is re-exported here, so a handler reaches it as `crate::state::…` like the rest
 /// of the store.

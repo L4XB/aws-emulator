@@ -12,7 +12,9 @@
 //!
 //! 1. A post imports every form the request listed, mints an id for each, and the series
 //!    it stored is what a read of the point, a listing of the form and the asset's own
-//!    read report afterwards.
+//!    read report afterwards. A post and a listing report the point's SUMMARY content, a
+//!    read of the point the complete document ([`crate::time_series_summary_projection`]
+//!    is the suite about that projection itself).
 //! 2. A form's type has to be registered: a type the domain holds — including the ones
 //!    the service defines in its own `amazon.datazone.` namespace, which every domain is
 //!    created holding — or another name in that namespace. Anything else is
@@ -163,6 +165,37 @@ fn reported(answer: &Value, member_name: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// The members each form type these cases name marks as SUMMARISED — the members its
+/// `model.smithy` annotates `@amazon.datazone#timeSeriesSummary`. The service-defined data
+/// quality type marks `passingPercentage` and `evaluationsCount` (the model `GetFormType`
+/// reports for it); the type the fixture registers marks none of its own.
+fn summarised_members(type_identifier: &str) -> &'static [&'static str] {
+    if type_identifier == SERVICE_FORM_TYPE {
+        &["passingPercentage", "evaluationsCount"]
+    } else {
+        &[]
+    }
+}
+
+/// What a post answers as one form's `content`, and what a listing summarises: the posted
+/// document projected onto its form type's summarised members. Content that is not a
+/// document of members at all cannot be projected, so it stands as posted; a form that
+/// carries no content reports none.
+fn posted_summary(form: &Value) -> String {
+    let Some(content) = form.get("content").and_then(Value::as_str) else {
+        return "<absent>".to_string();
+    };
+    let Ok(Value::Object(document)) = serde_json::from_str::<Value>(content) else {
+        return content.to_string();
+    };
+    let summarised = summarised_members(&member(form, "typeIdentifier"));
+    let projected: serde_json::Map<String, Value> = document
+        .into_iter()
+        .filter(|(name, _)| summarised.contains(&name.as_str()))
+        .collect();
+    Value::Object(projected).to_string()
+}
+
 /// One accepted post. The rows differ along what the rule generalises over: how many
 /// forms one request carries, which registered form type each names, whether it pins a
 /// `typeRevision`, whether it carries content at all and how long that content is.
@@ -292,7 +325,9 @@ async fn posted_data_points_are_persisted_and_served_by_every_read() {
             );
             // Every member of the imported form is reported as the request set it, and
             // `typeRevision` is filled with the revision the named type is at when the
-            // request pinned none.
+            // request pinned none. `content` is the point's SUMMARY — the members its form
+            // type marks as summarised — which is what tells a post's answer from the
+            // complete document a read of the point serves.
             let expected_revision = member(asked_form, "typeRevision");
             let expected_revision = if expected_revision == "<absent>" {
                 "1".to_string()
@@ -312,7 +347,7 @@ async fn posted_data_points_are_persisted_and_served_by_every_read() {
                     member(asked_form, "typeIdentifier"),
                     expected_revision,
                     instant(asked_form),
-                    member(asked_form, "content"),
+                    posted_summary(asked_form),
                 ),
                 "case {:?}: form {form_name}: the post must report the form it stored, got {answered_form:?}",
                 case.label
@@ -362,7 +397,7 @@ async fn posted_data_points_are_persisted_and_served_by_every_read() {
                 case.label
             );
 
-            // And the listing of that form reports it, with the content SUMMARISED to
+            // And the listing of that form reports it, with the point's SUMMARY cut to
             // what the member admits.
             let listed = dz
                 .call("GET", &format!("{points}?formName={form_name}"), None)
@@ -387,17 +422,16 @@ async fn posted_data_points_are_persisted_and_served_by_every_read() {
                         case.label
                     )
                 });
-            let expected_summary = match asked_form.get("content").and_then(Value::as_str) {
-                Some(content) if content.len() > CONTENT_SUMMARY_MAX => {
-                    content[..CONTENT_SUMMARY_MAX].to_string()
-                }
-                Some(content) => content.to_string(),
-                None => "<absent>".to_string(),
+            let summary = posted_summary(asked_form);
+            let expected_summary = if summary.len() > CONTENT_SUMMARY_MAX {
+                summary[..CONTENT_SUMMARY_MAX].to_string()
+            } else {
+                summary
             };
             assert_eq!(
                 member(item, "contentSummary"),
                 expected_summary,
-                "case {:?}: form {form_name}: the summary must be the stored content within its own length, got {} characters",
+                "case {:?}: form {form_name}: the summary must be the point's summary content within its own length, got {} characters",
                 case.label,
                 member(item, "contentSummary").len()
             );

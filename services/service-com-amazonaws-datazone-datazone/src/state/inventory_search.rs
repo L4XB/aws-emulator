@@ -216,7 +216,7 @@ pub fn inventory_entries(
         SEARCH_SCOPE_ASSET => domain
             .assets
             .values()
-            .filter_map(|asset| asset_entry(asset, additional))
+            .filter_map(|asset| asset_entry(domain, asset, additional))
             .collect(),
         SEARCH_SCOPE_GLOSSARY => domain.glossaries.values().map(glossary_entry).collect(),
         SEARCH_SCOPE_GLOSSARY_TERM => domain
@@ -233,7 +233,7 @@ pub fn inventory_entries(
 
 /// One asset as a searchable entry, read at its latest revision — the revision `GetAsset`
 /// reports when a call names none, so a search and that read describe one asset alike.
-fn asset_entry(asset: &Asset, additional: &[String]) -> Option<InventoryEntry> {
+fn asset_entry(domain: &Domain, asset: &Asset, additional: &[String]) -> Option<InventoryEntry> {
     let revision = asset.latest_revision()?;
     let first = asset.first_revision().unwrap_or(revision);
     let wants_forms = additional.iter().any(|a| a == ADDITIONAL_ATTRIBUTE_FORMS);
@@ -247,7 +247,7 @@ fn asset_entry(asset: &Asset, additional: &[String]) -> Option<InventoryEntry> {
         // `GetAsset` reports it.
         read_only_forms_output: wants_forms.then(Vec::new),
         latest_time_series_data_point_forms_output: wants_series
-            .then(|| latest_data_point_forms(asset))
+            .then(|| latest_data_point_forms(domain, asset))
             .flatten(),
         match_rationale: None,
     });

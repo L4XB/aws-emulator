@@ -313,7 +313,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 break;
             }
             last_cursor = Some(point.cursor());
-            items.push(point.summary_output());
+            // `contentSummary` is the point's content SUMMARISED by the form type it names
+            // (`crate::state::summary_content_of`), within the member's own ceiling.
+            items.push(point.summary_output(domain));
         }
 
         Ok(ListTimeSeriesDataPointsOutput {

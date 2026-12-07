@@ -781,3 +781,181 @@ async fn a_live_instance_reaches_the_dataset_familys_own_answers() {
         );
     }
 }
+
+/// The sentence a call addressed to a namespace this instance's data lake does not hold is
+/// refused with, written out HERE rather than read from the crate so a drift in the
+/// handlers' wording fails this suite instead of travelling with it.
+///
+/// Its FIXED text is "Namespace " and " not exist"; its only variable part is the namespace
+/// the request addressed — the namespace `@httpLabel` of the URI. The `instanceId`, though
+/// part of the resource identity, is not in it.
+fn namespace_not_found_sentence(namespace: &str) -> String {
+    format!("Namespace {namespace} not exist")
+}
+
+/// The routes of the dataset family whose answer is decided by the NAMESPACE the request
+/// addresses: a create of a dataset in it, and a listing of the datasets in it. (The
+/// per-dataset reads answer about the dataset their triple names, which the suite above
+/// covers.) Each entry is the operation, its method, its URI as the model's `http` trait
+/// spells it, and a body the model admits, so each request reaches its handler.
+fn namespace_decided_dataset_routes(
+    instance_id: &str,
+    namespace: &str,
+    dataset: &str,
+) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
+    vec![
+        (
+            "CreateDataLakeDataset",
+            "PUT",
+            dataset_path(instance_id, namespace, dataset),
+            Some(json!({ "schema": minimal_schema() })),
+        ),
+        (
+            "ListDataLakeDatasets",
+            "GET",
+            format!("/api/datalake/instance/{instance_id}/namespaces/{namespace}/datasets"),
+            None,
+        ),
+    ]
+}
+
+/// RULE: a call addressed to a namespace the instance's data lake does not hold is refused
+/// `ResourceNotFoundException` (404) with ONE sentence — "Namespace <name> not exist",
+/// interpolating only the namespace the request addressed and never the `instanceId` —
+/// whichever operation of this service was called, so a dataset create, a dataset listing
+/// and a namespace read of the same absent namespace answer the same body.
+#[tokio::test]
+async fn an_absent_namespace_is_refused_with_one_sentence_whichever_operation_asks() {
+    let emulator = Emulator::new();
+    let first = emulator.create_instance("first").await;
+    let second = emulator.create_instance("second").await;
+    // A namespace ONE instance holds: still absent from the other, so the refusal is about
+    // the data lake the request addressed and not about the name on its own.
+    let (status, body) = emulator.create_namespace(&first, "orders").await;
+    assert_eq!(
+        status, 200,
+        "the namespace of the first instance must be created first, got {status} with {body}"
+    );
+
+    // Namespace names spanning the modelled `DataLakeNamespaceName` shape — `@length` 1..50
+    // and `@pattern ^[a-z0-9_]+$` (source: the `namespace` member of
+    // `CreateDataLakeDatasetRequest`) — none of which either instance holds: a single
+    // character, a word, digits and underscores, and the 50-character upper bound.
+    let absent_namespaces: Vec<(&str, String)> = vec![
+        ("single character", "n".to_string()),
+        ("a word nobody created", "shipments".to_string()),
+        ("digits and underscores", "zone_42_raw".to_string()),
+        (
+            "name at the modelled 50-character maximum",
+            format!("z{}", "_9".repeat(24) + "0"),
+        ),
+    ];
+    // Dataset names spanning `DataLakeDatasetName` (`@length` 1..75, `^[a-z0-9_]+$`): what
+    // the create addresses inside the namespace never changes this refusal.
+    let dataset_names: Vec<(&str, String)> = vec![
+        ("single character", "d".to_string()),
+        ("underscored name", "order_line_items_2024".to_string()),
+        // 75 characters: `DataLakeDatasetName`'s upper length bound.
+        (
+            "name at the modelled 75-character maximum",
+            format!("d{}", "_9".repeat(37)),
+        ),
+    ];
+
+    // Every (instance, absent namespace) pair the two instances give, plus the name only the
+    // FIRST instance holds, addressed at the second.
+    let mut pairs: Vec<(String, &String, String)> = Vec::new();
+    for (instance_case, instance_id) in [("first instance", &first), ("second instance", &second)] {
+        for (namespace_case, namespace) in &absent_namespaces {
+            pairs.push((
+                format!("{namespace_case} / {instance_case}"),
+                instance_id,
+                namespace.clone(),
+            ));
+        }
+    }
+    pairs.push((
+        "a namespace only the other instance holds".to_string(),
+        &second,
+        "orders".to_string(),
+    ));
+
+    for (pair_case, instance_id, namespace) in &pairs {
+        let expected = namespace_not_found_sentence(namespace);
+        for (dataset_case, dataset) in &dataset_names {
+            for (route, method, path, request) in
+                namespace_decided_dataset_routes(instance_id, namespace, dataset)
+            {
+                let case = format!("{route} / {pair_case} / dataset {dataset_case}");
+                let (status, error_type, body) =
+                    emulator.send_detailed(method, &path, request).await;
+                assert_eq!(
+                    status, 404,
+                    "case {case:?}: expected 404 for a namespace the data lake does not hold, \
+                     got {status} with {body}"
+                );
+                let shape = error_shape(&case, &body);
+                assert!(
+                    shape.contains("ResourceNotFoundException"),
+                    "case {case:?}: expected a ResourceNotFoundException envelope, got {shape:?}"
+                );
+                assert!(
+                    error_type
+                        .as_deref()
+                        .unwrap_or_default()
+                        .contains("ResourceNotFoundException"),
+                    "case {case:?}: expected an x-amzn-errortype naming \
+                     ResourceNotFoundException, got {error_type:?}"
+                );
+                let message = message_of(&case, &body);
+                assert_eq!(
+                    message, expected,
+                    "case {case:?}: expected the service's namespace not-found sentence \
+                     {expected:?}, got {message:?}"
+                );
+                assert!(
+                    !message.contains(instance_id.as_str()),
+                    "case {case:?}: the sentence must not carry the instanceId, got {message:?}"
+                );
+            }
+        }
+
+        // The namespace read of the SAME absent namespace is the operation this service is
+        // recorded wording for, and it answers exactly the body the dataset routes above do.
+        let case = format!("GetDataLakeNamespace / {pair_case}");
+        let (status, body) = emulator
+            .send(
+                "GET",
+                &format!("/api/datalake/instance/{instance_id}/namespaces/{namespace}"),
+                None,
+            )
+            .await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected 404 reading a namespace the data lake does not hold, got \
+             {status} with {body}"
+        );
+        let message = message_of(&case, &body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the service's namespace not-found sentence {expected:?}, \
+             got {message:?}"
+        );
+    }
+
+    // A refused create persists nothing: the namespace it addressed is still absent, so a
+    // listing of it is the same refusal rather than a page of a namespace that now exists.
+    let (status, body) = emulator.list_datasets(&second, "shipments").await;
+    assert_eq!(
+        status, 404,
+        "the refused creates must not have minted a namespace, got {status} with {body}"
+    );
+
+    // The other side of the rule: the namespace the first instance DOES hold is served
+    // there, so the refusals above are about the namespace being absent and nothing else.
+    let (status, body) = emulator.list_datasets(&first, "orders").await;
+    assert_eq!(
+        status, 200,
+        "the namespace the first instance holds must be served, got {status} with {body}"
+    );
+}

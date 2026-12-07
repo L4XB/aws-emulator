@@ -321,15 +321,19 @@ async fn a_products_deployment_status_is_the_one_its_fulfillment_implies() {
     }
 }
 
-/// Every record's `resources` span both modelled resource types and all four modelled
-/// content formats, and each resource's value is in the format it declares — over every
-/// listing and every product in the catalog.
+/// Every record's `resources` are the ones its own seller publishes — each reporting the
+/// `resourceType` the stored resource is and the `contentType` its stored value is in — and
+/// the catalog as a whole spans both modelled resource types and all four modelled content
+/// formats, over every listing and every product in it.
 #[tokio::test]
-async fn every_record_spans_the_modelled_resource_kinds() {
+async fn every_record_reports_its_own_resource_kinds() {
     let router = router();
     let listings = every_listing(&router).await;
 
     let mut records = 0_usize;
+    let mut catalog_types: BTreeSet<String> = BTreeSet::new();
+    let mut catalog_formats: BTreeSet<String> = BTreeSet::new();
+    let mut shapes: BTreeSet<Vec<(String, String)>> = BTreeSet::new();
     for (listing_id, listing) in &listings {
         let mut rows: Vec<(String, Value)> = vec![(format!("getListing {listing_id}"), listing.clone())];
         for product in products_of(&router, listing).await {
@@ -341,30 +345,19 @@ async fn every_record_spans_the_modelled_resource_kinds() {
         // Rows: the listing and each of its products, which carry resources of their own.
         for (case, record) in rows {
             let resources = array(&record, "resources");
-            let types: BTreeSet<String> = resources
-                .iter()
-                .map(|resource| text(resource, "resourceType"))
-                .collect();
-            let formats: BTreeSet<String> = resources
-                .iter()
-                .map(|resource| text(resource, "contentType"))
-                .collect();
-            assert_eq!(
-                types,
-                RESOURCE_TYPE_VALUES
+            catalog_types.extend(
+                resources
                     .iter()
-                    .map(|value| (*value).to_string())
-                    .collect::<BTreeSet<String>>(),
-                "case {case}: resources must cover every modelled ResourceType, got {types:?}"
+                    .map(|resource| text(resource, "resourceType")),
             );
-            assert_eq!(
-                formats,
-                RESOURCE_CONTENT_TYPE_VALUES
+            catalog_formats.extend(resources.iter().map(|resource| text(resource, "contentType")));
+            // The record's own set of (kind, format) pairs, in the order it reports them:
+            // what differs from seller to seller.
+            shapes.insert(
+                resources
                     .iter()
-                    .map(|value| (*value).to_string())
-                    .collect::<BTreeSet<String>>(),
-                "case {case}: resources must cover every modelled ResourceContentType, got \
-                 {formats:?}"
+                    .map(|resource| (text(resource, "resourceType"), text(resource, "contentType")))
+                    .collect(),
             );
             for resource in &resources {
                 let content_type = text(resource, "contentType");
@@ -394,6 +387,29 @@ async fn every_record_spans_the_modelled_resource_kinds() {
             records += 1;
         }
     }
+    assert_eq!(
+        catalog_types,
+        RESOURCE_TYPE_VALUES
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect::<BTreeSet<String>>(),
+        "case the whole catalog: its records must cover every modelled ResourceType, got \
+         {catalog_types:?}"
+    );
+    assert_eq!(
+        catalog_formats,
+        RESOURCE_CONTENT_TYPE_VALUES
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect::<BTreeSet<String>>(),
+        "case the whole catalog: its records must cover every modelled ResourceContentType, \
+         got {catalog_formats:?}"
+    );
+    assert!(
+        shapes.len() > 1,
+        "case the whole catalog: the resources a record carries are its seller's own, so the \
+         catalog holds records whose resource kinds differ, got {shapes:?}"
+    );
     assert!(
         records > listings.len(),
         "case setup: products as well as listings must be checked, got {records} records for {} \

@@ -85,6 +85,14 @@ mod listing_attributes;
 /// it is sold through.
 mod purchase_indicators;
 
+/// What the seller of a catalog record publishes beside it: the support and instruction
+/// resources the record carries, and the engagements it offers a buyer.
+mod seller_publishing;
+
+pub(crate) use seller_publishing::{
+    publishes_promotional_media, seller_engagements, seller_resources, SellerContacts,
+};
+
 pub use listing_attributes::{ListingAttributes, HAS_TRUST_CENTER};
 pub use search_filters::*;
 
@@ -489,6 +497,25 @@ pub fn now_secs() -> i64 {
             .unwrap_or(0),
     )
     .unwrap_or(0)
+}
+
+/// The instant the FIRST record of this catalog became available for fulfillment:
+/// `2023-11-07T00:00:00Z`, as seconds since the Unix epoch.
+///
+/// A stored instant rather than one read off the clock, because that is what the member it
+/// feeds reports: `availableFromTime` is "[t]he date and time when the SaaS product became
+/// available for fulfillment" (`smithy_query(query="shape",shape="SaasFulfillmentOption")`) — a
+/// fact about the RECORD, not about when the record is read. Derived from the clock it would
+/// move with every call and every boot, so a client that sorts or filters by availability, or
+/// renders "available since", would report the moment of the call for every product.
+const FULFILLMENT_EPOCH: i64 = 1_699_315_200;
+
+/// The instant the records of catalog block `sequence` became available for fulfillment: the
+/// catalog's own availability epoch plus one day per block, so each record block carries a
+/// distinct stored instant that is the same on every boot and in the past however long the
+/// process has been running.
+fn available_for_fulfillment_since(sequence: usize) -> i64 {
+    FULFILLMENT_EPOCH + i64::try_from(sequence).unwrap_or(0) * DAY
 }
 
 /// Translatable text of a catalog record.
@@ -2448,74 +2475,16 @@ fn text(name: &str, short_description: &str, long_description: &str) -> Localize
     }
 }
 
-/// The resources a record carries: how to reach its manufacturer, and how to use it.
+/// The support channels of one record, as the resources its seller publishes report them
+/// ([`seller_resources`]).
 ///
-/// `ResourceType` declares exactly two kinds — `MANUFACTURER_SUPPORT` and
-/// `MANUFACTURER_INSTRUCTIONS` — and `ResourceContentType` four formats — `EMAIL`,
-/// `PHONE_NUMBER`, `LINK` and `OTHER` — `Resource$contentType` being "[t]he format of the
-/// resource content, such as a URL, email address, or text"
-/// (`smithy_query(query="shape",shape="Resource")`). A record therefore carries one resource
-/// per kind of contact and instruction the catalog holds for it, and between them the four
-/// span every format the model declares: a client that branches on `contentType` to dial a
-/// number or to render text rather than follow a link has a record to read, which it has not
-/// when a catalog only ever emits an address and a link.
-///
-/// The telephone numbers the callers pass are in the `555-01xx` range reserved for
-/// fictional use.
-/// `record` is the catalog record the documentation belongs to, which is what the page this
-/// emulator serves it at is addressed by ([`catalog_pages`]); the `LINK` resource therefore
-/// stores that page's PATH and the read that reports it stamps the answering request's own
-/// authority on it.
-fn support_resources(support_email: &str, support_phone: &str, record: &str) -> Vec<Resource> {
-    vec![
-        Resource {
-            resource_type: "MANUFACTURER_SUPPORT".to_string(),
-            content_type: "EMAIL".to_string(),
-            value: support_email.to_string(),
-            display_name: Some("Support email".to_string()),
-        },
-        Resource {
-            resource_type: "MANUFACTURER_SUPPORT".to_string(),
-            content_type: "PHONE_NUMBER".to_string(),
-            value: support_phone.to_string(),
-            display_name: Some("Support telephone".to_string()),
-        },
-        Resource {
-            resource_type: "MANUFACTURER_INSTRUCTIONS".to_string(),
-            content_type: "LINK".to_string(),
-            value: catalog_page_path(CatalogPageKind::Documentation, record),
-            display_name: Some("Documentation".to_string()),
-        },
-        Resource {
-            resource_type: "MANUFACTURER_INSTRUCTIONS".to_string(),
-            content_type: "OTHER".to_string(),
-            // Instruction text rather than an address: `OTHER` is the content type of a
-            // resource a client RENDERS, so it names no page and points a buyer at the
-            // documentation resource beside it.
-            value: "Subscribe, then follow the getting-started steps in the documentation this \
-                    record links."
-                .to_string(),
-            display_name: Some("Getting started".to_string()),
-        },
-    ]
-}
-
-/// The engagements a record offers a buyer: the private-offer request and the demo request,
-/// each the form this emulator serves for the record `record` ([`catalog_pages`]), stored as
-/// that page's path.
-fn engagements(record: &str) -> Vec<SellerEngagement> {
-    vec![
-        SellerEngagement {
-            engagement_type: "REQUEST_FOR_PRIVATE_OFFER".to_string(),
-            content_type: "LINK".to_string(),
-            value: catalog_page_path(CatalogPageKind::PrivateOfferRequest, record),
-        },
-        SellerEngagement {
-            engagement_type: "REQUEST_FOR_DEMO".to_string(),
-            content_type: "LINK".to_string(),
-            value: catalog_page_path(CatalogPageKind::DemoRequest, record),
-        },
-    ]
+/// The telephone numbers the callers pass are in the `555-01xx` range reserved for fictional
+/// use.
+fn contacts<'a>(support_email: &'a str, support_phone: &'a str) -> SellerContacts<'a> {
+    SellerContacts {
+        support_email,
+        support_phone,
+    }
 }
 
 /// One promotional image of a record, held under `subject` — the record and which image of it
@@ -2753,12 +2722,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "l-0001-analytics/dashboard",
                 "Building a dashboard from a modelled data source.",
             )],
-            resources: support_resources(
-                "support@example.com",
-                "+1-206-555-0101",
+            resources: seller_resources(
+                "sp-acme",
+                &contacts("support@example.com", "+1-206-555-0101"),
                 "l-0001-analytics",
             ),
-            seller_engagements: engagements("l-0001-analytics"),
+            seller_engagements: seller_engagements("sp-acme", "l-0001-analytics"),
             use_cases: vec![use_case(
                 "operational-reporting",
                 "Operational reporting",
@@ -2806,12 +2775,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "p-0001-analytics-core/engine",
                 "The modelling layer of Acme Analytics Core.",
             )],
-            resources: support_resources(
-                "support@example.com",
-                "+1-206-555-0101",
+            resources: seller_resources(
+                "sp-acme",
+                &contacts("support@example.com", "+1-206-555-0101"),
                 "p-0001-analytics-core",
             ),
-            seller_engagements: engagements("p-0001-analytics-core"),
+            seller_engagements: seller_engagements("sp-acme", "p-0001-analytics-core"),
             fulfillment_options: vec![
                 saas_option(
                     "fo-0001-analytics-saas",
@@ -2824,7 +2793,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                         "Register with your AWS account, then invite your analysts from the \
                          Acme console.",
                     ),
-                    year_ago,
+                    available_for_fulfillment_since(1),
                 )
                 .translate(
                     "fr",
@@ -2961,12 +2930,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             offer_ids: vec!["o-0003-firewall-hourly".to_string()],
             publisher: nimbus.clone(),
             promotional_media: Vec::new(),
-            resources: support_resources(
-                "help@example.com",
-                "+1-206-555-0102",
+            resources: seller_resources(
+                "sp-nimbus",
+                &contacts("help@example.com", "+1-206-555-0102"),
                 "l-0002-firewall",
             ),
-            seller_engagements: engagements("l-0002-firewall"),
+            seller_engagements: seller_engagements("sp-nimbus", "l-0002-firewall"),
             use_cases: vec![use_case(
                 "perimeter-security",
                 "Perimeter security",
@@ -2994,12 +2963,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             categories: classified_under(&["network-infrastructure"]),
             highlights: vec!["Runs in your account".to_string()],
             promotional_media: Vec::new(),
-            resources: support_resources(
-                "help@example.com",
-                "+1-206-555-0102",
+            resources: seller_resources(
+                "sp-nimbus",
+                &contacts("help@example.com", "+1-206-555-0102"),
                 "p-0002-firewall-appliance",
             ),
-            seller_engagements: engagements("p-0002-firewall-appliance"),
+            seller_engagements: seller_engagements("sp-nimbus", "p-0002-firewall-appliance"),
             fulfillment_options: vec![
                 ami_option(
                     "fo-0003-firewall-ami",
@@ -3009,7 +2978,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                     "Launch the AMI into the inspection subnet, then adopt the instance from \
                      the Nimbus console.",
                     "c6i.2xlarge",
-                    year_ago,
+                    available_for_fulfillment_since(2),
                 ),
                 cloudformation_option(
                     "fo-0004-firewall-cfn",
@@ -3018,7 +2987,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                     "Deploy the stack into the VPC whose edge you want inspected.",
                     "A highly available pair of firewall appliances behind a Gateway Load \
                      Balancer.",
-                    year_ago,
+                    available_for_fulfillment_since(2),
                 ),
                 ec2_image_builder_option(
                     "fo-0005-firewall-component",
@@ -3080,12 +3049,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             offer_ids: vec!["o-0004-datafeed-contract".to_string()],
             publisher: orion.clone(),
             promotional_media: Vec::new(),
-            resources: support_resources(
-                "data@example.com",
-                "+1-206-555-0103",
+            resources: seller_resources(
+                "sp-orion",
+                &contacts("data@example.com", "+1-206-555-0103"),
                 "l-0003-datafeed",
             ),
-            seller_engagements: engagements("l-0003-datafeed"),
+            seller_engagements: seller_engagements("sp-orion", "l-0003-datafeed"),
             use_cases: vec![use_case(
                 "portfolio-valuation",
                 "Portfolio valuation",
@@ -3113,12 +3082,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             categories: classified_under(&["data-products"]),
             highlights: vec!["Parquet and CSV".to_string()],
             promotional_media: Vec::new(),
-            resources: support_resources(
-                "data@example.com",
-                "+1-206-555-0103",
+            resources: seller_resources(
+                "sp-orion",
+                &contacts("data@example.com", "+1-206-555-0103"),
                 "p-0003-datafeed-equities",
             ),
-            seller_engagements: engagements("p-0003-datafeed-equities"),
+            seller_engagements: seller_engagements("sp-orion", "p-0003-datafeed-equities"),
             fulfillment_options: vec![data_exchange_option(
                 "fo-0006-datafeed-dataset",
                 "arn:aws:dataexchange:us-east-1::data-sets/orion-equities-reference-prices",
@@ -3193,12 +3162,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 ),
                 promotional_video("Toolkit walkthrough", "l-0004-mlkit/walkthrough"),
             ],
-            resources: support_resources(
-                "ml@example.com",
-                "+1-206-555-0104",
+            resources: seller_resources(
+                "sp-zephyr",
+                &contacts("ml@example.com", "+1-206-555-0104"),
                 "l-0004-mlkit",
             ),
-            seller_engagements: engagements("l-0004-mlkit"),
+            seller_engagements: seller_engagements("sp-zephyr", "l-0004-mlkit"),
             use_cases: vec![
                 use_case(
                     "document-understanding",
@@ -3236,12 +3205,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Vision models in SageMaker",
                 "p-0004-mlkit-vision/overview",
             )],
-            resources: support_resources(
-                "ml@example.com",
-                "+1-206-555-0104",
+            resources: seller_resources(
+                "sp-zephyr",
+                &contacts("ml@example.com", "+1-206-555-0104"),
                 "p-0004-mlkit-vision",
             ),
-            seller_engagements: engagements("p-0004-mlkit-vision"),
+            seller_engagements: seller_engagements("sp-zephyr", "p-0004-mlkit-vision"),
             fulfillment_options: vec![
                 sagemaker_model_option(
                     "fo-0007-mlkit-vision-model",
@@ -3277,12 +3246,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             categories: classified_under(&["machine-learning"]),
             highlights: vec!["Runs on EKS or ECS".to_string()],
             promotional_media: Vec::new(),
-            resources: support_resources(
-                "ml@example.com",
-                "+1-206-555-0104",
+            resources: seller_resources(
+                "sp-zephyr",
+                &contacts("ml@example.com", "+1-206-555-0104"),
                 "p-0005-mlkit-nlp",
             ),
-            seller_engagements: engagements("p-0005-mlkit-nlp"),
+            seller_engagements: seller_engagements("sp-zephyr", "p-0005-mlkit-nlp"),
             fulfillment_options: vec![container_option(
                 "fo-0009-mlkit-nlp-container",
                 "Zephyr Language Models",
@@ -3345,12 +3314,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             offer_ids: vec!["o-0006-devtools-byol".to_string()],
             publisher: helios.clone(),
             promotional_media: Vec::new(),
-            resources: support_resources(
-                "dev@example.com",
-                "+1-206-555-0105",
+            resources: seller_resources(
+                "sp-helios",
+                &contacts("dev@example.com", "+1-206-555-0105"),
                 "l-0005-devtools",
             ),
-            seller_engagements: engagements("l-0005-devtools"),
+            seller_engagements: seller_engagements("sp-helios", "l-0005-devtools"),
             use_cases: vec![use_case(
                 "release-automation",
                 "Release automation",
@@ -3378,12 +3347,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             categories: classified_under(&["devops"]),
             highlights: vec!["Self hosted".to_string()],
             promotional_media: Vec::new(),
-            resources: support_resources(
-                "dev@example.com",
-                "+1-206-555-0105",
+            resources: seller_resources(
+                "sp-helios",
+                &contacts("dev@example.com", "+1-206-555-0105"),
                 "p-0006-devtools-pipeline",
             ),
-            seller_engagements: engagements("p-0006-devtools-pipeline"),
+            seller_engagements: seller_engagements("sp-helios", "p-0006-devtools-pipeline"),
             fulfillment_options: vec![
                 helm_option(
                     "fo-0010-devtools-helm",
@@ -3454,12 +3423,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             offer_ids: vec!["o-0007-backup-contract".to_string()],
             publisher: vertex.clone(),
             promotional_media: Vec::new(),
-            resources: support_resources(
-                "backup@example.com",
-                "+1-206-555-0106",
+            resources: seller_resources(
+                "sp-vertex",
+                &contacts("backup@example.com", "+1-206-555-0106"),
                 "l-0006-backup",
             ),
-            seller_engagements: engagements("l-0006-backup"),
+            seller_engagements: seller_engagements("sp-vertex", "l-0006-backup"),
             use_cases: vec![use_case(
                 "backup-reporting",
                 "Backup reporting",
@@ -3487,12 +3456,12 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             categories: classified_under(&["storage"]),
             highlights: vec!["Read-only access".to_string()],
             promotional_media: Vec::new(),
-            resources: support_resources(
-                "backup@example.com",
-                "+1-206-555-0106",
+            resources: seller_resources(
+                "sp-vertex",
+                &contacts("backup@example.com", "+1-206-555-0106"),
                 "p-0007-backup-agent",
             ),
-            seller_engagements: engagements("p-0007-backup-agent"),
+            seller_engagements: seller_engagements("sp-vertex", "p-0007-backup-agent"),
             fulfillment_options: vec![
                 saas_option(
                     "fo-0013-backup-saas",
@@ -3505,7 +3474,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                         "Grant the collector read-only access to your backup inventories, \
                          then open the Vertex console.",
                     ),
-                    month_ago,
+                    available_for_fulfillment_since(7),
                 ),
                 professional_services_option("fo-0014-backup-onboarding"),
             ],
@@ -4750,20 +4719,31 @@ fn seed_rows(
                 product_ids: vec![product_id.clone()],
                 offer_ids: vec![offer_id.clone()],
                 publisher: publisher.clone(),
-                promotional_media: row
-                    .promotional_media
-                    .iter()
-                    .enumerate()
-                    .map(|(index, image)| {
-                        promotional_image(
-                            image.title,
-                            &format!("{listing_id}/{}", index + 1),
-                            image.description,
-                        )
-                    })
-                    .collect(),
-                resources: support_resources(&support_email, support_phone, &listing_id),
-                seller_engagements: engagements(&listing_id),
+                // The promotional media the record carries: the images the row states, and
+                // none at all for a record whose creator publishes no promotional media
+                // ([`publishes_promotional_media`]) — the required list is then empty rather
+                // than carrying an image the record does not have.
+                promotional_media: match publishes_promotional_media(seller_profile_id) {
+                    false => Vec::new(),
+                    true => row
+                        .promotional_media
+                        .iter()
+                        .enumerate()
+                        .map(|(index, image)| {
+                            promotional_image(
+                                image.title,
+                                &format!("{listing_id}/{}", index + 1),
+                                image.description,
+                            )
+                        })
+                        .collect(),
+                },
+                resources: seller_resources(
+                    seller_profile_id,
+                    &contacts(&support_email, support_phone),
+                    &listing_id,
+                ),
+                seller_engagements: seller_engagements(seller_profile_id, &listing_id),
                 // The use cases the record states, each as stated: `UseCase$description`
                 // describes a scenario the product applies to, so it is the record's own
                 // prose rather than its short description with a feature appended.
@@ -4795,8 +4775,12 @@ fn seed_rows(
                 // neither view shortens the other's.
                 highlights,
                 promotional_media: Vec::new(),
-                resources: support_resources(&support_email, support_phone, &product_id),
-                seller_engagements: engagements(&product_id),
+                resources: seller_resources(
+                    seller_profile_id,
+                    &contacts(&support_email, support_phone),
+                    &product_id,
+                ),
+                seller_engagements: seller_engagements(seller_profile_id, &product_id),
                 fulfillment_options: option_types
                     .iter()
                     .map(|option_type| {
@@ -4805,7 +4789,7 @@ fn seed_rows(
                             &format!("fo-{sequence:04}-{slug}-{}", option_id_part(option_type)),
                             row.name,
                             slug,
-                            month_ago,
+                            available_for_fulfillment_since(sequence),
                         )
                     })
                     .collect(),

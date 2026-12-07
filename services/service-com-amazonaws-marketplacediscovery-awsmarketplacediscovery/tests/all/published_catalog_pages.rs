@@ -498,6 +498,7 @@ async fn every_sampled_record_publishes_its_own_pages_and_each_is_served() {
         .collect();
 
     let mut addresses: BTreeSet<String> = BTreeSet::new();
+    let mut records_publishing_several = 0_usize;
     for summary in sampled {
         let listing_id = text(&summary, "listingId");
         let listing = ok(
@@ -520,17 +521,22 @@ async fn every_sampled_record_publishes_its_own_pages_and_each_is_served() {
             .await;
             announced.extend(record_addresses("GetProduct", &product_id, &detail));
         }
-        assert!(
-            announced.len() > 2,
-            "case {listing_id}: a record publishes its documentation and its engagement forms, \
-             got {} addresses",
-            announced.len()
-        );
+        // HOW MANY pages a record publishes is its seller's own: one that takes support
+        // through a portal, offers engagements and publishes promotional media names several,
+        // and one that publishes its documentation alone names one. So what holds for every
+        // record is that each address it DOES publish is served, and the sample meets records
+        // publishing several.
+        records_publishing_several += usize::from(announced.len() > 2);
         for published in &announced {
             assert_published_and_served(&router, &listing_id, SERVED_BASE, published).await;
             addresses.insert(published.url.clone());
         }
     }
+    assert!(
+        records_publishing_several > 0,
+        "case the sampled records: the sample must meet a record publishing several pages of \
+         its own"
+    );
     assert!(
         addresses.len() > SAMPLED_LISTINGS * 3,
         "case the sampled records: each record publishes pages of its own, got {} distinct \

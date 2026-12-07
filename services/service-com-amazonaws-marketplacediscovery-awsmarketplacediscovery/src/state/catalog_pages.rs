@@ -79,12 +79,18 @@ const CATALOG_PAGE_NAMESPACE: ::uuid::Uuid =
 pub enum CatalogPageKind {
     /// The documentation a `Resource` of `resourceType` `MANUFACTURER_INSTRUCTIONS` links.
     Documentation,
+    /// The portal a `Resource` of `resourceType` `MANUFACTURER_SUPPORT` links, for a seller
+    /// that takes support there rather than on a mailbox or a telephone line.
+    SupportPortal,
     /// A listing's `integrationGuide`.
     IntegrationGuide,
     /// The form a `SellerEngagement` of `engagementType` `REQUEST_FOR_PRIVATE_OFFER` links.
     PrivateOfferRequest,
     /// The form a `SellerEngagement` of `engagementType` `REQUEST_FOR_DEMO` links.
     DemoRequest,
+    /// The page a `SellerEngagement` of `engagementType` `EXPRESS_PRIVATE_OFFER` links, where
+    /// a buyer requests an express private offer and accepts it immediately.
+    ExpressPrivateOffer,
     /// The image of a `PromotionalEmbeddedImage`.
     PromotionalImage,
     /// The page of a `PromotionalEmbeddedVideo`.
@@ -108,9 +114,11 @@ impl CatalogPageKind {
     /// ([`Self::of_segment`]).
     const ALL: &'static [Self] = &[
         Self::Documentation,
+        Self::SupportPortal,
         Self::IntegrationGuide,
         Self::PrivateOfferRequest,
         Self::DemoRequest,
+        Self::ExpressPrivateOffer,
         Self::PromotionalImage,
         Self::PromotionalVideo,
         Self::PromotionalVideoStill,
@@ -125,9 +133,11 @@ impl CatalogPageKind {
     const fn segment(self) -> &'static str {
         match self {
             Self::Documentation => "documentation",
+            Self::SupportPortal => "support-portal",
             Self::IntegrationGuide => "integration-guide",
             Self::PrivateOfferRequest => "private-offer-request",
             Self::DemoRequest => "demo-request",
+            Self::ExpressPrivateOffer => "express-private-offer",
             Self::PromotionalImage => "promotional-image",
             Self::PromotionalVideo => "promotional-video",
             Self::PromotionalVideoStill => "promotional-video-still",
@@ -168,9 +178,11 @@ impl CatalogPageKind {
     const fn heading(self) -> &'static str {
         match self {
             Self::Documentation => "Product documentation",
+            Self::SupportPortal => "Product support",
             Self::IntegrationGuide => "Integration guide",
             Self::PrivateOfferRequest => "Request a private offer",
             Self::DemoRequest => "Request a demo",
+            Self::ExpressPrivateOffer => "Accept an express private offer",
             Self::PromotionalVideo => "Promotional video",
             Self::AgreementDocument => "Agreement document",
             Self::CaseStudy => "Customer case study",

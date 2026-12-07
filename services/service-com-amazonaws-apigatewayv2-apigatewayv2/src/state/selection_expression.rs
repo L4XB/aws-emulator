@@ -22,6 +22,19 @@ use super::WEBSOCKET_PROTOCOL_TYPE;
 /// naming anything else names no variable at all.
 pub const SELECTION_EXPRESSION_VARIABLES: &[&str] = &["request", "context", "stagevariables"];
 
+/// The variable namespace an expression selects by what the INTEGRATION ANSWERED through,
+/// lowercased for comparison.
+///
+/// An expression that picks among the things produced by a call's integration response reads
+/// the response the backend gave rather than the request the client sent — the documented
+/// expressions of that leg are `$integration.response.statuscode`,
+/// `$integration.response.header.{name}`, `$integration.response.multivalueheader.{name}` and
+/// `$integration.response.body.{JSON-expression}` — so this namespace is readable wherever the
+/// member selects over an integration's response, and nowhere the integration has not answered
+/// yet. This service writes one such expression itself
+/// ([`INTEGRATION_RESPONSE_SELECTION_EXPRESSION`]).
+pub const INTEGRATION_RESPONSE_VARIABLE: &str = "integration";
+
 /// The `IntegrationResponseSelectionExpression` every integration of a WEBSOCKET api
 /// reports: the expression API Gateway matches an integration's own responses against.
 ///
@@ -300,9 +313,35 @@ const STAGE_VARIABLE_REFERENCE_PREFIX: &str = "stagevariables.";
 /// does not define. The refusal names the namespace that was not recognised, which is the
 /// part of the reference that is wrong.
 pub fn validate_selection_expression(expression: &str) -> Result<(), String> {
+    validate_expression_variables(expression, SELECTION_EXPRESSION_VARIABLES)
+}
+
+/// `Ok(())`, or why a selection expression that selects among the things an INTEGRATION
+/// RESPONSE produced cannot be stored — the message for the operation's
+/// `BadRequestException`.
+///
+/// The same one rule as [`validate_selection_expression`], over the namespaces THIS leg
+/// reads: everything a request-side expression reads, plus the integration's own response
+/// ([`INTEGRATION_RESPONSE_VARIABLE`]), because such an expression is evaluated after the
+/// backend answered and the value it extracts is part of that answer. Shared by every writer
+/// of `IntegrationResponse$TemplateSelectionExpression`, so a create and a patch cannot hold
+/// one to a different rule.
+pub fn validate_integration_response_selection_expression(expression: &str) -> Result<(), String> {
+    let variables: Vec<&str> = SELECTION_EXPRESSION_VARIABLES
+        .iter()
+        .copied()
+        .chain([INTEGRATION_RESPONSE_VARIABLE])
+        .collect();
+    validate_expression_variables(expression, &variables)
+}
+
+/// `Ok(())`, or the refusal of an expression making a reference into a namespace `variables`
+/// does not name — the ONE weighing of a selection expression's references, so every member
+/// that carries one differs in WHICH namespaces it reads and in nothing else.
+fn validate_expression_variables(expression: &str, variables: &[&str]) -> Result<(), String> {
     for reference in selection_expression_references(expression) {
         let namespace = reference.split('.').next().unwrap_or_default();
-        if !SELECTION_EXPRESSION_VARIABLES.contains(&namespace.to_ascii_lowercase().as_str()) {
+        if !variables.contains(&namespace.to_ascii_lowercase().as_str()) {
             return Err(unexpected_selection_variable_message(&format!(
                 "${namespace}"
             )));
@@ -440,6 +479,75 @@ mod tests {
                 "case {case:?}: expected {expected:?} for {path:?}, got {read:?}"
             );
         }
+    }
+
+    #[test]
+    fn each_leg_admits_the_namespaces_the_expressions_of_that_leg_read() {
+        // Rows span the namespaces of both legs, the casing a reference may be written in,
+        // each spelling of a reference, an escaped literal key, a reference beside literal
+        // text, and namespaces neither leg evaluates. The last column is whether the
+        // integration-response leg admits it; the one before it whether the request-side leg
+        // does.
+        let cases: &[(&str, bool, bool)] = &[
+            ("$request.body.action", true, true),
+            ("${request.body.action}", true, true),
+            ("$context.routeKey", true, true),
+            ("$stageVariables.table", true, true),
+            ("route-$context.stage", true, true),
+            (r"\$default", true, true),
+            ("plain", true, true),
+            // What the integration ANSWERED: readable only where the integration has
+            // answered, which is the integration-response leg.
+            ("$integration.response.statuscode", false, true),
+            ("${integration.response.statuscode}", false, true),
+            ("$integration.response.header.x-trace", false, true),
+            ("$integration.response.multivalueheader.x-trace", false, true),
+            ("$integration.response.body.kind", false, true),
+            ("$Integration.Response.StatusCode", false, true),
+            // Namespaces no expression of either leg reads.
+            ("$method.response.header.x-trace", false, false),
+            ("$route.request.header.x-trace", false, false),
+            ("$nothing", false, false),
+            ("$default", false, false),
+        ];
+        for (expression, request_leg, response_leg) in cases {
+            let weighed = validate_selection_expression(expression);
+            assert_eq!(
+                weighed.is_ok(),
+                *request_leg,
+                "case {expression:?}: expected a request-side expression accepted \
+                 {request_leg}, got {weighed:?}"
+            );
+            let weighed = validate_integration_response_selection_expression(expression);
+            assert_eq!(
+                weighed.is_ok(),
+                *response_leg,
+                "case {expression:?}: expected an integration-response expression accepted \
+                 {response_leg}, got {weighed:?}"
+            );
+        }
+        // And the refusal echoes the namespace that was not recognised, on either leg.
+        let refused = validate_integration_response_selection_expression("$method.response.header.x");
+        assert_eq!(
+            refused,
+            Err(unexpected_selection_variable_message("$method")),
+            "case {:?}: expected the refusal to name the namespace, got {refused:?}",
+            "an integration-response expression naming a namespace neither leg reads"
+        );
+    }
+
+    #[test]
+    fn the_expression_this_service_derives_for_an_integration_is_one_its_responses_admit() {
+        // The service writes `Integration$IntegrationResponseSelectionExpression` itself, so
+        // the namespace that expression reads is one the integration-response leg admits.
+        let weighed =
+            validate_integration_response_selection_expression(INTEGRATION_RESPONSE_SELECTION_EXPRESSION);
+        assert_eq!(
+            weighed,
+            Ok(()),
+            "case {INTEGRATION_RESPONSE_SELECTION_EXPRESSION:?}: expected the derived \
+             expression admitted, got {weighed:?}"
+        );
     }
 
     #[test]

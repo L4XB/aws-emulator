@@ -270,7 +270,6 @@ async fn a_patch_replaces_what_it_carries_and_leaves_what_it_omits() {
         .patch(json!({
             "integrationResponseKey": r"/2\d\d/",
             "contentHandlingStrategy": "CONVERT_TO_TEXT",
-            "responseParameters": { "method.response.header.X-Origin": "'mock'" },
             "responseTemplates": { "application/json": "{\"ok\":true}" },
             "templateSelectionExpression": "$request.body.action"
         }))
@@ -301,24 +300,21 @@ async fn a_patch_replaces_what_it_carries_and_leaves_what_it_omits() {
                 ("integrationResponseKey", json!("/404/")),
                 ("contentHandlingStrategy", json!("CONVERT_TO_BINARY")),
                 (
-                    "responseParameters",
-                    json!({ "method.response.header.X-Origin": "'mock'" }),
+                    "responseTemplates",
+                    json!({ "application/json": "{\"ok\":true}" }),
                 ),
                 ("templateSelectionExpression", json!("$request.body.action")),
             ],
         ),
         (
-            "two map members at once",
+            "a map member and a scalar at once",
             json!({
-                "responseParameters": { "method.response.header.X-Served": "'patched'" },
-                "responseTemplates": { "text/plain": "ok" }
+                "responseTemplates": { "text/plain": "ok" },
+                "contentHandlingStrategy": "CONVERT_TO_TEXT"
             }),
             vec![
-                (
-                    "responseParameters",
-                    json!({ "method.response.header.X-Served": "'patched'" }),
-                ),
                 ("responseTemplates", json!({ "text/plain": "ok" })),
+                ("contentHandlingStrategy", json!("CONVERT_TO_TEXT")),
                 ("integrationResponseKey", json!("/404/")),
             ],
         ),
@@ -327,10 +323,7 @@ async fn a_patch_replaces_what_it_carries_and_leaves_what_it_omits() {
             json!({ "responseTemplates": {} }),
             vec![
                 ("responseTemplates", json!({})),
-                (
-                    "responseParameters",
-                    json!({ "method.response.header.X-Served": "'patched'" }),
-                ),
+                ("contentHandlingStrategy", json!("CONVERT_TO_TEXT")),
             ],
         ),
         (
@@ -338,7 +331,7 @@ async fn a_patch_replaces_what_it_carries_and_leaves_what_it_omits() {
             json!({}),
             vec![
                 ("integrationResponseKey", json!("/404/")),
-                ("contentHandlingStrategy", json!("CONVERT_TO_BINARY")),
+                ("contentHandlingStrategy", json!("CONVERT_TO_TEXT")),
                 ("responseTemplates", json!({})),
                 ("templateSelectionExpression", json!("$request.body.action")),
             ],

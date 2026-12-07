@@ -243,11 +243,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A template selection expression is a selection EXPRESSION, so it may name only
-        // the variable namespaces this service evaluates — the same requirement every other
-        // writer of one goes through. Checked after the path's own resources are resolved,
-        // so a request naming a response that does not exist is answered about THAT.
+        // the variable namespaces this service evaluates — here the namespaces the
+        // integration-RESPONSE leg reads, the same requirement the create holds one to
+        // (`crate::state::validate_integration_response_selection_expression`). Checked after
+        // the path's own resources are resolved, so a request naming a response that does not
+        // exist is answered about THAT.
         if let Some(expression) = input.template_selection_expression.as_deref() {
-            if let Err(message) = crate::state::validate_selection_expression(expression) {
+            if let Err(message) =
+                crate::state::validate_integration_response_selection_expression(expression)
+            {
                 return Err(bad_request(&message));
             }
         }
@@ -291,6 +295,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &updated.integration_response_key,
                 integration.integration_uri.as_deref(),
             )
+        {
+            return Err(bad_request(&message));
+        }
+
+        // An integration response's `ResponseParameters` declare a PARAMETER MAPPING, and
+        // API Gateway performs one only for apis of the protocol whose responses carry
+        // parameters to transform (`crate::state::integration_response_parameters`). Weighed
+        // on the MERGED map, since it is the integration response as it ends up that has to
+        // hold together, and before anything is written.
+        if let Err(message) =
+            crate::state::validate_integration_response_parameters(&updated.response_parameters)
         {
             return Err(bad_request(&message));
         }

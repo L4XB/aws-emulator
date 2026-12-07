@@ -105,15 +105,35 @@ pub const STATUS_CODE_OPERAND: &str = "statuscode";
 /// character ends the action and the rest of the key is the operand.
 const ACTION_SEPARATORS: [char; 2] = [':', '.'];
 
+/// How API Gateway words the refusal of a parameter mapping it will not store: the validation
+/// envelope, carrying the one `error` that says what is wrong with the mapping.
+///
+/// Every part of it is fixed but that error, so every refusal of a mapping expression — on
+/// either of this service's two mapping languages — reads the same way to a caller, whichever
+/// writer refused it ([`restricted_header_message`],
+/// [`invalid_mapping_expression_message`]).
+pub fn mapping_validation_message(error: &str) -> String {
+    format!(
+        "Invalid mapping expression specified: Validation Result: warnings : [], errors : \
+         [{error}]"
+    )
+}
+
 /// How API Gateway words the refusal of a mapping that operates on a reserved header.
 ///
 /// Every part of the sentence is fixed but the header name, which is the one the request's
 /// own mapping key named, spelled as the request spelled it.
 pub fn restricted_header_message(header: &str) -> String {
-    format!(
-        "Invalid mapping expression specified: Validation Result: warnings : [], errors : \
-         [Operations on header {header} are restricted]"
-    )
+    mapping_validation_message(&format!("Operations on header {header} are restricted"))
+}
+
+/// How API Gateway words the refusal of a mapping expression the language does not admit.
+///
+/// The offending expression is echoed as the request wrote it — it is the only part of the
+/// sentence that is not fixed, and the only place the caller is told WHICH of its mappings was
+/// rejected.
+pub fn invalid_mapping_expression_message(mapping: &str) -> String {
+    mapping_validation_message(&format!("Invalid mapping expression specified: {mapping}"))
 }
 
 /// The entries of a parameter map a write STORES, out of the ones the request carried.

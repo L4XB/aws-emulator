@@ -379,12 +379,16 @@ async fn a_created_parameter_carried_with_no_value_is_stored_under_no_key() {
     }
 }
 
-/// RULE: an integration RESPONSE's own parameters are the same mapping language, so an entry
-/// carried with no value is stored under no key there either, whichever writer carried it.
+/// RULE: an integration RESPONSE's own parameters are read by the same rule — an entry
+/// carried with no value names no source, so it declares no mapping. A map whose every entry
+/// was carried that way therefore declares nothing at all, and is accepted by both writers
+/// and stored as nothing; one entry naming a source DOES declare a mapping, which an api of
+/// this protocol performs none of, so that write is refused (the mapping rule itself is
+/// `integration_response_expressions_and_mappings`').
 #[tokio::test]
 async fn an_integration_responses_parameters_are_read_by_the_same_rule() {
     let emulator = emulator();
-    let case = "an integration response whose parameters carry one cleared entry";
+    let case = "an integration response whose parameters were all carried empty";
 
     let api_id = create_api(&emulator, case, &websocket_api("cleared-response")).await;
     let (integration_id, _) = create_integration(
@@ -403,8 +407,8 @@ async fn an_integration_responses_parameters_are_read_by_the_same_rule() {
         Some(json!({
             "integrationResponseKey": "$default",
             "responseParameters": {
-                "integration.response.header.x-kept": "'yes'",
-                "integration.response.header.x-cleared": ""
+                "method.response.header.x-cleared": "",
+                "method.response.header.x-also-cleared": ""
             }
         })),
     )
@@ -414,11 +418,9 @@ async fn an_integration_responses_parameters_are_read_by_the_same_rule() {
         "case {case:?}: expected 201 from CreateIntegrationResponse, got {status} {created}"
     );
     let response_id = as_str(&created, "integrationResponseId");
-    let kept = json!({ "integration.response.header.x-kept": "'yes'" });
-    assert_eq!(
-        created.get("responseParameters"),
-        Some(&kept),
-        "case {case:?}: expected the create to report {kept}, got {created}"
+    assert!(
+        carries_nothing(&created, "responseParameters"),
+        "case {case:?}: expected the create to store no parameter, got {created}"
     );
 
     let member = format!("{collection}/{response_id}");
@@ -427,10 +429,7 @@ async fn an_integration_responses_parameters_are_read_by_the_same_rule() {
         "PATCH",
         &member,
         Some(json!({
-            "responseParameters": {
-                "integration.response.header.x-kept": "'yes'",
-                "integration.response.header.x-patched": ""
-            }
+            "responseParameters": { "method.response.header.x-patched": "" }
         })),
     )
     .await;
@@ -438,10 +437,9 @@ async fn an_integration_responses_parameters_are_read_by_the_same_rule() {
         status, 200,
         "case {case:?}: expected 200 from UpdateIntegrationResponse, got {status} {patched}"
     );
-    assert_eq!(
-        patched.get("responseParameters"),
-        Some(&kept),
-        "case {case:?}: expected the patch to report {kept}, got {patched}"
+    assert!(
+        carries_nothing(&patched, "responseParameters"),
+        "case {case:?}: expected the patch to store no parameter, got {patched}"
     );
 
     let (status, fetched) = call(&emulator, "GET", &member, None).await;
@@ -449,10 +447,38 @@ async fn an_integration_responses_parameters_are_read_by_the_same_rule() {
         status, 200,
         "case {case:?}: expected 200 from GetIntegrationResponse, got {status} {fetched}"
     );
+    assert!(
+        carries_nothing(&fetched, "responseParameters"),
+        "case {case:?}: expected the read-back to report no parameter, got {fetched}"
+    );
+
+    // The boundary of the rule: one entry naming a source declares a mapping, and that is
+    // refused on an api of this protocol rather than stored.
+    let declared = "an entry naming a source beside one carried empty";
+    let (status, body) = call(
+        &emulator,
+        "PATCH",
+        &member,
+        Some(json!({
+            "responseParameters": {
+                "method.response.header.x-named": "'yes'",
+                "method.response.header.x-cleared": ""
+            }
+        })),
+    )
+    .await;
     assert_eq!(
-        fetched.get("responseParameters"),
-        Some(&kept),
-        "case {case:?}: expected the read-back to report {kept}, got {fetched}"
+        status, 400,
+        "case {declared:?}: expected 400 from UpdateIntegrationResponse, got {status} {body}"
+    );
+    let (status, fetched) = call(&emulator, "GET", &member, None).await;
+    assert_eq!(
+        status, 200,
+        "case {declared:?}: expected 200 from GetIntegrationResponse, got {status} {fetched}"
+    );
+    assert!(
+        carries_nothing(&fetched, "responseParameters"),
+        "case {declared:?}: expected the refused patch to store no parameter, got {fetched}"
     );
 }
 

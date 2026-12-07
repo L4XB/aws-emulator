@@ -36,6 +36,9 @@ pub mod domain_name_transport;
 pub mod ec2_subnets;
 pub mod integration_maps;
 pub mod integration_response_key;
+// The mapping language an integration response's own `ResponseParameters` are written in —
+// one rule for both writers of one.
+pub mod integration_response_parameters;
 pub mod integration_subtype;
 // The window an integration's `TimeoutInMillis` has to fall in, which the parent api's
 // protocol decides — one rule for both writers of an integration.
@@ -4675,8 +4678,14 @@ pub use routing_rule_condition::{
 };
 
 /// The variable namespaces a selection expression may read — see
-/// [`selection_expression::SELECTION_EXPRESSION_VARIABLES`].
-pub use selection_expression::SELECTION_EXPRESSION_VARIABLES;
+/// [`selection_expression::SELECTION_EXPRESSION_VARIABLES`] and
+/// [`selection_expression::INTEGRATION_RESPONSE_VARIABLE`], the one the leg that selects
+/// among what the integration answered reads as well.
+pub use selection_expression::{INTEGRATION_RESPONSE_VARIABLE, SELECTION_EXPRESSION_VARIABLES};
+
+/// Which mappings an integration response's `ResponseParameters` may declare — see
+/// [`integration_response_parameters`].
+pub use integration_response_parameters::validate_integration_response_parameters;
 
 /// The integration response selection expression a WebSocket api's integration reports —
 /// see [`selection_expression::INTEGRATION_RESPONSE_SELECTION_EXPRESSION`] and
@@ -4714,8 +4723,12 @@ pub use selection_expression::unexpected_selection_variable_message;
 pub use selection_expression::validate_route_selection_expression;
 
 /// Whether a selection expression names only variables this service evaluates — see
-/// [`selection_expression::validate_selection_expression`].
-pub use selection_expression::validate_selection_expression;
+/// [`selection_expression::validate_selection_expression`], and
+/// [`selection_expression::validate_integration_response_selection_expression`] for the
+/// same rule over the namespaces the integration-response leg reads.
+pub use selection_expression::{
+    validate_integration_response_selection_expression, validate_selection_expression,
+};
 
 /// The sentence a `RouteSelectionExpression` that is no selector is refused with — see
 /// [`selection_expression::INVALID_ROUTE_SELECTION_EXPRESSION`].

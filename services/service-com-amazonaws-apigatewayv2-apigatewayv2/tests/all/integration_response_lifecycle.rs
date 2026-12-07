@@ -28,9 +28,10 @@
 //!
 //! The rows vary what the rules generalise over: the integration response key's form,
 //! which optional members the request carries, which `ContentHandlingStrategy` value it
-//! names, and how many response templates and response parameters it names (none, one,
-//! several). The recorded WebSocket case that filed the issue — a `$default` integration
-//! response on an integration of a WebSocket api — is one row.
+//! names, and how many response templates it names (none, one, several). The recorded
+//! WebSocket case that filed the issue — a `$default` integration response on an
+//! integration of a WebSocket api — is one row. WHICH response-parameter mappings an
+//! integration response may declare is `integration_response_expressions_and_mappings`'.
 
 use std::collections::BTreeSet;
 
@@ -142,7 +143,7 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
-            case: "several response templates and response parameters",
+            case: "several response templates, and a response-parameter map sent empty",
             request: json!({
                 "integrationResponseKey": "/3\\d\\d/",
                 "templateSelectionExpression": "\\$default",
@@ -150,11 +151,11 @@ fn rows() -> Vec<Row> {
                     "application/json": "{\"body\":$input.json('$')}",
                     "text/plain": "$input.body"
                 },
-                "responseParameters": {
-                    "method.response.header.x-trace":
-                        "integration.response.header.x-trace",
-                    "method.response.header.x-hint": "'static-hint'"
-                }
+                // A map that declares no mapping asks for no transformation, which is the
+                // only response-parameter map an integration response carries: the mappings
+                // themselves are refused, see
+                // `integration_response_expressions_and_mappings`.
+                "responseParameters": {}
             }),
             expected: || {
                 vec![
@@ -167,17 +168,9 @@ fn rows() -> Vec<Row> {
                             "text/plain": "$input.body"
                         }),
                     ),
-                    (
-                        "responseParameters",
-                        json!({
-                            "method.response.header.x-trace":
-                                "integration.response.header.x-trace",
-                            "method.response.header.x-hint": "'static-hint'"
-                        }),
-                    ),
                 ]
             },
-            expect_empty: &["contentHandlingStrategy"],
+            expect_empty: &["contentHandlingStrategy", "responseParameters"],
         },
         Row {
             case: "explicitly empty collections, which store nothing",

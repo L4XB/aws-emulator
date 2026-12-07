@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RegisterCertificateWithoutCA
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RegisterCertificateWithoutCA`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RegisterCertificateWithoutCA::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Registers the device certificate the request carries in this account's
+//! device-certificate store as a certificate that has NO issuer CA
+//! ([`crate::state::certificate_registrations`]): the id and the ARN this call answers are
+//! the id and the ARN `DescribeCertificate` reports, and the record is in the `SNI_ONLY`
+//! certificate mode, under no `caCertificateId`.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +154,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RegisterCertificateWithoutCA` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RegisterCertificateWithoutCAErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RegisterCertificateWithoutCA"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                RegisterCertificateWithoutCAErrorModeled::InternalFailureException(
+                    InternalFailureException {
+                        message: Some("the IoT emulator has no state store attached".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+
+        // The one write a registration makes, with every rule it follows stated beside the
+        // store it writes
+        // ([`crate::state::ComAmazonawsIotAwsiotserviceState::register_certificate_without_ca`]);
+        // each refusal it answers names the modelled class for what refused it.
+        let registered = state
+            .lock()
+            .register_certificate_without_ca(
+                &region,
+                ::engine::emulator_account_id(),
+                input.certificate_pem,
+                input.status.as_deref(),
+                ::std::time::SystemTime::now(),
+            )
+            .map_err(|refusal| -> Self::Error {
+                match refusal {
+                    crate::state::CertificateRegistrationRefusal::InvalidCertificate(message) => {
+                        RegisterCertificateWithoutCAErrorModeled::CertificateValidationException(
+                            CertificateValidationException {
+                                message: Some(message),
+                            },
+                        )
+                        .into()
+                    }
+                    crate::state::CertificateRegistrationRefusal::UnsettableStatus(message) => {
+                        RegisterCertificateWithoutCAErrorModeled::CertificateStateException(
+                            CertificateStateException {
+                                message: Some(message),
+                            },
+                        )
+                        .into()
+                    }
+                    crate::state::CertificateRegistrationRefusal::AlreadyRegistered {
+                        message,
+                        certificate_id,
+                        certificate_arn,
+                    } => {
+                        RegisterCertificateWithoutCAErrorModeled::ResourceAlreadyExistsException(
+                            ResourceAlreadyExistsException {
+                                message: Some(message),
+                                resource_id: Some(certificate_id),
+                                resource_arn: Some(certificate_arn),
+                            },
+                        )
+                        .into()
+                    }
+                    crate::state::CertificateRegistrationRefusal::RegistryFull(message)
+                    // This operation resolves no signing CA, so no request of it can leave
+                    // one unverifiable; the class the model declares for a request this
+                    // service cannot complete is what answers either way.
+                    | crate::state::CertificateRegistrationRefusal::UnverifiableSigningCa(
+                        message,
+                    ) => RegisterCertificateWithoutCAErrorModeled::ServiceUnavailableException(
+                        ServiceUnavailableException {
+                            message: Some(message),
+                        },
+                    )
+                    .into(),
+                }
+            })?;
+
+        // The response is built from the record that was persisted, so what this call
+        // reports and what the next `DescribeCertificate` reads are one value, not two that
+        // could drift.
+        Ok(RegisterCertificateWithoutCAOutput {
+            certificate_arn: Some(registered.certificate_arn),
+            certificate_id: Some(registered.certificate_id),
+        })
     }
 }

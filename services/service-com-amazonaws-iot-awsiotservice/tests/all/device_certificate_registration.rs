@@ -15,8 +15,9 @@
 //! the certificate's own DER (the modelled `CertificateId`, `length 64..64, pattern
 //! ^(0x)?[a-fA-F0-9]+$`), mints `arn:aws:iot:<region>:<account>:cert/<id>` over that id,
 //! reports the `validity` the material carries, resolves the status from `status` and
-//! otherwise from the deprecated `setAsActive`, records the certificate "in the same
-//! certificate mode as the signing CA" together with that CA's id, and
+//! otherwise from the deprecated `setAsActive`, records that CA's id together with the
+//! `DEFAULT` certificate mode of a certificate that HAS an issuer CA (the rule the sibling
+//! suite `certificate_mode_registration_path` spans), and
 //! `DescribeCertificate` reports that one record back; material that is not a readable
 //! X.509 certificate is `CertificateValidationException` (400), a signer that does not
 //! resolve to exactly one registered CA certificate is `CertificateConflictException`
@@ -98,15 +99,21 @@ impl Reply {
             .map(|value| value.split(':').next().unwrap_or(value))
     }
 
+    /// The whole answer body, for a member no accessor here names — a listing's
+    /// `certificates` array, say.
+    pub(crate) fn body(&self) -> &Value {
+        &self.body
+    }
+
     /// A member of the reported `CertificateDescription`.
-    fn described(&self, name: &str) -> Option<&Value> {
+    pub(crate) fn described(&self, name: &str) -> Option<&Value> {
         self.body
             .get("certificateDescription")
             .and_then(|description| description.get(name))
     }
 
     /// A string member of the reported `CertificateDescription`.
-    fn described_text(&self, name: &str) -> Option<String> {
+    pub(crate) fn described_text(&self, name: &str) -> Option<String> {
         self.described(name)
             .and_then(Value::as_str)
             .map(str::to_string)
@@ -135,7 +142,13 @@ impl Emulator {
         Self { router }
     }
 
-    async fn call(&self, method: &str, region: &str, path: &str, body: Option<&Value>) -> Reply {
+    pub(crate) async fn call(
+        &self,
+        method: &str,
+        region: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Reply {
         let payload = body.map_or_else(Vec::new, |value| {
             serde_json::to_vec(value).expect("a request body serializes")
         });
@@ -636,8 +649,10 @@ async fn registered_certificate_is_recorded_under_its_signing_ca() {
         );
         assert_eq!(
             described.described_text("certificateMode"),
-            Some(case.ca_mode.to_string()),
-            "case {label:?}: expected the signing CA's mode {:?}, got {described:?}",
+            Some(CERTIFICATE_MODE_DEFAULT.to_string()),
+            "case {label:?}: a certificate registered under an issuer CA is in \
+             {CERTIFICATE_MODE_DEFAULT} mode whichever mode that CA is registered in \
+             ({:?}), got {described:?}",
             case.ca_mode
         );
         assert_eq!(

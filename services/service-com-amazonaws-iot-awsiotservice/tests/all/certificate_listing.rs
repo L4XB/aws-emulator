@@ -209,10 +209,10 @@ impl Emulator {
 
     /// Record one certificate in the account's store directly, in `mode`.
     ///
-    /// It is the only way to hold a certificate whose `certificateMode` is not the one
-    /// `CreateKeysAndCertificate` resolves for what it generates: the operations that
-    /// register a certificate of the caller's own in another mode are still scaffolds, so
-    /// no wire path writes such a record yet.
+    /// Here it is how a row reaches a stored mode without going through the registration
+    /// that resolves it: the sibling suite `certificate_mode_registration_path` drives the
+    /// wire paths that decide a mode, and what these rows assert is what a LISTING reports
+    /// for a record already in one.
     fn record_certificate_in_mode(&self, index: usize, mode: &str, now: SystemTime) -> String {
         // A `certificateId` is `length 64..64, pattern ^(0x)?[a-fA-F0-9]+$`
         // (`smithy_query(query="operation",operation="DescribeCertificate")`), so the

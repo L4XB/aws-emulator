@@ -899,8 +899,9 @@ async fn certificates_by_ca_reports_the_device_certificates_that_ca_signed() {
     let default_authority = Authority::new("by-ca-default.example.com");
 
     // Two CAs, one in each `CertificateMode`, registered through the wire path a caller
-    // uses: a device certificate is recorded in the same mode as the CA that signed it, so
-    // the two modes are what the entry's `certificateMode` member generalises over.
+    // uses: a device certificate registered under either HAS an issuer CA, which is what
+    // puts it in the DEFAULT mode whichever mode the signing CA is in, so no entry of
+    // either listing reports a `certificateMode` at all.
     let sni_ca = register_authority(&emulator, &sni_authority, CERTIFICATE_MODE_SNI_ONLY).await;
     let default_ca =
         register_authority(&emulator, &default_authority, CERTIFICATE_MODE_DEFAULT).await;
@@ -920,33 +921,25 @@ async fn certificates_by_ca_reports_the_device_certificates_that_ca_signed() {
     // neither listing.
     let unsigned = emulator.issue_device().await;
 
-    let cases: Vec<(&str, String, Vec<String>, Option<&str>)> = vec![
-        (
-            "the SNI_ONLY CA",
-            sni_ca.clone(),
-            signed_by_sni.clone(),
-            Some(CERTIFICATE_MODE_SNI_ONLY),
-        ),
+    let cases: Vec<(&str, String, Vec<String>)> = vec![
+        ("the SNI_ONLY CA", sni_ca.clone(), signed_by_sni.clone()),
         (
             "the DEFAULT CA",
             default_ca.clone(),
             vec![signed_by_default.clone()],
-            None,
         ),
         (
             "an id no certificate was signed under",
             unregistered_id("a"),
             Vec::new(),
-            None,
         ),
         (
             "a device certificate's own id, which signed nothing",
             unsigned.clone(),
             Vec::new(),
-            None,
         ),
     ];
-    for (label, ca_certificate_id, expected, listed_mode) in cases {
+    for (label, ca_certificate_id, expected) in cases {
         let page = emulator
             .list_by_ca(&ca_certificate_id, Order::Ascending, None, None)
             .await;
@@ -983,11 +976,11 @@ async fn certificates_by_ca_reports_the_device_certificates_that_ca_signed() {
                 "case {label:?}: the listing and the reader of one certificate must report \
                  one status, got {entry:?} against {described:?}"
             );
-            assert_eq!(
-                entry.get("certificateMode").and_then(Value::as_str),
-                listed_mode,
-                "case {label:?}: expected the listing to report certificateMode \
-                 {listed_mode:?}, got {entry:?}"
+            assert!(
+                entry.get("certificateMode").is_none(),
+                "case {label:?}: every certificate this listing enumerates has an issuer CA \
+                 and is therefore in the default mode, which an entry reports no \
+                 certificateMode for, got {entry:?}"
             );
             assert!(
                 entry.get("certificatePem").is_none(),

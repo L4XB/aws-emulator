@@ -3373,8 +3373,9 @@ pub mod certificate_registrations;
 pub use certificate_registrations::{
     ambiguous_signing_ca_message, certificate_store_full_message, unknown_signing_ca_message,
     unmatched_signing_ca_message, unregistered_signing_ca_message,
-    unsettable_registration_status_message, CertificateRegistration,
-    CertificateRegistrationRefusal, CA_CERTIFICATE_PEM_MEMBER, CERTIFICATE_PEM_MEMBER,
+    unsettable_registration_status_message, unsettable_registration_without_ca_status_message,
+    CertificateRegistration, CertificateRegistrationRefusal, CA_CERTIFICATE_PEM_MEMBER,
+    CERTIFICATE_PEM_MEMBER,
 };
 
 // The CERTIFICATE SIGNING REQUEST a caller hands `CreateCertificateFromCsr` — what this

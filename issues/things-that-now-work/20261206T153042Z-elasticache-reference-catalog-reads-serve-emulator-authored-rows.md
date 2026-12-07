@@ -95,3 +95,57 @@ Model evidence (smithy_query, model_path services/service-com-amazonaws-elastica
 5. Cause 3: replay fixture elasticache-catalog-describe-reserved-cache-nodes-offerings step task#1 (DescribeReservedCacheNodesOfferings filtered to a cache node type) and compare all six ReservedCacheNodesOfferings elements: check the offering ids against the published catalog, check that a 'No Upfront' row carries FixedPrice 0.0 with a non-zero hourly RecurringCharge and an 'All Upfront' row the reverse, and check that zero-valued doubles are rendered '0.0' not '0'. Steps task#2 and task#3 are in the same cluster.
 6. Cause 4: replay fixture elasticache-catalog-describe-service-updates step task#1 (DescribeServiceUpdates) and compare the ServiceUpdates list: the recording carries 73 published updates (ServiceUpdate[0..72]) led by the redis-6.x EOL engine-major-version updates; the emulator serves its own rows led by 'elasticache-memcached-security-update-001'.
 7. Every step above answers HTTP 200 in both the recording and the emulator; the divergence is entirely in the body content.
+
+## Resolution
+
+Causes 1 and 2 — the rule: **a published catalog row's `Description` is the service's own one-line
+wording for that setting and its `AllowedValues` is the set the engine really constrains the setting
+to, both carried as published, and a setting the engine RENAMED is one published row reported under
+whichever spelling the family's own engine release has.** Five rows of the Redis OSS-compatible
+catalog had prose of this crate's own and, on two of them, a range wider than the engine's: the
+latency-tracking flag, the two LFU eviction counters, the quicklist compression depth and the list
+encoding's size setting. They now carry the published wording, and the list encoding's size setting
+carries the published value set `-5,-4,-3,-2,-1,1-` — the engine's five size-based values as discrete
+values in front of its entry-count range — under BOTH of its spellings, so the pre-rename row
+(`list-max-ziplist-size`, published by the lines below Redis OSS 7.0) is the same published row as the
+listpack one. The LFU log factor counts from one, so `0` is no longer accepted by a write either;
+every value set this crate publishes is the set a write is held to, and the numeric-term reader of
+the test suites now reads a negative published value as the literal it is.
+
+Replay after the change: the first divergence of the workflow read moved from
+`Parameters.Parameter[30].Description` to `Parameters.Parameter[38].IsModifiable`, i.e. every entry up
+to and including the list encoding's own name, description, data type and value set now matches the
+recording.
+
+Declined residual, so it is not lost, for causes 1 and 2: the rest of the family's `Parameters`
+INVENTORY — its row set, its length and the per-row `Description` text of the rows further down the
+published order (and with it the `Source` positions cause 2 reports, which follow from the same
+misalignment: the per-entry `Source` projection itself is computed from the group's stored customer
+values, `state::ParameterRecord::source_in_group`, and is asserted by the suites). That dataset is
+recorded behaviour only — nothing in the model enumerates a catalog's contents — the recording is not
+readable from here, and the rows whose published wording this crate has not transcribed say so where
+they stand, so filling the gap by composing sentences would add exactly the emulator-authored text the
+issue reports. It is the same residue the resolved
+20261203T040249Z-elasticache-per-engine-family-default-parameter-catalogs-omit.md records for the
+per-family catalogs.
+
+Cause 3 — DECLINED. Everything the cause states as a requirement is what the offering read already
+serves and what `tests/all/reference_catalog_fidelity.rs` pins: one row per (Duration, OfferingType)
+the catalog stocks for the filtered node type and engine, each under an id DERIVED from the offering's
+own attributes (so it is stable across reads and resolves back to that offering), with the pricing its
+payment option implies — `No Upfront` carries no fixed price and an hourly recurring charge, `All
+Upfront` a fixed price and no recurring charge. What remains is the recorded catalog's own values:
+AWS's offering GUIDs and its price-list amounts, which no rule produces (the API publishes no price
+list and the model enumerates no offering), and the order the recording lists its rows in. The `0`
+where the recording has `0.0` is not the handler's either: the XML serializer formats every `Double`
+with Rust's `to_string` (`vendor/smithy-schema-server/src/xml.rs`, `write_double`), which writes zero
+without a fraction for every double of every service; `vendor/` is read-only from a service crate, so
+that half needs a core change rather than a fix here.
+
+Cause 4 — DECLINED. The rules the cause states are what the service-update catalog already follows:
+one entry per published update with its own engine, engine version, type, severity and its three
+instants, the same set on every store this build brings up, and `ServiceUpdateStatus` derived from
+those instants against the clock rather than stored (`state::ServiceUpdateRecord::status`), all pinned
+by `tests/all/reference_catalog_fidelity.rs`. The 73 recorded entries' names, descriptions and
+instants are AWS's own published catalog, which neither the model nor the documentation states, so
+authoring 73 further rows would again be emulator-authored content.

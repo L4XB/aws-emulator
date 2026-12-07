@@ -214,7 +214,9 @@ pub fn version_rank(version: &str) -> (i32, i32) {
 /// literal values (`yes,no`), a numeric RANGE as `<lo>-<hi>` where the engine
 /// bounds the value at both ends and `<lo>-` where it bounds only the bottom
 /// (optionally with the discrete values that sit outside the range in front of
-/// it, `0,20-`), and the EMPTY string only where the engine publishes no set at
+/// it, `0,20-`, each carrying the engine's own sign, so a setting whose NEGATIVE
+/// values mean something other than a count publishes them as discrete values
+/// ahead of its range — see [`LIST_ENCODING_SIZE_ALLOWED_VALUES`]), and the EMPTY string only where the engine publishes no set at
 /// all for the parameter — the one case there is nothing to discover. So every
 /// numeric parameter whose bounds the engine publishes carries them, whether or
 /// not a customer may set it: a client that reads the catalog to decide what it
@@ -232,6 +234,27 @@ pub(super) struct ParameterRow(
     pub(super) &'static str,
     pub(super) bool,
 );
+
+/// The published description of the list encoding's size setting, which the
+/// Redis OSS 7.0 listpack rename left word for word as it was: ONE published row
+/// of the engine's table, reported under `list-max-listpack-size` by the lines
+/// from 7.0 on and under `list-max-ziplist-size` by the lines below it (see
+/// [`WITHDRAWN_PARAMETERS`]), so both spellings carry the same transcribed
+/// sentence rather than two sentences about one setting.
+const LIST_ENCODING_SIZE_DESCRIPTION: &str =
+    "The number of entries allowed per internal list node can be specified as a fixed maximum \
+     size or a maximum number of elements";
+
+/// The published `AllowedValues` of the setting
+/// [`LIST_ENCODING_SIZE_DESCRIPTION`] describes, under either spelling.
+///
+/// The engine takes a positive entry COUNT, or one of five negative values that
+/// bound a list node by SIZE instead (-1 is 4 KiB, -2 8 KiB, -3 16 KiB, -4
+/// 32 KiB, -5 64 KiB), so the published set lists those five discrete values in
+/// front of the open range — the `0,20-` form of [`ParameterRow`]'s
+/// allowed-values column, with the discrete values the engine's own sign
+/// convention gives them.
+const LIST_ENCODING_SIZE_ALLOWED_VALUES: &str = "-5,-4,-3,-2,-1,1-";
 
 /// The parameters ElastiCache publishes for its Redis OSS-compatible engines
 /// (Redis OSS and Valkey).
@@ -770,9 +793,10 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         // The engine's own default for the setting as this service publishes it:
         // the published row's value, which is the OTHER spelling of its two.
         "no",
-        // The published wording for this row has NOT been transcribed yet; see
-        // `client-query-buffer-limit` above.
-        "Whether per-command latency percentiles are tracked.",
+        // The published description of the parameter, verbatim.
+        "Track the per command latencies and enable exporting the percentile distribution via \
+         the INFO latencystats command and cumulative latency distributions (histograms) via \
+         the LATENCY command.",
         "string",
         "yes,no",
         true,
@@ -838,7 +862,8 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "lfu-decay-time",
         "1",
-        "The time, in minutes, to decay the key counter for the LFU maxmemory-policy",
+        // The published description of the parameter, verbatim.
+        "The amount of time in minutes to decrement the key counter for LFU eviction policy",
         "integer",
         "0-",
         true,
@@ -849,9 +874,12 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "lfu-log-factor",
         "10",
-        "The log factor for incrementing the key counter for the LFU maxmemory-policy",
+        // The published description of the parameter, verbatim.
+        "The log factor for incrementing key counter for LFU eviction policy",
         "integer",
-        "0-",
+        // The published set: the engine's log factor counts from one, so zero is
+        // not a value a customer may set it to.
+        "1-",
         true,
         "4.0.9",
         CHANGE_TYPE_IMMEDIATE,
@@ -860,7 +888,8 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "list-compress-depth",
         "0",
-        "Number of quicklist ziplist nodes from each end of the list to exclude from \
+        // The published description of the parameter, verbatim.
+        "Number of quicklist ziplist nodes from each side of the list to exclude from \
          compression. The head and tail of the list are always uncompressed for fast \
          push/pop operations",
         "integer",
@@ -873,13 +902,13 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "list-max-listpack-size",
         "128",
-        // The published wording for this row has NOT been transcribed yet, and
-        // neither is the wording of the row it was renamed from
-        // (`list-max-ziplist-size` below), so there is no published sentence to
-        // carry over; see `client-query-buffer-limit` above.
-        "The largest list, in entries, kept in the memory-efficient listpack encoding.",
+        // The published description of the parameter, verbatim: the setting the
+        // listpack generation renamed, with the published wording and the
+        // published value set of that one row — see
+        // `LIST_ENCODING_SIZE_DESCRIPTION`.
+        LIST_ENCODING_SIZE_DESCRIPTION,
         "integer",
-        "0-",
+        LIST_ENCODING_SIZE_ALLOWED_VALUES,
         true,
         "7.0.0",
         CHANGE_TYPE_IMMEDIATE,
@@ -899,11 +928,13 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "list-max-ziplist-size",
         "128",
-        // The published wording for this row has NOT been transcribed yet; see
-        // `client-query-buffer-limit` above.
-        "The largest list, in entries, kept in the memory-efficient compact encoding.",
+        // The same published row as `list-max-listpack-size` above, under the
+        // spelling the lines below the rename publish it with: one setting of one
+        // engine, so its published wording and its published value set are the
+        // same under either spelling.
+        LIST_ENCODING_SIZE_DESCRIPTION,
         "integer",
-        "0-",
+        LIST_ENCODING_SIZE_ALLOWED_VALUES,
         true,
         "3.2.4",
         CHANGE_TYPE_IMMEDIATE,
@@ -2091,9 +2122,11 @@ pub(super) fn parameter_number(data_type: &str, value: &str) -> Option<f64> {
 ///
 /// A term is a range exactly when what precedes the `-` is a number, which is
 /// what tells `1-75` apart from a literal that happens to carry a hyphen
-/// (`volatile-lru`); see [`ParameterRow`]'s allowed-values column. A bound is
-/// therefore never negative — every published bound is a count, a size or a
-/// percentage — and a term written with one would read as a literal.
+/// (`volatile-lru`) and from one whose hyphen is a MINUS SIGN (the `-5` of
+/// [`LIST_ENCODING_SIZE_ALLOWED_VALUES`]); see [`ParameterRow`]'s allowed-values
+/// column. A bound is therefore never negative — every published bound is a
+/// count, a size or a percentage — and a term written with one reads as the
+/// literal value it is.
 pub(super) fn allowed_value_range(term: &str) -> Option<(f64, Option<f64>)> {
     let (low, high) = term.split_once('-')?;
     let low: f64 = low.parse().ok()?;

@@ -454,13 +454,17 @@ impl Term {
 
 /// `allowed` split into its comma-separated terms, or `None` when it is not a
 /// numeric value set at all (an enumeration of words, say).
+///
+/// A term whose hyphen OPENS it is a negative literal rather than a range: the
+/// published set of the list encoding's size setting lists the engine's five
+/// size-based values (`-5,-4,-3,-2,-1,1-`) in front of its entry-count range.
 pub(crate) fn numeric_terms(allowed: &str) -> Option<Vec<Term>> {
     allowed
         .split(',')
         .map(|term| match term.split_once('-') {
+            Some(("", _)) | None => Some(Term::Literal(term.parse().ok()?)),
             Some((low, "")) => Some(Term::From(low.parse().ok()?)),
             Some((low, high)) => Some(Term::Closed(low.parse().ok()?, high.parse().ok()?)),
-            None => Some(Term::Literal(term.parse().ok()?)),
         })
         .collect()
 }
@@ -554,8 +558,14 @@ async fn every_modifiable_numeric_parameter_publishes_the_values_it_may_take() {
                 match term {
                     // Every bound the published catalog states is a finite,
                     // non-negative number: a parameter's floor is a count, a size
-                    // or a percentage.
-                    Term::Literal(value) | Term::From(value) => assert!(
+                    // or a percentage. A DISCRETE value the set carries beside a
+                    // range is the engine's own, sign included, so it is held to
+                    // being finite alone.
+                    Term::Literal(value) => assert!(
+                        value.is_finite(),
+                        "case {case}: expected a finite published value, got {allowed:?}"
+                    ),
+                    Term::From(value) => assert!(
                         value.is_finite() && *value >= 0.0,
                         "case {case}: expected a finite, non-negative bound, got {allowed:?}"
                     ),

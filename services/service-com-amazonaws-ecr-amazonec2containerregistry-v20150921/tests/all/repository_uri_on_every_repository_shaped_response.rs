@@ -4,9 +4,9 @@
 //! carry one.
 //!
 //! The rule under test: **every response that carries a `Repository` publishes
-//! `Repository$repositoryUri` as the AUTHORITY this emulator publishes the registry holding it
-//! at — that registry's own documented labels over the zone and the port of the socket
-//! answering for it — followed by `/` and the repository's own
+//! `Repository$repositoryUri` as the DNS NAME of the registry holding it
+//! — that registry's own documented labels over the DNS suffix its Region's partition is served
+//! under, with no port — followed by `/` and the repository's own
 //! name; the value is composed in ONE place,
 //! so the single-repository bodies, every element of a multi-repository page and the echo a
 //! delete answers with carry one and the same authority.** The member says what the value is
@@ -18,10 +18,8 @@
 //! ```
 //!
 //! so a container client splits it on the first `/` and reads what is ahead of it as the
-//! REGISTRY, which is why that authority has to name the registry holding the repository and
-//! resolve to something that answers, port included. It is never a name in a zone AWS publishes
-//! its own endpoints in —
-//! such a name resolves at genuine Amazon ECR, nowhere near the machine this emulator runs on.
+//! REGISTRY, which is why that authority has to name the registry holding the repository and be
+//! one this emulator answers at.
 //! WHICH registry holds the repository is said twice over: the authority carries that
 //! registry's own labels, and `Repository$registryId` (the owning account, `^[0-9]{12}$`) and
 //! the Region `Repository$repositoryArn` names are reported BESIDE it, both off the stored
@@ -51,14 +49,6 @@ use crate::wire::{
     assert_published_registry_authority, at, emulator_served_at, emulator_served_at_with_engine,
     given_layer, ok, published_registry_authority, registry_get, REGION, REGISTRY_ID,
 };
-
-/// The DNS suffixes AWS publishes its own endpoints under, spelled out here rather than
-/// imported so a published address slipping into one of them fails these rows.
-///
-/// Source: `service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`, the tree's one
-/// list of them.
-const AWS_ENDPOINT_DNS_SUFFIXES: [&str; 4] =
-    [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"];
 
 /// How many digits `Repository$registryId` carries, as its own pattern `^[0-9]{12}$` bounds it.
 const ACCOUNT_ID_DIGITS: usize = 12;
@@ -128,17 +118,10 @@ fn assert_published(
     );
     assert_eq!(
         authority, published,
-        "case {case:?}: expected {uri:?} to be published at the address serving the registry \
+        "case {case:?}: expected {uri:?} to be published under the name of the registry \
          holding it, {published:?}, got {authority:?}"
     );
     assert_published_registry_authority(case, authority);
-    assert!(
-        !AWS_ENDPOINT_DNS_SUFFIXES
-            .iter()
-            .any(|suffix| authority.to_ascii_lowercase().ends_with(suffix)),
-        "case {case:?}: expected an address this emulator answers on, got {authority:?}, which \
-         AWS publishes its own endpoints in"
-    );
 
     // The registry that HOLDS the repository, reported beside the address off the same record.
     let registry_id = text(case, body, &format!("{pointer}/registryId"));

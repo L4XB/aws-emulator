@@ -2332,10 +2332,11 @@ impl Repo {
     /// that registry at, and the path is exactly the repository's own name (see
     /// [`registry_address`](crate::state::registry_address)). The zone AWS serves its own
     /// registries in is never published, since it resolves at genuine Amazon ECR rather than
-    /// anywhere near this process. Each registry is published at an authority of its OWN, so
-    /// the authority a client splits off says which registry holds the repository, and this
+    /// anywhere near this process. Each registry is published under a name of its OWN, so the
+    /// authority a client splits off says which registry holds the repository, and this
     /// registry's `/v2` plane answers a request that arrives there for that very registry
-    /// ([`ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`]).
+    /// ([`dialled_registry_region`],
+    /// [`ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`]).
     ///
     /// Which registry HOLDS the repository is reported BESIDE it by the members that carry
     /// that identity, read off this same record and moved by no reader: `registryId`, and the
@@ -3095,7 +3096,7 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     pub fn registry_authority(&self, region: &str) -> Option<&str> {
         self.registry_sockets
             .get(region)
-            .map(registry_socket::RegistrySocket::address)
+            .map(registry_socket::RegistrySocket::published)
     }
 
     /// The Region of the registry a request that arrived at `authority` ADDRESSES: the Region
@@ -3103,17 +3104,21 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// no one registry — the emulator's own front door, which answers for every registry this
     /// emulator holds.
     ///
-    /// Either way of writing one registry's socket is read: the address that registry is
-    /// PUBLISHED at ([`registry_socket::published_registry_authority`]) is that socket's own
-    /// `host:port`, which a client that resolves no name at all dials. A request that arrived
-    /// there addresses that registry, exactly as a request addressed to
+    /// Either way of writing one registry's address is read: the NAME that registry is
+    /// PUBLISHED under ([`registry_socket::published_registry_authority`]), which a client
+    /// holding a repository's URI dials, and the `host:port` of the socket serving that name,
+    /// which a client that resolves no name at all dials. A request that arrived at either
+    /// addresses that registry, exactly as a request addressed to
     /// `<account>.dkr.ecr.<region>.<zone>` addresses the registry that name names
     /// ([`dialled_registry_region`]). The comparison is case-insensitive, as a host is.
     pub fn region_served_at(&self, authority: &str) -> Option<String> {
         let addressed = authority.trim();
         self.registry_sockets
             .iter()
-            .find(|(_region, socket)| socket.address().eq_ignore_ascii_case(addressed))
+            .find(|(_region, socket)| {
+                socket.address().eq_ignore_ascii_case(addressed)
+                    || socket.published().eq_ignore_ascii_case(addressed)
+            })
             .map(|(region, _socket)| region.clone())
     }
 

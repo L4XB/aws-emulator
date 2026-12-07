@@ -4,10 +4,11 @@
 //! this emulator — read across the address this emulator is served at.
 //!
 //! The rule under test: **`Repository$repositoryUri` is the authority its own registry is
-//! published at, followed by the repository's own name as the path: the ADDRESS of the socket
-//! answering for that registry — a host of the interface the core binds its listeners on and
-//! the port that socket was bound on — and that authority is one this emulator answers the
-//! registry API at, while WHICH registry holds the repository is reported beside the value.**
+//! published at, followed by the repository's own name as the path: this registry's own
+//! documented labels — the owning account's registry id, the fixed labels `dkr` and `ecr` and
+//! the Region — over the zone and the port of an address this emulator answers that registry
+//! at, and that authority is one this emulator answers the registry API at, while WHICH registry
+//! holds the repository is reported beside the value too.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -15,22 +16,20 @@
 //!
 //! "The URI for the repository. You can use this URI for container image `push` and `pull`
 //! operations": a client splits the value on the first `/`, RESOLVES what is ahead of that `/`
-//! and opens a connection to it for the repository the path names — so the value has to be an
-//! address that resolves for the client holding it, which is the socket this emulator answers
-//! that registry on. It is never a name in the zone AWS publishes its own registries in (a name
-//! there resolves at genuine Amazon ECR, so a client handed one would leave the emulated
-//! environment carrying the credential its `docker login` was issued), and never a name only a
-//! reserved-zone reading resolves. Which account's and which Region's registry holds the
-//! repository is what the same response reports beside the address (`Repository$registryId` and
-//! the Region `Repository$repositoryArn` names), which is what a consumer joining a container
-//! reference to a registry decides on.
+//! and opens a connection to it for the repository the path names — so the value has to NAME the
+//! registry holding the repository by its labels and resolve to an address this emulator answers
+//! at. Which account's
+//! and which Region's registry holds the
+//! repository is also what the same response reports beside the value (`Repository$registryId`
+//! and the Region `Repository$repositoryArn` names), which is what a consumer joining a
+//! container reference to a registry decides on.
 //!
 //! What this suite adds to its siblings is the two halves TOGETHER on one value, over a table:
 //! `crate::repository_uri_registry_layout` reads the layout off every response that carries a
-//! repository, and `crate::published_repository_address_is_dialable` resolves and dials the one
-//! authority of the harness's own emulator. Here each row varies the address this emulator is
-//! SERVED at — which the published authority does not move with, since the zone and the port
-//! are the SOCKET's that answers for the registry — the Region whose registry holds the
+//! repository, and `crate::published_repository_address_is_dialable` opens a connection to the
+//! one authority of the harness's own emulator. Here each row varies the address this emulator is
+//! SERVED at — which the published authority does not move with, since the zone and the port are
+//! the SOCKET's that answers for the registry — the Region whose registry holds the
 //! repository and the repository-name form, and for each row reads BOTH that the authority
 //! names that registry and that the registry API answers there: at the emulator's own front
 //! door with that authority in the request's host, and on a connection an in-process client
@@ -53,7 +52,7 @@ use serde_json::{json, Value};
 use crate::wire::{
     assert_published_registry_authority, at, emulator_served_at_with_engine,
     given_layer_in_region, ok_in_region, published_registry_authority, registry_connect_and_get,
-    registry_get,
+    registry_get, REGISTRY_ID,
 };
 
 /// The media type a Docker v2 manifest is pushed and served under.
@@ -65,13 +64,11 @@ const DOCKER_CONFIG_MEDIA_TYPE: &str = "application/vnd.docker.container.image.v
 /// The tag every image of these rows is pushed under.
 const TAG: &str = "v1";
 
-/// Where this emulator is SERVED for one row, and the zone the registry address it publishes
-/// sits in: the loopback interface the core binds a registry's socket on — so the published
-/// address does not move with the address this emulator's own API is reached at.
+/// Where this emulator is SERVED for one row — the address its own API answers at, which the
+/// name it publishes for a registry does not move with.
 struct Served {
     case: &'static str,
     base: &'static str,
-    zone: &'static str,
 }
 
 /// The served addresses the rows span.
@@ -79,30 +76,25 @@ const SERVED: &[Served] = &[
     Served {
         case: "a loopback literal",
         base: "https://127.0.0.1:9297",
-        zone: "localhost",
     },
     Served {
         case: "an IPv6 literal",
         base: "https://[::1]:9443",
-        zone: "localhost",
     },
     Served {
         case: "the loopback name with a port",
         base: "https://localhost:41181",
-        zone: "localhost",
     },
     Served {
         case: "a name an operator serves it at",
         base: "https://registry.emulator.test:8443",
-        zone: "localhost",
     },
 ];
 
 /// The Regions the rows hold repositories in: the Region the harness signs its own calls for is
 /// deliberately not among them, so a value that took the Region from the caller rather than from
 /// the record fails every row. Two commercial Regions and one of a partition with a DNS suffix
-/// of its own, because the zone a registry is published in here is this emulator's rather than
-/// the partition's.
+/// of its own, because the suffix a registry is published under is its own Region's partition's.
 const HOLDING_REGIONS: [&str; 3] = ["us-west-2", "ap-southeast-2", "cn-north-1"];
 
 /// The repository names the rows span — the forms `RepositoryName`'s pattern allows: the
@@ -117,45 +109,19 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// The host and the port of `authority`, split on the LAST colon — the two halves a client
-/// resolves and dials. A port is required: a published authority carries the one the socket
-/// answering for that registry was bound on.
-fn host_and_port(case: &str, authority: &str) -> (String, u16) {
-    let (host, port) = authority.rsplit_once(':').unwrap_or_else(|| {
-        panic!("case {case:?}: expected a published authority carrying a port, got {authority:?}")
-    });
-    let port = port.parse::<u16>().unwrap_or_else(|error| {
-        panic!("case {case:?}: {authority:?} carries no port a client can dial: {error}")
-    });
-    (host.to_string(), port)
-}
-
 /// Assert that `authority` is the authority this emulator publishes the registry `REGISTRY_ID`
-/// owns in `region` at: the ADDRESS of the socket answering for that registry — a host of the
-/// interface the core binds its listeners on, over a port a client can dial.
+/// owns in `region` at: this registry's own labels over the zone and the port of an address this
+/// emulator answers that registry at.
 ///
-/// `zone` is the zone the row's served base is reached in, kept with the row because what a
-/// published authority may NOT be is a name under a zone AWS serves; which registry holds the
-/// repository is reported beside the address rather than spelled into it, which the rows below
-/// read off `registryId` and the ARN.
-fn assert_names_the_registry(case: &str, authority: &str, region: &str, zone: &str) {
-    let (host, port) = host_and_port(case, authority);
-    let named = host.trim_start_matches('[').trim_end_matches(']');
-    let dialable = named == zone
-        || named.ends_with(&format!(".{zone}"))
-        || named
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback());
+/// Which registry holds the repository is therefore readable off the value itself, and reported
+/// beside it too, which the rows below read off `registryId` and the ARN.
+fn assert_names_the_registry(case: &str, authority: &str, region: &str) {
+    let host = ::service_common::data_plane_addressing::host_only(authority);
+    let labels = format!("{REGISTRY_ID}.dkr.ecr.{region}.");
     assert!(
-        dialable,
-        "case {case:?}: expected the address of the socket answering for the registry of \
-         {region:?} — a host of the interface this emulator binds its listeners on — got \
-         {authority:?}"
-    );
-    assert!(
-        port > 0,
-        "case {case:?}: expected the port the socket serving that registry answers on, got \
-         {authority:?}"
+        host.starts_with(&labels),
+        "case {case:?}: expected the labels {labels:?} of the registry of {region:?} ahead of \
+         the zone it is served in, got {authority:?}"
     );
     // The form the shared harness pins for every published authority.
     assert_published_registry_authority(case, authority);
@@ -239,7 +205,7 @@ async fn every_published_uri_names_the_registry_that_holds_the_repository() {
                     "case {case:?}: expected the path of {uri:?} to be the repository's own \
                      name, got {path:?}"
                 );
-                assert_names_the_registry(&case, authority, region, served.zone);
+                assert_names_the_registry(&case, authority, region);
                 // The one authority the engine recorded for that registry, so no reader of the
                 // member composes a second one.
                 assert_eq!(
@@ -308,7 +274,7 @@ async fn the_published_authority_answers_the_registry_api() {
             let (authority, path) = uri
                 .split_once('/')
                 .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no repository path"));
-            assert_names_the_registry(&case, authority, region, served.zone);
+            assert_names_the_registry(&case, authority, region);
 
             let manifest = given_image(&router, &case, region, name).await;
             let token = login_token(&router, &case, region).await;

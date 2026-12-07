@@ -43,12 +43,11 @@ use super::query_wire::outputs_of;
 /// The label run every Amazon ECR registry host AWS publishes carries between the owning
 /// account's id and the registry's Region (`aws_account_id.dkr.ecr.region.amazonaws.com`, as
 /// `ContainerDefinition$image` spells it in its own examples), which is what marks a value of
-/// the registered revision as naming a registry AWS serves rather than the address this
-/// emulator assigned.
+/// the registered revision as naming a registry at all.
 ///
-/// Every value of the registered revision must name the address Amazon ECR ASSIGNED the
-/// repository ([`announced_repository_path`]): one still naming a registry host AWS publishes
-/// is a stand-in the deployment never re-pointed, and no image pinned to it is one this
+/// Every value of the registered revision that names a registry must name the address Amazon
+/// ECR ASSIGNED the repository ([`announced_repository_path`]): one naming any other registry
+/// host is a stand-in the deployment never re-pointed, and no image pinned to it is one this
 /// registry holds — nothing here answers for that host at all.
 const REGISTRY_LABELS_MARK: &str = ".dkr.ecr.";
 

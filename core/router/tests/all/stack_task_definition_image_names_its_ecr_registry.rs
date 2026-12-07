@@ -15,9 +15,9 @@
 //! registry URL format `AuthorizationData$proxyEndpoint` documents) while the ZONE is one that
 //! leads back to this process: AWS's own zone resolves at genuine Amazon
 //! ECR and would take the next push out of the emulated environment carrying the credential its
-//! `docker login` was issued, and a zone nothing on the machine a client runs on resolves leads
-//! nowhere — the loopback zone RFC 6761 reserves for the interface this emulator's listeners are
-//! bound on is what the labels are written over, with the port that socket answers on.
+//! `docker login` was issued, so the loopback zone RFC 6761 reserves for the interface this
+//! emulator's listeners are bound on is what the labels are written over, with the port that
+//! socket answers on.
 //!
 //! What this suite reads is the consumer end of that rule, over the three crates a deployment
 //! makes it pass through: CloudFormation creates the repository and resolves its
@@ -426,13 +426,13 @@ fn read_image<'image>(case: &str, image: &'image str) -> ReadImage<'image> {
     ReadImage { authority, path }
 }
 
-/// Assert that `authority` is the ADDRESS this emulator serves the registry of `region` at: a
-/// host leading back to the interface the core binds its listeners on, carrying the port that
-/// socket answers on — the value a consumer RESOLVES and DIALS.
+/// Assert that `authority` is the ADDRESS this emulator serves the registry of `region` at,
+/// carrying that registry's own documented labels: a host leading back to the interface the core
+/// binds its listeners on, the port that socket answers on, and the account, `dkr`, `ecr` and
+/// Region labels ahead of the zone — the value a consumer READS, RESOLVES and DIALS.
 ///
-/// WHICH registry that is comes from the repository's own record rather than from labels in the
-/// address: a socket serves ONE registry, and Amazon ECR reports the account and the Region
-/// beside the repository, which is what the rows below hold the image against.
+/// Amazon ECR reports the account and the Region beside the repository too, which is what the
+/// rows below hold the image against.
 fn assert_names_the_registry(case: &str, authority: &str, region: &str) {
     let (host, port) = match authority.rsplit_once(':') {
         Some((host, port)) => (host, port.parse::<u16>().ok()),
@@ -453,6 +453,12 @@ fn assert_names_the_registry(case: &str, authority: &str, region: &str) {
         "case {case:?}: expected the registry of {region:?} to be published at an address of the \
          interface this emulator binds its listeners on, with the port that socket answers on, \
          got {authority:?}"
+    );
+    let labels = format!("{ACCOUNT}.dkr.ecr.{region}.");
+    assert!(
+        named.starts_with(&labels),
+        "case {case:?}: expected the labels {labels:?} of the registry of {region:?} ahead of \
+         the zone it is served in, got {authority:?}"
     );
     assert!(
         !authority.to_ascii_lowercase().ends_with(".amazonaws.com"),

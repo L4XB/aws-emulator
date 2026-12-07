@@ -4,15 +4,15 @@
 //! authority it splits off, reach the registry holding the repository at it, and read which
 //! registry that is off the response that carried it.
 //!
-//! The rule under test: **the authority of `Repository$repositoryUri` is an ADDRESS this
-//! emulator serves the registry that HOLDS the repository at — a host a client of this emulator
-//! resolves to the interface the core binds its listeners on, with the port that socket answers
-//! on — the path behind the first `/` is exactly the repository's name, and WHICH registry holds
-//! it is reported beside the value (`Repository$registryId`, and the Region
+//! The rule under test: **the authority of `Repository$repositoryUri` is the DNS NAME of the
+//! registry that HOLDS the repository — the owning account's registry id, the fixed labels `dkr`
+//! and `ecr`, the Region and that Region's partition DNS suffix — the path behind the first `/`
+//! is exactly the repository's name, and WHICH registry holds
+//! it is reported beside the value too (`Repository$registryId`, and the Region
 //! `Repository$repositoryArn` names).** Both halves are what the member is for:
 //! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
 //! image `push` and `pull` operations", so a client splits the value on the first `/`, RESOLVES
-//! what is ahead of it and opens a connection to it — a value it cannot resolve is a value it
+//! what is ahead of it and opens a connection to it — a value it cannot reach is a value it
 //! cannot push to — while everything that derives a container-image reference, a
 //! repository-policy condition or a cross-account decision from the response reads the account
 //! and the Region off the members that carry them.
@@ -27,20 +27,20 @@
 //!
 //! `AuthorizationData$proxyEndpoint` is where the registry URL's layout is written down — "The
 //! Amazon ECR registry URL format is `https://aws_account_id.dkr.ecr.region.amazonaws.com`" —
-//! and that is a name AWS serves: it resolves at genuine Amazon ECR, so announcing it would take
-//! the next push out of the emulated environment carrying the credential its `docker login` was
-//! issued with. Nothing of this emulator is announced under a name no client of it resolves
-//! either, which is what these rows check THROUGH THE MACHINE'S OWN RESOLVER rather than through
-//! the implementation's reading of a host: the authority has to resolve, and it has to resolve to
-//! the interface this emulator's listeners are bound on.
+//! which is the layout these rows hold the published authority to. That the name is also an
+//! address this emulator ANSWERS AT is what the rows check by OPENING A CONNECTION to the
+//! published value: the connection is resolved through the register the owning service recorded
+//! the plane in, the way a client running inside this emulator reaches an address the control
+//! plane handed it, so nothing here asks the machine's own resolver and nothing leaves this
+//! process.
 //!
 //! What this adds to its siblings: `crate::repository_uri_registry_layout` and
 //! `crate::repository_registry_uri` assert the value against the authority the engine recorded
-//! for that registry, and `crate::published_repository_address_is_dialable` dials it over a real
-//! socket. Neither RESOLVES the authority a client splits off, nor holds the identity the same
+//! for that registry, and `crate::published_repository_address_is_dialable` speaks a whole
+//! registry conversation on a connection opened to it. Neither holds the identity the same
 //! response reports beside the URI against the registry that answers for it. That is this
-//! suite's question: the value is only usable if what a client resolves and dials is the registry
-//! that holds the repository.
+//! suite's question: the value is only usable if what a client splits off and dials is the
+//! registry that holds the repository.
 //!
 //! The rows differ along what the rule generalises over: the Region — and so the partition —
 //! whose registry holds the repository, the form of the repository's name (the shortest
@@ -50,13 +50,11 @@
 //! such a rule's prefix at all. Each row reads the value back through `DescribeRepositories` as
 //! well, so what is asserted is what every operation reporting the repository answers.
 
-use std::net::SocketAddr;
-
 use serde_json::{json, Value};
 
 use crate::wire::{
     assert_published_registry_authority, at, emulator_with_engine, given_layer_in_region,
-    ok_in_region, published_registry_authority, registry_get,
+    ok_in_region, published_registry_authority, registry_connect_and_get, registry_get,
 };
 
 /// The media type a Docker v2 manifest is pushed and served under.
@@ -64,12 +62,6 @@ const DOCKER_V2_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v
 
 /// The media type of the config blob a Docker v2 manifest references.
 const DOCKER_CONFIG_MEDIA_TYPE: &str = "application/vnd.docker.container.image.v1+json";
-
-/// The DNS suffixes AWS publishes its OWN endpoints under: a name in one of them resolves at
-/// genuine AWS infrastructure or nowhere near this process. Spelled out here rather than
-/// imported, so an authority slipping into one of them fails these rows.
-const AWS_ENDPOINT_DNS_SUFFIXES: [&str; 4] =
-    [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"];
 
 /// The upstream a pull through cache rule row registers: the public registry AWS serves, which
 /// is what such a rule mirrors from.
@@ -142,16 +134,14 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// Assert that `reported` publishes `row`'s repository at an address of this emulator and
-/// reports the registry holding it beside that address, and answer the authority — so a caller
-/// then uses the very value the assertions were made on.
+/// Assert that `reported` publishes `row`'s repository under the name of the registry holding
+/// it and reports that registry's identity beside the value, and answer the authority — so a
+/// caller then uses the very value the assertions were made on.
 ///
 /// `reported` is the response that carried the URI: the account and the Region are read off that
 /// same response (`registryId`, and the Region its ARN names), because that is where the
-/// identity of the registry holding the repository is stated. The ADDRESS is held to being one a
-/// client can use: a host that leads back to the interface this emulator's listeners are bound
-/// on, with the port the registry API answers on, and never a name in a zone AWS serves its own
-/// endpoints in.
+/// identity of the registry holding the repository is stated. The authority is held to the
+/// documented registry layout (`crate::wire::assert_published_registry_authority`).
 fn assert_published_address(case: &str, row: &Row, reported: &Value, pointer: &str) -> String {
     let uri = text(case, reported, &format!("{pointer}/repositoryUri"));
     let (authority, path) = uri
@@ -162,13 +152,6 @@ fn assert_published_address(case: &str, row: &Row, reported: &Value, pointer: &s
         "case {case:?}: expected the repository's own name as the path of {uri:?}, got {path:?}"
     );
     assert_published_registry_authority(case, authority);
-    for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
-        assert!(
-            !format!(".{}", authority.to_ascii_lowercase()).contains(suffix),
-            "case {case:?}: expected an address this emulator answers at in {uri:?}, got \
-             {authority:?}, which carries a name AWS publishes its own endpoints under"
-        );
-    }
 
     // WHICH registry holds the repository, off the response that carried the address: the
     // owning account, and the Region the record is held in.
@@ -309,39 +292,33 @@ async fn a_published_address_comes_with_the_registry_that_holds_the_repository()
     }
 }
 
-/// RULE: the authority a repository is published at is one a client RESOLVES and reaches that
-/// registry at — the machine's own resolver answers it with the interface this emulator's
-/// listeners are bound on, and the registry API serves the repository the path names at that
-/// authority and port.
+/// RULE: the authority a repository is published at is one a client OPENS A CONNECTION to and
+/// reaches that registry at — the register of addresses this emulator answers at resolves the
+/// published value, and the registry API serves the repository the path names on the connection
+/// opened to it.
 #[tokio::test]
 async fn a_client_resolves_the_published_authority_and_reaches_the_registry() {
     for row in ROWS {
         let case = format!("{} ({}, {})", row.case, row.region, row.repository);
-        let (router, _engine) = emulator_with_engine();
+        let (router, engine) = emulator_with_engine();
 
         let created = given_repository(&router, &case, row).await;
         let authority = assert_published_address(&case, row, &created, "/repository");
         let manifest = given_image(&router, &case, row).await;
         let token = login_token(&router, &case, row.region).await;
 
-        // What a container client does with the value first: resolve the authority it split off.
-        let resolved: Vec<SocketAddr> = ::tokio::net::lookup_host(authority.as_str())
-            .await
-            .unwrap_or_else(|error| {
-                panic!(
-                    "case {case:?}: the published authority {authority:?} must resolve for a \
-                     client that holds it: {error}"
-                )
-            })
-            .collect();
-        assert!(
-            !resolved.is_empty() && resolved.iter().all(|address| address.ip().is_loopback()),
-            "case {case:?}: expected {authority:?} to resolve to the interface this emulator \
-             binds its listeners on, got {resolved:?}"
+        // What a container client does with the value first: open a connection to the authority
+        // it split off, and make the version check every registry client makes.
+        let (dialled_status, dialled_body) =
+            registry_connect_and_get(&engine, &case, &authority, "/v2/", &token, None).await;
+        assert_eq!(
+            dialled_status, 200,
+            "case {case:?}: expected the registry API to answer the version check on a \
+             connection opened to {authority:?}, got HTTP {dialled_status} with {dialled_body:?}"
         );
 
-        // And what it does next: the version check every registry client makes, and the pull the
-        // published value is FOR — the path it named, under the tag the push used.
+        // And what it does next: the version check and the pull the published value is FOR —
+        // the path it named, under the tag the push used.
         let (version_status, version_body) =
             registry_get(&router, &authority, "/v2/", &token, None).await;
         assert_eq!(

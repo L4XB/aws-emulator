@@ -334,8 +334,8 @@ async fn every_reported_repository_uri_names_the_registry_this_emulator_answers_
             assert_eq!(
                 authority,
                 published_registry_authority(&engine, REGION),
-                "case {case:?}: expected the authority of {created_uri:?} to be the address \
-                 serving the registry holding it, got {authority:?}"
+                "case {case:?}: expected the authority of {created_uri:?} to be the one \
+                 publishing the registry holding it, got {authority:?}"
             );
             assert_published_registry_authority(&case, authority);
             assert_ne!(
@@ -344,14 +344,6 @@ async fn every_reported_repository_uri_names_the_registry_this_emulator_answers_
                 "case {case:?}: {created_uri:?} names the host AWS publishes for this \
                  registry, which nothing here answers on"
             );
-            for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
-                assert!(
-                    !host_of(authority).to_ascii_lowercase().ends_with(suffix),
-                    "case {case:?}: {created_uri:?} carries a name under {suffix:?} — a zone \
-                     AWS publishes its own endpoints in, which this emulator does not answer \
-                     in"
-                );
-            }
             assert_eq!(
                 path, name,
                 "case {case:?}: expected the path of {created_uri:?} to be the repository \
@@ -694,18 +686,10 @@ async fn the_published_address_names_the_registry_that_holds_the_repository() {
                 assert_eq!(
                     authority,
                     published_registry_authority(&engine, region),
-                    "case {case:?}: expected the address serving the registry holding the \
+                    "case {case:?}: expected the name published for the registry holding the \
                      repository, got {authority:?}"
                 );
                 assert_published_registry_authority(&case, authority);
-                for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
-                    assert!(
-                        !authority.to_ascii_lowercase().ends_with(suffix),
-                        "case {case:?}: {created_uri:?} carries a name under {suffix:?} — a \
-                         zone AWS publishes its own endpoints in, which this emulator does \
-                         not answer in"
-                    );
-                }
 
                 // The registry that HOLDS the repository is recoverable from the address
                 // itself, and reported BESIDE it off the stored record too: the owning

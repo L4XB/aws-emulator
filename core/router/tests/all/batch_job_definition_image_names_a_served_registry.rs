@@ -12,7 +12,7 @@
 //! value on the first `/`, resolves the authority and asks for the path reaches the very
 //! repository in this emulator.** `Repository$repositoryUri` is "The URI for the repository.
 //! You can use this URI for container image `push` and `pull` operations", so the authority
-//! has to lead back to this process: it carries that registry's own documented labels — the
+//! has to carry both halves: it is that registry's own documented labels — the
 //! owning account, the fixed `dkr` and `ecr` labels and the Region — over the zone and the PORT
 //! of the socket this emulator serves that registry at, a name RFC 6761 reserves for the
 //! interface the core binds its listeners
@@ -148,9 +148,23 @@ impl EcrHost {
     /// The `Host` header such a call carries, in `region`.
     fn host(self, region: &str) -> String {
         match self {
-            Self::ServiceEndpoint => format!("api.ecr.{region}.amazonaws.com"),
-            Self::AwsRegistryHost => format!("{ACCOUNT}.dkr.ecr.{region}.amazonaws.com"),
+            Self::ServiceEndpoint => format!("api.ecr.{region}.{}", endpoint_dns_suffix(region)),
+            Self::AwsRegistryHost => {
+                format!("{ACCOUNT}.dkr.ecr.{region}.{}", endpoint_dns_suffix(region))
+            }
         }
+    }
+}
+
+/// The DNS suffix the endpoints of `region`'s partition are served under: the `dnsSuffix` that
+/// partition declares in the AWS SDK partition metadata (`endpoints.json`). Only the partitions
+/// the rows below name are spelled out; every other Region is of the commercial partition, whose
+/// suffix the registry URL format `AuthorizationData$proxyEndpoint` documents.
+fn endpoint_dns_suffix(region: &str) -> &'static str {
+    if region.starts_with("cn-") {
+        "amazonaws.com.cn"
+    } else {
+        "amazonaws.com"
     }
 }
 
@@ -376,13 +390,15 @@ fn host_and_port(authority: &str) -> (&str, Option<u16>) {
 /// Assert that `address` is published on an authority a client OPENS A CONNECTION to — the
 /// `host:port` of the socket answering for the registry of `region`, which leads back to the
 /// interface this emulator binds its listeners on and is never the address this emulator's own
-/// API is served at (`served_base`) — and answer that authority.
+/// API is served at (`served_base`) — carrying that registry's own documented labels, and
+/// answer that authority.
 ///
-/// An address a service hands a client is one the client RESOLVES and DIALS; the composition
-/// itself is Amazon ECR's own rule and its own suites' subject
+/// An address a service hands a client is one the client READS, RESOLVES and DIALS; the
+/// composition itself is Amazon ECR's own rule and its own suites' subject
 /// (`src/state/registry_socket.rs`, `tests/all/repository_uri_registry_layout.rs`). What is
 /// read here is the half a consumer of the address depends on, which is that following it
-/// arrives at this emulator — which every row then does.
+/// arrives at this emulator — which every row then does — and that its labels name the registry
+/// holding the repository.
 fn assert_dialable_authority(
     case: &str,
     served_base: &str,
@@ -396,6 +412,12 @@ fn assert_dialable_authority(
         "case {case:?}: expected {address:?} to be published on an authority that leads back to \
          the interface this emulator binds its listeners on, with the port that socket answers \
          on, got {authority:?}"
+    );
+    let labels = format!("{ACCOUNT}.dkr.ecr.{region}.");
+    assert!(
+        host.to_ascii_lowercase().starts_with(&labels),
+        "case {case:?}: expected the labels {labels:?} of the registry of {region:?} ahead of \
+         the zone it is served in, got {authority:?}"
     );
     assert_ne!(
         authority,

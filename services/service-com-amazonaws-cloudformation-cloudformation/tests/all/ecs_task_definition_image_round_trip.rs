@@ -18,10 +18,10 @@
 //! deployed revision still matches the template that produced it — and re-registers a revision
 //! from what a describe answered. An authority nothing in the template asked for makes every one
 //! of those readings wrong. Where the declaration DOES ask for the repository's own address, the
-//! authority is Amazon ECR's to publish — the endpoint this emulator answers that caller's
-//! registry requests at, because `Repository$repositoryUri` is an address a container client
-//! dials — so what this test holds that row to is equality with the address Amazon ECR
-//! announced, not a registry-host shape of its own.
+//! authority is Amazon ECR's to publish — that registry's own labels over the endpoint this
+//! emulator answers its registry requests at, because `Repository$repositoryUri` is an address a
+//! container client reads and dials — so what this test holds that row to is equality with the
+//! address Amazon ECR announced, not a registry-host shape of its own.
 //!
 //! The rows differ along what the rule generalises over: WHAT the declared string is (this
 //! account's ECR registry host, another account's, a public registry), which part of it an
@@ -434,9 +434,10 @@ async fn a_declared_container_image_reaches_amazon_ecs_as_the_declaration_resolv
         "case {case:?}: expected Amazon ECS to report the image {expected:?}, got {held:?}"
     );
     // What the AUTHORITY of that address is, is Amazon ECR's to decide and not this rule's:
-    // `Repository$repositoryUri` is the endpoint that registry answers a push and a pull at,
-    // which this emulator announces as the address it is really served at rather than the
-    // host AWS publishes (the ECR crate's `state::registry_address`), so the declaration
+    // `Repository$repositoryUri` carries the labels of the registry holding the repository over
+    // the endpoint that registry answers a push and a pull at, which this emulator announces as
+    // an address it is really served at rather than the zone AWS publishes (the ECR crate's
+    // `state::registry_address`), so the declaration
     // that READ it is pinned by the equality above — it reaches Amazon ECS as the address
     // Amazon ECR announced, whatever that address is. The registry-host layout is asserted
     // on the rows above, whose declarations WRITE a reference in AWS's own spelling.

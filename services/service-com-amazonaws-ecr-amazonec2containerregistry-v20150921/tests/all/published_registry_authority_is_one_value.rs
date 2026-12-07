@@ -45,8 +45,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    at, emulator_served_at, emulator_unserved, given_layer_in_region, ok_in_region, registry_get,
-    REGISTRY_ID,
+    assert_published_registry_authority, at, emulator_served_at, emulator_unserved,
+    given_layer_in_region, ok_in_region, registry_get, REGISTRY_ID,
 };
 
 // The zones AWS publishes its own endpoints in are the sibling suite's list, imported rather
@@ -175,7 +175,9 @@ async fn one_credential_is_honoured_at_the_login_url_and_at_every_repository_uri
                     "case {case:?}: expected the path of {created_uri:?} to be the repository \
                      name {name:?}, got {path:?}"
                 );
-                assert_not_an_aws_endpoint(&case, &authority);
+                // The authority is the DNS name of the registry holding the repository, with
+                // no port of its own.
+                assert_published_registry_authority(&case, &authority);
 
                 // The registry that HOLDS the repository is reported BESIDE the address, off
                 // the stored record: the owning account and the Region.

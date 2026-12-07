@@ -5,7 +5,7 @@
 //! from it.
 //!
 //! The rule under test: **the URI Amazon ECR reports for a repository is the AUTHORITY this
-//! emulator serves the registry holding it at — that registry's own documented labels
+//! emulator serves the registry holding it at, carrying that registry's own documented labels
 //! (`<registryId>.dkr.ecr.<region>`) over the zone and the port of its own socket, never the
 //! address the emulator's own API is reached at — followed by `/` and
 //! the repository's own name as the path; and every value another service derives from the URI
@@ -17,9 +17,7 @@
 //! never published in the zone AWS serves a registry in
 //! (`<account>.dkr.ecr.<region>.amazonaws.com` resolves
 //! at genuine AWS infrastructure, so a client handed one leaves the emulated environment
-//! carrying the credential its `docker login` was issued) and never in a zone nothing on the
-//! machine a client runs on resolves — the loopback zone RFC 6761 reserves for the interface
-//! this emulator's listeners are bound on is what it is written over.
+//! carrying the credential its `docker login` was issued).
 //! WHICH registry holds the repository is said by those labels, one authority per registry, and
 //! reported BESIDE it by `registryId` and the ARN, read off the
 //! stored record. That is the rule the owning crate states and its own suites pin
@@ -295,6 +293,15 @@ struct Row {
 /// out here rather than imported, so an authority published in another zone fails these rows.
 const LOOPBACK_ZONE: &str = "localhost";
 
+/// The labels the registry this account owns in `region` is published under: its registry id,
+/// the two fixed labels and the Region, with the trailing `.` the zone the registry is SERVED in
+/// follows. The layout is the one the registry URL format `AuthorizationData$proxyEndpoint`
+/// documents; spelled out here rather than imported, so an authority of another layout fails
+/// these rows.
+fn registry_labels(region: &str) -> String {
+    format!("{ACCOUNT}.dkr.ecr.{region}.")
+}
+
 /// The authority this emulator, served at `served_base`, is reached at: the base URL without
 /// its scheme. No repository is published at it — a repository is published at its own
 /// registry's authority — which is what [`assert_registry_uri`] holds a published authority
@@ -392,9 +399,9 @@ fn authority_and_path<'uri>(case: &str, uri: &'uri str) -> (&'uri str, &'uri str
 }
 
 /// Assert that `uri` is the URI an Amazon ECR registry publishes for `repository`, as the rule
-/// this suite states reads it: the ADDRESS serving the registry holding it — a host leading back
-/// to this emulator, with the port serving that registry — and the repository's own name as the
-/// path.
+/// this suite states reads it: the registry's own labels over the zone and the port of an
+/// address serving the registry holding it — a host leading back to this emulator — and the
+/// repository's own name as the path.
 fn assert_registry_uri(case: &str, row: &Row, uri: &str, repository: &str) {
     let (authority, path) = authority_and_path(case, uri);
     // An authority a client on this machine resolves and opens a connection to, as it stands:
@@ -418,6 +425,13 @@ fn assert_registry_uri(case: &str, row: &Row, uri: &str, repository: &str) {
         loopback && port.is_some_and(|port| port > 0),
         "case {case:?}: expected an address of the interface this emulator binds its listeners \
          on, with the port that socket answers on, got {authority:?} in {uri:?}"
+    );
+    // Carrying the labels that say which registry holds the repository.
+    let labels = registry_labels(row.region);
+    assert!(
+        named.starts_with(&labels),
+        "case {case:?}: expected the labels {labels:?} of the registry holding {repository:?} \
+         ahead of the zone it is served in, got {authority:?} in {uri:?}"
     );
     // Never the address this emulator's own API is served at: the registry has an authority of
     // its own, which is what makes it say which registry holds the repository.

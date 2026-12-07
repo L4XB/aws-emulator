@@ -61,10 +61,6 @@ use crate::wire::{
     registry_get, registry_host_in, REGISTRY_ID,
 };
 
-// The zones AWS publishes its own endpoints in are the sibling suite's list, imported rather
-// than re-spelled, so the two suites cannot drift on what a published address may not name.
-use crate::published_registry_address::AWS_ENDPOINT_DNS_SUFFIXES;
-
 /// The media type a Docker v2 manifest is pushed and served under.
 const DOCKER_V2_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v2+json";
 
@@ -122,8 +118,8 @@ fn assert_published_address(
     assert_eq!(
         authority,
         published_registry_authority(engine, region),
-        "case {case:?}: expected the authority of {uri:?} to be the address serving the registry \
-         of {region:?} holding it, got {authority:?}"
+        "case {case:?}: expected the authority of {uri:?} to be the one publishing the \
+         registry of {region:?} holding it, got {authority:?}"
     );
     assert_published_registry_authority(case, authority);
     assert_eq!(
@@ -137,13 +133,6 @@ fn assert_published_address(
         "case {case:?}: {uri:?} names the host AWS publishes for this account's registry in \
          {region:?}, which resolves nowhere near this process"
     );
-    for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
-        assert!(
-            !authority.to_ascii_lowercase().ends_with(suffix),
-            "case {case:?}: {uri:?} carries a name under {suffix:?} — a zone AWS publishes \
-             its own endpoints in, which this emulator does not answer in"
-        );
-    }
 }
 
 #[tokio::test]

@@ -43,7 +43,6 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::published_registry_address::AWS_ENDPOINT_DNS_SUFFIXES;
 use crate::wire::{
     assert_published_registry_authority, call, call_in_region, emulator, emulator_with_engine, ok,
     ok_in_region, published_registry_authority, REGION,
@@ -145,25 +144,16 @@ fn assert_published_uri(
         path, name,
         "case {case:?}: expected the path of {uri:?} to be the repository's own name"
     );
-    // The authority is the ADDRESS serving the registry that holds the repository: the socket
-    // the core opened for the registry of the Region this very response's ARN names, host and
-    // port, which is what a client dials as it stands.
+    // The authority is the DNS NAME of the registry that holds the repository: this account's
+    // registry in the Region this very response's ARN names, which is what a client reads the
+    // registry off and dials.
     assert_eq!(
         authority,
         published_registry_authority(engine, arn_region),
-        "case {case:?}: expected the authority of {uri:?} to be the address serving the \
+        "case {case:?}: expected the authority of {uri:?} to be the name published for the \
          registry holding it, got {authority:?}"
     );
     assert_published_registry_authority(case, authority);
-    // And never a name in a zone AWS publishes its own endpoints in: a name there resolves at
-    // the real Amazon ECR rather than at this process.
-    assert!(
-        !AWS_ENDPOINT_DNS_SUFFIXES
-            .iter()
-            .any(|suffix| authority.ends_with(suffix)),
-        "case {case:?}: expected {authority:?} to be a name this emulator answers for, got \
-         a name in a zone AWS publishes its own endpoints in"
-    );
 }
 
 #[tokio::test]

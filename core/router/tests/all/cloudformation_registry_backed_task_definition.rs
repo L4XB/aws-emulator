@@ -306,16 +306,25 @@ fn task_definition_arn(family: &str, revision: i64) -> String {
 const AWS_ENDPOINT_DNS_SUFFIXES: [&str; 4] =
     [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"];
 
+/// The two fixed labels every Amazon ECR registry host carries between the owning account's
+/// id and the registry's Region, as the registry URL format `AuthorizationData$proxyEndpoint`
+/// documents it (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). Spelled out here
+/// rather than imported so an announced address that drops them fails these suites.
+const REGISTRY_LABEL_RUN: &str = ".dkr.ecr.";
+
 /// The repository path of `uri` when `uri` is the URI Amazon ECR ANNOUNCED for a repository
-/// — the address that registry publishes for a push and a pull, followed by the repository's
-/// own name — and `None` for a value of any other form.
+/// — the address that registry publishes for a push and a pull, carrying that registry's own
+/// documented labels, followed by the repository's own name — and `None` for a value of any
+/// other form.
 ///
 /// `Repository$repositoryUri` is "The URI for the repository. You can use this URI for
 /// container image `push` and `pull` operations", so it is an address a container client
-/// DIALS: its authority half is one this emulator answers registry requests on, and never a
-/// name under a zone AWS publishes its own endpoints in, which resolves nowhere near this
-/// process. A declaration that reaches the repository's `RepositoryUri` attribute resolves to
-/// that address, so the image such a revision carries is pulled from the registry this
+/// READS and DIALS: its authority half carries that registry's own documented labels
+/// ([`REGISTRY_LABEL_RUN`]), which say which account's and which Region's registry holds the
+/// repository, over an address this emulator answers registry requests on — and never a name
+/// under a zone AWS publishes its own endpoints in, which resolves nowhere near this process.
+/// A declaration that reaches the repository's `RepositoryUri` attribute resolves
+/// to that value, so the image such a revision carries is pulled from the registry this
 /// emulator serves.
 ///
 /// `pub(crate)` for the same reason the rest of this harness is: the sibling
@@ -328,7 +337,9 @@ pub(crate) fn announced_repository_path(uri: &str) -> Option<&str> {
     let names_aws = AWS_ENDPOINT_DNS_SUFFIXES
         .iter()
         .any(|suffix| host.ends_with(suffix));
-    (!authority.is_empty() && !path.is_empty() && !names_aws).then_some(path)
+    let names_the_registry = host.contains(REGISTRY_LABEL_RUN);
+    (!authority.is_empty() && !path.is_empty() && names_the_registry && !names_aws)
+        .then_some(path)
 }
 
 /// The registry host AWS publishes for this account and Region, followed by `repository`:

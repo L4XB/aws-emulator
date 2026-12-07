@@ -1071,12 +1071,14 @@ fn repository_arn(name: &str) -> String {
 }
 
 /// The repository path of `value` when `value` is a URI Amazon ECR ANNOUNCED — the address
-/// that registry publishes for a push and a pull, followed by the repository's name as the
-/// path — and `None` for a value of any other form.
+/// that registry publishes for a push and a pull, carrying that registry's own documented
+/// labels, followed by the repository's name as the path — and `None` for a value of any other
+/// form.
 ///
 /// `Repository$repositoryUri` is "The URI for the repository. You can use this URI for
-/// container image `push` and `pull` operations", so it is an address a container client
-/// DIALS: its authority half is one this emulator answers registry requests on, and never a
+/// container image `push` and `pull` operations", so it is an address a container client READS
+/// and DIALS: its authority half carries the registry's labels ([`REGISTRY_LABEL_RUN`]) over an
+/// address this emulator answers registry requests on, and never a
 /// name under a zone AWS publishes its own endpoints in ([`AWS_ENDPOINT_DNS_SUFFIXES`]),
 /// which resolves nowhere near this process. A repository this stack PROVISIONS reports
 /// whatever that registry answered (`Fn::GetAtt <repository>.RepositoryUri` is read off the
@@ -1087,7 +1089,9 @@ fn announced_repository_path(value: &str) -> Option<&str> {
     let names_aws = AWS_ENDPOINT_DNS_SUFFIXES
         .iter()
         .any(|suffix| host.ends_with(suffix));
-    (!authority.is_empty() && !path.is_empty() && !names_aws).then_some(path)
+    let names_the_registry = host.contains(REGISTRY_LABEL_RUN);
+    (!authority.is_empty() && !path.is_empty() && names_the_registry && !names_aws)
+        .then_some(path)
 }
 
 /// Whether `value` is the URI Amazon ECR announced for the repository `name`
@@ -1095,6 +1099,12 @@ fn announced_repository_path(value: &str) -> Option<&str> {
 fn is_repository_uri(value: &str, name: &str) -> bool {
     announced_repository_path(value) == Some(name)
 }
+
+/// The two fixed labels every Amazon ECR registry host carries between the owning account's id
+/// and the registry's Region, as the registry URL format `AuthorizationData$proxyEndpoint`
+/// documents it (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). Spelled out here
+/// rather than imported so an announced address that drops them fails these rows.
+const REGISTRY_LABEL_RUN: &str = ".dkr.ecr.";
 
 /// The DNS suffixes AWS publishes its own endpoints under, spelled out here rather than
 /// imported so that an announced address slipping into one of them fails these rows.
@@ -1295,7 +1305,7 @@ fn cases() -> Vec<Case> {
             expected: vec![
                 form(
                     "RepositoryUri",
-                    "<the address this emulator answers registry requests at>/shop-images",
+                    "<the registry labels this emulator publishes it under>/shop-images",
                     |value| is_repository_uri(value, "shop-images"),
                 ),
                 value("RepositoryArn", repository_arn("shop-images")),
@@ -1394,7 +1404,7 @@ fn cases() -> Vec<Case> {
                 // case letters"), a task definition's as its family.
                 form(
                     "RepositoryUri",
-                    "<the address this emulator answers registry requests at>/warehouse-registry-<id>",
+                    "<the registry labels this emulator publishes it under>/warehouse-registry-<id>",
                     |value| {
                         announced_repository_path(value)
                             .and_then(|path| path.strip_prefix("warehouse-registry-"))

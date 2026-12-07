@@ -262,19 +262,12 @@ fn assert_repository_address(
     assert_eq!(
         authority,
         published_registry_authority(engine, region),
-        "case {case:?}: expected the authority of {uri:?} to be the one serving the registry \
-         this account owns in {region:?} — nothing of the host the caller addressed ({:?}) — got \
-         {authority:?}",
+        "case {case:?}: expected the authority of {uri:?} to be the name published for the \
+         registry this account owns in {region:?} — nothing of the host the caller addressed \
+         ({:?}) — got {authority:?}",
         pairing.reached
     );
     assert_published_registry_authority(case, authority);
-    for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
-        assert!(
-            !authority.to_ascii_lowercase().contains(suffix),
-            "case {case:?}: {authority:?} carries a name under {suffix:?} — a zone AWS publishes \
-             its own endpoints in, which this emulator does not answer in"
-        );
-    }
     // WHICH registry holds the repository is reported BESIDE the address rather than spelled
     // into it ([`crate::repository_registry_uri`] reads that identity back), so there is
     // nothing of the arrival host left in the value: the authority asserted above is the one

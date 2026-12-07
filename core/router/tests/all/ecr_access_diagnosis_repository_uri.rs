@@ -5,13 +5,15 @@
 //! Region reported beside it.
 //!
 //! RULE: `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
-//! container image `push` and `pull` operations") is an ADDRESS a container client DIALS, so
-//! its authority is one this emulator answers registry requests on — never a name under a
+//! container image `push` and `pull` operations") is an ADDRESS a container client READS and
+//! DIALS: it carries the documented labels of the registry holding the repository — this
+//! account's registry id, the fixed labels `dkr` and `ecr` and the Region — over a zone this
+//! emulator answers registry requests in, never a name under a
 //! zone AWS publishes its own endpoints in, which resolves nowhere near this process and
 //! would send a push or a pull out of the emulated environment with the credential the client
 //! holds — followed by `/` and the repository's own name, which is exactly `repositoryName`.
 //! WHICH registry holds the repository is reported beside the URI on the very response that
-//! carries it, as labels built from the stored record: `registryId` is "the Amazon Web
+//! carries it too, as labels built from the stored record: `registryId` is "the Amazon Web
 //! Services account ID associated with the registry that contains the repository" and
 //! `repositoryArn` names the Region. That is what makes the read self-describing: whoever
 //! reads it — here a diagnosis walking from a service to the repository behind its image —
@@ -100,6 +102,12 @@ const MANIFEST: &str = concat!(
     r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
     r#""layers":[]}"#
 );
+
+/// The two fixed labels every Amazon ECR registry host carries between the owning account's id
+/// and the registry's Region, as the registry URL format `AuthorizationData$proxyEndpoint`
+/// documents it (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). Spelled out here rather
+/// than imported, so an announced authority that drops them fails this suite.
+const REGISTRY_LABEL_RUN: &str = ".dkr.ecr.";
 
 /// The DNS suffixes AWS publishes its OWN endpoints under, spelled out here rather than
 /// imported so that an address a service of this emulator announces slipping into one of them
@@ -318,16 +326,23 @@ fn string(case: &str, body: &Value, pointer: &str) -> String {
 }
 
 /// The authority of an announced repository URI, panicking with the case and the value when
-/// it is not one a client of this emulator can dial: an authority followed by a path, whose
-/// host is NOT under a zone AWS publishes its own endpoints in
-/// ([`AWS_ENDPOINT_DNS_SUFFIXES`]) — such a name resolves nowhere near this process, or at
-/// genuine AWS infrastructure, which is the one thing the announced address must never be.
+/// it is not one a client of this emulator can read a registry off and dial: a non-empty
+/// authority carrying the registry's own documented labels ([`REGISTRY_LABEL_RUN`]), which is
+/// what says WHICH account's and WHICH Region's registry holds the repository, and whose host is
+/// NOT under a zone AWS publishes its own endpoints in ([`AWS_ENDPOINT_DNS_SUFFIXES`]) — such a
+/// name resolves nowhere near this process, or at genuine AWS infrastructure, which is the one
+/// thing the announced address must never be.
 fn announced_authority(case: &str, authority: &str) -> String {
     assert!(
         !authority.is_empty(),
         "case {case:?}: expected an announced registry authority, got {authority:?}"
     );
     let host = authority.to_ascii_lowercase();
+    assert!(
+        host.contains(REGISTRY_LABEL_RUN),
+        "case {case:?}: expected an authority carrying the registry's own documented labels \
+         ({REGISTRY_LABEL_RUN:?}), got {authority:?}"
+    );
     let names_aws = AWS_ENDPOINT_DNS_SUFFIXES
         .iter()
         .any(|suffix| host.ends_with(suffix));

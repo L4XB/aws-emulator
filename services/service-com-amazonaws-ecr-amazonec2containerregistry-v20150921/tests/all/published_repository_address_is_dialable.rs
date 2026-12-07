@@ -6,21 +6,22 @@
 //! The rule under test: **an address this service publishes for a client to use —
 //! `Repository$repositoryUri`, "The URI for the repository. You can use this URI for container
 //! image `push` and `pull` operations" — is an authority this emulator ANSWERS at: that
-//! repository's own registry's documented labels over the zone and the PORT of the socket the
-//! core opened for it, with the repository's name as the path.** A client splits the value on
-//! the first `/`, RESOLVES the authority, dials it and asks that registry for the path, so a
-//! value whose authority resolves nowhere — a name AWS serves its own registries under, or a
-//! name in a zone nothing on the machine a client runs on resolves — is a successful call that
+//! repository's own registry's DNS name — its documented labels over its Region's partition DNS
+//! suffix — with the repository's name as the path.** A client splits the value on
+//! the first `/`, resolves the authority, dials it and asks that registry for the path, so a
+//! value whose authority nothing answers at is a successful call that
 //! hands back an unusable address.
 //!
 //! What the sibling suites assert by driving the router in process
 //! (`crate::repository_uri_registry_layout`, `crate::published_registry_address`,
-//! `crate::repository_uri_is_served`), this one asserts by RESOLVING AND CONNECTING: each row
-//! takes the URI the create reported, resolves the authority it carries through the machine's
-//! own resolver, opens a TCP connection to what that answered and speaks the Docker Registry v2
-//! requests a container client speaks — the version check every client makes first, and the
+//! `crate::repository_uri_is_served`), this one asserts by OPENING A CONNECTION: each row
+//! takes the URI the create reported, resolves the authority it carries through the register of
+//! the addresses this emulator answers at — the way code this emulator itself runs reaches an
+//! address the control plane handed it, which keeps the connection inside this process — opens
+//! a connection on it and speaks the Docker Registry v2
+//! requests a container client speaks: the version check every client makes first, and the
 //! manifest pull the push it just made should answer. Nothing but the published value is used
-//! to reach the socket, so a value that leads nowhere fails to connect at all.
+//! to reach the plane, so a value that leads nowhere fails to connect at all.
 //!
 //! The rows differ along what the rule generalises over: the Region whose registry holds the
 //! repository — crossed, in the last test, with a second Region, because each registry is
@@ -28,13 +29,13 @@
 //! rather than the other's — and the repository-name forms `RepositoryName`'s pattern admits,
 //! which become the path a client asks for.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
 use crate::wire::{
     assert_published_registry_authority, at, emulator_with_engine, given_layer_in_region,
-    ok_in_region, published_registry_authority,
+    ok_in_region, published_registry_authority, registry_connect_and_get,
 };
 
 /// The media type a Docker v2 manifest is pushed and served under.
@@ -81,67 +82,27 @@ struct Dialled {
 /// speak ONE HTTP/1.1 request on it, presenting `token` the way a container client presents a
 /// `docker login` credential (HTTP Basic, which is what an authorization token decodes to).
 ///
-/// The authority is RESOLVED the way a container client resolves one, through the machine's own
-/// resolver, and the connection is opened on what that answered — so nothing but what the API
-/// handed back decides where this request goes. Every answer the resolver gives is asserted to
-/// be the loopback interface the core binds its listeners on, and the connection is then opened
-/// on that interface — `Ipv4Addr::LOCALHOST` — at the port the resolved address carries, which
-/// is what keeps the connection on this machine. `Connection: close` makes the answer readable
-/// to end of stream rather than framed here.
-async fn dial_registry(case: &str, authority: &str, target: &str, token: &str) -> Dialled {
-    use ::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    let resolved: Vec<SocketAddr> = ::tokio::net::lookup_host(authority)
-        .await
-        .unwrap_or_else(|error| {
-            panic!(
-                "case {case:?}: the published authority {authority:?} must resolve for a client \
-                 that holds it: {error}"
-            )
-        })
-        .collect();
-    let answered = resolved.first().copied().unwrap_or_else(|| {
-        panic!("case {case:?}: the published authority {authority:?} resolved to no address")
-    });
-    assert!(
-        resolved.iter().all(|address| address.ip().is_loopback()),
-        "case {case:?}: expected the published authority {authority:?} to resolve to the loopback \
-         interface this emulator binds its listeners on, got {resolved:?}"
-    );
-    let mut stream = ::tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, answered.port()))
-        .await
-        .unwrap_or_else(|error| {
-            panic!("case {case:?}: nothing answers at the published address {authority:?}: {error}")
-        });
-    let request = format!(
-        "GET {target} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Basic {token}\r\n\
-         Accept: {DOCKER_V2_MANIFEST}\r\nConnection: close\r\n\r\n"
-    );
-    stream
-        .write_all(request.as_bytes())
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: cannot write to {authority:?}: {error}"));
-    let mut answered = Vec::new();
-    stream
-        .read_to_end(&mut answered)
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: cannot read from {authority:?}: {error}"));
-    let answered = String::from_utf8_lossy(&answered).into_owned();
-    let (head, body) = answered
-        .split_once("\r\n\r\n")
-        .unwrap_or((answered.as_str(), ""));
-    let status = head
-        .split("\r\n")
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: no status line in the answer from {authority:?}: {answered:?}")
-        });
-    Dialled {
-        status,
-        body: body.to_string(),
-    }
+/// The authority is resolved through the register of the addresses this emulator answers at
+/// (`crate::wire::registry_connect_and_get`, over `service_common::dialable_data_planes`) — so
+/// nothing but what the API handed back decides where this request goes, the connection is a
+/// real one spoken to the plane's own handler, and nothing leaves this process.
+async fn dial_registry(
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    authority: &str,
+    target: &str,
+    token: &str,
+) -> Dialled {
+    let (status, body) = registry_connect_and_get(
+        engine,
+        case,
+        authority,
+        target,
+        token,
+        Some(DOCKER_V2_MANIFEST),
+    )
+    .await;
+    Dialled { status, body }
 }
 
 /// Push one image into `repository` of `region`'s registry through the documented sequence, and
@@ -233,7 +194,7 @@ async fn a_client_dials_the_published_repository_address_and_is_served_the_regis
 
             // The version check every registry client makes before anything else, dialled at
             // the published authority itself.
-            let version = dial_registry(&case, authority, "/v2/", &token).await;
+            let version = dial_registry(&engine, &case, authority, "/v2/", &token).await;
             assert_eq!(
                 version.status, 200,
                 "case {case:?}: the registry API must answer the version check at the published \
@@ -243,9 +204,14 @@ async fn a_client_dials_the_published_repository_address_and_is_served_the_regis
 
             // And the pull the published value is FOR: the path it named, under the tag the
             // push used.
-            let pulled =
-                dial_registry(&case, authority, &format!("/v2/{path}/manifests/{TAG}"), &token)
-                    .await;
+            let pulled = dial_registry(
+                &engine,
+                &case,
+                authority,
+                &format!("/v2/{path}/manifests/{TAG}"),
+                &token,
+            )
+            .await;
             assert_eq!(
                 pulled.status, 200,
                 "case {case:?}: a pull at the published address {uri:?} must reach the \
@@ -318,9 +284,14 @@ async fn one_name_in_two_registries_is_dialled_at_two_addresses_serving_two_imag
                  {authority:?}"
             );
             let token = login_token(&router, &case, region).await;
-            let pulled =
-                dial_registry(&case, authority, &format!("/v2/{path}/manifests/{TAG}"), &token)
-                    .await;
+            let pulled = dial_registry(
+                &engine,
+                &case,
+                authority,
+                &format!("/v2/{path}/manifests/{TAG}"),
+                &token,
+            )
+            .await;
             assert_eq!(
                 pulled.status, 200,
                 "case {case:?}: a pull at {uri:?} must reach that registry, got HTTP {} with \

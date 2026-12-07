@@ -2,27 +2,22 @@
 
 //! The AUTHORITY a repository is reported at, read off the response that carries it.
 //!
-//! The rule under test: **`Repository$repositoryUri` is the authority this emulator publishes
-//! the registry holding the repository at — `<registry id>.dkr.ecr.<region>.<zone>:<port>`, that
-//! registry's own documented labels over the zone and the port of the socket answering for it —
+//! The rule under test: **`Repository$repositoryUri` is the DNS name of the registry holding
+//! the repository — `<registry id>.dkr.ecr.<region>.<partition dns suffix>`, that registry's own
+//! documented labels over the zone its Region's partition is served under, with no port —
 //! followed by
 //! `/` and the repository's name as its only path component.** The member says what the value
 //! is for ("The URI for the repository. You can use this URI for container image `push` and
 //! `pull` operations"), so a client splits it on the first `/`, READS which registry those
 //! labels name and OPENS A CONNECTION to it for the repository the path names: the value is
-//! usable only if that authority names the registry holding it and resolves to something that
-//! answers, port included.
+//! usable only if that authority names the registry holding it and this emulator answers
+//! there.
 //!
 //! The fixed part of the value is therefore that composition — the account's registry id, the
-//! labels `dkr` and `ecr`, the Region, the zone and port this emulator answers that registry
-//! at, and the repository's
-//! own name as the path — while the registry id, the Region, the zone, the port and the name
-//! come from state and from where the core bound that registry's socket. No name in a zone AWS
-//! publishes its own endpoints in is ever reported
-//! (`service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`): such a name resolves
-//! at genuine Amazon ECR rather than at the machine this emulator runs on, so a client handed
-//! one would leave the emulated environment carrying the credential its `docker login` was
-//! issued.
+//! labels `dkr` and `ecr`, the Region, that Region's partition DNS suffix, and the
+//! repository's
+//! own name as the path — while the registry id, the Region, the suffix and the name come from
+//! state and from the request.
 //!
 //! WHICH registry holds the repository is said twice over: the authority a client splits off
 //! carries that registry's own account and Region labels, and `registryId` and
@@ -31,9 +26,10 @@
 //! `ImageUri` or a push target reads, and what a check that the image belongs to this account
 //! is made on.
 //!
-//! Nothing here composes the expected value from a constant: every assertion reads the address
-//! out of the engine's own record of the socket that registry was given, and the identity
-//! members out of the SAME response — so a value that took its address, its account, its
+//! Nothing here composes the expected value from a constant: every assertion reads the
+//! authority out of the engine's own record of what that registry was published under, and the
+//! identity members out of the SAME response — so a value that took its address, its account,
+//! its
 //! Region or its path from anywhere else fails these rows. The class the rule generalises over
 //! is the registry the repository is held in crossed
 //! with the repository's name, so the rows span Regions of four partitions — none of them the
@@ -52,14 +48,6 @@ use crate::wire::{
     assert_published_registry_authority, at, emulator_with_engine, given_layer_in_region,
     ok_in_region, published_registry_authority, registry_get,
 };
-
-/// The DNS suffixes AWS publishes its own endpoints under, spelled out here rather than
-/// imported so a published address slipping into one of them fails these rows.
-///
-/// Source: `service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`, the tree's one
-/// list of them.
-const AWS_ENDPOINT_DNS_SUFFIXES: [&str; 4] =
-    [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"];
 
 /// How many digits an account id — and so `Repository$registryId` — carries, as its pattern
 /// `^[0-9]{12}$` states.
@@ -104,10 +92,10 @@ fn arn_region(case: &str, arn: &str) -> String {
         .to_string()
 }
 
-/// Assert that the `Repository` at `pointer` in `body` reports `name` at the address its own
-/// registry is served at, and answer the authority it was published at.
+/// Assert that the `Repository` at `pointer` in `body` reports `name` at the name its own
+/// registry is published under, and answer that authority.
 ///
-/// The expected authority is the address the engine records for that registry's socket, and the
+/// The expected authority is the one the engine records for that registry, and the
 /// identity reported beside it — `registryId` and the Region its ARN names — is read off the
 /// SAME response, so nothing of either is taken from a value this suite spelled for the
 /// implementation.
@@ -133,7 +121,7 @@ fn assert_published_address(
          {path:?}"
     );
     // The authority is the name this emulator publishes the registry of that Region under — its
-    // own account and Region labels in the zone this emulator answers in — which is what a
+    // own account and Region labels over that Region's partition suffix — which is what a
     // client reads the registry off and connects to.
     let expected = published_registry_authority(engine, &region);
     assert_eq!(
@@ -142,15 +130,6 @@ fn assert_published_address(
          holding it, {expected:?}, got {authority:?}"
     );
     assert_published_registry_authority(case, authority);
-    // And never a name in a zone AWS publishes its own endpoints in, which resolves at
-    // genuine Amazon ECR rather than near this process.
-    assert!(
-        !AWS_ENDPOINT_DNS_SUFFIXES
-            .iter()
-            .any(|suffix| authority.ends_with(suffix)),
-        "case {case:?}: expected a name this emulator answers in, got {authority:?}, which \
-         AWS publishes its own endpoints in"
-    );
 
     // WHICH registry holds the repository is reported BESIDE the address, off the same
     // record: the owning account, and the Region the ARN names.

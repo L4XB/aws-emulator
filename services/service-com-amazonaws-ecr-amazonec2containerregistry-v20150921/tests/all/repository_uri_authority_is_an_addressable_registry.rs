@@ -53,10 +53,6 @@ use crate::wire::{
     published_registry_authority, REGISTRY_ID,
 };
 
-// The zones AWS publishes its own endpoints in, imported from the sibling suite that spells
-// them out rather than copied, so the two cannot drift on what an announced name may not be.
-use crate::published_registry_address::AWS_ENDPOINT_DNS_SUFFIXES;
-
 /// How many digits `Repository$registryId` carries, as its pattern `^[0-9]{12}$` states.
 const ACCOUNT_ID_DIGITS: usize = 12;
 
@@ -145,15 +141,8 @@ fn published_identity(
         "case {case:?}: expected the path of {uri:?} to be the repository name {name:?}, got \
          {path:?}"
     );
-    // An address a client can dial as it stands, port included.
+    // The name the registry holding it is published under, which a client can address.
     assert_published_registry_authority(case, authority);
-    for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
-        assert!(
-            !authority.to_ascii_lowercase().ends_with(suffix),
-            "case {case:?}: {authority:?} is a name under {suffix:?} — a zone AWS publishes its \
-             own endpoints in, which nothing here answers for"
-        );
-    }
 
     // The registry identity, read where a consumer reads it: off the response's own members.
     let registry_id = text(case, body, &format!("{pointer}/registryId"));

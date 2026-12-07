@@ -261,7 +261,7 @@ pub(crate) async fn reported_credit(
 /// What the store holds of a credit's consumption: its unused balance, its
 /// estimated balance and whether it has been exhausted — read from state for the
 /// rows whose credit falls outside any period `GetCredits` may be asked about.
-fn stored_balance(
+pub(crate) fn stored_balance(
     engine: &Arc<engine::InMemoryEngine>,
     credit_id: &str,
 ) -> (String, Option<String>, bool) {

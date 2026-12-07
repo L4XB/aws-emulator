@@ -107,15 +107,18 @@ impl CreditBudget {
     /// credit's own currency, for a billing month its validity period covers,
     /// and for a service it is not restricted away from.
     ///
-    /// The month's period is half-open — the first instant of the month to the
-    /// first instant of the next — so a credit that starts when the month has
-    /// ended, or expired before it began, covers none of it.
+    /// Both periods are half-open — the month runs from its first instant to
+    /// the first instant of the next, and a credit's validity period is closed
+    /// once its `end_date` has been reached ([`super::Credit::has_ended`]) — so
+    /// the credit covers the month only where the two OVERLAP: a credit that
+    /// starts when the month has ended, or whose period closed when it began,
+    /// covers none of it.
     fn applies_to(&self, spend: &SupportEligibleSpend, service: &str, month: (f64, f64)) -> bool {
         let (month_start, month_end) = month;
         self.account_id == spend.account_id
             && self.currency_code == spend.currency_code
             && self.start_secs < month_end
-            && self.end_secs.is_none_or(|end| end >= month_start)
+            && self.end_secs.is_none_or(|end| end > month_start)
             && (self.applicable_products.is_empty()
                 || self
                     .applicable_products

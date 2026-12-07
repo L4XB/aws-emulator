@@ -31,59 +31,72 @@ pub(super) static MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS: &[PublishedInstance
     // ones: one device up to the `2xlarge`, two from the `4xlarge` and four from the
     // `16xlarge`, each of a size of its own. The network figure is the share of the host's
     // bandwidth the size sustains beside the 10 Gigabit it bursts to, dedicated from the
-    // `8xlarge` up. Its cores are taken two at a time from the `xlarge` to the largest
-    // virtualized size, while the size that holds the whole host publishes every count and is
+    // `8xlarge` up. Each interface of its adapter is given the same
+    // [`MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE`] queues at every size, a figure of that
+    // adapter rather than of the size's vCPUs. Its cores are taken two at a time from the
+    // `xlarge` up, the largest virtualized size publishing the counts its own hardware is
+    // offered — every second count from four up to its default — while the size that holds the
+    // whole host publishes every count and is
     // offered the legacy BIOS boot mode alone. No size of the family is migrated to another
     // host on a user-initiated reboot, and none carries a local clock.
     PublishedInstanceTypeFacts::of("r5d.large")
         .ebs(650, 3_600, 4_750, 18_750)
         .instance_store(1, 75)
         .network_bandwidth(0.75, 10.0)
+        .ena_queues(MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5d.xlarge")
         .cores_in_steps_of(2)
         .ebs(1_150, 6_000, 4_750, 18_750)
         .instance_store(1, 150)
         .network_bandwidth(1.25, 10.0)
+        .ena_queues(MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5d.2xlarge")
         .cores_in_steps_of(2)
         .ebs(2_300, 12_000, 4_750, 18_750)
         .instance_store(1, 300)
         .network_bandwidth(2.5, 10.0)
+        .ena_queues(MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5d.4xlarge")
         .cores_in_steps_of(2)
         .ebs(4_750, 18_750, 4_750, 18_750)
         .instance_store(2, 300)
         .network_bandwidth(5.0, 10.0)
+        .ena_queues(MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5d.8xlarge")
         .cores_in_steps_of(2)
         .ebs(6_800, 30_000, 6_800, 30_000)
         .instance_store(2, 600)
         .network_bandwidth(10.0, 10.0)
+        .ena_queues(MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5d.12xlarge")
         .cores_in_steps_of(2)
         .ebs(9_500, 40_000, 9_500, 40_000)
         .instance_store(2, 900)
         .network_bandwidth(12.0, 12.0)
+        .ena_queues(MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5d.16xlarge")
         .cores_in_steps_of(2)
         .ebs(13_600, 60_000, 13_600, 60_000)
         .instance_store(4, 600)
         .network_bandwidth(20.0, 20.0)
+        .ena_queues(MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5d.24xlarge")
-        // The largest virtualized size takes its cores ALL at once, so the one count it can
-        // be configured with is its default, where every size below it takes them two at a
-        // time.
-        .cores_all_at_once()
+        // The published core counts of the largest virtualized size start ABOVE the step they
+        // go up in: its hardware is offered every second count from four, where every size
+        // below it publishes them from two.
+        .cores_in_steps_of(2)
+        .cores_from(4)
         .ebs(19_000, 80_000, 19_000, 80_000)
         .instance_store(4, 900)
         .network_bandwidth(25.0, 25.0)
+        .ena_queues(MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5d.metal")
         .ebs(19_000, 80_000, 19_000, 80_000)
@@ -93,6 +106,7 @@ pub(super) static MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .ebs_attachments(31)
         .instance_store(4, 900)
         .network_bandwidth(25.0, 25.0)
+        .ena_queues(MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
         // The packets of a session are copied by the host's own card, which a bare metal
         // instance still has.
@@ -107,22 +121,30 @@ pub(super) static MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS: &[PublishedInstance
     // share is what the one network card of each size carries.
     // The published hibernation prerequisites name the memory optimized families WITHOUT this
     // capability letter, so no size of this family is offered On-Demand hibernation, whatever
-    // its memory; its cores are taken two at a time from the `2xlarge` to the `16xlarge`, the
-    // largest virtualized size takes them all at once and the bare metal size publishes every
-    // count; the Elastic Fabric Adapter is offered on the two sizes that hold the whole host and
+    // its memory; its cores are taken two at a time from the `2xlarge` up, the two narrowest
+    // sizes and the bare metal one being the sizes AWS publishes every count for;
+    // the Elastic Fabric Adapter is offered on the two sizes that hold the whole host and
     // not on the `16xlarge` below them; the packets of a session cannot be copied under the
     // guest of its bare metal size; and no size is migrated to another host on a user-initiated
     // reboot or carries a local clock.
+    //
+    // The queues one interface of its OWN network hardware is given by default are that
+    // adapter's published count per size: the [`MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE`] of
+    // the host's ordinary adapter on the three narrow sizes, and the
+    // [`NETWORK_OPTIMIZED_FULL_ENA_QUEUES`] of the whole network optimized adapter from the
+    // `4xlarge` up.
     PublishedInstanceTypeFacts::of("r5dn.large")
         .ebs(650, 3_600, 4_750, 18_750)
         .instance_store(1, 75)
         .network_bandwidth(2.1, 25.0)
+        .ena_queues(MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE)
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5dn.xlarge")
         .ebs(1_150, 6_000, 4_750, 18_750)
         .instance_store(1, 150)
         .network_bandwidth(4.1, 25.0)
+        .ena_queues(MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE)
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5dn.2xlarge")
@@ -130,6 +152,7 @@ pub(super) static MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .ebs(2_300, 12_000, 4_750, 18_750)
         .instance_store(1, 300)
         .network_bandwidth(8.125, 25.0)
+        .ena_queues(MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE)
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5dn.4xlarge")
@@ -137,6 +160,7 @@ pub(super) static MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .ebs(4_750, 18_750, 4_750, 18_750)
         .instance_store(2, 300)
         .network_bandwidth(16.25, 25.0)
+        .ena_queues(NETWORK_OPTIMIZED_FULL_ENA_QUEUES)
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5dn.8xlarge")
@@ -144,6 +168,7 @@ pub(super) static MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .ebs(6_800, 30_000, 6_800, 30_000)
         .instance_store(2, 600)
         .network_bandwidth(25.0, 25.0)
+        .ena_queues(NETWORK_OPTIMIZED_FULL_ENA_QUEUES)
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5dn.12xlarge")
@@ -151,6 +176,7 @@ pub(super) static MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .ebs(9_500, 40_000, 9_500, 40_000)
         .instance_store(2, 900)
         .network_bandwidth(50.0, 50.0)
+        .ena_queues(NETWORK_OPTIMIZED_FULL_ENA_QUEUES)
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5dn.16xlarge")
@@ -158,18 +184,20 @@ pub(super) static MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .ebs(13_600, 60_000, 13_600, 60_000)
         .instance_store(4, 600)
         .network_bandwidth(75.0, 75.0)
+        .ena_queues(NETWORK_OPTIMIZED_FULL_ENA_QUEUES)
         // The published list of the types offered an Elastic Fabric Adapter names the two sizes
         // that hold the whole host and leaves this one out, so it is offered none at all.
         .efa(0)
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5dn.24xlarge")
-        // The largest virtualized size takes its cores ALL at once, where every size below it
-        // takes them two at a time.
-        .cores_all_at_once()
+        // The largest virtualized size takes its cores two at a time, as every size from the
+        // `2xlarge` up does.
+        .cores_in_steps_of(2)
         .ebs(19_000, 80_000, 19_000, 80_000)
         .instance_store(4, 900)
         .network_bandwidth(100.0, 100.0)
+        .ena_queues(NETWORK_OPTIMIZED_FULL_ENA_QUEUES)
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5dn.metal")
@@ -179,6 +207,7 @@ pub(super) static MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .ebs_attachments(31)
         .instance_store(4, 900)
         .network_bandwidth(100.0, 100.0)
+        .ena_queues(NETWORK_OPTIMIZED_FULL_ENA_QUEUES)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
         .host_features(false, false),
     // X2iedn — memory optimized for in-memory databases, 3rd generation Intel Xeon Scalable
@@ -321,3 +350,14 @@ const X2IEDN_FULL_ENA_QUEUES_PER_INTERFACE: i32 = 32;
 /// The sustained all-core frequency, in GHz, of the 3rd generation Intel Xeon Scalable
 /// processor that family is built on, as its specification page publishes it.
 const X2IEDN_SUSTAINED_GHZ: f64 = 3.5;
+
+/// The ENA queues one interface of the memory optimized host's ordinary adapter is given by
+/// default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): a figure of that adapter, the
+/// same at every size that carries it.
+const MEMORY_OPTIMIZED_ENA_QUEUES_PER_INTERFACE: i32 = 8;
+
+/// And the queues one interface of the network optimized variant's own adapter is given from the
+/// `4xlarge` up: the whole count that adapter carries, which the three narrow sizes below it —
+/// holding a published share of the host's network rather than its hardware's whole figure — are
+/// not given.
+const NETWORK_OPTIMIZED_FULL_ENA_QUEUES: i32 = 32;

@@ -770,7 +770,7 @@ async fn the_published_rows_are_not_a_function_of_the_size() {
         ("g6e.48xlarge", vec![96]),
         ("r5dn.xlarge", vec![1, 2]),
         ("r5dn.2xlarge", vec![2, 4]),
-        ("r5dn.24xlarge", vec![48]),
+        ("r5dn.24xlarge", (1..=24).map(|pair| pair * 2).collect()),
         ("r5dn.metal", (1..=48).collect()),
         ("trn1.2xlarge", vec![2, 4]),
         (

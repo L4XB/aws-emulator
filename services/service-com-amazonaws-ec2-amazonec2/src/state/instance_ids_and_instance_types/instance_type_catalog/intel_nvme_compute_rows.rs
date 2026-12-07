@@ -57,24 +57,34 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
     // size attaches are the host's published ones, which stop climbing with the size at the
     // [`WHOLE_HOST_NETWORK_INTERFACES`] of the whole host.
     //
+    // The private addresses one of those interfaces takes are the host's published ones too,
+    // climbing with the size up to the [`WHOLE_HOST_IPV4_PER_INTERFACE`] of the sizes that hold
+    // half the host or more — the same ladder its sibling with no local store publishes, one host
+    // and one published interface table.
+    //
     // ENA Express is offered from the `8xlarge` up, every size
     // from there stating it, the sizes under it carrying less dedicated network bandwidth than
     // its transport needs. The family is
     // not offered On-Demand hibernation at any size, and no size is offered reboot migration:
     // the local data of an instance store cannot be carried over to another host. A local PTP
     // hardware clock is offered on every size, the bare metal ones included. Its processor runs
-    // a hypervisor inside the guest, so every virtualized size publishes nested virtualization
-    // as a processor feature, which a bare metal size — running the caller's software with no
-    // hypervisor under it — does not. It takes no interface attachment from a secondary
+    // a hypervisor inside the guest and the family has bare metal sizes of its own, so every
+    // virtualized size publishes nested virtualization and the compatibility of its guest with
+    // that bare metal hardware as processor features, which a bare metal size — running the
+    // caller's software with no hypervisor under it — publishes neither of. It takes no interface
+    // attachment from a secondary
     // network, so no private address at all is available on one, and the packets of a session
-    // cannot be copied under its guest. The sizes from the `24xlarge` up take their cores all
-    // at once, so the one count each of them publishes is its own default. The Elastic Fabric
-    // Adapter is offered on the two largest virtualized sizes and on both bare metal ones,
-    // which are also offered a trusted platform module and, with it, the UEFI boot mode alone.
+    // cannot be copied under its guest. Its cores are enabled one at a time at every size, so
+    // the counts a size publishes are every one up to its own. The Elastic Fabric
+    // Adapter is offered on the two largest virtualized sizes and on both bare metal ones, each
+    // of which boots the host's own firmware — the legacy BIOS mode alone — and publishes no
+    // trusted platform module, the published list of the types offered NitroTPM leaving every
+    // bare metal instance out of it.
     PublishedInstanceTypeFacts::of("c8id.large")
         .ebs(650, 3_600, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .instance_store(1, 118)
+        .ipv4_per_interface(20)
         .network(XEON6_BURST_NETWORK_PERFORMANCE)
         .network_bandwidth(XEON6_LARGE_BASELINE_GBPS, XEON6_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
@@ -84,7 +94,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .ena_srd(false)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .hibernation(false)
         .host_features(false, true)
         .secondary_network(false)
@@ -94,6 +104,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ebs(1_250, 6_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .instance_store(1, 237)
+        .ipv4_per_interface(30)
         .network(XEON6_BURST_NETWORK_PERFORMANCE)
         .network_bandwidth(XEON6_XLARGE_BASELINE_GBPS, XEON6_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
@@ -103,7 +114,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .ena_srd(false)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .hibernation(false)
         .host_features(false, true)
         .secondary_network(false)
@@ -113,6 +124,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ebs(2_500, 12_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .instance_store(1, 474)
+        .ipv4_per_interface(30)
         .network(XEON6_WIDER_BURST_NETWORK_PERFORMANCE)
         .network_bandwidth(XEON6_2XLARGE_BASELINE_GBPS, XEON6_WIDER_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
@@ -122,7 +134,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .ena_srd(false)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .hibernation(false)
         .host_features(false, true)
         .secondary_network(false)
@@ -132,6 +144,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ebs(5_000, 20_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .instance_store(1, 950)
+        .ipv4_per_interface(50)
         .network(XEON6_WIDER_BURST_NETWORK_PERFORMANCE)
         .network_bandwidth(XEON6_4XLARGE_BASELINE_GBPS, XEON6_WIDER_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
@@ -141,7 +154,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .ena_srd(false)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .hibernation(false)
         .host_features(false, true)
         .secondary_network(false)
@@ -152,6 +165,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .dedicated_ebs_attachments(32)
         .instance_store(1, 1_900)
         .interfaces(10)
+        .ipv4_per_interface(50)
         .network("15 Gigabit")
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .ena_queues(XEON6_SHARED_HOST_ENA_QUEUES)
@@ -159,7 +173,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(true)
         .hibernation(false)
         .host_features(false, true)
@@ -171,6 +185,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .dedicated_ebs_attachments(32)
         .instance_store(1, 2_850)
         .interfaces(12)
+        .ipv4_per_interface(50)
         .network("22.5 Gigabit")
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .ena_queues(XEON6_WIDE_SIZE_ENA_QUEUES)
@@ -178,7 +193,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(true)
         .hibernation(false)
         .host_features(false, true)
@@ -190,6 +205,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .dedicated_ebs_attachments(48)
         .instance_store(1, XEON6_LOCAL_DEVICE_GB)
         .interfaces(16)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network("30 Gigabit")
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .ena_queues(XEON6_WIDE_SIZE_ENA_QUEUES)
@@ -197,7 +213,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(true)
         .hibernation(false)
         .host_features(false, true)
@@ -205,11 +221,11 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8id.24xlarge")
-        .cores_in_steps_of(48)
         .ebs(30_000, 120_000, 30_000, 120_000)
         .dedicated_ebs_attachments(64)
         .instance_store(2, 2_850)
-        .interfaces(16)
+        .interfaces(20)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network("40 Gigabit")
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .ena_queues(XEON6_WIDE_SIZE_ENA_QUEUES)
@@ -217,7 +233,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(true)
         .hibernation(false)
         .host_features(false, true)
@@ -225,15 +241,13 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8id.32xlarge")
-        .cores_in_steps_of(64)
         .ebs(40_000, 160_000, 40_000, 160_000)
-        // The one step of the limit ladder between the 64 the size below publishes and the 128
-        // the size above does whose own published figure is not recorded here yet: the row
-        // carries the KIND of the limit, which is the family's, and leaves the count to the
-        // derivation rather than asserting a figure it does not have.
-        .dedicated_attachment_limit()
+        // The step of the published limit ladder between the 64 the size below carries and the
+        // 128 the size above does, which is the host's own figure for this width of it.
+        .dedicated_ebs_attachments(88)
         .instance_store(2, XEON6_LOCAL_DEVICE_GB)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network("50 Gigabit")
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .ena_queues(XEON6_WIDE_SIZE_ENA_QUEUES)
@@ -241,7 +255,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(true)
         .hibernation(false)
         .host_features(false, true)
@@ -249,11 +263,11 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8id.48xlarge")
-        .cores_in_steps_of(96)
         .ebs(60_000, 240_000, 60_000, 240_000)
         .dedicated_ebs_attachments(128)
         .instance_store(3, XEON6_LOCAL_DEVICE_GB)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network("75 Gigabit")
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .ena_queues(XEON6_FULL_ENA_QUEUES)
@@ -265,7 +279,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .efa(1)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(true)
         .hibernation(false)
         .host_features(false, true)
@@ -273,11 +287,11 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8id.96xlarge")
-        .cores_in_steps_of(XEON6_WHOLE_HOST_CORES)
         .ebs(80_000, 480_000, 80_000, 480_000)
         .dedicated_ebs_attachments(128)
         .instance_store(6, XEON6_LOCAL_DEVICE_GB)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network(XEON6_WHOLE_HOST_NETWORK_PERFORMANCE)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .ena_queues(XEON6_FULL_ENA_QUEUES)
@@ -289,7 +303,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .efa(1)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(true)
         .hibernation(false)
         .host_features(false, true)
@@ -301,6 +315,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .shared_ebs_attachments(39)
         .instance_store(3, XEON6_LOCAL_DEVICE_GB)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network("75 Gigabit")
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .flexible_ena_queues(true)
@@ -314,8 +329,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
         .ena_srd(true)
-        .nitro_tpm(true)
-        .boot_modes(UEFI_BOOT_MODE)
+        .boot_modes(LEGACY_BIOS_BOOT_MODE)
         .hibernation(false)
         .host_features(false, true)
         .secondary_network(false)
@@ -326,6 +340,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .shared_ebs_attachments(79)
         .instance_store(6, XEON6_LOCAL_DEVICE_GB)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network(XEON6_WHOLE_HOST_NETWORK_PERFORMANCE)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .flexible_ena_queues(true)
@@ -339,8 +354,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
         .ena_srd(true)
-        .nitro_tpm(true)
-        .boot_modes(UEFI_BOOT_MODE)
+        .boot_modes(LEGACY_BIOS_BOOT_MODE)
         .hibernation(false)
         .host_features(false, true)
         .secondary_network(false)
@@ -362,10 +376,6 @@ const XEON6_WHOLE_HOST_NETWORK_PERFORMANCE: &str = "100 Gigabit";
 /// this is more devices of this size, and a size whose share of the host's storage is below it
 /// holds one device of that share.
 const XEON6_LOCAL_DEVICE_GB: i64 = 3_800;
-
-/// The cores of the WHOLE host, which the size that holds it takes all at once — so the one
-/// core count that size publishes is its default.
-const XEON6_WHOLE_HOST_CORES: i32 = 192;
 
 /// The network performance ceiling, in Gbps, the two smallest sizes reach: the figure behind the
 /// `Up to` of [`XEON6_BURST_NETWORK_PERFORMANCE`], above the share of the host each of them

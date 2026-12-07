@@ -162,7 +162,9 @@ const EBS_ROWS: [EbsRow; 24] = [
     EbsRow {
         instance_type: "h1.2xlarge",
         optimized: "default",
-        figures: Some((1_750.0, 10_000.0, 1_750.0, 10_000.0)),
+        // The narrowest size of the family publishes an IOPS figure of its own rather than the
+        // ladder's multiple of the sizes above it.
+        figures: Some((1_750.0, 12_000.0, 1_750.0, 12_000.0)),
         attachments: (40, "shared"),
     },
     EbsRow {
@@ -629,8 +631,9 @@ async fn published_network_and_host_features_are_served_per_instance_type() {
     // Elastic Fabric Adapter from the size that holds a dedicated share of the accelerated
     // host's network up and on the three widest sizes of the memory family, ENA Express on
     // neither of the two newest families, no interface attachment from a secondary network (so
-    // no address at all on one), no Traffic Mirroring on any of the four — the two Xen families
-    // having no Nitro card to copy a session's packets with — Dedicated Hosts on the older SSD
+    // no address at all on one), Traffic Mirroring as the type publishes it — the two Xen
+    // storage families of one era disagreeing about it, so it is neither the hypervisor's
+    // answer nor the generation's — Dedicated Hosts on the older SSD
     // storage family and not on the accelerated one, an enclave from two vCPUs up on the AWS
     // Graviton architecture, and neither reboot migration nor a local PTP hardware clock on the
     // two newest families.
@@ -652,7 +655,7 @@ async fn published_network_and_host_features_are_served_per_instance_type() {
         ("r8gb.large", "ipv4AddressesPerSecondaryInterface", "0"),
         ("g7.24xlarge", "trafficMirroringSupport", "unsupported"),
         ("r8gb.2xlarge", "trafficMirroringSupport", "unsupported"),
-        ("h1.4xlarge", "trafficMirroringSupport", "unsupported"),
+        ("h1.4xlarge", "trafficMirroringSupport", "supported"),
         ("i2.2xlarge", "trafficMirroringSupport", "unsupported"),
         ("g7.2xlarge", "dedicatedHostsSupported", "false"),
         ("g7.48xlarge", "dedicatedHostsSupported", "false"),

@@ -659,15 +659,16 @@ async fn the_published_rows_are_not_a_function_of_the_size() {
     let (router, _engine) = emulator();
 
     // The core counts a caller may configure: the NVMe memory optimized family takes its cores
-    // two at a time from the `xlarge` to its largest virtualized size, which takes them all at
-    // once, while the size that holds the whole host publishes every count; the Xen families
+    // two at a time from the `xlarge` up, its largest virtualized size publishing the counts its
+    // own hardware is offered — every second count from FOUR — while the size that holds the
+    // whole host publishes every count; the Xen families
     // publish every count up to the size whose cores sit on two sockets.
     let core_rows: &[(&str, Vec<i64>)] = &[
         ("r5d.large", vec![1]),
         ("r5d.xlarge", vec![2]),
         ("r5d.2xlarge", vec![2, 4]),
         ("r5d.4xlarge", vec![2, 4, 6, 8]),
-        ("r5d.24xlarge", vec![48]),
+        ("r5d.24xlarge", (2..=24).map(|pair| pair * 2).collect()),
         ("r5d.metal", (1..=48).collect()),
         ("m4.4xlarge", (1..=8).collect()),
         ("m4.10xlarge", (1..=10).map(|count| count * 2).collect()),

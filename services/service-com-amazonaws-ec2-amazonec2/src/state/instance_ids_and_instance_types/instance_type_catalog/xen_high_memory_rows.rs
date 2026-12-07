@@ -43,6 +43,16 @@ const EBS_OPTIMIZED_BY_DEFAULT: &str = "default";
 /// widest sizes carry one or two of.
 const HIGH_MEMORY_LOCAL_DEVICE_GB: i64 = 1_920;
 
+/// The bandwidth, in Gbps, a size of either family below the host's dedicated share can REACH:
+/// the ceiling the `Up to` of such a size's published column names, whatever share of the host it
+/// sustains under it.
+const HIGH_MEMORY_BURST_GBPS: f64 = 10.0;
+
+/// The ENA queues one interface of this host's adapter is given by default
+/// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): a figure of that adapter, the same at
+/// every size of either family.
+const HIGH_MEMORY_ENA_QUEUES_PER_INTERFACE: i32 = 8;
+
 /// The published hardware facts of the two Xen high-memory families' instance types, one row
 /// per type.
 pub(super) static XEN_HIGH_MEMORY_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
@@ -80,12 +90,20 @@ pub(super) static XEN_HIGH_MEMORY_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFa
     // published size per size of the ladder until the widest one, and whose EBS figures are the
     // family's own rows: 500 Mbps at the `xlarge`, then 1,000, 1,750, 3,500, 7,000 and 14,000,
     // with an IOPS column that starts at 3,700 rather than at a multiple of the ladder.
+    //
+    // The two Gbps figures behind each row's column are the family's published ones as well: a
+    // size below the host's dedicated share sustains its own published baseline and bursts to
+    // the [`HIGH_MEMORY_BURST_GBPS`] its column names, while the two widest sizes carry the
+    // figure they hold both ways. Each interface of the host's adapter is given the same
+    // [`HIGH_MEMORY_ENA_QUEUES_PER_INTERFACE`] queues, whatever the size.
     PublishedInstanceTypeFacts::of("x1e.xlarge")
         .ebs_optimized(EBS_OPTIMIZED_BY_DEFAULT)
         .ebs(500, 3_700, 500, 3_700)
         .shared_ebs_attachments(XEN_HIGH_MEMORY_EBS_ATTACHMENTS)
         .instance_store(1, 120)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(0.625, HIGH_MEMORY_BURST_GBPS)
+        .ena_queues(HIGH_MEMORY_ENA_QUEUES_PER_INTERFACE)
         .interfaces(3)
         .ipv4_per_interface(10)
         .processor("Intel", HIGH_MEMORY_XEN_SUSTAINED_GHZ)
@@ -96,6 +114,8 @@ pub(super) static XEN_HIGH_MEMORY_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFa
         .shared_ebs_attachments(XEN_HIGH_MEMORY_EBS_ATTACHMENTS)
         .instance_store(1, 240)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(1.25, HIGH_MEMORY_BURST_GBPS)
+        .ena_queues(HIGH_MEMORY_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", HIGH_MEMORY_XEN_SUSTAINED_GHZ)
         .auto_recovery(true),
     PublishedInstanceTypeFacts::of("x1e.4xlarge")
@@ -104,6 +124,8 @@ pub(super) static XEN_HIGH_MEMORY_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFa
         .shared_ebs_attachments(XEN_HIGH_MEMORY_EBS_ATTACHMENTS)
         .instance_store(1, 480)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(2.5, HIGH_MEMORY_BURST_GBPS)
+        .ena_queues(HIGH_MEMORY_ENA_QUEUES_PER_INTERFACE)
         .interfaces(4)
         .ipv4_per_interface(15)
         .processor("Intel", HIGH_MEMORY_XEN_SUSTAINED_GHZ)
@@ -114,6 +136,8 @@ pub(super) static XEN_HIGH_MEMORY_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFa
         .shared_ebs_attachments(XEN_HIGH_MEMORY_EBS_ATTACHMENTS)
         .instance_store(1, 960)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(5.0, HIGH_MEMORY_BURST_GBPS)
+        .ena_queues(HIGH_MEMORY_ENA_QUEUES_PER_INTERFACE)
         .interfaces(4)
         .ipv4_per_interface(15)
         .processor("Intel", HIGH_MEMORY_XEN_SUSTAINED_GHZ)
@@ -125,6 +149,7 @@ pub(super) static XEN_HIGH_MEMORY_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFa
         .shared_ebs_attachments(XEN_HIGH_MEMORY_EBS_ATTACHMENTS)
         .instance_store(1, HIGH_MEMORY_LOCAL_DEVICE_GB)
         .network_bandwidth(10.0, 10.0)
+        .ena_queues(HIGH_MEMORY_ENA_QUEUES_PER_INTERFACE)
         .interfaces(8)
         .ipv4_per_interface(30)
         .processor("Intel", HIGH_MEMORY_XEN_SUSTAINED_GHZ)
@@ -136,6 +161,7 @@ pub(super) static XEN_HIGH_MEMORY_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFa
         .shared_ebs_attachments(XEN_HIGH_MEMORY_EBS_ATTACHMENTS)
         .instance_store(2, HIGH_MEMORY_LOCAL_DEVICE_GB)
         .network_bandwidth(25.0, 25.0)
+        .ena_queues(HIGH_MEMORY_ENA_QUEUES_PER_INTERFACE)
         .interfaces(8)
         .ipv4_per_interface(30)
         .processor("Intel", HIGH_MEMORY_XEN_SUSTAINED_GHZ)

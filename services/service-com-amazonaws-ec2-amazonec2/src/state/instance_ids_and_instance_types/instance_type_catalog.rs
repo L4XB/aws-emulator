@@ -1226,11 +1226,6 @@ const FLEX_SECOND_ENA_QUEUES_PER_INTERFACE: i32 = 2;
 /// bare metal size of an x86 family publishes.
 const LEGACY_BIOS_BOOT_MODE: &[&str] = &["legacy-bios"];
 
-/// The `BootModeType` value of a type offered the UEFI mode alone, which is what a bare metal
-/// size of the newest x86 generation publishes — and what its trusted platform module needs to
-/// be offered at all.
-const UEFI_BOOT_MODE: &[&str] = &["uefi"];
-
 /// The Elastic Fabric Adapters (`EfaInfo$MaximumEfaInterfaces`) the newest hardware
 /// generation's whole-host sizes are offered: its adapter carries many more of them than the
 /// single one an earlier generation's largest size publishes.

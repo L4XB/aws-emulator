@@ -75,6 +75,16 @@ const EBS_OPTIMIZED_BY_DEFAULT: &str = "default";
 /// one device of that share.
 const BROADWELL_LOCAL_DEVICE_GB: i64 = 1_900;
 
+/// The bandwidth, in Gbps, a size of the pre-Nitro family below the host's dedicated share can
+/// REACH: the ceiling the `Up to` of such a size's published column names, whatever share of the
+/// host it sustains under it.
+const BROADWELL_STORAGE_BURST_GBPS: f64 = 10.0;
+
+/// The ENA queues one interface of that family is given by default
+/// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): a figure of the adapter its hardware
+/// carries, the same at every size of it.
+const BROADWELL_STORAGE_ENA_QUEUES_PER_INTERFACE: i32 = 8;
+
 /// The same figure for the seventh generation family, whose devices are twice as large.
 const SEVENTH_GENERATION_LOCAL_DEVICE_GB: i64 = 3_750;
 
@@ -97,11 +107,20 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
     // processor sockets, taken one per socket, so its published core counts go up in twos. The
     // bare metal size is the whole host: 72 vCPUs and 512 GiB, more than the ladder's step above
     // the widest virtualized size, with the host's own EBS figures.
+    //
+    // Its network figures are the family's published ones: every virtualized size below the
+    // host's dedicated share sustains its own published baseline and bursts to the ceiling its
+    // column names, the `8xlarge` holds a dedicated 12 Gigabit rather than the round figure that
+    // column writes, and the sizes that hold the whole host carry its 25 both ways. Each
+    // interface of its adapter is given [`BROADWELL_STORAGE_ENA_QUEUES_PER_INTERFACE`] queues at
+    // every size of the family, whatever its vCPUs.
     PublishedInstanceTypeFacts::of("i3.large")
         .ebs_optimized(EBS_OPTIMIZED_BY_DEFAULT)
         .ebs(425, 3_000, 425, 3_000)
         .shared_ebs_attachments(XEN_STORAGE_EBS_ATTACHMENTS)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(0.75, BROADWELL_STORAGE_BURST_GBPS)
+        .ena_queues(BROADWELL_STORAGE_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", BROADWELL_STORAGE_SUSTAINED_GHZ)
         .hibernation(true),
     PublishedInstanceTypeFacts::of("i3.xlarge")
@@ -109,6 +128,8 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .ebs(850, 6_000, 850, 6_000)
         .shared_ebs_attachments(XEN_STORAGE_EBS_ATTACHMENTS)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(1.25, BROADWELL_STORAGE_BURST_GBPS)
+        .ena_queues(BROADWELL_STORAGE_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", BROADWELL_STORAGE_SUSTAINED_GHZ)
         .hibernation(true),
     PublishedInstanceTypeFacts::of("i3.2xlarge")
@@ -116,6 +137,8 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .ebs(1_700, 12_000, 1_700, 12_000)
         .shared_ebs_attachments(XEN_STORAGE_EBS_ATTACHMENTS)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(2.5, BROADWELL_STORAGE_BURST_GBPS)
+        .ena_queues(BROADWELL_STORAGE_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", BROADWELL_STORAGE_SUSTAINED_GHZ)
         .hibernation(true),
     PublishedInstanceTypeFacts::of("i3.4xlarge")
@@ -123,6 +146,8 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .ebs(3_500, 16_000, 3_500, 16_000)
         .shared_ebs_attachments(XEN_STORAGE_EBS_ATTACHMENTS)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(5.0, BROADWELL_STORAGE_BURST_GBPS)
+        .ena_queues(BROADWELL_STORAGE_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", BROADWELL_STORAGE_SUSTAINED_GHZ)
         .hibernation(true),
     PublishedInstanceTypeFacts::of("i3.8xlarge")
@@ -131,11 +156,11 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .shared_ebs_attachments(XEN_STORAGE_EBS_ATTACHMENTS)
         .network("10 Gigabit")
         // The ONE size of this family whose published figure is not the share of its host the
-        // size ladder gives it (12.5), so the row publishes the figure in Gbps as well: the
-        // network cards carry what the column says rather than a share that contradicts it.
-        // Every other size's published column IS that share, so their rows publish the text
-        // alone and the cards read the same figure off the ladder.
-        .network_bandwidth(10.0, 10.0)
+        // size ladder gives it, so the row publishes the figure in Gbps as well: the size that
+        // holds HALF the host carries a dedicated 12 Gigabit, sustained and reached alike,
+        // rather than the round figure the column beside it writes.
+        .network_bandwidth(12.0, 12.0)
+        .ena_queues(BROADWELL_STORAGE_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", BROADWELL_STORAGE_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("i3.16xlarge")
         .cores_in_steps_of(2)
@@ -143,6 +168,7 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .ebs(14_000, 65_000, 14_000, 65_000)
         .shared_ebs_attachments(XEN_STORAGE_EBS_ATTACHMENTS)
         .network("25 Gigabit")
+        .ena_queues(BROADWELL_STORAGE_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", BROADWELL_STORAGE_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("i3.metal")
         .vcpus(72)

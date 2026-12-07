@@ -220,8 +220,9 @@ async fn adapter_interface_and_host_features_are_published_per_type() {
 
     // The network members, each with one type that has the capability beside one that does not:
     // the Nitro family's adapter carries no ENA Express and no configurable queue count, and
-    // the packets of a session are copied under the guest on both designs — where the older
-    // storage optimized families on the same hypervisor publish no mirroring at all.
+    // the packets of a session are copied under the guest on both designs — where of the two
+    // older storage optimized families on the same hypervisor one publishes mirroring and the
+    // other does not, which is what makes the member the type's published answer.
     let network_rows = [
         ("m5d.large", "enaSrdSupported", "false"),
         ("m5d.24xlarge", "enaSrdSupported", "false"),
@@ -233,7 +234,7 @@ async fn adapter_interface_and_host_features_are_published_per_type() {
         ("m5d.metal", "trafficMirroringSupport", "supported"),
         ("x1.16xlarge", "trafficMirroringSupport", "supported"),
         ("x1e.32xlarge", "trafficMirroringSupport", "supported"),
-        ("h1.2xlarge", "trafficMirroringSupport", "unsupported"),
+        ("h1.2xlarge", "trafficMirroringSupport", "supported"),
         ("i2.8xlarge", "trafficMirroringSupport", "unsupported"),
         ("m5d.large", "maximumNetworkCards", "1"),
         ("x1.32xlarge", "maximumNetworkCards", "1"),

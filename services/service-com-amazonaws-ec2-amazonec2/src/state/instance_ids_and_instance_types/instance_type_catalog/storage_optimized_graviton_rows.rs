@@ -47,10 +47,20 @@ pub(super) static STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
     // interface attached from a secondary network, which the family takes none of. Its smallest
     // size takes two interfaces of four private addresses rather than the three of six its step
     // of the size ladder publishes.
+    //
+    // The two Gbps figures behind each row's column are the family's published ones: a size
+    // below the dedicated share sustains its share of the host's whole 50 Gigabit and bursts to
+    // the [`STORAGE_GRAVITON2_BURST_GBPS`] its
+    // column names, while the `4xlarge` and the size that holds the whole host carry the figure
+    // their own columns name both ways. The queues one interface is given by default are the
+    // adapter's published count per size: one for each of the size's vCPUs up to the
+    // [`STORAGE_GRAVITON2_FULL_ENA_QUEUES`] of the whole adapter.
     PublishedInstanceTypeFacts::of("is4gen.medium")
         .ebs(625, 2_500, 10_000, 40_000)
         .instance_store(1, 937)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(1.562, STORAGE_GRAVITON2_BURST_GBPS)
+        .ena_queues(1)
         .interfaces(2)
         .ipv4_per_interface(4)
         .processor("AWS", 2.5)
@@ -65,6 +75,8 @@ pub(super) static STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .ebs(1_250, 5_000, 10_000, 40_000)
         .instance_store(1, 1_875)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(3.125, STORAGE_GRAVITON2_BURST_GBPS)
+        .ena_queues(2)
         .processor("AWS", 2.5)
         .hibernation(true)
         .nitro_enclaves(false)
@@ -77,6 +89,8 @@ pub(super) static STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .ebs(2_500, 10_000, 10_000, 40_000)
         .instance_store(1, 3_750)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(6.25, STORAGE_GRAVITON2_BURST_GBPS)
+        .ena_queues(4)
         .processor("AWS", 2.5)
         .hibernation(true)
         .nitro_enclaves(false)
@@ -89,6 +103,8 @@ pub(super) static STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .ebs(5_000, 20_000, 10_000, 40_000)
         .instance_store(1, 7_500)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(12.5, STORAGE_GRAVITON2_BURST_GBPS)
+        .ena_queues(8)
         .processor("AWS", 2.5)
         .hibernation(true)
         .nitro_enclaves(false)
@@ -101,6 +117,7 @@ pub(super) static STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .ebs(10_000, 40_000, 10_000, 40_000)
         .instance_store(2, 7_500)
         .network("25 Gigabit")
+        .ena_queues(16)
         .processor("AWS", 2.5)
         .hibernation(true)
         .nitro_enclaves(false)
@@ -113,6 +130,7 @@ pub(super) static STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .ebs(20_000, 80_000, 20_000, 80_000)
         .instance_store(4, 7_500)
         .network("50 Gigabit")
+        .ena_queues(STORAGE_GRAVITON2_FULL_ENA_QUEUES)
         .processor("AWS", 2.5)
         .hibernation(false)
         .nitro_enclaves(false)
@@ -122,3 +140,13 @@ pub(super) static STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .host_features(false, false)
         .ipv4_per_secondary_interface(0),
 ];
+
+/// The bandwidth, in Gbps, a size of that family below the host's dedicated share can REACH: the
+/// one ceiling the `Up to` of such a size's published column names, whatever share of the host it
+/// sustains under it.
+const STORAGE_GRAVITON2_BURST_GBPS: f64 = 25.0;
+
+/// The ENA queues one interface of the size that holds the WHOLE host is given by default
+/// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queues of the whole adapter, which
+/// the published count per size climbs to one queue per vCPU at a time.
+const STORAGE_GRAVITON2_FULL_ENA_QUEUES: i32 = 32;

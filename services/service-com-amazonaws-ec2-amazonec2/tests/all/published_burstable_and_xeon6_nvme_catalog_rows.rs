@@ -408,11 +408,12 @@ async fn published_rows_serve_the_host_features_of_the_type() {
         ("c8id.24xlarge", "efaSupported", "false"),
         ("c8id.48xlarge", "efaSupported", "true"),
         ("c8id.metal-96xl", "efaSupported", "true"),
-        // A bare metal size of this generation is offered a trusted platform module, which is
-        // what its UEFI boot mode is needed for; a virtualized size of the same family has the
-        // one its hypervisor presents.
-        ("c8id.metal-48xl", "nitroTpmSupport", "supported"),
-        ("c8id.metal-96xl", "nitroTpmSupport", "supported"),
+        // A bare metal size of this generation boots the host's own firmware — the legacy BIOS
+        // mode alone — and publishes no trusted platform module, the published list of the
+        // instance types offered NitroTPM leaving every bare metal instance out of it; a
+        // virtualized size of the same family has the one its hypervisor presents.
+        ("c8id.metal-48xl", "nitroTpmSupport", "unsupported"),
+        ("c8id.metal-96xl", "nitroTpmSupport", "unsupported"),
         // ENA Express is offered from the size whose dedicated network share its transport
         // needs, and on neither burstable family.
         ("c8id.2xlarge", "enaSrdSupported", "false"),
@@ -469,11 +470,12 @@ async fn published_rows_serve_the_host_features_of_the_type() {
             "case {case:?}: expected sustainedClockSpeedInGhz {expected}, got {actual}"
         );
     }
-    // The boot modes a bare metal size of this generation publishes are its own: the UEFI mode
-    // alone, where a virtualized size of the same family is offered both.
+    // The boot modes a bare metal size of this generation publishes are its own: the legacy
+    // BIOS mode alone, its guest booting the host's own firmware, where a virtualized size of
+    // the same family is offered both.
     for (instance_type, expected) in [
-        ("c8id.metal-48xl", vec!["uefi"]),
-        ("c8id.metal-96xl", vec!["uefi"]),
+        ("c8id.metal-48xl", vec!["legacy-bios"]),
+        ("c8id.metal-96xl", vec!["legacy-bios"]),
         ("c8id.48xlarge", vec!["legacy-bios", "uefi"]),
     ] {
         let case = instance_type;
@@ -487,21 +489,30 @@ async fn published_rows_serve_the_host_features_of_the_type() {
     }
 }
 
-/// Rule, for the one member whose published list is the type's own rather than every count up to
-/// its default: the core counts a size can be configured with
-/// (`VCpuInfo$ValidCores`) are the ones its own row publishes — the sizes of the NVMe compute
-/// family that are wide enough take their cores ALL at once, where the narrower sizes of the same
-/// family take any count up to their default.
+/// Rule, for the member whose published value is a LIST rather than one count: the core counts a
+/// size can be configured with (`VCpuInfo$ValidCores`) are the ones its own row publishes — the
+/// cores of this NVMe compute family are enabled one at a time at every size, so each size
+/// publishes every count up to its own, where a family whose cores sit on more than one socket
+/// publishes the multiples of them.
 #[tokio::test]
 async fn published_rows_serve_the_core_counts_of_the_type() {
     let (router, _engine) = super::ec2_query::emulator();
 
-    // Rows: the three sizes whose published list is one count — its own default — and, as the
-    // other half of the rule, a narrower size of the same family whose list is every count.
+    // Rows: the three widest sizes of the family, whose published list is every count up to the
+    // cores they hold, and a narrower size of the same family as the other end of the ladder.
     for (instance_type, expected) in [
-        ("c8id.24xlarge", vec!["48".to_string()]),
-        ("c8id.48xlarge", vec!["96".to_string()]),
-        ("c8id.96xlarge", vec!["192".to_string()]),
+        (
+            "c8id.24xlarge",
+            (1..=48).map(|cores| cores.to_string()).collect::<Vec<_>>(),
+        ),
+        (
+            "c8id.48xlarge",
+            (1..=96).map(|cores| cores.to_string()).collect(),
+        ),
+        (
+            "c8id.96xlarge",
+            (1..=192).map(|cores| cores.to_string()).collect(),
+        ),
         (
             "c8id.12xlarge",
             (1..=24).map(|cores| cores.to_string()).collect(),

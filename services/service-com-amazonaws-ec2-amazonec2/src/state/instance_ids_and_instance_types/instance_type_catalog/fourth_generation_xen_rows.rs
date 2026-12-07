@@ -121,7 +121,15 @@ pub(super) static FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstance
     // interfaces where its step of the size ladder publishes three, and the largest takes
     // eight of thirty addresses where that step publishes fifteen of fifty. Enhanced
     // networking with ENA reaches the largest size alone; every smaller size is offered the
-    // older adapter instead, which the member reports as no ENA at all. The two sizes whose
+    // older adapter instead, which the member reports as no ENA at all — while every size of the
+    // family publishes the same [`M4_ENA_QUEUES_PER_INTERFACE`] queues per interface, a figure
+    // of the adapter rather than of the size. Its network figures are the family's published
+    // ones, which the words its column carries name no figure of: a baseline per size beside the
+    // ceiling that size can reach — a published ceiling of its own on each of the two narrowest
+    // sizes ([`M4_SMALLEST_PEAK_GBPS`] and [`M4_XLARGE_PEAK_GBPS`]) and the host's whole
+    // [`M4_HOST_NETWORK_GBPS`] on the two above them, which the sizes that hold half the host
+    // and the whole of it carry both ways.
+    // The two sizes whose
     // cores sit on two processor sockets take them one per socket. The Dedicated Host carries
     // the whole host, so the size that IS the whole host is not offered one.
     PublishedInstanceTypeFacts::of("m4.large")
@@ -129,8 +137,10 @@ pub(super) static FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .ebs(450, 3_600, 450, 3_600)
         .shared_ebs_attachments(40)
         .network("Moderate")
+        .network_bandwidth(0.45, M4_SMALLEST_PEAK_GBPS)
         .interfaces(2)
         .ena(ENA_UNSUPPORTED)
+        .ena_queues(M4_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 2.4)
         .dedicated_hosts(true)
         .host_features(true, false),
@@ -139,7 +149,9 @@ pub(super) static FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .ebs(750, 6_000, 750, 6_000)
         .shared_ebs_attachments(40)
         .network("High")
+        .network_bandwidth(0.75, M4_XLARGE_PEAK_GBPS)
         .ena(ENA_UNSUPPORTED)
+        .ena_queues(M4_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 2.4)
         .dedicated_hosts(true)
         .host_features(true, false),
@@ -148,7 +160,9 @@ pub(super) static FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .ebs(1_000, 8_000, 1_000, 8_000)
         .shared_ebs_attachments(40)
         .network("High")
+        .network_bandwidth(1.0, M4_HOST_NETWORK_GBPS)
         .ena(ENA_UNSUPPORTED)
+        .ena_queues(M4_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 2.4)
         .dedicated_hosts(true)
         .host_features(true, false),
@@ -157,7 +171,9 @@ pub(super) static FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .ebs(2_000, 16_000, 2_000, 16_000)
         .shared_ebs_attachments(40)
         .network("High")
+        .network_bandwidth(2.0, M4_HOST_NETWORK_GBPS)
         .ena(ENA_UNSUPPORTED)
+        .ena_queues(M4_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 2.4)
         .dedicated_hosts(true)
         .host_features(true, false),
@@ -166,8 +182,9 @@ pub(super) static FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .cores_in_steps_of(2)
         .ebs(4_000, 32_000, 4_000, 32_000)
         .shared_ebs_attachments(40)
-        .network_bandwidth(10.0, 10.0)
+        .network_bandwidth(M4_HOST_NETWORK_GBPS, M4_HOST_NETWORK_GBPS)
         .ena(ENA_UNSUPPORTED)
+        .ena_queues(M4_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 2.4)
         .dedicated_hosts(true)
         .host_features(true, false),
@@ -179,6 +196,7 @@ pub(super) static FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .network_bandwidth(25.0, 25.0)
         .interfaces(8)
         .ipv4_per_interface(30)
+        .ena_queues(M4_ENA_QUEUES_PER_INTERFACE)
         // The size that holds the whole host is built on the Broadwell processor, a sustained
         // 2.3 GHz, where every size below it is built on the Haswell one.
         .processor("Intel", 2.3)
@@ -283,3 +301,20 @@ const C4_ENA_QUEUES_PER_INTERFACE: i32 = 8;
 /// The ENA queues one interface of the memory optimized family is given by default: a figure
 /// of the Elastic Network Adapter its hardware carries, the same at every size of it.
 const R4_ENA_QUEUES_PER_INTERFACE: i32 = 8;
+
+/// The Gigabit the network of the general purpose family's host carries: the figure the size
+/// that holds half of it publishes, which the two sizes below that one can reach and the
+/// narrower ones hold a published share of.
+const M4_HOST_NETWORK_GBPS: f64 = 10.0;
+
+/// The Gigabit that family's NARROWEST size can reach: a published ceiling of its own, well
+/// below the host adapter's figure the wider sizes burst to.
+const M4_SMALLEST_PEAK_GBPS: f64 = 1.2;
+
+/// The same for the size above it, whose published ceiling is its own too.
+const M4_XLARGE_PEAK_GBPS: f64 = 2.8;
+
+/// The ENA queues one interface of the general purpose family is given by default: a figure of
+/// the adapter its hardware carries, the same at every size of it — whichever adapter the size
+/// is offered.
+const M4_ENA_QUEUES_PER_INTERFACE: i32 = 8;

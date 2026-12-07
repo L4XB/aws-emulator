@@ -37,6 +37,7 @@ pub struct SearchTrainingPlanOfferingsOutput {
 pub struct TrainingPlanOffering {
     pub training_plan_offering_id: String,
     pub target_resources: Vec<String>,
+    pub eligible_resources: Option<Vec<String>>,
     pub requested_start_time_after: Option<::aws_smithy_types::DateTime>,
     pub requested_end_time_before: Option<::aws_smithy_types::DateTime>,
     pub duration_hours: Option<i64>,
@@ -55,6 +56,7 @@ pub struct ReservedCapacityOffering {
     pub instance_type: String,
     pub instance_count: i32,
     pub availability_zone: Option<String>,
+    pub availability_zone_id: Option<String>,
     pub duration_hours: Option<i64>,
     pub duration_minutes: Option<i64>,
     pub start_time: Option<::aws_smithy_types::DateTime>,

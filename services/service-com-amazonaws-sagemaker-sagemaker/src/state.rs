@@ -1497,9 +1497,27 @@ pub mod resource_lookups;
 /// lists exactly the modules the generator rendered, so a declaration added there is
 /// dropped by the next refresh and the crate stops building. This module root is emitted
 /// once and never regenerated, and is where every other hand-authored module of this crate
-/// is declared. See `src/ops/types_local/mod.rs`.
-#[path = "ops/types_local/mod.rs"]
-pub mod types_local;
+/// is declared.
+///
+/// The `mod` line is HERE rather than in `src/ops/types_local/mod.rs`, which carries the
+/// same rationale, because the rendered `types/mod.rs` re-exports that file as a module of
+/// its own: a `mod` line in it would compile the hand-authored file TWICE — once under
+/// `crate::ops::types` and once under this module — and a handler reaching one of its
+/// structures through `super::types::*` and through [`types_local`] would then see two
+/// unrelated types of the same name. With the one `mod` line here, every path names the
+/// one type; `src/ops/types_local/mod.rs` only re-exports it.
+#[path = "ops/types/recorded_read_members.rs"]
+pub mod recorded_read_members;
+
+/// This service's hand-authored types, under the ONE path every handler reads them by:
+/// `use crate::state::types_local::*;` beside `use super::types::*;` resolves every shape
+/// of an operation. See [`recorded_read_members`] above for why the `mod` line lives there.
+pub mod types_local {
+    #[allow(unused_imports)]
+    pub use super::recorded_read_members;
+    #[allow(unused_imports)]
+    pub use super::recorded_read_members::*;
+}
 
 // ---------------------------------------------------------------------------
 // The resource-tagging slice: the ONE `ResourceArn` -> tag-list resolution that

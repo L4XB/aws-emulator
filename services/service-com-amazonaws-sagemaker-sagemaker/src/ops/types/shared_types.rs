@@ -4402,6 +4402,13 @@ pub struct DebugRuleEvaluationStatus {
     pub last_modified_time: Option<::aws_smithy_types::DateTime>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ResourceAssociation")]
+#[derive(Debug, Clone, Default)]
+pub struct ResourceAssociation {
+    pub target_resource: String,
+    pub status: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ReservedCapacitySummary")]
 #[derive(Debug, Clone, Default)]
 pub struct ReservedCapacitySummary {
@@ -5843,6 +5850,10 @@ pub const RESERVED_CAPACITY_STATUS_VALUES: &[&str] = &["Active", "Expired", "Fai
 
 /// The values `ReservedCapacityType` accepts on the wire.
 pub const RESERVED_CAPACITY_TYPE_VALUES: &[&str] = &["Instance", "UltraServer"];
+
+
+/// The values `ResourceAssociationStatus` accepts on the wire.
+pub const RESOURCE_ASSOCIATION_STATUS_VALUES: &[&str] = &["Active", "Deleting", "Failed", "Pending"];
 
 
 /// The values `ResourceCatalogSortBy` accepts on the wire.

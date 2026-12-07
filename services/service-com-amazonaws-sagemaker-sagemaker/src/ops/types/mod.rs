@@ -463,6 +463,7 @@ pub mod update_pipeline_version_types;
 pub mod update_project_types;
 pub mod update_space_types;
 pub mod update_training_job_types;
+pub mod update_training_plan_types;
 pub mod update_trial_component_types;
 pub mod update_trial_types;
 pub mod update_user_profile_types;
@@ -1368,6 +1369,8 @@ pub use update_space_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_training_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_training_plan_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_trial_component_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_trial_types::*;
@@ -1377,3 +1380,11 @@ pub use update_user_profile_types::*;
 pub use update_workforce_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_workteam_types::*;
+
+
+// Hand-written types live in `types_local/`, which nothing generates, so a
+// re-render never touches them. Re-exported here like every generated module.
+#[path = "../types_local/mod.rs"]
+mod local;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use local::*;

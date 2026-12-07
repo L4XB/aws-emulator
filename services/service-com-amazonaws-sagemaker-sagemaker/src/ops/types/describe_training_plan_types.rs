@@ -37,6 +37,7 @@ pub struct DescribeTrainingPlanOutput {
     pub available_spare_instance_count: Option<i32>,
     pub total_ultra_server_count: Option<i32>,
     pub target_resources: Option<Vec<String>>,
+    pub resource_associations: Option<Vec<ResourceAssociation>>,
     pub reserved_capacity_summaries: Option<Vec<ReservedCapacitySummary>>,
 }
 

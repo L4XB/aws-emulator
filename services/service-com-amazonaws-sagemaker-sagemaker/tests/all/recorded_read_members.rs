@@ -38,7 +38,7 @@ fn training_plan_arn() -> String {
 /// A valid `CreateFeatureGroup` body for `name`, with `extra`'s members laid over it; a
 /// member of `extra` whose value is `null` is REMOVED, which is how a row drops an
 /// otherwise-present member.
-fn feature_group_body(name: &str, extra: Value) -> Value {
+pub(crate) fn feature_group_body(name: &str, extra: Value) -> Value {
     let mut body = json!({
         "FeatureGroupName": name,
         "RecordIdentifierFeatureName": "customer-id",
@@ -535,7 +535,7 @@ const STUDIO_EXECUTION_ROLE: &str = "arn:aws:iam::123456789012:role/service-role
 /// A `CreateDomain` request: the members a SageMaker AI domain must carry — the name, the
 /// authentication mode, the execution role and the network its traffic goes through — with
 /// `extra`'s members laid over it.
-fn domain_body(name: &str, extra: Value) -> Value {
+pub(crate) fn domain_body(name: &str, extra: Value) -> Value {
     let mut body = json!({
         "DomainName": name,
         "AuthMode": "IAM",

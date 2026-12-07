@@ -20,10 +20,12 @@
 //! derived structure and drop the wrapper. The ids never leave the process — the codec
 //! writes a member's NAME as the key.
 //!
-//! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, declared in turn from
-//! `src/state.rs`, and not in `types/mod.rs`, which carries `@generated` and is rewritten
-//! from the model by every update. The file stays beside the rendered ones, which an update
-//! neither overwrites nor deletes.
+//! WHERE THIS MODULE IS DECLARED: `src/state.rs`, and not in `types/mod.rs`, which carries
+//! `@generated` and is rewritten from the model by every update, nor in
+//! `src/ops/types_local/mod.rs`, which that rewrite re-exports as a module of its own and
+//! which therefore only re-exports this one — a `mod` line in it would compile this file a
+//! second time and give every structure below a twin. The file stays beside the rendered
+//! ones, which an update neither overwrites nor deletes.
 //!
 //! WHAT IS DELIBERATELY ABSENT, for the same reason the derive's own output would be inert
 //! here: the constraint traits (the validating walk runs on operation INPUTS only, and

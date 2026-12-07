@@ -24,6 +24,7 @@ pub struct DescribeReservedCapacityOutput {
     pub reserved_capacity_type: Option<String>,
     pub status: Option<String>,
     pub availability_zone: Option<String>,
+    pub availability_zone_id: Option<String>,
     pub duration_hours: Option<i64>,
     pub duration_minutes: Option<i64>,
     pub start_time: Option<::aws_smithy_types::DateTime>,

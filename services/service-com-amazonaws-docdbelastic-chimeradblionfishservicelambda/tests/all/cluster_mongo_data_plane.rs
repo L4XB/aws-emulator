@@ -1238,7 +1238,7 @@ async fn every_entry_of_a_sharded_write_is_judged_against_the_key() {
 }
 
 /// The entries a reply reports write errors about, as the index each is about and its code.
-fn write_errors(reply: &Document) -> Vec<(i32, i32)> {
+pub(crate) fn write_errors(reply: &Document) -> Vec<(i32, i32)> {
     let Ok(errors) = reply.get_array("writeErrors") else {
         return Vec::new();
     };
@@ -1255,7 +1255,7 @@ fn write_errors(reply: &Document) -> Vec<(i32, i32)> {
 }
 
 /// The sentences a reply's write errors carry, in the order it reports them.
-fn write_error_sentences(reply: &Document) -> Vec<String> {
+pub(crate) fn write_error_sentences(reply: &Document) -> Vec<String> {
     let Ok(errors) = reply.get_array("writeErrors") else {
         return Vec::new();
     };

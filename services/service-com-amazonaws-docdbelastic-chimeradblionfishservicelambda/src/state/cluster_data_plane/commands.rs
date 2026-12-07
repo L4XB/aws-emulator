@@ -215,15 +215,23 @@ fn run(
                         return Ok(());
                     };
                     // The members an update statement carries its filter and its change in
-                    // (`q` and `u`), which is what the shared command layer reads them from
-                    // too.
+                    // (`q` and `u`), read exactly as the shared command layer reads them. A
+                    // member that layer will not take as a document at all is the command's
+                    // own refusal, not this statement's: nothing here judges it, as nothing
+                    // judges it for an unsharded collection.
+                    let (Some(filter), Some(change)) = (
+                        document_member(statement, "q"),
+                        document_member(statement, "u"),
+                    ) else {
+                        return Ok(());
+                    };
                     sharding::statement_respects_the_shard_key(
                         &keys,
                         &namespace,
                         statement.get("upsert").is_some_and(query::truthy),
                         retryable,
-                        &document_member(statement, "q"),
-                        &document_member(statement, "u"),
+                        &filter,
+                        &change,
                     )
                 })
             };
@@ -311,13 +319,19 @@ fn within_the_write_batch(entries: &[Bson]) -> bool {
     entries.len() <= engine_commands::MAX_WRITE_BATCH_SIZE as usize
 }
 
-/// A document-valued member of a command, and the empty document for a member that is absent
-/// or is not a document at all — which the shared command layer refuses for itself when it
-/// runs the command, so nothing here decides that.
-fn document_member(command: &Document, member: &str) -> Document {
+/// A document-valued member of a command, as the shared command layer reads it when it runs the
+/// command: the document itself, and the empty document for a member that is ABSENT or null,
+/// which that layer applies as the empty document too.
+///
+/// `None` for a member carrying anything else — a value that layer refuses the whole command
+/// for ("<member> must be an object"), so nothing here judges the entry it is in: the command is
+/// handed on and answered with that refusal, which is also what it is answered for an unsharded
+/// collection.
+fn document_member(command: &Document, member: &str) -> Option<Document> {
     match command.get(member) {
-        Some(Bson::Document(document)) => document.clone(),
-        _ => Document::new(),
+        None | Some(Bson::Null) => Some(Document::new()),
+        Some(Bson::Document(document)) => Some(document.clone()),
+        Some(_) => None,
     }
 }
 

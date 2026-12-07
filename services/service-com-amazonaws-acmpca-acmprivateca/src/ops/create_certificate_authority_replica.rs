@@ -174,17 +174,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // IAM decides before this service acts: the action is `acm-pca:<OperationName>` on
-        // the private CA the request names ([`crate::state::authorization`]).
-        crate::state::authorization::authorize(
+        // IAM decides before this service acts, and about the actions this operation's own
+        // documentation names: the action of this operation on the primary CA, and — because
+        // "Amazon Web Services Private CA creates the replica in its Region with your
+        // credentials" — the per-Region ones, "you must also have the
+        // acm-pca:CreateCertificateAuthority permission in the replica Region, and the
+        // acm-pca:TagCertificateAuthority permission there if you tag the replica" (this
+        // operation's docs, taken through
+        // [`crate::state::authorization::authorize_replicas`], the one place both replica
+        // operations take these decisions).
+        crate::state::authorization::authorize_replicas(
             &*self.engine,
             ctx,
-            Self::NAME,
             &input.certificate_authority_arn,
+            ::std::slice::from_ref(&crate::state::authorization::ReplicaGrant {
+                region: input.replica_region.clone(),
+                tagged: input.tags.as_ref().is_some_and(|tags| !tags.is_empty()),
+            }),
         )?;
-        // The replica lives in the Region the request NAMES rather than the one it was
-        // signed for, so nothing here is read off the request's metadata.
-        let _ = ctx;
         let primary_arn = input.certificate_authority_arn;
         if crate::state::parse_certificate_authority_arn(&primary_arn).is_none() {
             return Err(invalid_arn(crate::state::INVALID_ARN_MESSAGE));

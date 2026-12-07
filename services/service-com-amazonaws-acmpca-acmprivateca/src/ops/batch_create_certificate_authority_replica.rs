@@ -162,17 +162,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // IAM decides before this service acts: the action is `acm-pca:<OperationName>` on
-        // the private CA the request names ([`crate::state::authorization`]).
-        crate::state::authorization::authorize(
+        // IAM decides before this service acts, and about the actions this operation's own
+        // documentation names rather than about this operation's name: "you must have the
+        // acm-pca:CreateCertificateAuthorityReplica permission on the primary CA, and the
+        // acm-pca:CreateCertificateAuthority permission in each replica Region. If you tag
+        // the replicas, you must also have the acm-pca:TagCertificateAuthority permission in
+        // each replica Region. Amazon Web Services Private CA checks
+        // acm-pca:CreateCertificateAuthorityReplica once for each replica. If any replica is
+        // denied, the whole request is denied and Amazon Web Services Private CA creates no
+        // replicas." (this operation's docs, taken through
+        // [`crate::state::authorization::authorize_replicas`].)
+        let grants: ::std::vec::Vec<crate::state::authorization::ReplicaGrant> = input
+            .replicas
+            .iter()
+            .map(|entry| crate::state::authorization::ReplicaGrant {
+                region: entry.replica_region.clone(),
+                tagged: entry.tags.as_ref().is_some_and(|tags| !tags.is_empty()),
+            })
+            .collect();
+        crate::state::authorization::authorize_replicas(
             &*self.engine,
             ctx,
-            Self::NAME,
             &input.certificate_authority_arn,
+            &grants,
         )?;
-        // Each replica lives in the Region its entry NAMES rather than the one the request
-        // was signed for, so nothing here is read off the request's metadata.
-        let _ = ctx;
         let primary_arn = input.certificate_authority_arn;
         if crate::state::parse_certificate_authority_arn(&primary_arn).is_none() {
             return Err(invalid_arn(crate::state::INVALID_ARN_MESSAGE));

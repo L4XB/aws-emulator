@@ -5,13 +5,15 @@
 //! holding those credentials sees.
 //!
 //! THE RULE: IAM decides authorization ahead of the service's own code, so every operation
-//! evaluates the policies in force on the principal its credentials name against
-//! `acm-pca:<OperationName>` on the private CA the request NAMES — under the condition keys
-//! the request publishes, which for an issuance is the certificate template it named
-//! (`acm-pca:TemplateArn`) — BEFORE it reads or writes anything. A request no statement
-//! allows, or one an explicit `Deny` covers, is answered `AccessDeniedException` in IAM's own
-//! wording and performs nothing; a request a matching `Allow` covers reaches the operation's
-//! own answer.
+//! evaluates the policies in force on the principal its credentials name against the ACTIONS
+//! its documentation names — `acm-pca:<OperationName>` wherever it names no other, and
+//! otherwise exactly the ones it does name, one decision per resource the call addresses and
+//! in the Region that resource lives in — on the private CA the request NAMES, under the
+//! condition keys the request publishes (the certificate template an issuance named,
+//! `acm-pca:TemplateArn`), BEFORE it reads or writes anything. A request no statement allows,
+//! or one an explicit `Deny` covers, is answered `AccessDeniedException` in IAM's own wording
+//! and performs nothing; a request every one of its decisions is allowed for reaches the
+//! operation's own answer.
 //!
 //! The role, its policies and the session live in the IAM and STS stores of the SAME shared
 //! engine, so the documents under test are the ones `iam:PutRolePolicy` stores and the
@@ -21,9 +23,10 @@
 //! The tables span what the rule generalises over: the condition operator a statement scopes
 //! the template with (`StringEquals`, `StringLike`, a `Deny` carrying one) and the template
 //! the request names against it; the operation (a read, a list, a tag write, a create, an
-//! issuance); the document in force (none, another action, an explicit deny, an allow of
-//! exactly the action, of the whole service); and the resource a statement is scoped to (this
-//! CA, another CA, every CA).
+//! issuance, each of the two operations that create replicas); the document in force (none,
+//! another action, an explicit deny, an allow of exactly the action, of the whole service, one
+//! scoped to a Region); and the resource a statement is scoped to (this CA, another CA, the
+//! replica of a CA in another Region, every CA).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,7 +37,9 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::private_ca_lifecycle::{blob, ca_certificate_for, csr_pem, root_ca_request, string, REGION};
+use crate::private_ca_lifecycle::{
+    blob, ca_certificate_for, csr_pem, expected_replica_arn, root_ca_request, string, REGION,
+};
 use crate::resource_policy::error_message;
 
 /// How long a poll for a due transition may take before the suite gives up. Generous: it
@@ -667,5 +672,422 @@ async fn a_statement_scoped_to_one_ca_does_not_reach_another() {
     assert!(
         answer.get("CertificateAuthority").is_none(),
         "case {case:?}: a refused read must report no CA, got {answer:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The operations whose documentation names the actions they are checked against
+// ---------------------------------------------------------------------------
+
+/// The action Amazon Web Services Private CA checks on the PRIMARY CA for each replica of a
+/// multi-Region CA: "you must have the acm-pca:CreateCertificateAuthorityReplica permission on
+/// the primary CA [...] Amazon Web Services Private CA checks
+/// acm-pca:CreateCertificateAuthorityReplica once for each replica."
+/// (`BatchCreateCertificateAuthorityReplica` docs.)
+const REPLICA_ACTION: &str = "acm-pca:CreateCertificateAuthorityReplica";
+
+/// The action each replica takes in ITS OWN Region: "and the acm-pca:CreateCertificateAuthority
+/// permission in each replica Region" (same docs).
+const CREATE_CA_ACTION: &str = "acm-pca:CreateCertificateAuthority";
+
+/// The action a TAGGED replica additionally takes there: "If you tag the replicas, you must
+/// also have the acm-pca:TagCertificateAuthority permission in each replica Region." (same
+/// docs.)
+const TAG_CA_ACTION: &str = "acm-pca:TagCertificateAuthority";
+
+/// The name of the operation a batch of replicas is asked for under, which that
+/// documentation does NOT name among the actions the call is checked against — so a grant of
+/// it permits nothing.
+const BATCH_OPERATION_ACTION: &str = "acm-pca:BatchCreateCertificateAuthorityReplica";
+
+/// The global condition key naming the Region a decision is taken in ("aws:RequestedRegion —
+/// the Region that was called in the request", IAM's global condition keys).
+const REQUESTED_REGION_KEY: &str = "aws:RequestedRegion";
+
+/// The Regions the replica rows ask for, one per row and operation. Each matches the shape
+/// `BatchCreateCertificateAuthorityReplicaRequestEntry$ReplicaRegion` publishes (`AwsRegion`,
+/// length 1..64, pattern ^([a-z]+-){2,3}\d+$) and none is the primary's own [`REGION`], which
+/// a replica may not live in.
+const REPLICA_REGIONS: [&str; 26] = [
+    "us-east-1",
+    "us-east-2",
+    "us-west-1",
+    "us-west-2",
+    "af-south-1",
+    "ap-east-1",
+    "ap-south-1",
+    "ap-south-2",
+    "ap-northeast-1",
+    "ap-northeast-2",
+    "ap-northeast-3",
+    "ap-southeast-1",
+    "ap-southeast-2",
+    "ap-southeast-3",
+    "ca-central-1",
+    "eu-central-1",
+    "eu-central-2",
+    "eu-west-2",
+    "eu-west-3",
+    "eu-north-1",
+    "eu-south-1",
+    "me-south-1",
+    "me-central-1",
+    "sa-east-1",
+    "us-gov-west-1",
+    "us-gov-east-1",
+];
+
+/// The two operations that create replicas of a multi-Region CA, which the rule holds over
+/// alike.
+const REPLICA_OPERATIONS: [&str; 2] = [
+    "BatchCreateCertificateAuthorityReplica",
+    "CreateCertificateAuthorityReplica",
+];
+
+/// Which resource one of a replica's decisions is taken against.
+#[derive(Debug, Clone, Copy)]
+enum Scope {
+    /// The primary CA the request names.
+    Primary,
+    /// The resource IAM writes for an action that addresses no CA of its own.
+    AnyResource,
+    /// The replica the entry would create: the primary's ARN restated in its Region.
+    Replica,
+}
+
+impl Scope {
+    /// The resource a refusal names for this scope.
+    fn resource(self, primary_arn: &str, region: &str) -> String {
+        match self {
+            Self::Primary => primary_arn.to_string(),
+            Self::AnyResource => "*".to_string(),
+            Self::Replica => expected_replica_arn(primary_arn, region),
+        }
+    }
+}
+
+/// What a replica row expects of the call it drives.
+#[derive(Debug, Clone, Copy)]
+enum ReplicaOutcome {
+    /// The replica is created.
+    Served,
+    /// The call is refused, naming this action on the resource of this scope.
+    Refused(&'static str, Scope, Refusal),
+}
+
+/// The Regions a replica call reports it started a replica in: the entries a batch lists under
+/// `Successful`, or the one replica the single operation answers with.
+fn started_regions(answer: &Value, case: &str) -> Vec<String> {
+    let replicas: Vec<Value> = match answer.get("Successful").and_then(Value::as_array) {
+        Some(entries) => entries.clone(),
+        None => vec![answer
+            .get("Replica")
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: no replica in {answer:?}"))],
+    };
+    replicas
+        .iter()
+        .map(|replica| string(replica, "Region", case))
+        .collect()
+}
+
+/// The Regions the CA `primary_arn` names holds a replica in, as
+/// `ListCertificateAuthorityReplicas` reports them.
+async fn listed_replica_regions(
+    router: &MultiServiceRouter,
+    case: &str,
+    primary_arn: &str,
+) -> Vec<String> {
+    let listed = ok_as_account(
+        router,
+        case,
+        "ListCertificateAuthorityReplicas",
+        &json!({"CertificateAuthorityArn": primary_arn}),
+    )
+    .await;
+    listed
+        .get("Replicas")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case:?}: no Replicas list in {listed:?}"))
+        .iter()
+        .map(|replica| string(replica, "Region", case))
+        .collect()
+}
+
+/// An allow of the whole service with an explicit DENY of `action` alone.
+fn deny_beside_allow(action: &str) -> Value {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            { "Effect": "Allow", "Action": "acm-pca:*", "Resource": "*" },
+            { "Effect": "Deny", "Action": action, "Resource": "*" },
+        ]
+    })
+}
+
+/// The body one replica row drives `operation` with.
+fn replica_request(
+    operation: &str,
+    primary_arn: &str,
+    region: &str,
+    token: &str,
+    tagged: bool,
+) -> Value {
+    let tags = json!([{"Key": "owner", "Value": "platform"}]);
+    if operation == "BatchCreateCertificateAuthorityReplica" {
+        let mut entry = json!({"ReplicaRegion": region, "IdempotencyToken": token});
+        if tagged {
+            entry["Tags"] = tags;
+        }
+        return json!({"CertificateAuthorityArn": primary_arn, "Replicas": [entry]});
+    }
+    let mut body = json!({
+        "CertificateAuthorityArn": primary_arn,
+        "ReplicaRegion": region,
+        "IdempotencyToken": token,
+    });
+    if tagged {
+        body["Tags"] = tags;
+    }
+    body
+}
+
+/// THE RULE where an operation's documentation names the actions it is checked against: those
+/// actions are the decisions, each on the resource it addresses, and the call is served only
+/// when every one of them is allowed. Creating a replica of a multi-Region CA is checked
+/// against `acm-pca:CreateCertificateAuthorityReplica` on the primary CA — never against the
+/// name of the operation that asked for the replicas — plus
+/// `acm-pca:CreateCertificateAuthority` for the replica's own Region and
+/// `acm-pca:TagCertificateAuthority` on the replica for an entry that carries tags.
+#[tokio::test]
+async fn creating_a_replica_is_judged_against_the_documented_actions() {
+    let (router, engine) = router_with_identity();
+    given_session(&engine);
+    let ca = active_ca(&router, "replica-action-root").await;
+
+    // (case, the document in force, whether the entry carries tags, the outcome) — the rows
+    // differ along WHICH of the documented actions the grant leaves out, whether the entry
+    // carries tags, and whether what refuses the call is a default or an explicit deny.
+    let rows: Vec<(&str, Value, bool, ReplicaOutcome)> = vec![
+        (
+            "the documented grant",
+            allow(json!([REPLICA_ACTION, CREATE_CA_ACTION])),
+            false,
+            ReplicaOutcome::Served,
+        ),
+        (
+            "the documented grant, with tags on the replica",
+            allow(json!([REPLICA_ACTION, CREATE_CA_ACTION])),
+            true,
+            ReplicaOutcome::Refused(TAG_CA_ACTION, Scope::Replica, Refusal::DefaultDeny),
+        ),
+        (
+            "the documented grant and the tag action, with tags",
+            allow(json!([REPLICA_ACTION, CREATE_CA_ACTION, TAG_CA_ACTION])),
+            true,
+            ReplicaOutcome::Served,
+        ),
+        (
+            "only the replica action on the primary",
+            allow(json!(REPLICA_ACTION)),
+            false,
+            ReplicaOutcome::Refused(CREATE_CA_ACTION, Scope::AnyResource, Refusal::DefaultDeny),
+        ),
+        (
+            "only the per-Region create",
+            allow(json!(CREATE_CA_ACTION)),
+            false,
+            ReplicaOutcome::Refused(REPLICA_ACTION, Scope::Primary, Refusal::DefaultDeny),
+        ),
+        (
+            // The name of the operation that asks for a batch of replicas is not an action
+            // the call is checked against, so holding it grants nothing ...
+            "the name of the batch operation, beside the per-Region create",
+            allow(json!([BATCH_OPERATION_ACTION, CREATE_CA_ACTION])),
+            false,
+            ReplicaOutcome::Refused(REPLICA_ACTION, Scope::Primary, Refusal::DefaultDeny),
+        ),
+        (
+            // ... and the documented grant admits the call without it.
+            "the whole service, with tags",
+            allow(json!("acm-pca:*")),
+            true,
+            ReplicaOutcome::Served,
+        ),
+        (
+            "a deny of the replica action beside an allow of the whole service",
+            deny_beside_allow(REPLICA_ACTION),
+            false,
+            ReplicaOutcome::Refused(REPLICA_ACTION, Scope::Primary, Refusal::ExplicitDeny),
+        ),
+        (
+            "a deny of the per-Region create beside an allow of the whole service",
+            deny_beside_allow(CREATE_CA_ACTION),
+            false,
+            ReplicaOutcome::Refused(CREATE_CA_ACTION, Scope::AnyResource, Refusal::ExplicitDeny),
+        ),
+        (
+            "a deny of the tag action beside an allow of the whole service, with tags",
+            deny_beside_allow(TAG_CA_ACTION),
+            true,
+            ReplicaOutcome::Refused(TAG_CA_ACTION, Scope::Replica, Refusal::ExplicitDeny),
+        ),
+    ];
+
+    let mut served: Vec<String> = Vec::new();
+    for (index, (row, document, tagged, outcome)) in rows.iter().enumerate() {
+        given_role_policy(&engine, Some(document));
+        for (step, operation) in REPLICA_OPERATIONS.iter().enumerate() {
+            // A Region of its own per run, so a served row is never answered with the replica
+            // another row's Region already holds.
+            let region = REPLICA_REGIONS[index * REPLICA_OPERATIONS.len() + step];
+            let token = format!("replica-action-{index}-{step}");
+            let body = replica_request(operation, &ca, region, &token, *tagged);
+            let case = format!("{row} through {operation} in {region}");
+            let (status, answer) = call_as(&router, SESSION_KEY_ID, operation, &body).await;
+            match outcome {
+                ReplicaOutcome::Served => {
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: a call every documented action is allowed for must be \
+                         served, got {status} {answer:?}"
+                    );
+                    assert_eq!(
+                        started_regions(&answer, &case),
+                        vec![region.to_string()],
+                        "case {case:?}: expected the replica of the Region asked for, got \
+                         {answer:?}"
+                    );
+                    if let Some(failed) = answer.get("Failed").and_then(Value::as_array) {
+                        assert!(
+                            failed.is_empty(),
+                            "case {case:?}: expected no failed Region, got {failed:?}"
+                        );
+                    }
+                    served.push(region.to_string());
+                }
+                ReplicaOutcome::Refused(action, scope, refusal) => {
+                    assert_refused(
+                        &case,
+                        status,
+                        &answer,
+                        action,
+                        &scope.resource(&ca, region),
+                        *refusal,
+                    );
+                    assert!(
+                        answer.get("Successful").is_none() && answer.get("Replica").is_none(),
+                        "case {case:?}: a refused call must report no replica, got {answer:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // What the CA holds is exactly what the ALLOWED calls started: every refusal created
+    // nothing, in its own Region or anywhere else.
+    served.sort();
+    assert_eq!(
+        listed_replica_regions(&router, "the replicas after the refusals", &ca).await,
+        served,
+        "case \"the replicas after the refusals\": expected only the Regions an allowed call \
+         served, got the listing above"
+    );
+}
+
+/// A document allowing the replica action on the primary and the per-Region create only in
+/// `regions`, scoped with the global condition key that names the Region a decision is taken
+/// in.
+fn allow_create_in_regions(regions: &[&str]) -> Value {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            { "Effect": "Allow", "Action": REPLICA_ACTION, "Resource": "*" },
+            {
+                "Effect": "Allow",
+                "Action": CREATE_CA_ACTION,
+                "Resource": "*",
+                "Condition": { "StringEquals": { REQUESTED_REGION_KEY: regions } },
+            },
+        ]
+    })
+}
+
+/// THE RULE's per-Region half: a replica's own decisions are taken in the Region the replica
+/// would live in, so a grant scoped to one Region decides only the entries naming it — and "if
+/// any replica is denied, the whole request is denied and Amazon Web Services Private CA
+/// creates no replicas" (`BatchCreateCertificateAuthorityReplica` docs).
+#[tokio::test]
+async fn a_region_the_grant_does_not_cover_denies_the_whole_batch() {
+    let (router, engine) = router_with_identity();
+    given_session(&engine);
+    let ca = active_ca(&router, "replica-region-root").await;
+
+    // Three Regions in one batch, each with an idempotency token of its own.
+    let regions = ["us-west-2", "ap-southeast-1", "sa-east-1"];
+    let entries: Vec<Value> = regions
+        .iter()
+        .enumerate()
+        .map(|(index, region)| {
+            json!({"ReplicaRegion": region, "IdempotencyToken": format!("region-scoped-{index}")})
+        })
+        .collect();
+    let body = json!({"CertificateAuthorityArn": ca, "Replicas": entries});
+
+    // The grant covers the per-Region create in all but the LAST Region the batch names, so
+    // that Region's decision is the one no statement allows.
+    let covered = &regions[..regions.len() - 1];
+    given_role_policy(&engine, Some(&allow_create_in_regions(covered)));
+    let case = "a batch naming one Region the grant does not cover";
+    let (status, answer) = call_as(
+        &router,
+        SESSION_KEY_ID,
+        "BatchCreateCertificateAuthorityReplica",
+        &body,
+    )
+    .await;
+    assert_refused(
+        case,
+        status,
+        &answer,
+        CREATE_CA_ACTION,
+        "*",
+        Refusal::DefaultDeny,
+    );
+    assert_eq!(
+        listed_replica_regions(&router, case, &ca).await,
+        Vec::<String>::new(),
+        "case {case:?}: one denied replica denies the whole request, so the Regions it covered \
+         must hold none either"
+    );
+
+    // The same batch, with every Region it names covered, is served in full.
+    given_role_policy(&engine, Some(&allow_create_in_regions(&regions)));
+    let case = "the same batch with every Region covered";
+    let (status, answer) = call_as(
+        &router,
+        SESSION_KEY_ID,
+        "BatchCreateCertificateAuthorityReplica",
+        &body,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: a batch every Region is granted in must be served, got {status} \
+         {answer:?}"
+    );
+    let mut started = started_regions(&answer, case);
+    started.sort();
+    let mut expected: Vec<String> = regions.iter().map(|region| region.to_string()).collect();
+    expected.sort();
+    assert_eq!(
+        started, expected,
+        "case {case:?}: expected a replica started in every Region the batch named, got \
+         {answer:?}"
+    );
+    assert_eq!(
+        listed_replica_regions(&router, case, &ca).await,
+        expected,
+        "case {case:?}: expected the CA to hold the replicas the served batch started"
     );
 }

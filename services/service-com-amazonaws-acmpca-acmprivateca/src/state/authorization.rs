@@ -44,10 +44,16 @@
 //!
 //! ## The action, the resource and the condition keys
 //!
-//! The action is `acm-pca:<OperationName>` ([`ACTION_PREFIX`] is this service's
-//! `arnNamespace`, `smithy_query(query="service_info")`), so a policy decides each operation
-//! separately; nothing here is keyed on which operation asked, because the action is composed
-//! from [`smithy_server_runtime::Operation::NAME`] at each handler's one call site.
+//! An action of this service is `acm-pca:<ActionName>` ([`ACTION_PREFIX`] is this service's
+//! `arnNamespace`, `smithy_query(query="service_info")`), so a policy decides each action
+//! separately; nothing here is keyed on which operation asked, because WHICH action a call is
+//! judged against is named at each handler's own call site. That action is the operation's own
+//! name only where the operation's documentation says nothing else: where the model names the
+//! action(s) the call is checked against, those are the decisions the handler takes — reading
+//! an issued certificate back takes `acm-pca:GetCertificate` beside the issuance, and creating
+//! replicas of a multi-Region CA takes `acm-pca:CreateCertificateAuthorityReplica` on the
+//! primary plus the per-Region decisions [`authorize_replicas`] enumerates, neither of which
+//! is the name of an operation that asks for them.
 //!
 //! The resource is the private CA the request NAMES — the ARN its `CertificateAuthorityArn`
 //! (or a policy operation's `ResourceArn`) carries, taken from the request rather than
@@ -119,8 +125,32 @@ pub const TEMPLATE_ARN_KEY: &str = "acm-pca:TemplateArn";
 const PRINCIPAL_ARN_KEY: &str = "aws:PrincipalArn";
 const PRINCIPAL_ACCOUNT_KEY: &str = "aws:PrincipalAccount";
 
-/// Authorize this request, where `operation` is the operation's own name
-/// ([`smithy_server_runtime::Operation::NAME`]) and `resource` the ARN the request NAMES
+/// The global condition key naming the Region a decision is taken in ("aws:RequestedRegion —
+/// the Region that was called in the request", IAM's global condition keys). A decision a
+/// handler takes about ANOTHER Region's resource answers it with THAT Region, which is what
+/// lets a statement scoped to one Region decide such a call.
+pub const REQUESTED_REGION_KEY: &str = "aws:RequestedRegion";
+
+/// The action a replica of a multi-Region CA is checked against on the PRIMARY CA: "you must
+/// have the acm-pca:CreateCertificateAuthorityReplica permission on the primary CA […] Amazon
+/// Web Services Private CA checks acm-pca:CreateCertificateAuthorityReplica once for each
+/// replica" (`BatchCreateCertificateAuthorityReplica` docs) — so a batch is judged against it
+/// rather than against the name of the operation that asked for the replicas.
+pub const CREATE_REPLICA_ACTION: &str = "CreateCertificateAuthorityReplica";
+
+/// The action each replica takes in ITS OWN Region: "and the acm-pca:CreateCertificateAuthority
+/// permission in each replica Region" (same docs), a replica being a private CA of that Region
+/// ("counts against the CA quota of its Region").
+pub const CREATE_CERTIFICATE_AUTHORITY_ACTION: &str = "CreateCertificateAuthority";
+
+/// The action a TAGGED replica additionally takes in its own Region: "If you tag the replicas,
+/// you must also have the acm-pca:TagCertificateAuthority permission in each replica Region."
+/// (same docs.)
+pub const TAG_CERTIFICATE_AUTHORITY_ACTION: &str = "TagCertificateAuthority";
+
+/// Authorize this request, where `action_name` is the action AWS documents the call as being
+/// checked against — the operation's own name wherever its documentation names no other
+/// ([`smithy_server_runtime::Operation::NAME`]) — and `resource` the ARN the request NAMES
 /// (or [`ANY_RESOURCE`] for an action that addresses no CA of its own).
 ///
 /// `Ok(())` for a request IAM permits (and for every caller this gate does not bound, see the
@@ -136,10 +166,10 @@ const PRINCIPAL_ACCOUNT_KEY: &str = "aws:PrincipalAccount";
 pub fn authorize<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    operation: &str,
+    action_name: &str,
     resource: &str,
 ) -> Result<(), AccessDeniedException> {
-    authorize_with(engine, ctx, operation, resource, Vec::new())
+    authorize_with(engine, ctx, action_name, resource, Vec::new())
 }
 
 /// [`authorize`] for a request that publishes condition keys of its own: `published` are the
@@ -148,11 +178,11 @@ pub fn authorize<Eng: Send + Sync + 'static>(
 pub fn authorize_with<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    operation: &str,
+    action_name: &str,
     resource: &str,
     published: Vec<(String, String)>,
 ) -> Result<(), AccessDeniedException> {
-    let action = format!("{ACTION_PREFIX}:{operation}");
+    let action = format!("{ACTION_PREFIX}:{action_name}");
     let caller = caller(engine, ctx);
     let refusal = |reason: &str| {
         AccessDeniedException::new(iam::not_authorized_by_identity_policy(
@@ -211,6 +241,85 @@ pub fn authorize_with<Eng: Send + Sync + 'static>(
         return Err(refusal(&reason));
     }
     Ok(())
+}
+
+/// One replica a request asks for, as this gate judges it.
+#[derive(Debug, Clone)]
+pub struct ReplicaGrant {
+    /// The Region the replica would live in, which is the Region its own decisions are taken
+    /// in ([`REQUESTED_REGION_KEY`]).
+    pub region: String,
+    /// Whether the entry carries tags for the replica, which is what makes
+    /// [`TAG_CERTIFICATE_AUTHORITY_ACTION`] one of its decisions.
+    pub tagged: bool,
+}
+
+/// Authorize the replicas of the multi-Region CA `primary_arn` names that `replicas` asks for.
+///
+/// The decisions are the ones Amazon Web Services Private CA documents for creating a replica,
+/// rather than one decision about the name of the operation that asked:
+/// [`CREATE_REPLICA_ACTION`] on the primary CA, once for each replica, and in each replica's
+/// own Region [`CREATE_CERTIFICATE_AUTHORITY_ACTION`] and — for an entry that carries tags —
+/// [`TAG_CERTIFICATE_AUTHORITY_ACTION`] on the ARN that replica would answer to
+/// ([`crate::state::replica_arn`]). "If any replica is denied, the whole request is denied and
+/// Amazon Web Services Private CA creates no replicas"
+/// (`BatchCreateCertificateAuthorityReplica` docs), so the FIRST refusal is the answer and the
+/// caller is told nothing further about what it asked for.
+///
+/// Each decision answers [`REQUESTED_REGION_KEY`] with the Region it is taken in: a replica is
+/// created "in its Region with your credentials" (`CreateCertificateAuthorityReplica` docs),
+/// while the decision about the primary belongs to the Region the request was made to, which
+/// is the primary's own ("call this operation in the Region of the primary CA").
+pub fn authorize_replicas<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    primary_arn: &str,
+    replicas: &[ReplicaGrant],
+) -> Result<(), AccessDeniedException> {
+    let request_region = crate::state::request_region(&ctx.parts().headers);
+    for replica in replicas {
+        authorize_with(
+            engine,
+            ctx,
+            CREATE_REPLICA_ACTION,
+            primary_arn,
+            in_region(&request_region),
+        )?;
+        // Creating a private CA addresses no CA of its own yet, so it is judged against the
+        // resource IAM writes for such a request, as this service's own
+        // `CreateCertificateAuthority` is.
+        authorize_with(
+            engine,
+            ctx,
+            CREATE_CERTIFICATE_AUTHORITY_ACTION,
+            ANY_RESOURCE,
+            in_region(&replica.region),
+        )?;
+        if replica.tagged {
+            // Tagging addresses the CA whose tags are written, which is the replica: the
+            // primary's ARN restated in the replica's Region. An ARN that names no private CA
+            // of this service has no such restatement, and the decision is taken against the
+            // ARN the request named, exactly as every other decision of this gate is — that
+            // ARN is also one the handler refuses immediately afterwards
+            // ([`crate::state::parse_certificate_authority_arn`]), so no tag is ever written
+            // under it.
+            let resource = crate::state::replica_arn(primary_arn, &replica.region)
+                .unwrap_or_else(|| primary_arn.to_string());
+            authorize_with(
+                engine,
+                ctx,
+                TAG_CERTIFICATE_AUTHORITY_ACTION,
+                &resource,
+                in_region(&replica.region),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The condition context of a decision taken in `region`: the one key that names it.
+fn in_region(region: &str) -> Vec<(String, String)> {
+    vec![(REQUESTED_REGION_KEY.to_string(), region.to_string())]
 }
 
 /// The principal a request speaks for, and everything the decision is made from.

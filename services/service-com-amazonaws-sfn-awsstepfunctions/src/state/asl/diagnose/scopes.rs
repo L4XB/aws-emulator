@@ -104,6 +104,15 @@ impl Outer<'_> {
         }
     }
 
+    /// Whether any machine of the enclosing scope DECLARES `name`
+    /// ([`Scopes::chain_declares`]).
+    pub(super) fn chain_declares(&self, name: &str) -> bool {
+        match self {
+            Outer::Nothing => false,
+            Outer::State { machine, .. } => machine.chain_declares(name),
+        }
+    }
+
     /// Whether SOME run reaching the enclosing state had assigned `name`.
     pub(super) fn may_hold(&self, name: &str) -> bool {
         match self {
@@ -303,6 +312,20 @@ impl<'a> Scopes<'a> {
             None => self.outer.may_hold(name),
         }
     }
+
+    /// Whether THIS machine, or one it is declared inside that its states inherit from,
+    /// assigns `name` at all — wherever in that machine's graph the assignment sits.
+    ///
+    /// The question the DUPLICATE-NAME rule is read off ([`diagnose_assignments`]): a
+    /// state machine nested in a state runs in a scope of its own, so a name it assigns
+    /// that a scope around it assigns too is two variables of one name. It asks about the
+    /// SCOPE rather than about a path through it, so every state of each machine of the
+    /// chain answers, and the chain stops where inheritance does — a `Map` processor whose
+    /// items are child workflow executions inherits nothing, so nothing it assigns can
+    /// collide.
+    pub(super) fn chain_declares(&self, name: &str) -> bool {
+        self.assigned.contains_key(name) || self.outer.chain_declares(name)
+    }
 }
 
 /// One transition of a machine's graph as the scope analysis walks it: where it goes,
@@ -384,10 +407,25 @@ pub(super) struct Assignments {
 /// ([`assignments`]); the member is judged only for a state whose TYPE declares it,
 /// since a block written where the type carries no `Assign` is reported as the
 /// unsupported field it is.
+///
+/// A state machine NESTED in a state — a `Map` state's processor, a `Parallel` state's
+/// branch — assigns in a scope of its own: what it assigns is gone once the state that
+/// declares it has completed, so the enclosing scope's variable of the same name is a
+/// DIFFERENT variable. A definition that assigns one name in both scopes is refused
+/// where it is submitted ([`DUPLICATE_VARIABLE_NAME`]) rather than created with two
+/// variables of one name; `outer` is the scope around this machine, and the chain the
+/// name is looked for in stops where inheritance does ([`Scopes::chain_declares`]), so a
+/// processor whose items are child workflow executions — which begin with no variables
+/// at all — may assign any name.
+///
+/// A block declares at most [`MAX_ASSIGNED_VARIABLES`] variables, which is the count one
+/// state assigns: a block past it is reported under the service's own code for that
+/// quota ([`VARIABLE_COUNT_LIMIT_EXCEEDED`]).
 pub(super) fn diagnose_assignments(
     state: &Map<String, Value>,
     state_type: &str,
     here: &str,
+    outer: Outer<'_>,
     into: &mut Diagnosis,
 ) {
     if !state_fields(state_type).contains(&ASSIGN_MEMBER) {
@@ -407,6 +445,13 @@ pub(super) fn diagnose_assignments(
             ));
             continue;
         };
+        if assigned.len() > MAX_ASSIGNED_VARIABLES {
+            into.push(error(
+                VARIABLE_COUNT_LIMIT_EXCEEDED,
+                at(&at_block, ""),
+                variable_count_limit_message(),
+            ));
+        }
         for name in into.order().names(&at_block, assigned) {
             let declared = name.strip_suffix(".$").unwrap_or(name);
             if !super::is_variable_name(declared) {
@@ -414,6 +459,12 @@ pub(super) fn diagnose_assignments(
                     SCHEMA_VALIDATION_FAILED,
                     at(&at_block, ""),
                     invalid_variable_name_message(declared),
+                ));
+            } else if outer.chain_declares(declared) {
+                into.push(error(
+                    DUPLICATE_VARIABLE_NAME,
+                    at(&at_block, ""),
+                    duplicate_variable_name_message(declared),
                 ));
             }
         }

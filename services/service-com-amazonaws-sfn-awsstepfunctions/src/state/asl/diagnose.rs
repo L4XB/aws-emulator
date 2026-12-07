@@ -107,6 +107,58 @@ pub const POSSIBLY_UNDEFINED_VARIABLE: &str = "POSSIBLY_UNDEFINED_VARIABLE";
 /// the service reports.
 pub const UNDEFINED_VARIABLE: &str = "UNDEFINED_VARIABLE";
 
+/// `VARIABLE_COUNT_LIMIT_EXCEEDED`: one block of assignments declares more variables
+/// than a state may assign ([`MAX_ASSIGNED_VARIABLES`]) — the code this service answers
+/// for that quota, and one the model's own list does not carry, which is no bar: the
+/// list is not closed ("might add new diagnostics in the future").
+pub const VARIABLE_COUNT_LIMIT_EXCEEDED: &str = "VARIABLE_COUNT_LIMIT_EXCEEDED";
+
+/// The most variables ONE block of assignments may declare.
+///
+/// The service's own bound on the variables a state assigns, told apart from the three
+/// quotas on their SIZE ([`super::variable_quotas`]): a block of 51 is answered the
+/// [`VARIABLE_COUNT_LIMIT_EXCEEDED`] diagnostic, so the bound a block may sit exactly on
+/// is 50. Like every other quota here it is a boundary, so a block of exactly this many
+/// is admitted and one past it is reported.
+///
+/// It is held per BLOCK rather than per state because exactly one of a state's blocks
+/// runs on any path through it — its own `Assign` where its work completed, a catcher's
+/// where that catcher took over, the matching `Choice` rule's — so a block IS what one
+/// state assigns on one path.
+pub const MAX_ASSIGNED_VARIABLES: usize = 50;
+
+/// What a diagnostic says about a block of assignments past [`MAX_ASSIGNED_VARIABLES`]:
+/// the bound the block broke, and nothing else.
+///
+/// Worded as the schema's other bounds are ([`maximum_value_message`]): WHICH block
+/// carried too many is what the diagnostic's own location names, and how many it carried
+/// is the caller's own document.
+pub fn variable_count_limit_message() -> String {
+    format!(
+        "The maximum number of variables that can be assigned in a state is \
+         {MAX_ASSIGNED_VARIABLES}."
+    )
+}
+
+/// `DUPLICATE_VARIABLE_NAME`: a state machine nested in a state assigns a variable the
+/// scope around it assigns too, so one name stands for two variables
+/// ([`diagnose_assignments`]). Reported under this service's own code for it, beside the
+/// two the model's list carries for a name used twice (`DUPLICATE_STATE_NAME`,
+/// `DUPLICATE_LABEL_NAME`).
+pub const DUPLICATE_VARIABLE_NAME: &str = "DUPLICATE_VARIABLE_NAME";
+
+/// What a diagnostic says about such a name: the name, quoted, and the scope that holds
+/// the other variable of it.
+///
+/// The name is the caller's own, so it is clipped by [`echoed`]; WHICH block assigned it
+/// a second time is what the diagnostic's own location names.
+pub fn duplicate_variable_name_message(name: &str) -> String {
+    format!(
+        "Variable '{}' is already defined in an enclosing scope.",
+        echoed(name)
+    )
+}
+
 /// `INVALID_RESOURCE`: "The value of a Task-state resource field is invalid" — a
 /// `Task` state's `Resource` names its work in none of the forms the Amazon States
 /// Language defines for one ([`crate::state::integration::names_a_task`]) — one of the
@@ -2776,9 +2828,11 @@ fn diagnose_state<'a>(
     // it before the assignment that writes it has been made fails when the state RUNS
     // rather than when it is created, which is what the warning below reports.
     let own = assigned_variables(state);
-    // The ASSIGNMENTS themselves: a block of them is an object, and each name it
-    // assigns is a name the language admits for a variable.
-    diagnose_assignments(state, state_type, &here, into);
+    // The ASSIGNMENTS themselves: a block of them is an object, each name it assigns is
+    // a name the language admits for a variable, a block assigns no more variables than
+    // one state may, and no name it assigns is one the scope AROUND this state machine
+    // assigns too — which is what `scopes.outer` is.
+    diagnose_assignments(state, state_type, &here, scopes.outer, into);
     // One diagnostic per FIELD that reads a variable the scope reaching it may not
     // hold, which is the granularity `location` documents
     // (`/States/<StateName>/<FieldName>`), reported in the order the state writes those

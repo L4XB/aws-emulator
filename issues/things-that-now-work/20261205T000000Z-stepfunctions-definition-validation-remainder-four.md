@@ -11,6 +11,16 @@ Issue-Key: stepfunctions.jsonata-fail-error-and-cause-each-get-their-own-diagnos
 
 # stepfunctions: the definition-validation remainder — two definitions and three sentences no report at hand carries
 
+> _Resolution: both numbered causes below are fixed — the nested Map/Parallel definition
+> is now refused at `CreateStateMachine` (one variable name assigned in two scopes,
+> `DUPLICATE_VARIABLE_NAME`), and `ValidateStateMachineDefinition` now answers `FAIL` with
+> the one `VARIABLE_COUNT_LIMIT_EXCEEDED` diagnostic for a block that declares more
+> variables than a state may assign. What is left of this report is WORDING only: the
+> refusal's and the diagnostic's sentences, and the three sentences listed below, each of
+> which needs the recorded message. They are carried on, with everything learned about the
+> recorded units and every wording now ruled out, by
+> `issues/things-that-do-not-work/20261208T000000Z-stepfunctions-definition-validation-remainder-five.md`._
+
 ## Description
 This is the remainder of
 `issues/things-that-now-work/20261129T080000Z-stepfunctions-definition-validation-remainder-three.md`,

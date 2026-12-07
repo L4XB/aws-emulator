@@ -23,15 +23,16 @@
 //!   a wider set of than the shipped model declares ([`PUBLISHED_ENUM_VALUE_SETS`]).
 //! * which numeric ceiling a clause states, for a member this service enforces one BELOW the
 //!   model's declared `@range` maximum ([`super::enforced_ceilings`]).
-//! * how a `@pattern` requirement is quoted, which the two stacks fronting this service
-//!   differ on: the stack that WITHHOLDS the submitted value quotes the expression the
-//!   service advertises — the model's text without the whole-value `^`…`$` pair Smithy wraps
-//!   an expression in to turn a find into a whole-value match
-//!   (`service_common::validation::unanchored`) — while the stack that QUOTES the value
-//!   states the expression as the model writes it, anchors included. Both are recorded, on
-//!   `destinationName` and on `payloadData` respectively, and each travels with that stack's
-//!   value half, which is what makes it one dialect per front door rather than two
-//!   coincidences.
+//! * which expressions it PUBLISHES exactly as the model writes them, anchors included
+//!   ([`PUBLISHED_AS_DECLARED`]). A `@pattern` requirement quotes the expression this service
+//!   publishes for the member's SHAPE: for most of its shapes the model's text without the
+//!   whole-value `^`…`$` pair Smithy wraps an expression in to turn a find into a whole-value
+//!   match, and for the shapes that table names the model's text itself. Which of the two a
+//!   shape takes cannot be read off the expression, since both are spelled `^`…`$` in the
+//!   model, so it is reference data about the shape and the shared reading owns both rules
+//!   (`service_common::validation::unanchored_unless_published_as_declared`). One expression
+//!   is published ONE way whichever front door answers it, so the two stacks fronting this
+//!   service differ in the value half alone.
 //! * that a request naming NONE of a set of alternative members is refused with one clause
 //!   naming the whole set ([`super::alternative_members`]).
 //! * whether the clause states the rejected VALUE at all, which is a property of the
@@ -68,6 +69,31 @@ const PUBLISHED_ENUM_VALUE_SETS: &validation_message::StatedEnumValueSets<'stati
     crate::ops::types::EXPRESSION_TYPE_VALUES,
     PUBLISHED_EXPRESSION_TYPES,
 )];
+
+/// The `@pattern` expressions this service publishes EXACTLY as the model writes them,
+/// anchors included — keyed by the EXPRESSION, because what a service publishes belongs to
+/// the shape and so holds for every member targeting it, in any operation and behind either
+/// front door.
+///
+/// Two shapes of this model are published that way, each because its own recorded refusal
+/// quotes the whole-value form: `GatewayEui`, the LoRaWAN gateway's identifier
+/// (`smithy_query(query="shape", shape="GatewayEui")`), and the base64 expression `PayloadData`
+/// and `FileDescriptor` share (`smithy_query(query="shape", shape="PayloadData")`,
+/// `smithy_query(query="shape", shape="FileDescriptor")`) — one row, since what is published is
+/// the expression. Every other expression of this model is published without the pair the model
+/// writes around it, the rendering the shared reading drops; `DestinationName`'s is the one this
+/// model's own recordings show in that rendering.
+const PUBLISHED_AS_DECLARED: &[&str] = &[
+    r"^(([0-9A-Fa-f]{2}-){7}|([0-9A-Fa-f]{2}:){7}|([0-9A-Fa-f]{2}\s){7}|([0-9A-Fa-f]{2}){7})([0-9A-Fa-f]{2})$",
+    r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+];
+
+/// How a clause of this service quotes a `@pattern` back: the expression this service publishes
+/// for the member's shape ([`PUBLISHED_AS_DECLARED`]). The CHECK always used the model's pattern
+/// as written, so this is only how the expression is quoted back.
+fn quoted_pattern(regex: &str) -> String {
+    service_common::validation::unanchored_unless_published_as_declared(regex, PUBLISHED_AS_DECLARED)
+}
 
 /// `violation` as this service states one, for a refusal of `operation`: an enumerated value
 /// set holding the values the service publishes, in the order its front door's own table is
@@ -128,16 +154,14 @@ pub fn wordings(refusal: &Refusal) -> Option<Wordings> {
     let names_a_member_set =
         super::alternative_members::refusal_message(operation.as_deref(), &violations);
     let stated = Refusal::Invalid(violations);
-    // The `@pattern` quoting each stack shows: the expression as the MODEL writes it where
-    // the value is quoted, and the expression the service ADVERTISES — that text without the
-    // whole-value anchor pair — where the value is withheld. The CHECK always used the
-    // model's pattern as written, so this is only how it is quoted back, and the drop is the
-    // shared rendering (`service_common::validation::unanchored`) rather than one spelled
-    // here.
-    let mut quoting = validation_message::aws_validation_refusal_with(&stated, str::to_string)?;
+    // The `@pattern` quoting, which is the expression this service PUBLISHES for the member's
+    // shape ([`quoted_pattern`]) and so is the same text on both stacks: what a shape is
+    // published with belongs to the shape, not to the front door that answered. The CHECK
+    // always used the model's pattern as written.
+    let mut quoting = validation_message::aws_validation_refusal_with(&stated, quoted_pattern)?;
     let mut withholding = validation_message::aws_validation_refusal_withholding_with(
         &stated,
-        service_common::validation::unanchored,
+        quoted_pattern,
         |path| !absent.contains(path),
     )?;
     // The clause naming the member set names no value the request submitted, so it reads the
@@ -286,13 +310,15 @@ mod tests {
         }
     }
 
-    /// RULE: a `@pattern` requirement is quoted in each stack's own dialect — the model's
-    /// text where the value is quoted, and the expression the service advertises (that text
-    /// without the whole-value anchors) where the value is withheld. The rows differ along
-    /// the shape of the expression the model wrote.
+    /// RULE: a `@pattern` requirement quotes the expression this service PUBLISHES for the
+    /// member's shape — the model's text for an expression [`PUBLISHED_AS_DECLARED`] names,
+    /// and that text without the whole-value anchors for every other — and the two stacks
+    /// state the SAME expression, since what is published belongs to the shape and not to the
+    /// front door that answered. The rows differ along the shape of the expression the model
+    /// wrote and along whether the service publishes it as declared.
     #[test]
-    fn a_pattern_requirement_is_quoted_in_each_stacks_dialect() {
-        // (case, the pattern the model declares, the expression the withholding stack quotes)
+    fn a_pattern_requirement_is_quoted_as_the_service_publishes_it() {
+        // (case, the pattern the model declares, the expression both stacks quote)
         let rows: &[(&str, &str, &str)] = &[
             (
                 "a wrapped character class, the destination name's",
@@ -300,9 +326,14 @@ mod tests {
                 "[a-zA-Z0-9-_]+",
             ),
             (
-                "an expression whose alternation is already grouped",
+                "the base64 expression this service publishes as declared",
                 "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
-                "(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?",
+                "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+            ),
+            (
+                "the gateway EUI, published as declared too",
+                r"^(([0-9A-Fa-f]{2}-){7}|([0-9A-Fa-f]{2}:){7}|([0-9A-Fa-f]{2}\s){7}|([0-9A-Fa-f]{2}){7})([0-9A-Fa-f]{2})$",
+                r"^(([0-9A-Fa-f]{2}-){7}|([0-9A-Fa-f]{2}:){7}|([0-9A-Fa-f]{2}\s){7}|([0-9A-Fa-f]{2}){7})([0-9A-Fa-f]{2})$",
             ),
             (
                 "an expression anchored at one end only, which is not a wrapped one",
@@ -311,23 +342,22 @@ mod tests {
             ),
         ];
 
-        for (case, declared, advertised) in rows {
+        for (case, declared, published) in rows {
             let refusal = Refusal::Invalid(vec![violation(
                 "destinationName",
                 ViolationKind::Pattern((*declared).to_string()),
                 Some("bad name!"),
             )]);
             let worded = wordings(&refusal).expect("a constraint refusal is worded");
-            let withheld = format!("Member must satisfy regular expression pattern: {advertised}");
-            let quoted = format!("Member must satisfy regular expression pattern: {declared}");
+            let clause = format!("Member must satisfy regular expression pattern: {published}");
             assert!(
-                worded.withholding.message.ends_with(&withheld),
-                "case {case:?}: expected the withheld clause to quote {advertised:?}, got {:?}",
+                worded.withholding.message.ends_with(&clause),
+                "case {case:?}: expected the withheld clause to quote {published:?}, got {:?}",
                 worded.withholding.message
             );
             assert!(
-                worded.quoting.message.ends_with(&quoted),
-                "case {case:?}: expected the quoting clause to quote {declared:?}, got {:?}",
+                worded.quoting.message.ends_with(&clause),
+                "case {case:?}: expected the quoting clause to quote {published:?}, got {:?}",
                 worded.quoting.message
             );
         }

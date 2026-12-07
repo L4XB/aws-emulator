@@ -14,6 +14,9 @@
 //!   only request-derived parts are the member path and — on the stack that quotes it — the
 //!   value; the requirement (the accepted value set and its order, the numeric limit, the
 //!   expression) is the service's own fixed text;
+//! * a `@pattern` requirement quotes the expression the service publishes for the member's
+//!   SHAPE — the model's text for the shapes it publishes as declared, that text without the
+//!   whole-value `^`…`$` pair for every other — whichever of the two stacks answers;
 //! * two stacks front this service, and a refusal is answered in the envelope of the one that
 //!   fronts the resource tree it addressed: an operation on the LoRaWAN data-transfer plane
 //!   (the multicast-group and FUOTA-task trees) in the generic envelope (the value quoted, the
@@ -65,10 +68,6 @@ const STATED_DL_CLASSES: &str = "[ClassB, ClassC]";
 const GATEWAY_EUI_PATTERN: &str =
     r"^(([0-9A-Fa-f]{2}-){7}|([0-9A-Fa-f]{2}:){7}|([0-9A-Fa-f]{2}\s){7}|([0-9A-Fa-f]{2}){7})([0-9A-Fa-f]{2})$";
 
-/// The same expression as the service ADVERTISES it: the model's text without the
-/// whole-value `^`…`$` pair Smithy wraps an expression in.
-const ADVERTISED_GATEWAY_EUI_PATTERN: &str =
-    r"(([0-9A-Fa-f]{2}-){7}|([0-9A-Fa-f]{2}:){7}|([0-9A-Fa-f]{2}\s){7}|([0-9A-Fa-f]{2}){7})([0-9A-Fa-f]{2})";
 
 /// `LoRaWANDeviceProfile$MaxEirp`'s ceiling as the SERVICE enforces it, which is below the
 /// `@range` 0..36 the model declares (`smithy_query(query="shape",
@@ -196,14 +195,12 @@ fn fuota_task_body(member: &str, value: Value) -> Value {
     body
 }
 
-/// RULE: a `@pattern` requirement is quoted in the dialect of the stack answering it — the
-/// expression the service ADVERTISES (the model's text without the whole-value anchors Smithy
-/// wraps an expression in to turn a find into a whole-value match) where the submitted value
-/// is withheld, and the model's own text where the value is quoted. Asserted over ONE
-/// expression carried by both stacks, so the two renderings are compared on the same pattern
-/// and not on two.
+/// RULE: the expression a `@pattern` requirement quotes belongs to the member's SHAPE, so one
+/// expression is quoted the same way whichever stack answers — only the value half differs.
+/// Asserted over ONE expression carried by both stacks, so the two renderings are compared on
+/// the same pattern and not on two.
 #[tokio::test]
-async fn one_expression_is_quoted_in_each_stacks_own_dialect() {
+async fn one_expression_is_quoted_alike_on_both_stacks() {
     let router = router();
     let rejected = "bad token!";
 
@@ -249,19 +246,18 @@ async fn one_expression_is_quoted_in_each_stacks_own_dialect() {
             quoted(
                 rejected,
                 "clientRequestToken",
-                &matching(CLIENT_REQUEST_TOKEN_PATTERN)
+                &matching(ADVERTISED_CLIENT_REQUEST_TOKEN_PATTERN)
             )
             .as_str()
         ),
-        "expected the model's own expression with the value quoted, got {answered}"
+        "expected the same published expression with the value quoted, got {answered}"
     );
 }
 
-/// RULE: a `@pattern` requirement quotes the expression the service ADVERTISES — the model's
-/// text without the whole-value anchors Smithy wraps an expression in to turn a find into a
-/// whole-string match — so a client that lifts the expression out of the message and compiles
-/// it gets the one the service publishes. The rows are every expression this suite asserts a
-/// withheld refusal of.
+/// RULE: an expression the service publishes WITHOUT the whole-value anchors is the model's
+/// own text with that `^`…`$` pair removed and nothing else, so a client that lifts the
+/// expression out of the message and compiles it gets the one the service publishes. The rows
+/// are the expressions this suite asserts a refusal quoting that form of.
 #[test]
 fn an_advertised_expression_is_the_model_text_without_its_anchors() {
     // (case, the pattern the model declares, the expression the refusals above quote)
@@ -275,11 +271,6 @@ fn an_advertised_expression_is_the_model_text_without_its_anchors() {
             "the client request token",
             CLIENT_REQUEST_TOKEN_PATTERN,
             ADVERTISED_CLIENT_REQUEST_TOKEN_PATTERN,
-        ),
-        (
-            "the gateway EUI",
-            GATEWAY_EUI_PATTERN,
-            ADVERTISED_GATEWAY_EUI_PATTERN,
         ),
     ];
 
@@ -387,14 +378,14 @@ async fn a_refusal_outside_the_multicast_stack_states_the_modelled_shape() {
             Method::POST,
             "/wireless-gateways",
             Some(json!({ "Name": "RefusalGateway", "LoRaWAN": { "GatewayEui": "not-an-eui" } })),
-            withheld("loRaWAN.gatewayEui", &matching(ADVERTISED_GATEWAY_EUI_PATTERN)),
+            withheld("loRaWAN.gatewayEui", &matching(GATEWAY_EUI_PATTERN)),
         ),
         (
             "an empty gateway EUI",
             Method::POST,
             "/wireless-gateways",
             Some(json!({ "Name": "RefusalGateway", "LoRaWAN": { "GatewayEui": "" } })),
-            withheld("loRaWAN.gatewayEui", &matching(ADVERTISED_GATEWAY_EUI_PATTERN)),
+            withheld("loRaWAN.gatewayEui", &matching(GATEWAY_EUI_PATTERN)),
         ),
         (
             "a gateway EIRP above its ceiling, a float member",

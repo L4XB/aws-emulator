@@ -61,15 +61,18 @@ const VPC_CIDR: &str = "10.95.0.0/16";
 const SUBNET_CIDRS: [&str; 2] = ["10.95.1.0/24", "10.95.2.0/24"];
 
 /// The addresses the endpoint is created on, one per subnet.
-const ENDPOINT_IPS: [&str; 2] = ["10.95.1.10", "10.95.2.10"];
+///
+/// `pub(crate)` for the reason [`estate`] is: the suite beside this one reads the SAME estate, and
+/// a second spelling of where the endpoint answers would be a second answer to that question.
+pub(crate) const ENDPOINT_IPS: [&str; 2] = ["10.95.1.10", "10.95.2.10"];
 
 /// The VPC's own resolver, at the base of its range plus two and at the link-local address every
 /// VPC's resolver also answers at.
 const VPC_RANGE_RESOLVER: &str = "10.95.0.2";
-const LINK_LOCAL_RESOLVER: &str = "169.254.169.253";
+pub(crate) const LINK_LOCAL_RESOLVER: &str = "169.254.169.253";
 
 /// The private hosted zone the records live in.
-const ZONE: &str = "node.internal";
+pub(crate) const ZONE: &str = "node.internal";
 
 /// The addresses and the text its record sets hold, from the ranges RFC 5737 and RFC 3849 reserve
 /// for documentation and a text value of the form a zone holds one in.
@@ -82,16 +85,19 @@ const RECORD_TEXT: &str = "owner=platform";
 
 /// The DNS record types a probe asks for, as RFC 1035 numbers them, and the response codes a
 /// resolver answers with.
-const TYPE_A: u64 = 1;
-const TYPE_AAAA: u64 = 28;
-const TYPE_TXT: u64 = 16;
-const RCODE_NOERROR: u64 = 0;
-const RCODE_NXDOMAIN: u64 = 3;
+///
+/// `pub(crate)` for the reason [`estate`] is: the suite beside this one asks the same questions,
+/// and a second spelling of the numbers would be a second reading of the same registry.
+pub(crate) const TYPE_A: u64 = 1;
+pub(crate) const TYPE_AAAA: u64 = 28;
+pub(crate) const TYPE_TXT: u64 = 16;
+pub(crate) const RCODE_NOERROR: u64 = 0;
+pub(crate) const RCODE_NXDOMAIN: u64 = 3;
 
 /// The transports a probe carries its query over, which is what the security groups on the
 /// endpoint's interfaces are asked about.
-const OVER_UDP: &str = "udp";
-const OVER_TCP: &str = "tcp";
+pub(crate) const OVER_UDP: &str = "udp";
+pub(crate) const OVER_TCP: &str = "tcp";
 
 /// The public Systems Manager parameter a client resolves the Amazon Linux 2023 image id through,
 /// which is the image this suite's instance is launched from.
@@ -122,19 +128,19 @@ const ONLINE: &str = "Online";
 /// The status a Resolver endpoint answers DNS in, and the status one of its addresses is answering
 /// at (`smithy_query(query="shape",shape="IpAddressStatus")`).
 const OPERATIONAL: &str = "OPERATIONAL";
-const ATTACHED: &str = "ATTACHED";
+pub(crate) const ATTACHED: &str = "ATTACHED";
 
 /// The invocation status a script that ran to success reports, and the statuses an invocation has
 /// reached its end in (`smithy_query(query="shape",shape="CommandInvocationStatus")`).
-const SUCCESS_STATUS: &str = "Success";
+pub(crate) const SUCCESS_STATUS: &str = "Success";
 const TERMINAL_STATUSES: &[&str] = &["Success", "Cancelled", "TimedOut", "Failed"];
 
 /// Where the script writes the probe, and the word that closes the here-document it writes it with.
-const PROBE_PATH: &str = "/tmp/socket-dns-probe.py";
-const HEREDOC_TAG: &str = "PROBE_EOF";
+pub(crate) const PROBE_PATH: &str = "/tmp/socket-dns-probe.py";
+pub(crate) const HEREDOC_TAG: &str = "PROBE_EOF";
 
 /// The line each probe's outcome is written on, which is what this suite parses.
-const RESULT_PREFIX: &str = "RESULT ";
+pub(crate) const RESULT_PREFIX: &str = "RESULT ";
 
 /// What a socket reports for a wait that was never answered, and for an answer of the other kind
 /// — a refusal — which a DROPPED query must never be.
@@ -375,7 +381,7 @@ async fn ssm(router: &MultiServiceRouter, case: &str, operation: &str, body: &Va
 }
 
 /// One Route 53 call over its `restXml` wire, which must answer `expected`.
-async fn route53(
+pub(crate) async fn route53(
     router: &MultiServiceRouter,
     case: &str,
     method: &str,
@@ -403,7 +409,12 @@ async fn route53(
 }
 
 /// One Route 53 Resolver operation over its `awsJson1_1` wire that must be served.
-async fn resolver(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+pub(crate) async fn resolver(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
     let host = format!("route53resolver.{REGION}.amazonaws.com");
     let request = http::Request::builder()
         .method("POST")
@@ -428,20 +439,30 @@ async fn resolver(router: &MultiServiceRouter, case: &str, operation: &str, body
 }
 
 /// The estate every phase of this suite queries from.
-struct Estate {
-    router: MultiServiceRouter,
+///
+/// `pub(crate)` — like [`estate`] and the clients above — because the suite beside this one
+/// (`resolver_endpoint_answer_header_from_a_managed_node`) reads the SAME estate rather than
+/// standing up a second one that would have to agree with this one about every address, zone and
+/// group in it.
+pub(crate) struct Estate {
+    pub(crate) router: MultiServiceRouter,
     /// The security group the endpoint's interfaces are behind, whose DNS rules the phases revoke
     /// and authorize again.
     endpoint_group: String,
     /// The node the probe is delivered to.
-    instance: String,
+    pub(crate) instance: String,
+    /// The inbound endpoint itself, which is what its addresses are listed off.
+    pub(crate) endpoint: String,
+    /// The private hosted zone associated with the VPC, which is what the record sets the queries
+    /// are answered out of are written into.
+    pub(crate) zone: String,
 }
 
 /// Build it: the role and instance profile, the VPC and its two subnets, the security group
 /// admitting DNS on both transports, the private hosted zone and its record sets, the inbound
 /// Resolver endpoint on [`ENDPOINT_IPS`], and the instance that becomes the managed node the probe
 /// runs on.
-async fn estate(case: &str) -> Estate {
+pub(crate) async fn estate(case: &str) -> Estate {
     let router = build_router();
 
     // The identity the machine runs as: the agent in its guest registers the node and takes the
@@ -623,6 +644,8 @@ async fn estate(case: &str) -> Estate {
         router,
         endpoint_group,
         instance,
+        endpoint: endpoint_id,
+        zone: zone_id,
     }
 }
 
@@ -826,7 +849,7 @@ struct Reported {
 /// Send `commands` to the guest of `instance` as one shell script, and look again until the
 /// invocation has reached a terminal status — answering the whole `GetCommandInvocation` report,
 /// which is what a client reads the program's streams and its exit code out of.
-async fn ran_in_guest(
+pub(crate) async fn ran_in_guest(
     router: &MultiServiceRouter,
     case: &str,
     instance: &str,

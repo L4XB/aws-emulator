@@ -59,6 +59,11 @@ const COMPLETION_DEADLINE: Duration = Duration::from_secs(60);
 /// How long a poll waits before asking again.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
+/// How far outside the events it holds a seeded window reaches, in the epoch SECONDS a query's
+/// range is stated in. Named because the window a seeding answers and the base instant it was
+/// stamped from are read off each other ([`base_of`]).
+const WINDOW_SLACK_SECONDS: i64 = 60;
+
 /// Stand up `group` with one stream holding `messages`, one event per message a second apart,
 /// and answer the window a query of it is started with, in the epoch SECONDS `StartQuery`
 /// documents for its range.
@@ -107,12 +112,26 @@ async fn seeded_at(
         )
         .await;
     }
-    (base / 1_000 - 60, now_ms() / 1_000 + 60)
+    (
+        base / 1_000 - WINDOW_SLACK_SECONDS,
+        now_ms() / 1_000 + WINDOW_SLACK_SECONDS,
+    )
 }
 
 /// The base instant the suite stamps its events from, aligned on a whole second.
 fn base_second_ms() -> i64 {
     base_ms() / 1_000 * 1_000
+}
+
+/// The base instant the events of `window` were stamped from: the SAME reading of the clock
+/// [`seeded_at`] wrote them against, recovered from the window it answered.
+///
+/// A case that states a value computed from that base reads it HERE rather than taking a second
+/// reading of the clock: two readings a whole second apart — which is all it takes for the two to
+/// truncate to different seconds — would leave the case expecting a value off by that second,
+/// deciding its outcome by how the host happened to be scheduled.
+fn base_of(window: (i64, i64)) -> i64 {
+    (window.0 + WINDOW_SLACK_SECONDS) * 1_000
 }
 
 /// Start the query `request` names, poll it to `Complete` and answer the results it reports.
@@ -643,7 +662,7 @@ async fn a_stats_item_computes_over_its_aggregates() {
         (3_000, json!({"ms": "70"}).to_string()),
     ];
     let window = seeded_at(&logs, GROUP, "latencies", &stamped).await;
-    let base = base_second_ms();
+    let base = base_of(window);
 
     // (case, the item, the value the one group reports for it)
     let cases: Vec<(&str, String, String)> = vec![

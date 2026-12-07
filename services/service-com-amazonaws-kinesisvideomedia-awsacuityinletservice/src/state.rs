@@ -28,7 +28,10 @@
 //! `GetMediaForFragmentList` report; one write, one fragment number and one set of
 //! timestamps, so the two planes cannot disagree about what was ingested.
 //! [`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::put_fragment`] is the
-//! media-log half of it, which a test seeding only this plane calls. `GetMedia` itself
+//! media-log half of it, which a test seeding only this plane calls; both entry points
+//! store the fragment through the store's ONE media-log write, which states what a write
+//! of each kind gets ([`MediaLogWrite`]) rather than leaving each entry point to grow the
+//! log its own way. `GetMedia` itself
 //! never appends a fragment and never creates a stream.
 //!
 //! One concern of that state lives in its own file beside this one, because it is a rule of
@@ -88,8 +91,7 @@ pub struct MediaStream {
     /// a Cluster captured before the one that connection submitted ahead of it is refused
     /// rather than appended — while a fragment of a NEW session, whose timecodes may name
     /// instants an earlier session already covered, takes its place in this order where it
-    /// is written
-    /// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::ingest_fragment`]).
+    /// is written, which is what a produced write does ([`MediaLogWrite::Produced`]).
     ///
     /// Capture order is the only order this vector has, so the other stamp a fragment
     /// carries — the instant this service RECEIVED it — does not run with the index, and
@@ -108,9 +110,9 @@ pub struct MediaStream {
     /// NAME cannot be used for that: a name is up to 256 characters while a
     /// `ContinuationToken` is at most 128.
     pub id: u64,
-    /// How many fragments this log has dropped off its oldest end
-    /// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::ingest_fragment`]
-    /// bounds what one stream holds). It is what makes a cursor OUTLIVE a drop: a
+    /// How many fragments this log has dropped off its oldest end (a produced write bounds
+    /// what one stream holds, [`MediaLogWrite::Produced`]). It is what makes a cursor
+    /// OUTLIVE a drop: a
     /// position in this log is `dropped` plus an index into [`Self::fragments`], and a
     /// drop off the oldest end raises this count by exactly as much as it lowers every
     /// held fragment's index, so a cursor keeps naming the fragment it was minted for.
@@ -346,6 +348,69 @@ pub struct ProducedFragment {
     pub duration_millis: u64,
 }
 
+/// What one media-log write IS: the two rules that differ between a fragment a PRODUCER
+/// submitted and a fragment written onto a log exactly as it is given.
+///
+/// Every fragment this service holds is stored by one writer
+/// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::put_fragment`] and
+/// [`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::ingest_fragment`] both go
+/// through it), so these two rules are stated here, once, instead of once per entry point:
+/// a write says which kind it is and the writer does the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaLogWrite {
+    /// A fragment a producer submitted to the ingest plane.
+    ///
+    /// It takes its place in the log at the instant it was captured at, and what the log
+    /// keeps is bounded.
+    Produced,
+    /// A fragment written onto the log exactly as it is given.
+    ///
+    /// It goes at the END of the log, where a cursor that delivered everything sits, so
+    /// the write is the chunk such a cursor resumes with, and the log keeps every fragment
+    /// written this way: the writer bounds nothing and reorders nothing, so what the log
+    /// holds afterwards is what the caller wrote. That is what makes this the write a log
+    /// is SEEDED by — including a log a producer could not have written, which is the only
+    /// way to exercise a read of a log whose index order and the order of the stamps a
+    /// selector reads disagree.
+    AsGiven,
+}
+
+impl MediaLogWrite {
+    /// The index of `fragments` this write stores a fragment captured at
+    /// `producer_timestamp` at.
+    ///
+    /// A PRODUCED fragment is placed by its capture instant, because that is the order the
+    /// log is held in and the order its readers resolve a cursor in
+    /// ([`MediaStream::fragments`]): a producer may open a new session whose timecodes name
+    /// instants an earlier session already covered — a RELATIVE session restarts its
+    /// offsets at 0 — so the fragment takes its place in that order rather than at the end
+    /// of the vector, AFTER every fragment captured at the same instant, so fragments of
+    /// one instant stay in the order they were received. For an in-order producer, which is
+    /// every producer that does not reconnect, that place IS the end of the log.
+    fn position(self, fragments: &[Fragment], producer_timestamp: SystemTime) -> usize {
+        match self {
+            Self::Produced => fragments
+                .iter()
+                .rposition(|held| held.producer_timestamp <= producer_timestamp)
+                .map_or(0, |last| last + 1),
+            Self::AsGiven => fragments.len(),
+        }
+    }
+
+    /// Whether the ceilings on what ONE stream holds bound the log after this write.
+    ///
+    /// They bound what a PRODUCER grows: this emulator keeps a stream's media in memory and
+    /// a producer may ingest for as long as the emulator runs, so once a log is at
+    /// [`MAX_STORED_FRAGMENTS_PER_STREAM`] or [`MAX_STORED_MEDIA_BYTES_PER_STREAM`] the
+    /// oldest fragments are dropped to make room for the newest. The read planes then
+    /// report the fragments the stream still holds, which is what they already do for a
+    /// stream nothing has been produced to; a cursor a reader holds survives the drop
+    /// ([`MediaStream::dropped`]).
+    fn bounds_the_log(self) -> bool {
+        matches!(self, Self::Produced)
+    }
+}
+
 /// Where a stream's fragment numbering had got to when this store dropped its media log.
 ///
 /// A fragment number is STREAM-scoped and increases with write order over the stream's
@@ -417,8 +482,8 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     ///
     /// Private: a log is not a stream. A stream EXISTS because the control plane
     /// registered it, so nothing outside this store creates a log — the one writer is
-    /// [`put_fragment`](Self::put_fragment), which resolves the registered stream
-    /// first.
+    /// [`store_fragment`](Self::store_fragment), which its callers resolve the registered
+    /// stream for first.
     fn log_mut(&mut self, stream_arn: &str, stream_name: &str) -> &mut MediaStream {
         // Ids are handed out from 1, so the `0` a stream with no log reports can never
         // be a live log's id, and two streams never share a continuation-token prefix.
@@ -525,18 +590,76 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
         }
     }
 
-    /// Append `chunk` to the media log of the stream `stream_name`/`stream_arn` names,
-    /// and answer the fragment number it was stored under.
+    /// Store one fragment on the media log of the registered stream `arn`/`name` as the
+    /// write `write` is, and answer the fragment number it was minted under.
     ///
-    /// The media-log half of a produced fragment: the writer of the chunk run `GetMedia`
-    /// streams. The stream it addresses is resolved in the control-plane registry
-    /// exactly as a read resolves it, so media is only ever written to a stream that
-    /// EXISTS, under the identity that stream is registered with. `None` when the
-    /// registry holds no such stream — the producer side of `ResourceNotFoundException`.
+    /// The ONE writer of a stream's media log: every fragment this service holds was stored
+    /// here, whichever entry point took it
+    /// ([`put_fragment`](Self::put_fragment), [`ingest_fragment`](Self::ingest_fragment)).
+    /// The write is the same four steps either way — take the stream's log, mint the
+    /// stream's next fragment number, build the fragment and store it on the log through
+    /// the log's own insert — so a fragment is one chunk of the stream under one number
+    /// whoever wrote it, and the two rules the writes differ on are stated once, by
+    /// [`MediaLogWrite`], instead of once per entry point.
     ///
-    /// The ingest plane writes through
-    /// [`ingest_fragment`](Self::ingest_fragment) instead, which records the same
-    /// fragment on the archive read plane as well.
+    /// The NUMBER comes from the log's own mark, which counts over the stream's whole
+    /// lifetime, so one number never names two chunks of one stream however the fragment is
+    /// placed. The insert is the log's own, which renumbers the cursors the fragments behind
+    /// the write carry: an insert moves them, so a cursor that was not moved with them would
+    /// name a different fragment than the one it was minted for.
+    ///
+    /// Private, and resolving nothing: a log is not a stream, so the caller has already
+    /// resolved the stream this media belongs to in the control-plane registry
+    /// ([`registered_stream_record`]) and hands over the identity that stream is
+    /// registered with.
+    fn store_fragment(
+        &mut self,
+        arn: &str,
+        name: &str,
+        write: MediaLogWrite,
+        chunk: Vec<u8>,
+        producer_timestamp: SystemTime,
+        server_timestamp: SystemTime,
+    ) -> String {
+        let stream = self.log_mut(arn, name);
+        let fragment_number = stream.next_fragment_number.to_string();
+        stream.next_fragment_number += 1;
+        let position = write.position(&stream.fragments, producer_timestamp);
+        stream.insert_fragment(
+            position,
+            Fragment {
+                fragment_number: fragment_number.clone(),
+                producer_timestamp,
+                server_timestamp,
+                chunk,
+            },
+        );
+        if write.bounds_the_log() {
+            // Told where the fragment just stored sits: the eviction makes room for THAT
+            // write, so that fragment is never what it takes. The cursors that named the
+            // fragments which just went are dropped with them, and the rest renumbered, by
+            // the log's own removal: a continuation store that outlived the media would be
+            // the one piece of per-fragment bookkeeping this ceiling did not bound.
+            drop_oldest_beyond_the_ceiling(stream, position);
+        }
+        fragment_number
+    }
+
+    /// Store `chunk` at the END of the media log of the stream `stream_name`/`stream_arn`
+    /// names, exactly as it is given, and answer the fragment number it was stored under.
+    ///
+    /// The media-log half of a produced fragment, written as [`MediaLogWrite::AsGiven`]:
+    /// the chunk run `GetMedia` streams, with none of the rules a PRODUCED fragment
+    /// carries, so a caller decides for itself what the log ends up holding. The stream it
+    /// addresses is resolved in the control-plane registry exactly as a read resolves it,
+    /// so media is only ever written to a stream that EXISTS, under the identity that
+    /// stream is registered with. `None` when the registry holds no such stream — the
+    /// producer side of `ResourceNotFoundException`.
+    ///
+    /// The write itself is this store's one media-log write, so the fragment is one chunk
+    /// of the stream under one minted number exactly as an ingested one is. The ingest
+    /// plane writes through [`ingest_fragment`](Self::ingest_fragment) instead, which
+    /// records the same fragment on the archive read plane as well.
     pub fn put_fragment<Eng: Send + Sync + 'static>(
         &mut self,
         engine: &Eng,
@@ -547,22 +670,14 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
         server_timestamp: SystemTime,
     ) -> Option<String> {
         let (name, arn) = registered_stream(engine, stream_name, stream_arn)?;
-        let stream = self.log_mut(&arn, &name);
-        let fragment_number = stream.next_fragment_number.to_string();
-        stream.next_fragment_number += 1;
-        // At the end of the log, which is where a cursor that delivered everything sits, so
-        // this write is the chunk such a cursor resumes with.
-        let at = stream.fragments.len();
-        stream.insert_fragment(
-            at,
-            Fragment {
-                fragment_number: fragment_number.clone(),
-                producer_timestamp,
-                server_timestamp,
-                chunk,
-            },
-        );
-        Some(fragment_number)
+        Some(self.store_fragment(
+            &arn,
+            &name,
+            MediaLogWrite::AsGiven,
+            chunk,
+            producer_timestamp,
+            server_timestamp,
+        ))
     }
 
     /// Record one produced fragment on every read plane of the stream
@@ -586,14 +701,10 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     /// The fragment number the ingest minted, or `None` when the control-plane registry
     /// holds no such stream — the producer side of `ResourceNotFoundException`.
     ///
-    /// What one stream HOLDS is bounded here, at the one site that grows it: this
-    /// emulator keeps a stream's media in memory and a producer may ingest for as long as
-    /// the emulator runs, so once a log is at
-    /// [`MAX_STORED_FRAGMENTS_PER_STREAM`] or [`MAX_STORED_MEDIA_BYTES_PER_STREAM`] the
-    /// oldest fragments are dropped to make room for the newest. The two read planes then
-    /// report the fragments the stream still holds, which is what they already do for a
-    /// stream nothing has been produced to; a cursor a reader holds survives the drop
-    /// ([`MediaStream::dropped`]).
+    /// WHERE the fragment lands on this service's own log and how much of that log the
+    /// stream keeps are what makes this write a PRODUCED one
+    /// ([`MediaLogWrite::Produced`]), stated with the write itself rather than here. What
+    /// the ARCHIVE holds is bounded by the archive crate itself ([`archive_fragment`]).
     pub fn ingest_fragment<Eng: Send + Sync + 'static>(
         &mut self,
         engine: &Eng,
@@ -602,40 +713,16 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
         produced: ProducedFragment,
     ) -> Option<String> {
         let registered = registered_stream_record(engine, stream_name, stream_arn)?;
-        let stream = self.log_mut(&registered.arn, &registered.name);
-        let fragment_number = stream.next_fragment_number.to_string();
-        stream.next_fragment_number += 1;
-        // The log is ordered by the instant the producer captured each fragment at, which
-        // is the order its readers resolve a cursor in ([`MediaStream::fragments`]). A
-        // producer may open a new session whose timecodes name instants an earlier session
-        // already covered — a RELATIVE session restarts its offsets at 0 — so the fragment
-        // takes its place in that order rather than the end of the vector, AFTER every
-        // fragment captured at the same instant, so fragments of one instant stay in the
-        // order they were received.
-        let position = stream
-            .fragments
-            .iter()
-            .rposition(|held| held.producer_timestamp <= produced.producer_timestamp)
-            .map_or(0, |last| last + 1);
-        // Written through the log's own insert, which renumbers the cursors the fragments
-        // behind this position carry: an insert moves them, so a cursor that was not moved
-        // with them would name a different fragment than the one it was minted for.
-        stream.insert_fragment(
-            position,
-            Fragment {
-                fragment_number: fragment_number.clone(),
-                producer_timestamp: produced.producer_timestamp,
-                server_timestamp: produced.server_timestamp,
-                chunk: produced.chunk.clone(),
-            },
+        // The live-stream view: this store's one media-log write, which mints the number
+        // both views carry.
+        let fragment_number = self.store_fragment(
+            &registered.arn,
+            &registered.name,
+            MediaLogWrite::Produced,
+            produced.chunk.clone(),
+            produced.producer_timestamp,
+            produced.server_timestamp,
         );
-        // Bound what the stream holds, told where the fragment just stored sits: the
-        // eviction makes room for THIS write, so that fragment is never what it takes. The
-        // cursors that named the fragments which just went are dropped with them, and the
-        // rest renumbered, by the log's own removal: a continuation store that outlived the
-        // media would be the one piece of per-fragment bookkeeping this ceiling did not
-        // bound.
-        drop_oldest_beyond_the_ceiling(stream, position);
         archive_fragment(
             engine,
             &registered,

@@ -42,3 +42,50 @@ Actual (mismatch, no assertion reached): `Error: Check timed out after 60.0s`. T
 4. cloudwatch StopMetricStreams on both names, then GetMetricStream each and confirm State == "stopped".
 5. Empty the destination bucket and DeleteStack; poll to DELETE_COMPLETE, then cloudformation DescribeStackResources on the deleted stack (expect ValidationError "Stack with id <stack> does not exist") and cloudwatch GetMetricStream on the removed stream (expect ResourceNotFoundException with an empty message).
 6. Observed: the replay never reaches a verdict and is killed by its budget with no assertion and no phase journal. Re-replay check cloudwatch.mstrx-e2e-find-metric-streams-excluding-namespace-lifecycle.
+
+## Resolution
+
+Cause 1 of 1 — DECLINED: no emulator divergence. Every call of the recorded lifecycle is answered
+from state, the data plane included, and the blocking wait belongs to the check's own teardown,
+whose span is the buffering interval the check's own template declares.
+
+What was measured in-tree, over the assembled router (`core/router/tests/all/`):
+
+* the estate the check deploys — one `CreateStack` with four template parameters and
+  `CAPABILITY_IAM`, an `AWS::S3::Bucket` beside its `AWS::S3::BucketPolicy`, IAM roles the template
+  does not name, an `AWS::KinesisFirehose::DeliveryStream` declaring the deprecated
+  `S3DestinationConfiguration` spelling with GZIP and a 1 MB / 60 s buffer, and two
+  `AWS::CloudWatch::MetricStream` resources carrying `StatisticsConfigurations` and
+  `IncludeLinkedAccountsMetrics` — reaches `CREATE_COMPLETE` in a few seconds, and the whole recorded
+  walk after it answers: both `GetMetricStream` reads (the declared filter half in template order,
+  the other half absent, `FirehoseArn` the stack's delivery stream, `State` `running`), the paginated
+  `ListMetricStreams` + `GetMetricStream` walk, `StopMetricStreams` moving both to `stopped`,
+  emptying the destination, `DeleteStack`, and the post-destroy `ResourceNotFoundException` and
+  `ValidationError "Stack with id <name> does not exist"`
+  (`cloudformation_metric_stream_estate_lifecycle.rs`,
+  `cloudformation_monitoring_metric_streams_lifecycle.rs`,
+  `cloudformation_metric_stream_estate_is_drainable.rs`, `cloudformation_metric_stream_exports_to_s3.rs`
+  — 12 tests, 35 s for all of them);
+* what the destination does while the interval the template declares is still running, which no
+  suite asked before, is now pinned by
+  `cloudformation_metric_stream_destination_buffering_window.rs`: the records a running stream
+  exports are HELD for that interval (the delivery stream's own `AWS/Firehose` `IncomingRecords`
+  counts them while `DeliveryToS3.Records` stays at zero and the destination lists no object), are
+  written when it turns, and — because a stop does not reach into the delivery stream's buffer — the
+  records accepted before the stop are written at the NEXT turn of that same interval, so a teardown
+  reaches a lasting empty destination one interval after the stop.
+
+That last span is what the check cannot fit: its own constants, as this report's predecessors
+recorded them, are `_STACK_DEADLINE_S` 900 s (polled every 10 s), `_DRAIN_DEADLINE_S` 600 s and
+`_QUIET_S` 90 s, against a harness that kills the check at 60 s. Deploy and solve already cost
+~12 s of that cap at the check's own 10 s poll granularity, and the drain then needs the destination
+to stay empty for 90 s — longer than the whole cap on its own, and longer than the 60 s
+`BufferingHints$IntervalInSeconds` the template asks for, which is the span the last records handed
+to the delivery stream are written within. No emulator behaviour shortens either: the interval is
+the destination's own declaration ("buffer incoming data for the specified period of time, in
+seconds, before delivering it to the destination"), and the 90 s window is the client's.
+
+Same budget-exhaustion shape as 20261116T122519Z-codebuild-ecr-ecs-elbv2-logs-both-container-ci.md
+and 20261120T073735Z-lambda-rds-secretsmanager-the-iam-auth-rds-proxy.md. The `Fn::GetAtt` `State`
+gap on `AWS::CloudWatch::MetricStream` is a different cause, owned by the still-open
+20261127T225047Z-cloudformation-cloudwatch-2-net-new-causes-an-alarm.md, and is not touched here.

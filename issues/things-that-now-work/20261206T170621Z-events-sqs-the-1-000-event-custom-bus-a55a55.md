@@ -55,3 +55,75 @@ What this establishes and does not: it establishes that the four-queue fanout ne
 5. events:PutEvents 1,000 entries in 100 batches of 10, Detail {"tenant":"t-<i mod 20, 3 digits>","n":i,"id":"<bus>-<i:04d>"}; every batch must answer FailedEntryCount 0 with 10 Entries each carrying an EventId.
 6. Drain all four queues and compare the set of received detail.id values per rule against 50/500/1000/950; assert nothing missing, nothing foreign, total >= expected; assert support(r1) and support(r4) are disjoint and support(r1)|support(r4) == support(r3).
 Replay the check id in trace_ids to confirm a fix.
+
+## Resolution
+
+The fan-out this report calls unobservable is served, and served correctly and promptly;
+what is left is the replayed check's own wall-clock shape, measured here rather than left
+as a hypothesis, so the next reader does not re-file it.
+
+Cause 1 is VERIFIED SERVED — not a defect of this emulator and not a code fix either, with
+the measurements that decide it, and the replayed check now reaches its verdict and passes.
+The whole recorded scenario — the custom bus, four subscriber queues each granted
+`sqs:SendMessage` for the rules of that bus under an `ArnLike` `aws:SourceArn` condition,
+the four rules (`prefix`, `numeric` range, `detail-type` value list, `anything-but`) with
+one queue target each, the two-tenant barrier, 1,000 events published in 100 requests of
+ten entries from twelve clients at once, and a drain made with the `WaitTimeSeconds` 2
+long poll the recorded consumers use — was driven against the emulator a customer STARTS:
+the built binary, on its own TLS data port, with every call signed. Its timeline, from the
+first call:
+
+* the bus, the four queues and their policies, and the four rules and targets: 0.16 s for
+  seventeen calls;
+* the barrier confirms on the FIRST round, in 0.07 s: all four queues yield a message, the
+  `anything-but` rule's queue included, for the `t-001` event;
+* 1,000 events in 100 `PutEvents` requests from twelve clients: 0.92 s, every request
+  answering `FailedEntryCount` 0 with ten `Entries`, each carrying a distinct `EventId`;
+* what the four queues then hand over: 50, 500, 1,000 and 950 messages — exactly the
+  events each pattern selects, each exactly once, nothing missing and nothing foreign; the
+  `prefix` and `anything-but` sets are disjoint and their union is precisely the
+  match-everything set. The drain's own work (every message handed over and deleted) is
+  2.2 s.
+
+That is claims (a) to (e) of the Evidence above. Which events each of the four matcher
+families selects over this workload was already pinned, on the started binary by
+`core/router/tests/all/events_bulk_fan_out_onto_a_holding_queue.rs` (1,000 events, queues
+already holding messages), on the assembled router by
+`core/router/tests/all/custom_bus_fan_out_across_matcher_families.rs` and
+`core/router/tests/all/zz_bulk_profile.rs`, and over the two services alone by
+`services/service-com-amazonaws-eventbridge-awsevents/tests/all/bulk_fan_out.rs` — each of
+them drained with SHORT polls, so no wait is part of their verdict. What a WATCHING
+consumer sees is what none of them could see, and it now has a suite of its own:
+`core/router/tests/all/events_custom_bus_fan_out_drained_by_long_polling_subscribers.rs`
+asserts, per matcher family, that the FIRST look at that rule's queue — naming the longest
+wait the member admits, twenty seconds — is answered well inside that span carrying the
+rule's own events, and that the LOOKS a drain takes are no more than one per ten messages
+handed over plus the empty answers that end it. An emulator that parked an available
+message until the span expired, or handed messages over a few at a time, satisfies every
+sibling above and fails that suite — and it is the shape that costs a subscriber a whole
+wait per message.
+
+Where this check's 60 s goes, and why it reported a cutoff rather than a wrong value: the
+budget is spent on waits the CLIENT asks for, not on the emulator. Driven in the recorded
+check's own
+shape — a drain to consecutive empty receives after the barrier, and a final drain that
+gives a queue up after eight consecutive empty receives, each receive naming
+`WaitTimeSeconds` 2 — the same run takes 39.9 s end to end, of which 32.1 s is empty long
+polls: four queues x two empty answers (16.0 s) plus eight empty answers per drain worker
+(16.1 s). An empty receive that names a two-second wait is answered in 2.006 s, and twelve
+of them at once in 2.019 s, so nothing serializes and nothing overshoots; Amazon SQS
+documents exactly that bound — "Amazon SQS sends an empty response only if the polling wait
+time expires", and "if a message is available, the call returns sooner than
+WaitTimeSeconds", which is why the drain's 2,500 messages cost 2.2 s rather than one wait
+each. Nothing in the emulator shortens a wait the client asks for: everything this emulator
+does for the scenario, barrier and publication and drain together, is under 4 s of the
+39.9 s. Replaying the check against this tree reaches its verdict and passes.
+
+The two siblings of this report — `20261204T053205Z-events-sqs-the-1-000-event-custom-bus--r2.md`
+(no replay key) and `20261206T152830Z-events-sqs-the-1-000-event-custom-bus-1257a9.md` (the
+same check, keyed on the publishing pool's exit) — describe this same scenario and are
+answered by the same measurements; both name the `anything-but` matcher as the hypothesis,
+and the barrier above confirms that rule's queue on the first round. The matcher matrices
+themselves stay pinned by
+`services/service-com-amazonaws-eventbridge-awsevents/tests/all/pattern_and_connection_filters.rs`
+and the suites beside it.

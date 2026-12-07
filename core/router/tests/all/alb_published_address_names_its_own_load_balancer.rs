@@ -104,7 +104,11 @@ struct Row {
 /// The fixture's own `serving_command` runs the base image's server, which listens on the port
 /// that image's configuration carries; a row that varies the PORT names it, so the command is
 /// built with it here.
-fn serving_command_on(marker: &str, port: i64) -> Vec<String> {
+///
+/// `pub(crate)` because every suite whose rows vary the port a task's container serves on needs
+/// exactly this command, and one spelling of it keeps those rows comparable
+/// ([`crate::alb_published_address_forwards_on_each_listener_port`]).
+pub(crate) fn serving_command_on(marker: &str, port: i64) -> Vec<String> {
     vec![
         "/bin/sh".to_string(),
         "-c".to_string(),
@@ -169,7 +173,11 @@ fn names_the_bound_interface(host: &str) -> bool {
 
 /// Judge one published value against the rule this suite states: a `host:port` whose host is one
 /// this emulator answers at and whose port is the one its own socket was opened on.
-fn assert_published_authority(case: &str, published: &str) {
+///
+/// `pub(crate)` for the reason [`names_the_bound_interface`] is stated here at all: a sibling suite
+/// that reads a published load-balancer address judges it by this ONE reading rather than by a
+/// second copy of it ([`crate::alb_published_address_forwards_on_each_listener_port`]).
+pub(crate) fn assert_published_authority(case: &str, published: &str) {
     let (host, port) = published.rsplit_once(':').unwrap_or_else(|| {
         panic!("case {case:?}: a published address is a host:port pair, got {published:?}")
     });

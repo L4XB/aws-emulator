@@ -645,6 +645,45 @@
     "com.amazonaws.glue#PrincipalPermissionsList": {
       "type": "list",
       "member": { "target": "com.amazonaws.glue#PrincipalPermissions" }
-    }
+    },
+
+    "com.amazonaws.glue#PutDataCatalogExportConfigurationInput": {
+      "type": "structure",
+      "members": {
+        "ClientToken": {
+          "target": "com.amazonaws.glue#HashString",
+          "traits": { "smithy.api#idempotencyToken": {} }
+        },
+        "S3TablesConfiguration": { "target": "com.amazonaws.glue#S3TablesConfiguration" },
+        "Assets": { "target": "com.amazonaws.glue#AssetsExport" },
+        "Lineage": { "target": "com.amazonaws.glue#LineageExport" },
+        "DataQuality": { "target": "com.amazonaws.glue#DataQualityExport" },
+        "ExportSetting": { "target": "com.amazonaws.glue#ExportSetting" }
+      }
+    },
+    "com.amazonaws.glue#HashString": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 255 },
+        "smithy.api#pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*$"
+      }
+    },
+    "com.amazonaws.glue#ExportSetting": {
+      "type": "enum",
+      "members": {
+        "ENABLED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ENABLED" }
+        },
+        "DISABLED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DISABLED" }
+        }
+      }
+    },
+    "com.amazonaws.glue#S3TablesConfiguration": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#AssetsExport": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#LineageExport": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#DataQualityExport": { "type": "structure", "members": {} }
   }
 }

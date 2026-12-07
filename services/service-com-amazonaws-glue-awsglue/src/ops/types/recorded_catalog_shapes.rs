@@ -237,3 +237,33 @@ pub struct ErrorDetail {
     pub error_message: Option<String>,
     pub __type: Option<String>,
 }
+
+/// The INPUT of `PutDataCatalogExportConfiguration`, which carries one member beyond the
+/// snapshot's: the catalog-wide `ExportSetting`.
+///
+/// The recorded refusals of this write name that member — a put that states no setting is
+/// refused for `ExportSetting`, and a put whose setting is outside the value set
+/// `ExportSetting` declares is refused with the constraint clause at the member path
+/// `exportSetting` — so the member is on the wire of this operation and a client may state the
+/// catalog's export setting ONCE instead of per export. The snapshot binds only the three
+/// per-export structures, each of which carries its own setting.
+///
+/// It is declared here rather than in the generated `types/` module for the reason the shapes
+/// above are, with one more: this one is also DESERIALIZED, which is the route the hand-written
+/// schema module (`types/recorded_catalog_members.rs`) does not serve. Everything about the
+/// wire — the member name, its target, and the value set the boundary holds it to — comes from
+/// the overlay model, so a value outside that set earns the constraint refusal every other
+/// modelled enum member earns.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#PutDataCatalogExportConfigurationInput",
+    model = "smithy-model/local-additions.json"
+)]
+#[derive(Debug, Clone, Default)]
+pub struct PutDataCatalogExportConfigurationInput {
+    pub client_token: Option<String>,
+    pub s3_tables_configuration: Option<S3TablesConfiguration>,
+    pub assets: Option<AssetsExport>,
+    pub lineage: Option<LineageExport>,
+    pub data_quality: Option<DataQualityExport>,
+    pub export_setting: Option<String>,
+}

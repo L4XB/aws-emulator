@@ -143,6 +143,33 @@ impl<Eng> PutDataCatalogExportConfiguration<Eng> {
     }
 }
 
+/// Whether `input` states an export SETTING at all: the catalog-wide `ExportSetting`, or the
+/// `ExportSetting` member of its `Assets`, its `Lineage` or its `DataQuality`.
+///
+/// The four are read as one question because the setting is one requirement of the write and
+/// not a requirement of a particular export: a request naming only the S3 Tables
+/// configuration, one carrying an export structure with no setting in it, and one carrying
+/// nothing but a client token all state the same thing — no setting — and earn the same
+/// refusal.
+fn names_an_export_setting(input: &PutDataCatalogExportConfigurationInput) -> bool {
+    let assets = input
+        .assets
+        .as_ref()
+        .and_then(|export| export.s3_tables_export.as_deref());
+    let lineage = input
+        .lineage
+        .as_ref()
+        .and_then(|export| export.s3_tables_export.as_deref());
+    let data_quality = input
+        .data_quality
+        .as_ref()
+        .and_then(|export| export.s3_tables_export.as_deref());
+    input.export_setting.is_some()
+        || assets.is_some()
+        || lineage.is_some()
+        || data_quality.is_some()
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for PutDataCatalogExportConfiguration<Eng>
 {
@@ -160,6 +187,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // "Use this operation to enable or disable the export of catalog metadata": the
+        // SETTING is what this write states, and a request states it either for the catalog
+        // as a whole (`ExportSetting`, "the export setting for the data catalog") or per
+        // export (the `ExportSetting` of each of the three, `AssetsExport$S3TablesExport` and
+        // its two siblings). A request that states none of them asks for no export setting at
+        // all, which configures nothing — so it is refused with the requirement the API
+        // states for that setting ([`crate::service::export_setting_required_refusal`])
+        // rather than answered as a write, whichever member it left out and whether it carried
+        // an export structure with no setting in it or no structure at all. Judged before
+        // anything is read or written, so a refused put stores nothing.
+        if !names_an_export_setting(&input) {
+            return Err(
+                PutDataCatalogExportConfigurationErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::service::export_setting_required_refusal()),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models a server fault, so an unreachable store is reported as
             // that rather than as a client error the caller could act on.
@@ -204,8 +253,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Each of the three exports carries one of the two values `ExportSetting` admits, and
-        // the member is a modelled enum, so a value outside that pair never reaches this
-        // handler; what a request leaves unnamed is left as it stands
+        // the member is a modelled enum — as is the catalog-wide `ExportSetting` the overlay
+        // declares beside them — so a value outside that pair never reaches this handler; what
+        // a request leaves unnamed is left as it stands
         // (`crate::state::DataCatalogExportConfigurationEntry::apply_put`).
 
         // The request names no `CatalogId`, so the catalog written is always the Data

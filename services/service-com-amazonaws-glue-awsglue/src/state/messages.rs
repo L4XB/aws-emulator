@@ -1230,6 +1230,11 @@ pub const ARN_WRONG_REGION: &str = "Arn passed doesn't belong to this region.";
 /// A listing whose `Expression` is not a regular expression at all
 /// (`crate::ops::get_tables`).
 ///
+/// `pattern` is the ALTERNATIVE of the value the compile stopped on
+/// ([`super::name_pattern_alternatives`]), which for a value naming one alternative is the
+/// whole value: the index this statement places counts the characters of the text the
+/// statement writes out, so the two are always the same text.
+///
 /// RECORDED template: the service compiles the caller's expression and RELAYS what the
 /// engine compiling it said about it — fixed text (" near index ", and the layout that
 /// writes the expression on a line of its own under a caret) around three variable parts,

@@ -235,6 +235,46 @@ pub fn translate_name_pattern(pattern: &str) -> TranslatedNamePattern {
     TranslatedNamePattern { translated, origin }
 }
 
+/// The character this pattern language separates one name pattern from the next with.
+///
+/// A value this language takes is a LIST of patterns, as the Hive metastore this catalog's
+/// listings descend from takes one, and each is a pattern in its OWN right: the alternatives
+/// are compiled one at a time ([`name_pattern_alternatives`]) rather than as one expression,
+/// which is why a value whose alternatives are each no expression is refused even where the
+/// whole value would compile as one.
+pub const NAME_PATTERN_SEPARATOR: char = '|';
+
+/// The ALTERNATIVES of one name pattern, in the order the value writes them: the value split
+/// at every [`NAME_PATTERN_SEPARATOR`].
+///
+/// Split on the character itself, with no regard for escaping or for a character class the
+/// separator sits inside, because that is what makes one alternative a pattern in its own
+/// right: a value is a list of patterns first and each entry an expression second.
+pub fn name_pattern_alternatives(pattern: &str) -> impl Iterator<Item = &str> {
+    pattern.split(NAME_PATTERN_SEPARATOR)
+}
+
+/// Why a name pattern is none this catalog can match: the ALTERNATIVE of it that is no
+/// matcher, as the value spells that alternative.
+///
+/// The alternative travels with the refusal because a statement about the value is a
+/// statement about the alternative the compile stopped on — the index a syntax fault is
+/// placed at counts characters of THAT text ([`messages::expression_syntax_fault`]), not of
+/// the whole value.
+#[derive(Debug, Clone)]
+pub struct NamePatternFault {
+    /// The alternative the compile stopped on, exactly as the caller wrote it.
+    alternative: String,
+}
+
+impl NamePatternFault {
+    /// The alternative the compile stopped on, exactly as the caller wrote it.
+    #[must_use]
+    pub fn alternative(&self) -> &str {
+        &self.alternative
+    }
+}
+
 /// The matcher a name pattern selects names with, or the reason the value is no pattern
 /// this catalog can match.
 ///
@@ -247,6 +287,13 @@ pub fn translate_name_pattern(pattern: &str) -> TranslatedNamePattern {
 /// a WHOLE, and compared case-sensitively: a stored catalog name is folded to lowercase
 /// ([`fold_name`]), the pattern is not, and a pattern in another case selects nothing.
 ///
+/// A value is a LIST of such patterns ([`name_pattern_alternatives`]), and each alternative
+/// has to be one on its own: every alternative is compiled by itself, so a value one of
+/// whose alternatives is no expression is no pattern — even where the whole value would
+/// compile as one expression, as `a(b|c)` does while neither `a(b` nor `c)` is an expression.
+/// A name is selected when any alternative matches it as a whole, which is what the one
+/// anchored alternation of them all selects.
+///
 /// The wildcard expansion is [`translate_name_pattern`], which also traces each character
 /// of the expanded text back to the caller's own — so a value that is no pattern at all is
 /// refused with the fault placed in the text the CALLER sent
@@ -256,7 +303,24 @@ pub fn translate_name_pattern(pattern: &str) -> TranslatedNamePattern {
 /// tables has to select them the same way — `GetTables`'s own `Expression`, and Athena's
 /// `ListTableMetadata` over this same catalog — so there is ONE pattern language and two
 /// listings of one set of tables can never disagree.
-pub fn compile_name_pattern(pattern: &str) -> Result<::regex::Regex, ::regex::Error> {
+pub fn compile_name_pattern(pattern: &str) -> Result<::regex::Regex, NamePatternFault> {
+    for alternative in name_pattern_alternatives(pattern) {
+        compile_one_name_pattern(alternative).map_err(|_| NamePatternFault {
+            alternative: alternative.to_string(),
+        })?;
+    }
+    // Every alternative is a pattern, so the list of them is matched as the one anchored
+    // alternation it is — a program this catalog may still decline to build, which is stated
+    // about the whole value because that is the text it was too large for.
+    compile_one_name_pattern(pattern).map_err(|_| NamePatternFault {
+        alternative: pattern.to_string(),
+    })
+}
+
+/// One name pattern — the whole value, or one alternative of it — as the matcher reads it:
+/// its wildcards expanded and the result anchored at both ends, under the ceiling this
+/// catalog compiles a pattern's program to ([`MAX_PATTERN_PROGRAM_BYTES`]).
+fn compile_one_name_pattern(pattern: &str) -> Result<::regex::Regex, ::regex::Error> {
     let translated = translate_name_pattern(pattern).translated;
     ::regex::RegexBuilder::new(&format!("^(?:{translated})$"))
         .size_limit(MAX_PATTERN_PROGRAM_BYTES)

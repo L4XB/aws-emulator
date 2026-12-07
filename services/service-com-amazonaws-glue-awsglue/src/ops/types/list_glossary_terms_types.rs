@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#ListGlossaryTermsRequest")]
+// `skip_validation = ["GlossaryIdentifier"]`: the same member, the same reason, as
+// [`super::get_glossary_types`] — the listing selects the stored terms recorded against the
+// identifier it was given (`crate::ops::list_glossary_terms`) and models no miss, so an
+// identifier that resolves to nothing is an empty page rather than a refusal. `MaxResults`
+// keeps its modelled `@range` at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#ListGlossaryTermsRequest",
+    skip_validation = ["GlossaryIdentifier"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListGlossaryTermsInput {
     pub glossary_identifier: String,

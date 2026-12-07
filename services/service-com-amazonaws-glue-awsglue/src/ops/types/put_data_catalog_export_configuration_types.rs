@@ -11,15 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#PutDataCatalogExportConfigurationInput")]
-#[derive(Debug, Clone, Default)]
-pub struct PutDataCatalogExportConfigurationInput {
-    pub client_token: Option<String>,
-    pub s3_tables_configuration: Option<S3TablesConfiguration>,
-    pub assets: Option<AssetsExport>,
-    pub lineage: Option<LineageExport>,
-    pub data_quality: Option<DataQualityExport>,
-}
+// `PutDataCatalogExportConfigurationInput` is declared from this crate's OVERLAY model
+// instead (`crate::service::types_local::recorded_catalog_shapes`, re-exported below): the
+// write carries one member beyond the snapshot's, the catalog-wide `ExportSetting` the
+// recorded refusals of this operation name, and the derive admits only members the model it
+// is given declares. Everything else about this operation's types is rendered here from the
+// snapshot as before.
+pub use crate::service::types_local::recorded_catalog_shapes::{
+    PutDataCatalogExportConfigurationInput, PUT_DATA_CATALOG_EXPORT_CONFIGURATION_INPUT_SCHEMA,
+};
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#S3TablesConfiguration")]
 #[derive(Debug, Clone, Default)]

@@ -590,9 +590,10 @@ async fn a_name_without_the_required_prefix_registers_nothing() {
             error_message(&body)
         );
 
-        // Nothing was registered under that name: a read of it is either refused as a type
-        // the service does not have, or — for the name of a connector the service itself
-        // ships — answers that shipped connector, which carries no registered REST
+        // Nothing was registered under that name: a read of it is either refused — and every
+        // row's name is outside the custom namespace, so it is refused as a connector the
+        // service does not make available — or, for the name of a connector the service
+        // itself ships, answers that shipped connector, which carries no registered REST
         // configuration.
         let (status, read) = describe(&router, name).await;
         if status == 200 {

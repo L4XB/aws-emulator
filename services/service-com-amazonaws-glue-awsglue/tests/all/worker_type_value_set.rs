@@ -8,14 +8,15 @@
 //! 400 in AWS's own constraint envelope, naming the value the caller submitted, the member
 //! path it was sent at and the whole set it had to come from, with nothing stored.
 //!
-//! The set the service runs is LARGER than this crate's Smithy model declares, so
-//! [`ACCEPTED`] is written out here independently of the service: its first seven values are
+//! The set the service runs is at least as large as this crate's Smithy model declares, so
+//! [`ACCEPTED`] is written out here independently of the service: every value of it is
 //! `com.amazonaws.glue#WorkerType` as the model declares it
-//! (`smithy_query(query="shape",shape="WorkerType")`), and the rest are the worker families a
-//! recorded refusal of an unknown worker type enumerates beside them (corpus
+//! (`smithy_query(query="shape",shape="WorkerType")`), which is also the set a recorded refusal
+//! of an unknown worker type enumerates (corpus
 //! `simparity-wire-aws-v1`, fixture `glue-gjwr-traj-hand-written-job-definition-refusals`
-//! step `task#4`). Only the MEMBERSHIP of the set is asserted, never the order the service
-//! lists it in: the clause's set is parsed out and compared as a set.
+//! step `task#4`). The MEMBERSHIP of the set is asserted without regard to the order the
+//! service lists it in — the clause's set is parsed out and compared as a set — and its
+//! MULTIPLICITY on its own: every accepted value is stated exactly once.
 //!
 //! The rows differ along what the rule generalises over: the worker family, its size, whether
 //! it is a Graviton variant, which operation carries the member, and how a submitted value
@@ -58,10 +59,33 @@ const ACCEPTED: [&str; 23] = [
     "R.8X.GRAVITON",
 ];
 
-/// The seven values this crate's model declares, which the accepted set has to hold as well:
-/// a set the service accepts cannot drop a value the model publishes.
-const MODEL_DECLARED: [&str; 7] = [
-    "Standard", "G.1X", "G.2X", "G.025X", "G.4X", "G.8X", "Z.2X",
+/// Every worker type this crate's model declares, which the accepted set has to hold as well:
+/// a set the service accepts cannot drop a value the model publishes. Source:
+/// `smithy_query(query="shape",shape="WorkerType")`, whose `values` are exactly these.
+const MODEL_DECLARED: [&str; 23] = [
+    "Standard",
+    "G.1X",
+    "G.2X",
+    "G.4X",
+    "G.8X",
+    "G.025X",
+    "Z.2X",
+    "G.12X",
+    "G.16X",
+    "R.1X",
+    "R.2X",
+    "R.4X",
+    "R.8X",
+    "G.1X.GRAVITON",
+    "G.2X.GRAVITON",
+    "G.4X.GRAVITON",
+    "G.8X.GRAVITON",
+    "G.12X.GRAVITON",
+    "G.16X.GRAVITON",
+    "R.1X.GRAVITON",
+    "R.2X.GRAVITON",
+    "R.4X.GRAVITON",
+    "R.8X.GRAVITON",
 ];
 
 /// Values outside the set, each missing it in a different way.
@@ -103,11 +127,10 @@ fn clause_around_the_set(value: &str, member_path: &str) -> (String, String) {
     )
 }
 
-/// The value set a constraint clause states, as a sorted list of DISTINCT values — so the
-/// assertion is about membership and not about the order the service lists the set in, nor
-/// about a value the model's enum declares under more than one member name (the `WorkerType`
-/// enum carries several, e.g. `R.4X`).
-fn stated_set(case: &str, message: &str, value: &str, member_path: &str) -> Vec<String> {
+/// The value set a constraint clause states, as the LIST the clause writes it in — in the
+/// clause's own order, with nothing dropped, so a caller can ask how many times a value is
+/// stated.
+fn stated_values(case: &str, message: &str, value: &str, member_path: &str) -> Vec<String> {
     let (opening, closing) = clause_around_the_set(value, member_path);
     let rest = message.strip_prefix(&opening).unwrap_or_else(|| {
         panic!("case {case:?}: expected a clause opening {opening:?}, got {message:?}")
@@ -115,9 +138,16 @@ fn stated_set(case: &str, message: &str, value: &str, member_path: &str) -> Vec<
     let inside = rest.strip_suffix(&closing).unwrap_or_else(|| {
         panic!("case {case:?}: expected a clause closing {closing:?}, got {message:?}")
     });
-    let mut stated: Vec<String> = inside
-        .split(", ")
-        .map(str::to_string)
+    inside.split(", ").map(str::to_string).collect()
+}
+
+/// The value set a constraint clause states, as a sorted list of DISTINCT values — so the
+/// assertion is about membership and not about the order the service lists the set in. That
+/// the set is stated with each value exactly ONCE is asserted on its own
+/// ([`the_stated_value_set_lists_every_accepted_value_exactly_once`]).
+fn stated_set(case: &str, message: &str, value: &str, member_path: &str) -> Vec<String> {
+    let mut stated: Vec<String> = stated_values(case, message, value, member_path)
+        .into_iter()
         .collect::<std::collections::BTreeSet<String>>()
         .into_iter()
         .collect();
@@ -163,7 +193,7 @@ async fn assert_refused(
 }
 
 /// Every worker type the service accepts is stored by a job create and read back by `GetJob`
-/// — including the families this crate's model does not declare.
+/// — the memory-optimised and Graviton families included.
 #[tokio::test]
 async fn every_accepted_worker_type_is_stored_and_read_back() {
     let router = emulator();
@@ -211,6 +241,82 @@ fn the_accepted_set_holds_every_worker_type_the_model_declares() {
     }
 }
 
+/// The bracketed value set a refusal states lists every accepted worker type EXACTLY ONCE: the
+/// clause advertises the set, so a client or a test that parses it reads as many entries as the
+/// service accepts values and no entry twice.
+///
+/// The rows differ along the operation carrying the member and along how the submitted value
+/// misses the set, which is what the rule generalises over: the multiplicity of the stated set
+/// belongs to the enumerated TYPE, so it cannot vary with either.
+#[tokio::test]
+async fn the_stated_value_set_lists_every_accepted_value_exactly_once() {
+    let router = emulator();
+    ok(
+        &router,
+        "CreateJob",
+        &json!({ "Name": "set-multiplicity", "Role": ROLE, "Command": command() }),
+    )
+    .await;
+
+    // (case, operation, the request, the member path a clause about its worker type names)
+    let rows: Vec<(&str, &str, Value, &str)> = OUTSIDE
+        .iter()
+        .enumerate()
+        .flat_map(|(index, (case, worker_type))| {
+            vec![
+                (
+                    *case,
+                    "CreateJob",
+                    json!({
+                        "Name": format!("set-once-{index}"),
+                        "Role": ROLE,
+                        "Command": command(),
+                        "WorkerType": worker_type,
+                        "NumberOfWorkers": 2,
+                    }),
+                    "workerType",
+                ),
+                (
+                    *case,
+                    "StartJobRun",
+                    json!({
+                        "JobName": "set-multiplicity",
+                        "WorkerType": worker_type,
+                        "NumberOfWorkers": 2,
+                    }),
+                    "workerType",
+                ),
+            ]
+        })
+        .collect();
+
+    for (case, operation, request, member_path) in &rows {
+        let value = request["WorkerType"].as_str().unwrap_or_default();
+        let (status, body) = call(&router, operation, request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: {operation} must refuse {value:?}, got {status} with {body}"
+        );
+        let message = constraint_message(&body);
+        let stated = stated_values(case, &message, value, member_path);
+        assert_eq!(
+            stated.len(),
+            ACCEPTED.len(),
+            "case {case:?}: the clause must state {} values, got {} in {message:?}",
+            ACCEPTED.len(),
+            stated.len()
+        );
+        for accepted in ACCEPTED {
+            let times = stated.iter().filter(|value| *value == accepted).count();
+            assert_eq!(
+                times, 1,
+                "case {case:?}: {accepted:?} must be stated exactly once, got {times} times in \
+                 {message:?}"
+            );
+        }
+    }
+}
+
 /// A worker type outside the set is refused by the job create, in AWS's constraint envelope
 /// naming the submitted value and the whole admissible set — and the create stores nothing.
 #[tokio::test]
@@ -249,8 +355,8 @@ async fn a_worker_type_outside_the_set_is_refused_and_stores_nothing() {
     }
 }
 
-/// The same rule on every other operation that takes a worker type: one of the families the
-/// model does not declare is served, and a value outside the set is refused with the clause at
+/// The same rule on every other operation that takes a worker type: a memory-optimised
+/// Graviton family is served, and a value outside the set is refused with the clause at
 /// that operation's own member path.
 #[tokio::test]
 async fn the_rule_holds_on_every_operation_that_takes_a_worker_type() {
@@ -276,7 +382,7 @@ async fn the_rule_holds_on_every_operation_that_takes_a_worker_type() {
         .to_string();
 
     // (case, operation, the request with the worker type the row names filled in, the member
-    // path a clause about it names). `R.2X.GRAVITON` is a family the model does not declare,
+    // path a clause about it names). `R.2X.GRAVITON` is a memory-optimised Graviton family,
     // so a 200 on it is what shows the set the operation admits is the service's.
     let accepted = "R.2X.GRAVITON";
     let rows: Vec<OperationRow<'_>> = vec![
@@ -350,7 +456,7 @@ async fn the_rule_holds_on_every_operation_that_takes_a_worker_type() {
         )
         .await;
 
-        // And a family the model does not declare is served.
+        // And a family on the far side of the set is served.
         ok(&router, operation, &request(accepted, "served")).await;
     }
 

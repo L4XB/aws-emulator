@@ -694,6 +694,21 @@ pub fn hash_string_pattern_refusal(member_path: &str, value: &str) -> Option<Str
 /// applied in one place rather than baked into one message.
 const EXPORT_SETTING_REQUIRED: &str = "ExportSetting is required.";
 
+/// [`EXPORT_SETTING_REQUIRED`] as the `Message` of the write's refusal: the sentence inside
+/// the JSON object this operation carries every refusal of its input in
+/// ([`json_enveloped`]).
+///
+/// WHICH requests earn it is the write's own question rather than the boundary's: the setting
+/// the sentence names is `ExportSetting`, the enumerated value each of the three export
+/// members carries, and no member of the request shape is named for it — so whether the
+/// request supplied one at all can only be answered where the three members are read
+/// (`crate::ops::put_data_catalog_export_configuration`). The sentence and the envelope stay
+/// here, with the rest of this service's refusal wording.
+#[must_use]
+pub fn export_setting_required_refusal() -> String {
+    json_enveloped(EXPORT_SETTING_REQUIRED)
+}
+
 /// The sentence `StartDataQualityRulesetEvaluationRun` states its `RulesetNames`
 /// requirement with.
 ///
@@ -1319,9 +1334,6 @@ fn supplies_no_value(violation: &Violation) -> bool {
 /// violation path (lowerCamel, a nested member under its enclosing member).
 fn required_member_message(operation: &str, path: &str) -> Option<String> {
     match (operation, path) {
-        ("PutDataCatalogExportConfiguration", "exportSetting") => {
-            Some(EXPORT_SETTING_REQUIRED.to_string())
-        }
         ("StartDataQualityRulesetEvaluationRun", "rulesetNames") => {
             Some(AT_LEAST_ONE_RULESET_NAME.to_string())
         }

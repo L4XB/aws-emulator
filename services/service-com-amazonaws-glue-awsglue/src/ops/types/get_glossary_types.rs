@@ -11,7 +11,21 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GetGlossaryRequest")]
+// `skip_validation = ["Identifier"]`: the business glossary surface does NOT hold the
+// identifier a request addresses a glossary or a term by to the `@length` and `@pattern` its
+// modelled type (`GlossaryId`, `GlossaryTermId`) declares. A recorded read of an identifier
+// both longer than that maximum and outside that expression is LOOKED UP and answered with
+// this surface's own miss — `EntityNotFoundException` carrying
+// [`crate::state::glossary_not_found_message`] — rather than refused as a malformed value, so
+// nothing of an identifier's spelling is judged at the framework boundary and every operation
+// that takes one resolves it against glossary state itself (`crate::ops::get_glossary`).
+//
+// This is the HOME of that note: every other glossary request shape carries the same skip for
+// the same reason.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#GetGlossaryRequest",
+    skip_validation = ["Identifier"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetGlossaryInput {
     pub identifier: String,

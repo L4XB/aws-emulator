@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GetGlossaryTermRequest")]
+// `skip_validation = ["Identifier"]`: the same member, the same reason, as
+// [`super::get_glossary_types`] — the identifier is resolved against the stored terms by the
+// operation that reads it (`crate::ops::get_glossary_term`), which answers an identifier it
+// holds no term under with the term's own miss
+// ([`crate::state::glossary_term_not_found_message`]).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#GetGlossaryTermRequest",
+    skip_validation = ["Identifier"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetGlossaryTermInput {
     pub identifier: String,

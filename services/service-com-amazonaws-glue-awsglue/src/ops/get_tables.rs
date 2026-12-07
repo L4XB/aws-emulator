@@ -24,9 +24,12 @@
 //! two listings of one set of tables can never disagree; the `*` substitution is what
 //! keeps it Hive-metastore compatible, the model folding both `DatabaseInput$Name` and
 //! `TableInput$Name` "for Hive compatibility". The match is case-SENSITIVE, so a pattern
-//! spelled in another case than the stored (folded) name selects nothing. A value that is
-//! no pattern at all (an unclosed group, a quantifier with nothing to repeat) is refused
-//! with `InvalidInputException`, as is one whose compiled matcher would be larger than
+//! spelled in another case than the stored (folded) name selects nothing. A value is a LIST
+//! of such patterns, separated by `|`, each of which has to be a pattern on its own: a value
+//! one of whose alternatives is no pattern at all (an unclosed group, a quantifier with
+//! nothing to repeat) is refused with `InvalidInputException` — even where the whole value
+//! would compile as one expression, as `a(b|c)` does while neither `a(b` nor `c)` is one — as
+//! is one whose compiled matcher would be larger than
 //! [`MAX_PATTERN_PROGRAM_BYTES`], so the work a caller-supplied pattern can buy stays
 //! bounded. `MaxResults` is "the maximum number of tables to return in a single response",
 //! so it bounds the tables one response RETURNS: the page holds that many of the tables the
@@ -549,24 +552,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the catalog and database the request addressed.
         let token_scope = page_token_scope(Self::NAME, &catalog_id, &input.database_name);
 
-        // `Expression` is a regular expression in which `*` stands for any run of
-        // characters, matched against the WHOLE table name through the ONE pattern
+        // `Expression` is a LIST of regular expressions in which `*` stands for any run of
+        // characters, each matched against the WHOLE table name through the ONE pattern
         // language every listing of these tables shares
-        // ([`crate::state::compile_name_pattern`]). A value that is no pattern at all, or
-        // whose matcher would be larger than that language compiles, is refused rather
-        // than silently selecting nothing.
+        // ([`crate::state::compile_name_pattern`]). An ALTERNATIVE that is no pattern at
+        // all, or whose matcher would be larger than that language compiles, is refused
+        // rather than silently selecting nothing.
         let filter = match input.expression.as_deref() {
             None => None,
             Some(pattern) => match crate::state::compile_name_pattern(pattern) {
                 Ok(matcher) => Some(matcher),
                 // The refusal relays what the engine compiling the expression said about
-                // it — the fault, the index into the CALLER's own expression and the caret
-                // under it — and, for a value that carries no such fault, states that this
-                // catalog can build no matcher for it.
-                Err(_) => {
-                    let message = crate::state::messages::expression_syntax_fault(pattern)
+                // it — the fault, the index into the ALTERNATIVE the caller wrote and the
+                // caret under it — and, for a value that carries no such fault, states that
+                // this catalog can build no matcher for it. Both are stated about the
+                // alternative the compile stopped on, because that is the text the index
+                // counts the characters of.
+                Err(fault) => {
+                    let stated = fault.alternative();
+                    let message = crate::state::messages::expression_syntax_fault(stated)
                         .unwrap_or_else(|| {
-                            crate::state::messages::expression_not_matchable(pattern)
+                            crate::state::messages::expression_not_matchable(stated)
                         });
                     return Err(GetTablesErrorModeled::InvalidInputException(
                         InvalidInputException {

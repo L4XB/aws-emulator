@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#CreateGlossaryTermRequest")]
+// `skip_validation = ["GlossaryIdentifier"]`: the same member, the same reason, as
+// [`super::get_glossary_types`] — the PARENT glossary the term is created in is resolved
+// against glossary state by the create itself (`crate::ops::create_glossary_term`), which
+// answers an identifier it holds no glossary under with the glossary's own miss.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#CreateGlossaryTermRequest",
+    skip_validation = ["GlossaryIdentifier"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateGlossaryTermInput {
     pub glossary_identifier: String,

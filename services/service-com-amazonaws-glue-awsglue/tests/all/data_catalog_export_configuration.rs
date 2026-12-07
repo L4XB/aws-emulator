@@ -91,7 +91,10 @@ const BUCKET_ENCRYPTION_CONFLICT: &str = "{\"Message\":\"The existing table buck
 /// An emulator with Glue AND S3 Tables mounted on one shared engine, plus that engine: the
 /// table bucket the export writes into is an S3 Tables resource, so that service has to be
 /// mounted for the account to hold one.
-fn emulator_with_s3_tables() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+///
+/// Shared with `crate::data_catalog_export_setting_required`, which drives the same write, so
+/// both suites stand the same two services up on one engine.
+pub(crate) fn emulator_with_s3_tables() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -332,11 +335,8 @@ fn round_trip_rows() -> Vec<RoundTrip> {
             written: vec![("Assets", "ENABLED"), ("Lineage", "DISABLED")],
             expected: ("ENABLED", "DISABLED", "DISABLED"),
         },
-        RoundTrip {
-            case: "a write that asks for nothing at all leaves every export off",
-            written: Vec::new(),
-            expected: ("DISABLED", "DISABLED", "DISABLED"),
-        },
+        // A write that states no export setting at all is no row here either: it is refused
+        // rather than stored (`crate::data_catalog_export_setting_required`).
     ]
 }
 
@@ -535,7 +535,10 @@ type BucketRow<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
 #[tokio::test]
 async fn enabling_an_export_creates_the_table_bucket_in_the_service_that_owns_it() {
     // (case, the exports the write names, whether the bucket must exist afterwards)
-    let rows: [BucketRow<'_>; 4] = [
+    // A write that names NO export setting is no row here: it configures nothing and is
+    // refused rather than served (`crate::data_catalog_export_setting_required`), so there is
+    // no bucket state to assert for it.
+    let rows: [BucketRow<'_>; 3] = [
         (
             "the asset metadata export is turned on",
             &[("Assets", "ENABLED")],
@@ -551,7 +554,6 @@ async fn enabling_an_export_creates_the_table_bucket_in_the_service_that_owns_it
             &[("Assets", "DISABLED"), ("Lineage", "DISABLED")],
             false,
         ),
-        ("the write names no export at all", &[], false),
     ];
 
     for (case, exports, expected) in rows {

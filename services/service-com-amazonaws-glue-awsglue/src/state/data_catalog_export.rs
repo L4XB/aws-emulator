@@ -182,16 +182,25 @@ impl DataCatalogExportConfigurationEntry {
 
     /// Apply the write `input` asks for to the record already stored, as served at `now`.
     ///
-    /// Each of the three exports is turned on or off ONLY where the request names it: the
-    /// members are the three the model binds, each optional, so a write that names one export
-    /// changes that export and leaves the other two as they stand. The same holds for the S3
-    /// Tables configuration. [`Self::created_at`] stays where it is — the configuration was
-    /// created by the first write, not by this one.
+    /// A request states the setting either for the CATALOG as a whole (`ExportSetting`, "the
+    /// export setting for the data catalog"), which sets every export of it, or per export:
+    /// each of the three is turned on or off where the request names it, so a write that names
+    /// one export changes that export and leaves the other two as they stand, and an export the
+    /// request names its own setting for takes that one over the catalog-wide value. The same
+    /// holds for the S3 Tables configuration. [`Self::created_at`] stays where it is — the
+    /// configuration was created by the first write, not by this one.
     pub fn apply_put(
         &mut self,
         input: &crate::ops::types::PutDataCatalogExportConfigurationInput,
         now: SystemTime,
     ) {
+        if let Some(requested) = input.export_setting.as_deref() {
+            self.assets.apply(requested, now, false);
+            self.lineage.apply(requested, now, false);
+            // The data quality export settles at once, for the reason stated where its own
+            // member is read below.
+            self.data_quality.apply(requested, now, true);
+        }
         if let Some(requested) = input
             .assets
             .as_ref()

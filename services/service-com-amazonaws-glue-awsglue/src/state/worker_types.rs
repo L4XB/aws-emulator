@@ -8,38 +8,48 @@
 //! names a worker type — a job definition's, a job run's, a session's, a machine learning
 //! transform's — is judged against it and refused in one wording.
 //!
-//! WHICH VALUES the set holds is the only thing here that is not read off the model. The set
-//! the live service accepts is LARGER than this checkout's model declares: the model's own
-//! values are the generated, model-derived [`MODEL_DECLARED_WORKER_TYPES`], and the service
-//! also runs the memory-optimised (`R.*`) and Graviton (`*.GRAVITON`) families, which a
-//! recorded refusal of an unknown worker type enumerates beside them (corpus
-//! `simparity-wire-aws-v1`, fixture `glue-gjwr-traj-hand-written-job-definition-refusals`
-//! step `task#4`, where `CreateJob` with an unknown `WorkerType` is refused listing all 23).
-//! So only the ADDED half is stated here, as data ([`ADDED_WORKER_TYPES`]), after the model's
-//! own ([`accepted_worker_types`]) — and the members that carry a worker type are taken off
-//! the boundary's value-set check (`skip_validation` on them in `src/ops/types/`) and judged
-//! by the operation that read them, so the set a request is ADMITTED against and the set its
-//! refusal ENUMERATES are the same one. A value the model gains later reaches this with the
-//! model, and only has to be dropped from the added half.
+//! The members that carry a worker type are taken off the boundary's value-set check
+//! (`skip_validation` on them in `src/ops/types/`) and judged by the operation that read them,
+//! so the set a request is ADMITTED against and the set its refusal ENUMERATES are the same
+//! one, and each value is stated in it exactly once.
 //!
-//! The ORDER the clause lists them in is not stated here either: it is the order the layer
-//! in front of this service enumerates its own table of a value set in (`as_glue_clause`,
-//! in this module's parent), which is computed from the value texts themselves.
+//! WHAT IS STATED HERE AND WHY. The set is the enumerated type's own values
+//! ([`DECLARED_WORKER_TYPES`]), written out in the order the MODEL DECLARES them, because the
+//! ORDER is part of the refusal: the layer in front of this service enumerates a value set
+//! from its own hash table (`as_glue_clause`, in this module's parent), and two values that
+//! share a bucket of that table are listed in the order they were PUSHED onto it, which is the
+//! order the type declares them in. The generated, model-derived value set
+//! ([`MODEL_DECLARED_WORKER_TYPES`]) is sorted by value text rather than kept in declaration
+//! order, so it cannot supply that order — it is read as the DRIFT GUARD instead: a value the
+//! model gains that the declaration order above does not hold is accepted and enumerated all
+//! the same ([`accepted_worker_types`]), after the ones that do.
 
 use ::smithy_server_runtime::{Refusal, Violation, ViolationKind};
 
 /// `com.amazonaws.glue#WorkerType` as this checkout's model declares it: the GENERATED,
 /// model-derived value set, so a value the model gains reaches this set with the model and
 /// nothing of the model is re-typed here.
+///
+/// It is the membership of the type and NOT its order: the generator renders the values sorted
+/// by their text. [`DECLARED_WORKER_TYPES`] is what states the order.
 pub const MODEL_DECLARED_WORKER_TYPES: &[&str] = crate::ops::types::WORKER_TYPE_VALUES;
 
-/// The worker families the live service accepts and this checkout's model omits (see the
-/// module note for the recording that enumerates them).
+/// Every value `com.amazonaws.glue#WorkerType` declares, in the order the model declares them.
 ///
-/// Each plain family comes before its Graviton variant: the order two values that share a
-/// bucket of the stated set's own table are listed from follows the order they reach the
-/// clause in, which is the model's own values first and then these.
-pub const ADDED_WORKER_TYPES: &[&str] = &[
+/// Source: `smithy_query(query="shape", shape="WorkerType")` on this crate's model, whose
+/// `values` are these 23 in this order. Written out because the order is not readable off the
+/// generated set above, and the order is what the enumerating layer's table is built from (see
+/// the module note). The recorded refusal of an unknown worker type lists exactly these values
+/// (corpus `simparity-wire-aws-v1`, fixture
+/// `glue-gjwr-traj-hand-written-job-definition-refusals` step `task#4`).
+pub const DECLARED_WORKER_TYPES: &[&str] = &[
+    "Standard",
+    "G.1X",
+    "G.2X",
+    "G.4X",
+    "G.8X",
+    "G.025X",
+    "Z.2X",
     "G.12X",
     "G.16X",
     "R.1X",
@@ -58,15 +68,28 @@ pub const ADDED_WORKER_TYPES: &[&str] = &[
     "R.8X.GRAVITON",
 ];
 
-/// Every `WorkerType` this service accepts: the model's own ([`MODEL_DECLARED_WORKER_TYPES`])
-/// and then the ones it adds ([`ADDED_WORKER_TYPES`]).
+/// Every `WorkerType` this service accepts, each value ONCE: the type's own values in
+/// declaration order ([`DECLARED_WORKER_TYPES`]), then any value the model declares that they
+/// do not hold ([`MODEL_DECLARED_WORKER_TYPES`], the drift guard).
+///
+/// The two are a union and not a concatenation, so a value both state is accepted once and,
+/// where a refusal enumerates the set, listed once — which is what makes the stated set the
+/// same length as the type.
 #[must_use]
 pub fn accepted_worker_types() -> Vec<&'static str> {
-    MODEL_DECLARED_WORKER_TYPES
+    let mut accepted: Vec<&'static str> = Vec::with_capacity(
+        DECLARED_WORKER_TYPES.len() + MODEL_DECLARED_WORKER_TYPES.len(),
+    );
+    for value in DECLARED_WORKER_TYPES
         .iter()
-        .chain(ADDED_WORKER_TYPES.iter())
+        .chain(MODEL_DECLARED_WORKER_TYPES.iter())
         .copied()
-        .collect()
+    {
+        if !accepted.contains(&value) {
+            accepted.push(value);
+        }
+    }
+    accepted
 }
 
 /// Whether `value` names a worker type this service runs.
@@ -76,7 +99,7 @@ pub fn accepted_worker_types() -> Vec<&'static str> {
 /// service refusing it rather than folding it.
 #[must_use]
 pub fn is_accepted_worker_type(value: &str) -> bool {
-    MODEL_DECLARED_WORKER_TYPES.contains(&value) || ADDED_WORKER_TYPES.contains(&value)
+    DECLARED_WORKER_TYPES.contains(&value) || MODEL_DECLARED_WORKER_TYPES.contains(&value)
 }
 
 /// The constraint refusal a worker type outside [`accepted_worker_types`] earns at

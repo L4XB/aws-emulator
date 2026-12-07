@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#DeleteGlossaryRequest")]
+// `skip_validation = ["Identifier"]`: the same member, the same reason, as
+// [`super::get_glossary_types`] — the identifier is resolved against glossary state by the
+// delete itself (`crate::ops::delete_glossary`), which models no miss at all, so an identifier
+// resolving to nothing removes nothing and is still served.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#DeleteGlossaryRequest",
+    skip_validation = ["Identifier"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteGlossaryInput {
     pub identifier: String,

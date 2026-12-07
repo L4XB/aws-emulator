@@ -124,6 +124,32 @@ database identity on the wire, `tests/all/started_run_and_session_configuration.
 arguments and the session's timeout, and `tests/all/data_catalog.rs` the catalog's own
 members.
 
+## The catalog-wide export setting of the export configuration write
+
+`PutDataCatalogExportConfigurationInput$ExportSetting`
+
+- **What AWS does**: the write takes the export setting for the data catalog as a WHOLE beside
+  the three per-export structures the snapshot binds, and its recorded refusals name that
+  member: a put that states no setting is refused `InvalidInputException` with "ExportSetting is
+  required.", and a put whose setting is outside the value set `ExportSetting` declares is
+  refused with the constraint clause at the member path `exportSetting` naming that set. The
+  snapshot binds only `Assets`, `Lineage` and `DataQuality`, each carrying its own
+  `S3TablesExport`.
+- **Where it is declared**: `src/ops/types/recorded_catalog_shapes.rs`, which holds the ONE
+  `PutDataCatalogExportConfigurationInput` of this crate; the generated
+  `src/ops/types/put_data_catalog_export_configuration_types.rs` re-exports it (and its
+  schema) in place of the declaration the generator rendered there, so `use super::types::*`
+  in the handler resolves it exactly as before. The input is DESERIALIZED, which is why the
+  overlay declares it rather than the hand-written schema module.
+- **Where it is read**: `crate::state::DataCatalogExportConfigurationEntry::apply_put` applies
+  it to every export of the catalog, an export whose own setting the request also states taking
+  that one; `crate::ops::put_data_catalog_export_configuration` reads it as one of the four
+  places a request may state the setting it requires. The value set is the overlay's, so the
+  boundary refuses a value outside it exactly as it refuses one at a per-export member.
+
+`tests/all/data_catalog_export_setting_required.rs` pins the requirement, the refusal of a
+value outside the set, and what a catalog-wide setting writes.
+
 ## After a model refresh
 
 The hand-authored module's `mod` line is out of the generator's reach, so the crate keeps

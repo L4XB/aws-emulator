@@ -163,7 +163,7 @@ async fn the_absence_sentence_does_not_vary_across_the_lifecycle() {
     let router = emulator();
 
     // A name outside the custom namespace that names no shipped connector, read alongside
-    // every lifecycle step below: the yardstick the custom namespace's refusal is compared to.
+    // every lifecycle step below: nothing the custom namespace does changes its answer.
     let outside = "NO-SUCH-CONNECTION-TYPE";
     // (case, the name registered and then deleted)
     let rows: Vec<(&str, String)> = vec![

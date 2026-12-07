@@ -522,7 +522,7 @@ async fn get_tables_filters_by_the_expression_pattern() {
         create_table(&router, "filtered_db", table).await;
     }
 
-    let cases: [(&str, &[&str]); 24] = [
+    let cases: [(&str, &[&str]); 23] = [
         ("events", &["events"]),
         // `*` is a wildcard, not a repetition of the character before it.
         ("ev*", &["ev", "ev_one", "ev_two", "events", "events_raw"]),
@@ -562,7 +562,9 @@ async fn get_tables_filters_by_the_expression_pattern() {
         ("", &[]),
         // Every other character keeps its regular-expression meaning: `.` stands for one
         // character, `?` makes the character before it optional, `[…]` is a class, `(…)`
-        // groups and `+` repeats.
+        // groups and `+` repeats. `|` is the value's own separator rather than one
+        // alternative's operator: it separates patterns, each compiled on its own (see the
+        // refusals below and `crate::get_tables_expression_alternatives`).
         ("ev.*", &["ev_one", "ev_two", "events", "events_raw"]),
         ("ev_.*", &["ev_one", "ev_two"]),
         ("ev?", &["ev"]),
@@ -582,7 +584,6 @@ async fn get_tables_filters_by_the_expression_pattern() {
         ),
         ("(events)", &["events"]),
         ("ev+", &["ev"]),
-        ("e(v|x)ents", &["events"]),
         // The comparison is case-sensitive, and a stored name is folded to lowercase.
         ("EV_ONE", &[]),
         ("EVENTS*", &[]),
@@ -612,8 +613,11 @@ async fn get_tables_filters_by_the_expression_pattern() {
     }
 
     // A value that is no regular expression at all cannot select anything, so it is
-    // refused rather than quietly answered with an empty catalog.
-    for malformed in ["ev[", "(events", "a{2,1}"] {
+    // refused rather than quietly answered with an empty catalog — and so is a value one of
+    // whose `|`-separated ALTERNATIVES is none, each being a pattern in its own right
+    // (`crate::get_tables_expression_alternatives`): a group spanning a separator, as
+    // `e(v|x)ents` does, leaves `e(v` and `x)ents`, and neither is a pattern.
+    for malformed in ["ev[", "(events", "a{2,1}", "e(v|x)ents"] {
         let (status, body) = call(
             &router,
             "GetTables",

@@ -172,12 +172,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
+        // A CUSTOM attribute of a pool carries no required-value precondition,
+        // so a request that declares one is refused before the pool is read at
+        // all — the same rule `CreateUserPool` applies to the schema it
+        // configures ([`crate::state::required_custom_attribute_refusal`]).
+        if let Some(refusal) = crate::state::required_custom_attribute_refusal(
+            &input.custom_attributes,
+            crate::state::SchemaWriter::Add,
+        ) {
+            return Err(invalid_parameter(refusal.to_string()));
+        }
         // A bound a requested attribute declares is a NUMBER written as text, so
         // one that names no number declares nothing to bound by and is refused
         // before the pool is read at all — the same rule `CreateUserPool`
         // applies to the schema it configures
         // ([`crate::state::schema_declaration_refusal`]).
         if let Some(refusal) = crate::state::schema_declaration_refusal(
+            &input.custom_attributes,
+            crate::state::SchemaWriter::Add,
+        ) {
+            return Err(invalid_parameter(refusal));
+        }
+        // A length bound a requested attribute declares bounds the LENGTH of a
+        // value the pool would store for it, so a bound above the longest value
+        // any attribute may hold is refused before the pool is read at all — the
+        // same rule `CreateUserPool` applies to the schema it configures
+        // ([`crate::state::schema_length_bound_refusal`]).
+        if let Some(refusal) = crate::state::schema_length_bound_refusal(
             &input.custom_attributes,
             crate::state::SchemaWriter::Add,
         ) {

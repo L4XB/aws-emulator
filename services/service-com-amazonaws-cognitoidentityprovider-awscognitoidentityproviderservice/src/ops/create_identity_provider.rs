@@ -212,6 +212,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .pool_mut(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
         let pool_id = pool.id.clone();
+        // An IdP identifier routes a sign-in to ONE provider, so an identifier
+        // another provider of this pool already holds is refused before the
+        // provider is inserted — the same rule `UpdateIdentityProvider` applies
+        // to the identifiers it replaces
+        // ([`crate::state::idp_identifier_owned_elsewhere`]).
+        let identifier_conflict = crate::state::idp_identifier_owned_elsewhere(
+            &pool.identity_providers,
+            input.idp_identifiers.as_deref().unwrap_or_default(),
+            &input.provider_name,
+        )
+        .map(|(identifier, owner)| {
+            crate::state::idp_identifier_conflict_message(identifier, owner)
+        });
+        if let Some(message) = identifier_conflict {
+            return Err(invalid_parameter(message));
+        }
         // This emulator holds a pool's providers in memory, so the store is
         // bounded; read the count before the slot below borrows the map.
         let stored_count = pool.identity_providers.len();
@@ -303,6 +319,17 @@ fn duplicate_provider(provider_name: &str, user_pool_id: &str) -> CreateIdentity
 fn limit_exceeded(message: String) -> CreateIdentityProviderError {
     CreateIdentityProviderErrorModeled::LimitExceededException(LimitExceededException {
         message: Some(message),
+    })
+    .into()
+}
+
+/// This operation's `InvalidParameterException`, carrying `message`.
+fn invalid_parameter(message: String) -> CreateIdentityProviderError {
+    CreateIdentityProviderErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+        // `reasonCode` is AWS's own classification of the bad parameter and this
+        // service's model documents no value for it, so nothing is invented here.
+        reason_code: None,
     })
     .into()
 }

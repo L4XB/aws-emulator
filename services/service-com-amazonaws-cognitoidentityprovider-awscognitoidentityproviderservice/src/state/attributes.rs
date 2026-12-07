@@ -1538,23 +1538,22 @@ pub fn sms_mfa_options(
 /// pool asks for NO second factor at all, or `None` when it does ask for one.
 ///
 /// An `MFAOptionType` "applies only to SMS multi-factor authentication (MFA)
-/// configurations" (that shape in this service's model), so storing one is
-/// changing the user's MFA setting — and `MfaConfiguration` "sets multi-factor
-/// authentication (MFA) to be on, off, or optional" for the whole pool, so a
-/// pool with it off has no MFA setting for a user of it to change
-/// ([`UserPool::offers_mfa`]). The sentence states exactly that and names no
-/// value from the request or from the pool.
+/// configurations" (that shape in this service's model), so submitting one of
+/// these lists is changing the user's MFA setting — and `MfaConfiguration`
+/// "sets multi-factor authentication (MFA) to be on, off, or optional" for the
+/// whole pool, so a pool with it off has no MFA setting for a user of it to
+/// change ([`UserPool::offers_mfa`]). The sentence states exactly that and names
+/// no value from the request or from the pool.
 ///
-/// An EMPTY list changes nothing — it is how a caller takes the factor away
-/// ([`User::set_sms_mfa_options`]) — so it is served whatever mode the pool is
-/// in.
+/// The SUBMITTED list does not enter the question: the call changes the setting
+/// whether it activates the factor or takes it away, so an empty list is refused
+/// on such a pool exactly as a list carrying an option is.
 ///
-/// A PURE function of the pool and the request: it writes nothing, so a request
-/// refused by it leaves the user exactly as it was.
+/// A PURE function of the pool: it writes nothing, so a request refused by it
+/// leaves the user exactly as it was.
 #[must_use]
-pub fn sms_mfa_option_pool_refusal(pool: &UserPool, requested: &[MFAOptionType]) -> Option<String> {
-    (!requested.is_empty() && !pool.offers_mfa())
-        .then(|| MFA_SETTING_WHILE_POOL_MFA_OFF_MESSAGE.to_string())
+pub fn sms_mfa_option_pool_refusal(pool: &UserPool) -> Option<String> {
+    (!pool.offers_mfa()).then(|| MFA_SETTING_WHILE_POOL_MFA_OFF_MESSAGE.to_string())
 }
 
 /// The sentence a per-user MFA setting is refused with on a pool whose MFA is
@@ -2010,6 +2009,149 @@ pub fn schema_declaration_refusal(
                 )
             })
     })
+}
+
+/// The sentence a schema write is refused with when `name`'s declared length
+/// bound is longer than `maximum` characters
+/// ([`schema_length_bound_refusal`]).
+///
+/// Amazon Cognito states that ceiling per ATTRIBUTE: the sentence's variable
+/// parts are the attribute, named as the pool's schema HOLDS it
+/// ([`stored_schema_attribute_name`]), and the maximum length its value may have
+/// ([`MAX_ATTRIBUTE_VALUE_LENGTH`]). The rejected bound is not quoted back — a
+/// bound past a maximum is longer than the maximum, so quoting it would answer a
+/// request with the request.
+#[must_use]
+pub fn schema_length_bound_too_long_message(name: &str, maximum: usize) -> String {
+    format!("Attribute {name} cannot have a length longer than {maximum}")
+}
+
+/// The refusal a requested schema earns for declaring a length bound no
+/// attribute value could ever reach, or `None` where every bound it declares
+/// sits inside that ceiling.
+///
+/// A `String` attribute's `MinLength` and `MaxLength` are "the minimum
+/// [and maximum] length of a string attribute value"
+/// (`StringAttributeConstraintsType` in this service's model), so each bounds the
+/// LENGTH of a value the pool stores for that attribute — and every such value
+/// is bounded by the model at [`MAX_ATTRIBUTE_VALUE_LENGTH`] characters,
+/// whichever attribute holds it. A bound above that ceiling would describe
+/// values the pool could never hold, so the write is refused rather than stored.
+///
+/// The ONE statement of that rule for the operations that write a pool's schema
+/// — the create that configures it and the add that grows it — judged over the
+/// bounds the request actually carries, on the constraints structure of each
+/// attribute's own data type ([`schema_attribute_constraints`]): a `Number`
+/// attribute's bounds are VALUES rather than lengths and are bounded by their
+/// own member's documented range instead.
+pub fn schema_length_bound_refusal(
+    requested: &[SchemaAttributeType],
+    writer: SchemaWriter,
+) -> Option<String> {
+    requested.iter().find_map(|attribute| {
+        let data_type = attribute
+            .attribute_data_type
+            .as_deref()
+            .unwrap_or(DEFAULT_ATTRIBUTE_DATA_TYPE);
+        if data_type == NUMBER_ATTRIBUTE_DATA_TYPE {
+            return None;
+        }
+        let constraints = attribute.string_attribute_constraints.as_ref();
+        [
+            constraints.and_then(|held| held.min_length.as_deref()),
+            constraints.and_then(|held| held.max_length.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
+        .any(declared_length_above_ceiling)
+        .then(|| {
+            schema_length_bound_too_long_message(
+                &stored_schema_attribute_name(attribute, writer),
+                MAX_ATTRIBUTE_VALUE_LENGTH,
+            )
+        })
+    })
+}
+
+/// Whether the length bound `declared` names is longer than the most characters
+/// an attribute value may carry ([`MAX_ATTRIBUTE_VALUE_LENGTH`]).
+///
+/// The bound is the NUMBER the text names ([`numeric_bound_parts`]), so two
+/// spellings of one bound answer alike and text that names no number at all is
+/// not about this rule — that is the refusal
+/// [`schema_declaration_refusal`] states. A negative bound is below the ceiling
+/// whatever it is, and a number too large for any integer this emulator holds is
+/// above it whatever its digits are.
+fn declared_length_above_ceiling(declared: &str) -> bool {
+    let Some((sign, whole, fraction)) = numeric_bound_parts(declared) else {
+        return false;
+    };
+    if sign == "-" {
+        return false;
+    }
+    let digits = match whole.trim_start_matches('0') {
+        "" => "0",
+        trimmed => trimmed,
+    };
+    let ceiling = MAX_ATTRIBUTE_VALUE_LENGTH as u128;
+    let whole = digits.parse::<u128>().unwrap_or(u128::MAX);
+    whole > ceiling
+        || (whole == ceiling
+            && fraction.is_some_and(|fraction| fraction.bytes().any(|digit| digit != b'0')))
+}
+
+/// The sentence a schema write is refused with when it declares a CUSTOM
+/// attribute of the pool as required ([`required_custom_attribute_refusal`]).
+/// Entirely fixed text, naming neither the attribute nor the pool.
+pub const REQUIRED_CUSTOM_ATTRIBUTE_MESSAGE: &str =
+    "Required custom attributes are not supported currently.";
+
+/// The refusal a requested schema earns for declaring a CUSTOM attribute of the
+/// pool as required, or `None` where it declares none.
+///
+/// `SchemaAttributeType.Required` "specifies whether a user pool attribute is
+/// required. If the attribute is required and the user doesn't provide a value,
+/// registration or sign-in will fail" (this service's model), and that
+/// precondition is one Amazon Cognito enforces only for the standard attributes
+/// a pool's schema starts from: a CUSTOM attribute of the pool cannot carry it,
+/// so a write that asks for one is refused rather than stored with the flag
+/// dropped — a pool whose schema silently differed from what the caller asked
+/// for would accept every registration the caller expected to be refused.
+///
+/// The ONE statement of that rule for the operations that write a pool's schema
+/// — the create that configures it and the add that grows it — judged over the
+/// attributes each writer would store as CUSTOM ones
+/// ([`declares_a_custom_attribute`]).
+#[must_use]
+pub fn required_custom_attribute_refusal(
+    requested: &[SchemaAttributeType],
+    writer: SchemaWriter,
+) -> Option<&'static str> {
+    requested
+        .iter()
+        .any(|attribute| {
+            attribute.required.unwrap_or(false) && declares_a_custom_attribute(attribute, writer)
+        })
+        .then_some(REQUIRED_CUSTOM_ATTRIBUTE_MESSAGE)
+}
+
+/// Whether `writer` would store `requested` as a CUSTOM attribute of the pool.
+///
+/// An ADD appends custom attributes alone — "adds additional user attributes to
+/// the user pool schema" (`AddCustomAttributes` in this service's model) — while
+/// a CREATE "can add custom attributes and modify the properties of default
+/// attributes" (`CreateUserPool.Schema`), so an entry of its schema that names a
+/// standard attribute is that attribute and every other NAMED entry is a custom
+/// one, exactly as [`stored_schema_attribute_name`] decides the name each is
+/// held under.
+fn declares_a_custom_attribute(requested: &SchemaAttributeType, writer: SchemaWriter) -> bool {
+    match writer {
+        SchemaWriter::Add => true,
+        SchemaWriter::Create => requested
+            .name
+            .as_deref()
+            .is_some_and(|name| !is_standard_attribute(name)),
+    }
 }
 
 /// The name of the constraints structure a schema attribute of `data_type`

@@ -4,6 +4,58 @@
 
 use super::*;
 
+/// The message a provider write is refused with when an `IdpIdentifiers` entry
+/// it would bind is already bound to another provider of the same pool
+/// ([`idp_identifier_owned_elsewhere`]).
+///
+/// Fixed text around two values: the identifier as the request wrote it, and the
+/// name of the provider that already holds it, read from the pool's stored
+/// providers.
+#[must_use]
+pub fn idp_identifier_conflict_message(identifier: &str, provider_name: &str) -> String {
+    format!(
+        "IdP Identifier {identifier} is already associated with a different identity provider \
+         {provider_name}"
+    )
+}
+
+/// The first of `requested`'s IdP identifiers that a provider of `providers`
+/// OTHER than `written_provider` already holds, with that provider's name — and
+/// `None` when every requested identifier is free or already this provider's
+/// own.
+///
+/// An IdP identifier is "an alternative name for an IdP that is distinct from
+/// the IdP name" (`IdpIdentifier` in this service's model) and a sign-in is
+/// routed by it ([`crate::ops::get_identity_provider_by_identifier`] resolves
+/// exactly one provider from one identifier), so an identifier bound to two
+/// providers of one pool names no provider at all: a write that would bind one
+/// already taken is refused rather than stored.
+///
+/// The ONE statement of that rule for the operations that write a provider's
+/// identifiers — the create that binds them and the update that replaces them —
+/// with the provider BEING written left out of the search, because an update
+/// that keeps an identifier the same provider already holds conflicts with
+/// nothing.
+#[must_use]
+pub fn idp_identifier_owned_elsewhere<'a>(
+    providers: &'a BTreeMap<String, IdentityProvider>,
+    requested: &'a [String],
+    written_provider: &str,
+) -> Option<(&'a str, &'a str)> {
+    requested.iter().find_map(|identifier| {
+        providers
+            .values()
+            .find(|provider| {
+                provider.provider_name != written_provider
+                    && provider
+                        .idp_identifiers
+                        .iter()
+                        .any(|held| held == identifier)
+            })
+            .map(|owner| (identifier.as_str(), owner.provider_name.as_str()))
+    })
+}
+
 /// One stored third-party identity provider of a user pool: what
 /// `CreateIdentityProvider` stored and every later read of it renders.
 #[derive(Debug, Clone)]

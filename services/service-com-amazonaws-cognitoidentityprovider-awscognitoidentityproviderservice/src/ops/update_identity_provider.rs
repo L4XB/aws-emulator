@@ -196,6 +196,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let pool = guard
             .pool_mut(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+        if !pool.identity_providers.contains_key(&input.provider_name) {
+            return Err(provider_not_found(
+                &input.provider_name,
+                &input.user_pool_id,
+            ));
+        }
+        // An IdP identifier routes a sign-in to ONE provider, so an identifier
+        // ANOTHER provider of this pool already holds is refused before
+        // anything is written — the same rule `CreateIdentityProvider` applies
+        // to the identifiers it binds, with this provider's own identifiers left
+        // out of the search ([`crate::state::idp_identifier_owned_elsewhere`]).
+        let identifier_conflict = crate::state::idp_identifier_owned_elsewhere(
+            &pool.identity_providers,
+            input.idp_identifiers.as_deref().unwrap_or_default(),
+            &input.provider_name,
+        )
+        .map(|(identifier, owner)| {
+            crate::state::idp_identifier_conflict_message(identifier, owner)
+        });
+        if let Some(message) = identifier_conflict {
+            return Err(invalid_parameter(message));
+        }
         let provider = pool
             .identity_providers
             .get_mut(&input.provider_name)

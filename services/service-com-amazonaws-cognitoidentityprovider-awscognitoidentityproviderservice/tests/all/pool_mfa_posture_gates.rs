@@ -17,10 +17,11 @@
 //!   whatever the pool's mode has become since, and reports the user's own
 //!   missing enrolment for a user that associated none.
 //! * An `MFAOptionType` "applies only to SMS multi-factor authentication (MFA)
-//!   configurations", so storing one changes the user's MFA setting:
-//!   `SetUserSettings` and `AdminSetUserSettings` store an option only while the
-//!   pool asks for a second factor at all. An empty list changes nothing, so it
-//!   is served whatever mode the pool is in.
+//!   configurations", so submitting one of these lists changes the user's MFA
+//!   setting: `SetUserSettings` and `AdminSetUserSettings` are served only while
+//!   the pool asks for a second factor at all, whatever the submitted list
+//!   carries — an empty list is refused on a pool whose MFA is off exactly as a
+//!   list carrying an option is.
 //! * An `MFAOptions.AttributeName` is judged against its declared FORM first
 //!   (`AttributeNameType` is `@length(1..32)`) and against the one attribute an
 //!   option may name second.
@@ -492,8 +493,8 @@ async fn reported_settings(emulator: &Emulator, fixture: &Fixture) -> Vec<String
 
 /// RULE: an MFA option is stored for a user only while the POOL asks for a
 /// second factor at all — a pool with its MFA off has no MFA setting for a user
-/// of it to change — and an empty list, which changes nothing, is served
-/// whatever mode the pool is in.
+/// of it to change, so the change is refused whatever the submitted list
+/// carries, an empty one included.
 #[tokio::test]
 async fn an_mfa_option_needs_the_pool_to_ask_for_a_second_factor() {
     for (index, row) in option_postures().into_iter().enumerate() {
@@ -534,16 +535,28 @@ async fn an_mfa_option_needs_the_pool_to_ask_for_a_second_factor() {
             "case {case:?}: expected the stored factors to be {expected:?}, got {reported:?}"
         );
 
-        // An EMPTY list changes nothing, so it is served whatever mode the pool
-        // is in — and leaves the user with no activated factor.
+        // An EMPTY list is the same change — it takes the factor away — so the
+        // pool's mode decides it exactly as it decides a list carrying an option:
+        // served on a pool that asks for a second factor, leaving the user with
+        // no activated factor, and refused on a pool whose MFA is off.
         for (half, (status, payload)) in ["SetUserSettings", "AdminSetUserSettings"]
             .iter()
             .zip(set_settings(&emulator, &fixture, json!([])).await)
         {
-            assert_eq!(
-                status, 200,
-                "case {case:?} on {half}: an empty list must be served, got {status} with {payload}"
-            );
+            if row.served {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?} on {half}: an empty list must be served, got {status} with \
+                     {payload}"
+                );
+            } else {
+                assert_eq!(
+                    (status, error_code(&payload), error_message(&payload)),
+                    (REFUSED, "InvalidParameterException", MFA_OFF),
+                    "case {case:?} on {half}: an empty list owes the same refusal on a pool \
+                     whose MFA is off, got {status} with {payload}"
+                );
+            }
         }
         let reported = reported_settings(&emulator, &fixture).await;
         assert!(

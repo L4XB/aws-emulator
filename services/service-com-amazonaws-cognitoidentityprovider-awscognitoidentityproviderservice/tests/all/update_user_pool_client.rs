@@ -93,13 +93,33 @@ fn error_code(payload: &Value) -> &str {
         .unwrap_or("<no __type>")
 }
 
-/// A created user pool's id.
+/// A created user pool's id. The pool is configured with one third-party
+/// identity provider, so a row can name it in `SupportedIdentityProviders`: an
+/// app client offers the providers its POOL holds, beside the built-in `COGNITO`
+/// that stands for the pool's own local users
+/// (`writes_refused_before_state_exists.rs`).
 async fn created_pool(router: &MultiServiceRouter) -> String {
-    ok(router, "CreateUserPool", &json!({ "PoolName": "update-client-pool" })).await["UserPool"]
-        ["Id"]
+    let user_pool_id = ok(
+        router,
+        "CreateUserPool",
+        &json!({ "PoolName": "update-client-pool" }),
+    )
+    .await["UserPool"]["Id"]
         .as_str()
         .expect("a minted pool id")
-        .to_string()
+        .to_string();
+    ok(
+        router,
+        "CreateIdentityProvider",
+        &json!({
+            "UserPoolId": &user_pool_id,
+            "ProviderName": "Google",
+            "ProviderType": "Google",
+            "ProviderDetails": { "client_id": "google-client-id" },
+        }),
+    )
+    .await;
+    user_pool_id
 }
 
 /// A `CreateUserPoolClient` request that sets every member `UpdateUserPoolClient`

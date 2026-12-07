@@ -530,6 +530,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // Every identity provider this app client would offer is one the POOL
+        // holds, beside the built-in name that stands for its own local users
+        // ([`crate::state::unknown_supported_identity_provider`]). Resolved
+        // against the stored pool before anything is stored, so a refused create
+        // leaves the pool with no new app client — the same question the update
+        // path asks.
+        if let Some(provider_name) = crate::state::unknown_supported_identity_provider(
+            input.supported_identity_providers.as_deref(),
+            pool,
+        ) {
+            return Err(invalid_parameter(
+                crate::state::unknown_identity_provider_message(
+                    provider_name,
+                    &input.user_pool_id,
+                ),
+            ));
+        }
+
         // This emulator holds a pool's app clients in memory, so the store is
         // bounded.
         if pool.clients.len() >= crate::state::MAX_CLIENTS_PER_POOL {

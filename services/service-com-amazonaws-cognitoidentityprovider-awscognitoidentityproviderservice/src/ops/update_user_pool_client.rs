@@ -506,6 +506,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // Every identity provider this app client would offer is one the POOL
+        // holds, beside the built-in name that stands for its own local users
+        // ([`crate::state::unknown_supported_identity_provider`]) — the same
+        // question the create path asks, resolved before anything is written, so
+        // a refused update leaves the app client exactly as it was.
+        if let Some(provider_name) = crate::state::unknown_supported_identity_provider(
+            input.supported_identity_providers.as_deref(),
+            pool,
+        ) {
+            return Err(invalid_parameter(
+                crate::state::unknown_identity_provider_message(
+                    provider_name,
+                    &input.user_pool_id,
+                ),
+            ));
+        }
+
         if !pool.clients.contains_key(&input.client_id) {
             return Err(client_not_found(guard.app_client_lookup_refusal(
                 &input.user_pool_id,

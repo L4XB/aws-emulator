@@ -8,6 +8,59 @@
 //! app client — `CreateUserPoolClient` and `UpdateUserPoolClient` — ask the same
 //! question of the same values and answer it with the same sentence.
 
+use super::*;
+
+/// The provider name every user pool serves without configuring an IdP for it:
+/// the pool's OWN directory of local users. "A list of provider names for the
+/// identity providers (IdPs) that are supported on this client ... The removal
+/// of COGNITO from this list doesn't prevent authentication operations for local
+/// users with the user pools API" (`CreateUserPoolClient.SupportedIdentityProviders`
+/// in this service's model), so it names the pool itself rather than one of its
+/// stored providers.
+pub const BUILT_IN_IDENTITY_PROVIDER: &str = "COGNITO";
+
+/// The message an app-client write is refused with when it names a supported
+/// identity provider the pool does not hold
+/// ([`unknown_supported_identity_provider`]).
+///
+/// Fixed text around two values the request carried: the provider name it listed
+/// and the pool it asked of.
+#[must_use]
+pub fn unknown_identity_provider_message(provider_name: &str, user_pool_id: &str) -> String {
+    format!("The provider {provider_name} does not exist for User Pool {user_pool_id}.")
+}
+
+/// The first entry of `requested` that names no identity provider of `pool`, and
+/// `None` when every one of them resolves.
+///
+/// `SupportedIdentityProviders` "sets the IdPs that managed login will display
+/// on the login page for your app client", named by "the names that you
+/// configured for the SAML and OIDC IdPs in your user pool"
+/// (`CreateUserPoolClient` in this service's model) — so each entry is a
+/// reference to a provider of THIS pool, resolved against the providers the pool
+/// stores, beside the built-in name that stands for the pool's own local users
+/// ([`BUILT_IN_IDENTITY_PROVIDER`]). An entry that resolves to neither names a
+/// provider no sign-in through this app client could ever reach, so the write is
+/// refused rather than stored.
+///
+/// Judged over the configuration as the caller left it, whichever operation
+/// wrote it, and against the pool's providers as they stand: a request that
+/// names no provider at all configures none and resolves nothing.
+#[must_use]
+pub fn unknown_supported_identity_provider<'a>(
+    requested: Option<&'a [String]>,
+    pool: &UserPool,
+) -> Option<&'a str> {
+    requested
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .find(|provider_name| {
+            *provider_name != BUILT_IN_IDENTITY_PROVIDER
+                && !pool.identity_providers.contains_key(*provider_name)
+        })
+}
+
 /// The message an app-client write is refused with when it turns the OAuth
 /// authorization-server features on without the configuration they rest on
 /// ([`oauth_configuration_incomplete`]). Fixed text: it names the two members the

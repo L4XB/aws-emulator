@@ -313,33 +313,43 @@ fn resolve(
     // resource-server-identifier/scope-name. Each scope must belong to a resource server
     // in your user pool. If you don't specify any scopes, Amazon Cognito authorizes the
     // scopes that are configured for the app client" (`Scopes`). So a request that asks
-    // for scopes is served only when the POOL defines every one of them, and one that
-    // asks for none falls back to the app client's stored `AllowedOAuthScopes` — a client
-    // configured with none gets a token that authorizes none.
+    // for scopes settles them from the request, and one that asks for none falls back to
+    // the app client's stored `AllowedOAuthScopes` — a client configured with none gets a
+    // token that authorizes none.
     let requested = input.scopes.as_deref().unwrap_or_default();
     let scopes = if requested.is_empty() {
         client.allowed_oauth_scopes.clone().unwrap_or_default()
     } else {
-        if requested.iter().any(|scope| !pool.defines_scope(scope)) {
-            return Err(not_authorized(INVALID_SCOPES_REQUESTED));
-        }
-        // A scope the POOL defines is still only authorizable by an app client that
-        // was PERMITTED it: "Amazon Cognito authorizes the scopes that are configured
-        // for the app client" is what a request naming none falls back to, and those
-        // configured scopes are equally the bound on what a request may name — "the
-        // ... scopes that you want to permit your app client to authorize access
-        // with" (`AllowedOAuthScopes`). So an app client permitted a subset of its
-        // pool's scopes, and one permitted none at all, is refused every scope outside
-        // that grant ([`SCOPES_NOT_GRANTED`]) rather than served a narrowed token.
-        let granted = client.allowed_oauth_scopes.as_deref().unwrap_or_default();
-        if requested
-            .iter()
-            .any(|scope| !granted.iter().any(|permitted| permitted == scope))
-        {
-            return Err(not_authorized(SCOPES_NOT_GRANTED));
-        }
         requested.to_vec()
     };
+
+    // "Each scope must belong to a resource server in your user pool" (`Scopes`), so
+    // every scope this token would authorize is resolved against the pool's resource
+    // servers AS THEY STAND when it is issued — whichever of the two the request settled
+    // them from. A scope whose resource server the pool no longer holds is one the pool
+    // defines nowhere ([`crate::state::UserPool::defines_scope`]), so the GRANT is
+    // refused rather than minting a token bearing a scope nothing could authorize: an
+    // app client's stored configuration is what it was PERMITTED, not a definition of the
+    // scopes themselves.
+    if scopes.iter().any(|scope| !pool.defines_scope(scope)) {
+        return Err(not_authorized(INVALID_SCOPES_REQUESTED));
+    }
+
+    // A scope the POOL defines is still only authorizable by an app client that
+    // was PERMITTED it: "Amazon Cognito authorizes the scopes that are configured
+    // for the app client" is what a request naming none falls back to, and those
+    // configured scopes are equally the bound on what a request may name — "the
+    // ... scopes that you want to permit your app client to authorize access
+    // with" (`AllowedOAuthScopes`). So an app client permitted a subset of its
+    // pool's scopes, and one permitted none at all, is refused every scope outside
+    // that grant ([`SCOPES_NOT_GRANTED`]) rather than served a narrowed token.
+    let granted = client.allowed_oauth_scopes.as_deref().unwrap_or_default();
+    if requested
+        .iter()
+        .any(|scope| !granted.iter().any(|permitted| permitted == scope))
+    {
+        return Err(not_authorized(SCOPES_NOT_GRANTED));
+    }
 
     Ok(Grant {
         user_pool_id: pool.id.clone(),

@@ -311,6 +311,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+        // A pool resolves the name a sign-in presents in ONE of the two ways its
+        // configuration can describe, so a create that configures both is
+        // refused before anything is built or stored
+        // ([`crate::state::alias_and_username_attributes_together`]).
+        if crate::state::alias_and_username_attributes_together(
+            input.alias_attributes.as_deref(),
+            input.username_attributes.as_deref(),
+        ) {
+            return Err(invalid_parameter(
+                crate::state::ALIAS_AND_USERNAME_ATTRIBUTES_MESSAGE.to_string(),
+            ));
+        }
+        // A CUSTOM attribute of a pool carries no required-value precondition,
+        // so a `Schema` that declares one is refused before the pool is built —
+        // the same rule `AddCustomAttributes` applies to a schema that grows
+        // after the pool exists
+        // ([`crate::state::required_custom_attribute_refusal`]).
+        if let Some(refusal) = crate::state::required_custom_attribute_refusal(
+            input.schema.as_deref().unwrap_or_default(),
+            crate::state::SchemaWriter::Create,
+        ) {
+            return Err(invalid_parameter(refusal.to_string()));
+        }
         // A pool holds at most Amazon Cognito's per-pool quota of custom
         // attributes, so a `Schema` that asks for more is refused before
         // anything is built or stored — the same quota `AddCustomAttributes`
@@ -329,6 +352,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to a schema that grows after the pool exists
         // ([`crate::state::schema_declaration_refusal`]).
         if let Some(refusal) = crate::state::schema_declaration_refusal(
+            input.schema.as_deref().unwrap_or_default(),
+            crate::state::SchemaWriter::Create,
+        ) {
+            return Err(invalid_parameter(refusal));
+        }
+        // A length bound a `Schema` entry declares bounds the LENGTH of a value
+        // the pool would store for that attribute, so a bound above the longest
+        // value any attribute may hold is refused before the pool is built — the
+        // same rule `AddCustomAttributes` applies to a schema that grows after
+        // the pool exists ([`crate::state::schema_length_bound_refusal`]).
+        if let Some(refusal) = crate::state::schema_length_bound_refusal(
             input.schema.as_deref().unwrap_or_default(),
             crate::state::SchemaWriter::Create,
         ) {

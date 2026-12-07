@@ -272,11 +272,6 @@ fn add_cases() -> Vec<AddCase> {
             ],
         },
         AddCase {
-            case: "a custom attribute asked to be required is stored not required",
-            requested: vec![json!({ "Name": "wanted", "Required": true })],
-            expected: vec![json!({ "Name": "custom:wanted", "Required": false })],
-        },
-        AddCase {
             case: "the name forms the model admits",
             requested: vec![
                 json!({ "Name": "a".repeat(20) }),
@@ -573,8 +568,9 @@ async fn a_request_the_handler_cannot_serve_is_refused_without_touching_the_sche
     // 26 attributes is one past the modelled `CustomAttributes` maximum of 25,
     // an empty list is one below its minimum of 1, an empty name is below
     // `CustomAttributeNameType`'s minimum length of 1, a 21-character name is one
-    // past its maximum of 20, and an attribute with no `Name` at all names
-    // nothing to add.
+    // past its maximum of 20, an attribute with no `Name` at all names nothing to
+    // add, and a CUSTOM attribute of a pool carries no required-value
+    // precondition for an add to declare.
     let too_many: Vec<Value> = (0..26)
         .map(|index| json!({ "Name": format!("over{index}") }))
         .collect();
@@ -587,6 +583,10 @@ async fn a_request_the_handler_cannot_serve_is_refused_without_touching_the_sche
             json!([{ "Name": "b".repeat(21) }]),
         ),
         ("an attribute with no Name", json!([{ "AttributeDataType": "String" }])),
+        (
+            "an attribute asked to be required",
+            json!([{ "Name": "wanted", "Required": true }]),
+        ),
     ];
 
     for (case, custom_attributes) in rows {

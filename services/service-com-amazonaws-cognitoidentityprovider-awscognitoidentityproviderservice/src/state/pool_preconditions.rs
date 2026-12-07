@@ -47,6 +47,40 @@ pub fn sms_configuration_missing_for_auto_verification(
         && !names_an_sms_delivery_path(sms_configuration, lambda_config)
 }
 
+/// The message a user-pool write is refused with when it configures both the
+/// attributes a user may sign in with as an alias and the attributes that stand
+/// in for a username ([`alias_and_username_attributes_together`]).
+///
+/// Entirely fixed text: the defect is that both members were set at all, so the
+/// sentence names neither the attributes the request listed nor the pool.
+pub const ALIAS_AND_USERNAME_ATTRIBUTES_MESSAGE: &str =
+    "Only one of the aliasAttributes or usernameAttributes can be set in a User pool.";
+
+/// Whether the configuration a write would leave the pool with resolves a
+/// sign-in name in BOTH of the two ways a pool can configure.
+///
+/// `AliasAttributes` names the "attributes supported as an alias for this user
+/// pool" and `UsernameAttributes` "whether a user can use an email address or
+/// phone number as a username when they sign up" (`CreateUserPool` in this
+/// service's model, both pointing at the same "Customizing sign-in attributes"
+/// guide): each member is a WHOLE answer to how the pool resolves the name a
+/// sign-in presents — an alias beside the username the user was created under,
+/// or that attribute IN PLACE of a username — so a pool configured with both at
+/// once has two incompatible resolutions and the write is refused rather than
+/// stored. A member carrying an empty list configures neither, exactly as an
+/// absent one does.
+///
+/// Both arguments are the EFFECTIVE values of the request — what the pool would
+/// hold once it is written — so the pair is judged as the caller left it.
+#[must_use]
+pub fn alias_and_username_attributes_together(
+    alias_attributes: Option<&[String]>,
+    username_attributes: Option<&[String]>,
+) -> bool {
+    !alias_attributes.unwrap_or_default().is_empty()
+        && !username_attributes.unwrap_or_default().is_empty()
+}
+
 /// The message a user-pool write is refused with when its `LambdaConfig`
 /// configures a custom sender trigger without the key the codes it hands over
 /// are encrypted under ([`custom_sender_without_kms_key`]).

@@ -1,0 +1,83 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: elasticbeanstalk.compose-environments-concurrent-launch-no-duplicate-envs elasticbeanstalk.compose-environments-creates-envs-from-versions-lifecycle elasticbeanstalk.compose-environments-insufficient-privileges-blocked elasticbeanstalk.compose-environments-insufficient-privileges-denied elasticbeanstalk.compose-environments-mismatched-application-must-fail elasticbeanstalk.e2e-compose-environments-from-templates-produces-linked-envs elasticbeanstalk.e2e-compose-environments-then-terminate-cleans-up elasticbeanstalk.e2e-compose-swap-cnames-traffic-consequence
+Issue-Shape-Id: com.amazonaws.elasticbeanstalk#AWSElasticBeanstalkService
+Issue-Key: elasticbeanstalk.compose-environments-concurrent-launch-no-duplicate-envs|_wait_env_status#22|Timeout|time.sleep(interval_s)
+Issue-Key: elasticbeanstalk.compose-environments-creates-envs-from-versions-lifecycle|_wait_all_ready#26|Timeout|time.sleep(interval_s)
+Issue-Key: elasticbeanstalk.compose-environments-insufficient-privileges-blocked|_error_code#15|AssertionError|raise AssertionError(f"expected the call to be rejected, but it succeeded and returned {result!r}")
+Issue-Key: elasticbeanstalk.compose-environments-insufficient-privileges-denied|run#14|AssertionError|raise AssertionError(
+Issue-Key: elasticbeanstalk.compose-environments-mismatched-application-must-fail|_error_code#13|AssertionError|raise AssertionError("expected ComposeEnvironments to raise a ClientError, but it succeeded")
+Issue-Key: elasticbeanstalk.e2e-compose-environments-from-templates-produces-linked-envs|_discover_composed_env_name#32|Timeout|time.sleep(interval_s)
+Issue-Key: elasticbeanstalk.e2e-compose-environments-then-terminate-cleans-up|run#31|AssertionError|assert len(env_descs) == 2, (
+Issue-Key: elasticbeanstalk.e2e-compose-swap-cnames-traffic-consequence|_wait_until#19|Timeout|time.sleep(interval_s)
+Issue-Commit: c088322033cd942eba2c009516665e1472d2b42c
+
+# elasticbeanstalk ComposeEnvironments is a successful no-op: it composes no environment and skips every version-label precondition (3 causes)
+
+> _Note: this issue was identified against the code base at commit `c088322033cd942eba2c009516665e1472d2b42c`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+ComposeEnvironments
+
+## Description
+This issue carries 3 causes, all in the elasticbeanstalk ComposeEnvironments handler (services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops/compose_environments.rs). That handler's own header declares the composition "WITHDRAWN" and the call "a successful NO-OP": past an IAM check and an existence check on ApplicationName it returns `Environments: []` and writes nothing. AWS's ComposeEnvironments is a launch operation with real preconditions, so the withdrawal turns one success path and two refusal paths into the same empty 200.
+
+Cause 1 of 3: ComposeEnvironments creates no environment at all and answers 200 with an empty Environments list.
+AWS: Smithy (services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/smithy-model/com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice.json): operation ComposeEnvironments, input ComposeEnvironmentsMessage {ApplicationName @length 1..100, GroupName @length 1..19, VersionLabels}, output EnvironmentDescriptionsMessage {Environments: EnvironmentDescriptionsList, NextToken}; documented as "Create or update a group of environments that each run a separate component of a single application. Takes a list of version labels that specify application source bundles for each of the environments to create or update. The name of each environment and other required information must be included in the source bundles in an environment manifest named env.yaml." Modeled errors: InsufficientPrivilegesException (403), TooManyEnvironmentsException (400). Recorded behavior: AWS accepts the call with 200 and, for each resolvable version label, creates ONE environment named by that version's env.yaml manifest (EnvironmentName, optionally suffixed with -<GroupName> when the manifest name ends in '+'), with the SolutionStack, Tier and option settings the manifest states; the environments go Launching -> Ready and are first-class afterwards (DescribeEnvironments lists them, DescribeEvents records their launch, TerminateEnvironment terminates them individually, SwapEnvironmentCNAMEs can swap them). The environments may be returned in the ComposeEnvironments response or become visible through DescribeEnvironments a moment later.
+Emulator: the 200 response body is always `{"Environments": []}` (content-length 302) and no state is written — the handler comments state that no environment is created or updated, no version is resolved, no CNAME prefix is reserved and no event is recorded. DescribeEnvironments for the application keeps returning [] indefinitely, so every check that waits for a composed environment either asserts on the empty list or exhausts its poll and the harness cap.
+Why: a client that launches a multi-component application with ComposeEnvironments (the documented way to launch from env.yaml manifests) sees success and then has nothing: no environment to wait on, no events, nothing to terminate. Orchestration built on it reports a completed deploy over zero running components, and any later step (swap CNAMEs, terminate, read the composed environment's settings) fails or silently operates on nothing.
+Fix: the ComposeEnvironments handler and the environment state it should write — resolve each VersionLabel to its application version and env.yaml manifest (the reader already exists as crate::state::environment_manifest / crate::state::composed_environment_name), create one environment per manifest under the named application with the manifest's name/group suffix, solution stack, tier and option settings, record the launch events, and return those EnvironmentDescriptions. Failing checks: elasticbeanstalk.e2e-compose-environments-then-terminate-cleans-up (asserts 2 composed environments, got [], with the full empty ComposeEnvironments response in the message), elasticbeanstalk.compose-environments-insufficient-privileges-denied ("ComposeEnvironments did not materialize the composed environment within 300s of the call"), and the four checks that exhaust their poll waiting for the environments: elasticbeanstalk.compose-environments-creates-envs-from-versions-lifecycle, elasticbeanstalk.compose-environments-concurrent-launch-no-duplicate-envs, elasticbeanstalk.e2e-compose-environments-from-templates-produces-linked-envs, elasticbeanstalk.e2e-compose-swap-cnames-traffic-consequence.
+
+Cause 2 of 3: ComposeEnvironments accepts VersionLabels that resolve to no application version of the named application, instead of refusing the call.
+AWS: recorded behavior only (the model declares only InsufficientPrivilegesException and TooManyEnvironmentsException for this operation; MissingParameter is the query-protocol client error AWS returns here). AWS filters the requested VersionLabels to the versions of ApplicationName; when that leaves none — the label belongs to a different application, or does not exist at all — the call is refused with HTTP 400, error code `MissingParameter` and message `No valid application version found.` (fixed text, no variable part), and no environment is created. This is independent of authorization: a fully privileged caller gets the same refusal for a bogus label.
+Emulator: the handler validates only that ApplicationName names an application of the account (crate::state::COMPOSE_MISSING_APPLICATION_MESSAGE); VersionLabels "resolve to no source bundle" and decide nothing, so a call carrying a nonexistent or foreign version label returns 200 with `{"Environments": []}`.
+Why: a client cannot tell a rejected compose from a compose that did nothing — both are an empty 200 — so a typo'd or cross-application version label is reported as a successful launch, and error handling that branches on MissingParameter never runs.
+Fix: the ComposeEnvironments handler's input validation, after the application is resolved and before any composition: resolve each VersionLabel against the named application's versions and, when none resolve, return 400 MissingParameter with AWS's fixed message. Failing checks: elasticbeanstalk.compose-environments-mismatched-application-must-fail ("expected ComposeEnvironments to raise a ClientError, but it succeeded" for app_a + app_b's version label), elasticbeanstalk.compose-environments-insufficient-privileges-blocked (its full-privilege positive control: "expected the call to be rejected, but it succeeded and returned {'Environments': [], ... 'HTTPStatusCode': 200 ...}" for a bogus version label; the restricted-caller AccessDenied assertion before it passes).
+
+Cause 3 of 3: ComposeEnvironments accepts an application version of the named application that has not finished processing, instead of refusing it.
+AWS: recorded behavior only. A version label that does belong to ApplicationName but whose status is not PROCESSED is refused with HTTP 400, error code `ConfigurationValidationException` and message `ApplicationVersion <VersionLabel> has not been successfully processed. Current status: <STATUS>` — the fixed text is "ApplicationVersion ", " has not been successfully processed. Current status: "; the variable parts are the requested version label from the request and the version's status from state (UNPROCESSED in the recording). No environment is created. This refusal is distinct from Cause 2's MissingParameter, which is what makes the cross-application case a scoping refusal rather than a processing one.
+Emulator: the version label is never resolved at all, so its processing status is never consulted and the call returns the same empty 200.
+Why: a client that composes immediately after CreateApplicationVersion without waiting for PROCESSED gets "success" and no environment, instead of the explicit precondition error that tells it to wait; the two different failure reasons (wrong application vs not yet processed) are indistinguishable.
+Fix: the same input-validation step in the ComposeEnvironments handler, after a label resolves to a version of the application: refuse a non-PROCESSED version with 400 ConfigurationValidationException and the message above. Failing check: elasticbeanstalk.compose-environments-mismatched-application-must-fail (its contrast control at the second compose call; the check currently stops at Cause 2's assertion, so this rule must be re-replayed with that check once Cause 2 is fixed).
+
+Related but not covering: the open issues 20261205T181609Z-elasticbeanstalk-4-net-new-causes-environment-cname-endpointurl.md and 20261107T192913Z-elasticbeanstalk-elastic-beanstalk-environments-have-no-data-plane-endpointurl.md concern the CNAME/EndpointURL a Ready environment publishes and the absence of an environment data plane; none of them concerns ComposeEnvironments composing nothing or skipping its version-label preconditions, and none carries these checks.
+
+Traces: the eight failing behavioral checks listed per cause above.
+
+## Evidence
+Behavioral suite simparity-behavioral-aws-v1 replayed against the emulator built from this checkout: 150/184 passed; elasticbeanstalk 144/175 (31 failed, of which these 8 are not owned by an existing issue).
+
+[mismatch] elasticbeanstalk.e2e-compose-environments-then-terminate-cleans-up
+  File "check_elasticbeanstalk_e2e_compose_environments_then_terminate_cleans_up.py", line 84, in run
+    assert len(env_descs) == 2, (
+  AssertionError: expected 2 composed environments, got []; stack='64bit Amazon Linux 2023 v4.7.0 running Python 3.14'; full ComposeEnvironments response={'Environments': [], 'ResponseMetadata': {..., 'HTTPStatusCode': 200, 'HTTPHeaders': {'content-type': 'text/xml', 'content-length': '302', ...}}}
+
+[mismatch] elasticbeanstalk.compose-environments-insufficient-privileges-denied
+  AssertionError: ComposeEnvironments did not materialize the composed environment within 300s of the call (or the run's remaining time) for application 'sim2real-ebip-app-...'
+
+[mismatch] elasticbeanstalk.compose-environments-mismatched-application-must-fail
+  File "...", line 71, in _error_code
+  AssertionError: expected ComposeEnvironments to raise a ClientError, but it succeeded
+  (expected: code 'MissingParameter', message 'No valid application version found.')
+
+[mismatch] elasticbeanstalk.compose-environments-insufficient-privileges-blocked
+  File "...", line 78, in _error_code
+  AssertionError: expected the call to be rejected, but it succeeded and returned {'Environments': [], 'ResponseMetadata': {..., 'HTTPStatusCode': 200, ...}}
+  (expected for a full-privilege caller with a nonexistent version label: code 'MissingParameter', message 'No valid application version found.')
+
+[mismatch] elasticbeanstalk.compose-environments-creates-envs-from-versions-lifecycle — Check timed out after 60.0s (polls for one environment per env.yaml manifest reaching Ready; none ever appears)
+[mismatch] elasticbeanstalk.compose-environments-concurrent-launch-no-duplicate-envs — Check timed out after 60.0s (polls for the single converged composed environment)
+[mismatch] elasticbeanstalk.e2e-compose-environments-from-templates-produces-linked-envs — Check timed out after 60.0s (polls for <manifest-prefix>-<group-name> reaching Ready)
+[mismatch] elasticbeanstalk.e2e-compose-swap-cnames-traffic-consequence — Check timed out after 60.0s (polls for the two composed environments before swapping)
+
+Source evidence (same checkout): services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops/compose_environments.rs lines 3-30 declare the composition WITHDRAWN and the call "a successful NO-OP"; lines 198-218 validate only ApplicationName; lines 224-232 return `environments: Some(Vec::new()), next_token: None` unconditionally. No code path reads VersionLabels.
+
+Expected (AWS): 200 with one EnvironmentDescription per resolvable version label and real environments created; 400 MissingParameter 'No valid application version found.' when no requested label belongs to the application; 400 ConfigurationValidationException 'ApplicationVersion <label> has not been successfully processed. Current status: <STATUS>' for a non-PROCESSED version.
+Actual (emulator): 200 with Environments: [] and no state change in all three situations.
+
+## Steps to Reproduce
+1. Clone the repo and boot the emulator built from this checkout.
+2. Cause 1: elasticbeanstalk CreateApplication, then CreateApplicationVersion with Process=true for a source bundle whose env.yaml names an environment and a solution stack (upload the zip to the bucket from CreateStorageLocation); wait for the version status PROCESSED. Call ComposeEnvironments(ApplicationName=<app>, VersionLabels=[<label>]). The 200 response carries Environments: [] and DescribeEnvironments(ApplicationName=<app>) keeps returning [] — AWS creates the environment named by the manifest and takes it Launching -> Ready. Replay elasticbeanstalk.e2e-compose-environments-then-terminate-cleans-up and elasticbeanstalk.compose-environments-insufficient-privileges-denied to confirm; the four compose checks that merely poll (compose-environments-creates-envs-from-versions-lifecycle, compose-environments-concurrent-launch-no-duplicate-envs, e2e-compose-environments-from-templates-produces-linked-envs, e2e-compose-swap-cnames-traffic-consequence) stop timing out once environments materialize.
+3. Cause 2: create applications A and B, create a version label under B, then call ComposeEnvironments(ApplicationName=A, VersionLabels=[<B's label>]) with a fully privileged caller. The emulator answers 200 Environments: []; AWS answers 400 MissingParameter 'No valid application version found.'. The same holds for a label that exists nowhere. Replay elasticbeanstalk.compose-environments-mismatched-application-must-fail and elasticbeanstalk.compose-environments-insufficient-privileges-blocked.
+4. Cause 3: create a version under A without waiting for processing (status UNPROCESSED) and call ComposeEnvironments(ApplicationName=A, VersionLabels=[<that label>]). The emulator answers 200 Environments: []; AWS answers 400 ConfigurationValidationException 'ApplicationVersion <label> has not been successfully processed. Current status: UNPROCESSED'. Re-replay elasticbeanstalk.compose-environments-mismatched-application-must-fail, which reaches this contrast control only after Cause 2 is fixed.

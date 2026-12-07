@@ -169,17 +169,15 @@ fn apply_patch(entry: &mut RestApiEntry, patch: &Patch) -> Result<(), PatchFailu
             patch_bool(&mut entry.disable_execute_api_endpoint, patch)
         }
         // A patch `value` is a bare string on the wire, so an enum-typed member's value
-        // set is checked here rather than by the boundary validator. `securityPolicy`
-        // carries its own refusal sentence; see `patch_security_policy`.
-        "apiKeySource" => {
-            patch_enum_string(&mut entry.api_key_source, patch, API_KEY_SOURCE_TYPE_VALUES)
-        }
+        // set is checked here rather than by the boundary validator. `apiKeySource`,
+        // `securityPolicy` and `endpointAccessMode` each carry their own refusal sentence;
+        // see `patch_api_key_source`, `patch_security_policy` and
+        // `patch_endpoint_access_mode`.
+        "apiKeySource" => crate::state::patch_api_key_source(&mut entry.api_key_source, patch),
         "securityPolicy" => patch_security_policy(&mut entry.security_policy, patch),
-        "endpointAccessMode" => patch_enum_string(
-            &mut entry.endpoint_access_mode,
-            patch,
-            ENDPOINT_ACCESS_MODE_VALUES,
-        ),
+        "endpointAccessMode" => {
+            crate::state::patch_endpoint_access_mode(&mut entry.endpoint_access_mode, patch)
+        }
         "minimumCompressionSize" => crate::state::patch_optional_i32_checked(
             &mut entry.minimum_compression_size,
             patch,

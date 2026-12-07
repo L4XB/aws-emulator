@@ -25,7 +25,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_apigateway_backplanecontrolservice::ops::types::{
-    API_KEY_SOURCE_TYPE_VALUES, ROUTING_MODE_VALUES, SECURITY_POLICY_VALUES,
+    IP_ADDRESS_TYPE_VALUES, ROUTING_MODE_VALUES, SECURITY_POLICY_VALUES,
 };
 use service_com_amazonaws_apigateway_backplanecontrolservice::state::INVALID_SECURITY_POLICY;
 
@@ -222,7 +222,8 @@ async fn a_member_with_no_sentence_of_its_own_keeps_the_generic_refusal() {
 
     // One enum-typed member per resource that the service has no condition-specific
     // sentence for: its refusal still names the path, the values it would have taken and
-    // the rejected value.
+    // the rejected value. (`apiKeySource` is NOT one of them: API Gateway words that
+    // member's own sentence, pinned in the `patch_enum_member_sentences` suite.)
     let members: Vec<(&str, &str, &str, &[&str])> = vec![
         (
             "domain name",
@@ -232,9 +233,9 @@ async fn a_member_with_no_sentence_of_its_own_keeps_the_generic_refusal() {
         ),
         (
             "rest api",
-            "/apiKeySource",
-            "COOKIE",
-            API_KEY_SOURCE_TYPE_VALUES,
+            "/endpointConfiguration/ipAddressType",
+            "IPV8",
+            IP_ADDRESS_TYPE_VALUES,
         ),
     ];
 

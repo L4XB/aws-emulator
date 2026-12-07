@@ -5,7 +5,8 @@ use super::{
     echo_held_to, rendered_blob, rendered_declared_structure, rendered_entries, rendered_map,
     rendered_map_in_key_order, rendered_record, rendered_sequence, rendered_structure,
     unanchored, unanchored_dropping_the_wrapping_group, unanchored_grouping_alternation,
-    unanchored_keeping_inner_anchors, unanchored_unless_published_as_declared, Composite,
+    unanchored_keeping_a_pair_the_expression_needs, unanchored_keeping_inner_anchors,
+    unanchored_unless_published_as_declared, Composite,
     RenderedChild, Submitted, SubmittedEcho,
     SubmittedValues, MAX_RECORDED_BYTES, MAX_RECORDED_DEPTH, MAX_RECORDED_LEAVES,
     MAX_RECORDED_RENDERED_BYTES, MAX_RECORDED_RENDERINGS, MAX_RENDERED_CHILDREN,
@@ -1619,6 +1620,64 @@ fn the_inner_anchor_rendering_declines_the_drop_for_a_self_anchored_expression()
             actual, stated,
             "case {case:?}: expected unanchored_keeping_inner_anchors {stated:?}, got \
                  {actual:?}"
+        );
+    }
+}
+
+/// RULE: [`super::unanchored_keeping_a_pair_the_expression_needs`] drops the pair only
+/// where the expression inside it still states a requirement when it is sought anywhere in
+/// a value: it declines the drop for an expression that anchors itself (the reading beside
+/// it), for one that alternates at its top level, and for one that can match no characters
+/// at all — the last being the case the reading beside it would drop.
+///
+/// The rows span what the rule generalises over: the forms of "matches nothing at all" a
+/// model spells (a `*` quantifier, a `?` atom, an empty alternative, a `{0,n}` bound, and a
+/// branch of an alternation inside a group that can match nothing), the plain whole-value
+/// expressions the pair IS dropped from, the half-anchored forms no rendering may touch, a
+/// self-anchored alternation, a trailing escaped dollar, and an expression that is not a
+/// regular expression at all.
+#[test]
+fn the_needed_pair_rendering_declines_the_drop_where_the_expression_states_nothing() {
+    // (case, the model's pattern, what the rendering states)
+    let rows: [(&str, &str, &str); 15] = [
+        ("a plain whole-value pattern", r"^[1-5]\d\d$", r"[1-5]\d\d"),
+        ("a one-or-more quantifier", "^[a-z]+$", "[a-z]+"),
+        ("an alternation already inside a group", "^(a|b)$", "(a|b)"),
+        // The forms that can match NO characters, which state nothing once unanchored.
+        (
+            "a group alternating over a branch that can match nothing",
+            r"^([1-5]\d\d|\*|\s*)$",
+            r"^([1-5]\d\d|\*|\s*)$",
+        ),
+        ("a zero-or-more quantifier", "^[a-z]*$", "^[a-z]*$"),
+        ("an optional atom", "^a?$", "^a?$"),
+        ("an empty alternative inside a group", "^(a|)$", "^(a|)$"),
+        ("a bound whose minimum is zero", "^[0-9]{0,3}$", "^[0-9]{0,3}$"),
+        // The cases the reading beside this one already declines.
+        ("a bare top-level alternation", "^a|b$", "^a|b$"),
+        (
+            "branches anchored individually, sharing the outer pair",
+            "^a$|^b$",
+            "^a$|^b$",
+        ),
+        ("anchored at the start only", "^abc", "^abc"),
+        ("anchored at the end only", "abc$", "abc$"),
+        ("no anchors at all", "[0-9]+", "[0-9]+"),
+        (
+            "a trailing escaped dollar, which is a literal and no anchor",
+            r"^cost\$$",
+            r"cost\$",
+        ),
+        // Nothing is known about what an unreadable expression rejects, so its pair stays.
+        ("an expression that is not a regular expression", "^[a-z$", "^[a-z$"),
+    ];
+
+    for (case, pattern, stated) in rows {
+        let actual = unanchored_keeping_a_pair_the_expression_needs(pattern);
+        assert_eq!(
+            actual, stated,
+            "case {case:?}: expected unanchored_keeping_a_pair_the_expression_needs \
+             {stated:?}, got {actual:?}"
         );
     }
 }

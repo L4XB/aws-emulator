@@ -28,13 +28,19 @@
 //!    exception: it is named by its own member name alone, with no root at all, because it
 //!    was never read out of the document the input shape describes; see
 //!    [`binds_to_the_uri`].
-//! 2. **A `@pattern` is emitted without the whole-value anchors.** The public Smithy
-//!    model writes AWS's implicit whole-value match as an explicit `^…$` pair
+//! 2. **A `@pattern` is emitted without the whole-value anchors, as long as the
+//!    expression without them still rejects something.** The public Smithy model writes
+//!    AWS's implicit whole-value match as an explicit `^…$` pair
 //!    (`smithy_query(query="shape", shape="com.amazonaws.apigateway#StatusCode")` gives
-//!    `^[1-5]\d\d$`); the service emits the expression itself, `[1-5]\d\d`. The pair is
+//!    `^[1-5]\d\d$`); the service emits the expression itself, `[1-5]\d\d`. An expression
+//!    that can match NO characters at all is the exception — it is found inside every
+//!    value, so unanchored it would state no requirement — and such a pattern is stated as
+//!    the model declares it, anchors included (`DocumentationPartLocationStatusCode`'s
+//!    `^([1-5]\d\d|\*|\s*)$`, whose `\s*` branch matches the empty value). The pair is
 //!    dropped from the RENDERING only — the check still runs the model's own pattern.
-//! 3. **An enum value set is listed in the order the service declares the enum in**,
-//!    which is not always the order the public model lists (see [`DECLARED_VALUE_SETS`]).
+//! 3. **An enum value set is listed in the order the service's own validator holds the
+//!    set in**, which is a fixed permutation of the order the public model declares it in
+//!    (see [`declared_order`]).
 //!
 //! Status (400) is the framework's own choice for a constraint failure and is left
 //! alone; the error code and the constructed sentence are this service's.
@@ -87,78 +93,6 @@ const SELF_VALIDATED_MEMBERS: [(&str, &str, &str); 1] = [(
     "type",
     crate::ops::create_authorizer::INVALID_AUTHORIZER_TYPE,
 )];
-
-/// The enums of this service whose value set the recordings show in an order the public
-/// Smithy model does not list it in.
-///
-/// `PatchOperation$op` targets `com.amazonaws.apigateway#Op`, which
-/// `smithy_query(query="shape", shape="com.amazonaws.apigateway#Op")` declares as
-/// `[add, remove, replace, move, copy, test]`, and `PutRestApiRequest$mode` targets
-/// `com.amazonaws.apigateway#PutMode`, declared `[merge, overwrite]`. Every recorded
-/// refusal of an invalid `op` — on `UpdateDocumentationVersion`, on `UpdateRestApi` and on
-/// `UpdateApiKey`, three different operations — and the recorded refusal of an invalid
-/// `mode` list their sets as below instead, as does the recorded refusal of an invalid
-/// `type` on `PutIntegration`, whose `com.amazonaws.apigateway#IntegrationType` the public
-/// model declares `[HTTP, AWS, MOCK, HTTP_PROXY, AWS_PROXY]`. The order is therefore a
-/// property of the ENUM
-/// SHAPE (the order the service's own model declares its values in), not of any one
-/// request, and is recorded as such: a value set is rendered in the service's declared
-/// order, which for every other enum of this service is the order the public model
-/// preserves.
-const DECLARED_VALUE_SETS: [&[&str]; 8] = [
-    &["add", "remove", "move", "test", "replace", "copy"],
-    &["overwrite", "merge"],
-    &["HTTP", "MOCK", "AWS_PROXY", "HTTP_PROXY", "AWS"],
-    // `EndpointConfiguration$types`' element shape, `com.amazonaws.apigateway#EndpointType`,
-    // which the public model declares `[REGIONAL, EDGE, PRIVATE]`
-    // (`smithy_query(query="shape", shape="com.amazonaws.apigateway#EndpointType")`); the
-    // recorded refusals of an out-of-enum `types` element on `CreateRestApi` list it as
-    // below.
-    &["PRIVATE", "EDGE", "REGIONAL"],
-    // `CreateRestApi$apiKeySource`'s shape, `com.amazonaws.apigateway#ApiKeySourceType`, which
-    // the public model declares `[HEADER, AUTHORIZER]`
-    // (`smithy_query(query="shape", shape="com.amazonaws.apigateway#ApiKeySourceType")`); the
-    // recorded refusal of an out-of-enum `apiKeySource` lists it as below — read from the
-    // `ResourceStatusReason` a CloudFormation stack's `AWS::ApiGateway::RestApi` carries when
-    // its declared `ApiKeySourceType` is outside the set, which quotes this service's own
-    // sentence (in the behavioral corpus `simparity-behavioral-aws-v1`, check
-    // `apigateway__cloudformation.deploy-cfn-apigateway-restapi-invalid-apikeysourcetype-\
-    // rejected`).
-    &["AUTHORIZER", "HEADER"],
-    // `IntegrationResponse$contentHandling`'s shape,
-    // `com.amazonaws.apigateway#ContentHandlingStrategy`, which the public model declares
-    // `[CONVERT_TO_BINARY, CONVERT_TO_TEXT]` (`smithy_query(query="shape",
-    // shape="com.amazonaws.apigateway#ContentHandlingStrategy")`); the recorded refusal of
-    // an out-of-enum `contentHandling` on `PutIntegrationResponse` lists it as below.
-    &["CONVERT_TO_TEXT", "CONVERT_TO_BINARY"],
-    // `DocumentationPartLocation$type`'s shape,
-    // `com.amazonaws.apigateway#DocumentationPartType`, which the public model declares
-    // `[API, AUTHORIZER, MODEL, RESOURCE, METHOD, PATH_PARAMETER, QUERY_PARAMETER,
-    // REQUEST_HEADER, REQUEST_BODY, RESPONSE, RESPONSE_HEADER, RESPONSE_BODY]`
-    // (`smithy_query(query="shape",
-    // shape="com.amazonaws.apigateway#DocumentationPartType")`); the recorded refusal of an
-    // out-of-enum `location.type` on `CreateDocumentationPart` lists it as below.
-    &[
-        "RESPONSE_BODY",
-        "RESPONSE",
-        "METHOD",
-        "MODEL",
-        "AUTHORIZER",
-        "RESPONSE_HEADER",
-        "RESOURCE",
-        "PATH_PARAMETER",
-        "REQUEST_BODY",
-        "QUERY_PARAMETER",
-        "API",
-        "REQUEST_HEADER",
-    ],
-    // `GetDocumentationPartsRequest$locationStatus`' shape,
-    // `com.amazonaws.apigateway#LocationStatusType`, which the public model declares
-    // `[DOCUMENTED, UNDOCUMENTED]` (`smithy_query(query="shape",
-    // shape="com.amazonaws.apigateway#LocationStatusType")`); the recorded refusal of an
-    // out-of-enum `locationStatus` on `GetDocumentationParts` lists it as below.
-    &["UNDOCUMENTED", "DOCUMENTED"],
-];
 
 /// This service's wording for the violations the framework found on `operation`'s
 /// request, or `None` when there are none to word.
@@ -354,108 +288,46 @@ fn binds_to_the_uri(input_schema: &Schema, violation_path: &str) -> bool {
     })
 }
 
-/// A violated constraint as this service renders it: a pattern without its whole-value
-/// anchors, an enum value set in the service's declared order, and every other class
+/// A violated constraint as this service renders it: a pattern without the whole-value
+/// anchors the model adds, except where the expression inside them would then state nothing
+/// at all; an enum value set in the order the service lists it; and every other class
 /// exactly as the framework renders it.
+///
+/// Both renderings are the shared crate's, called rather than restated
+/// (`service_common::validation`'s staged home for the `@pattern` rendering and
+/// `service_common::validation_message`'s for the value-set order), so this service states
+/// them exactly as every other service recorded stating the same dialect does.
 fn as_rendered(kind: &ViolationKind) -> ViolationKind {
     match kind {
-        ViolationKind::Pattern(regex) => ViolationKind::Pattern(unanchored(regex)),
+        ViolationKind::Pattern(regex) => ViolationKind::Pattern(
+            ::service_common::validation::unanchored_keeping_a_pair_the_expression_needs(regex),
+        ),
         ViolationKind::EnumValue(values) => ViolationKind::EnumValue(declared_order(values)),
         other => other.clone(),
     }
 }
 
-/// `regex` without the whole-value anchors the public model adds to express the match
-/// AWS's own pattern makes implicitly.
+/// `values` in the order this service LISTS them, which is not the order the model
+/// declares them in.
 ///
-/// MIGRATION NOTE, as `services/common/src/validation.rs` asks of anything that inlines
-/// this rule again: that module's docs ("Still to migrate here") name the unanchored
-/// `@pattern` rendering as one of three parts of a validation message that are the same
-/// for every service and belong there, carried inlined in ~24 service crates today
-/// (`grep -rln 'fn unanchored' services/*/src`). This is a 25th copy, pinned by this
-/// service's own recordings, and is to be DELETED by the change that owns that
-/// migration rather than copied again. Which values a value set lists, and in which
-/// order, stays here: that is this service's dialect.
+/// The set is stated as the front door's own validator holds it rather than as the model
+/// spells it out — a hash table keyed on each value's own text, walked bucket by bucket —
+/// which is `service_common::validation_message::hashed_enum_order`, THE home for that
+/// order; this service wires it in for EVERY enum of its model rather than for a table of
+/// them, because the order belongs to the enumerated type and is computed from the declared
+/// values themselves.
 ///
-/// The pair is dropped only when BOTH ends carry it AND the pair WRAPS the whole
-/// expression: a `^` alone, or a `$` alone, is an expression anchored at one end — a
-/// different expression, not an anchored spelling of this one — and in an alternation
-/// (`^a$|^b$`, `^a|b$`) the outer `^` and `$` govern only their own branch, so dropping
-/// them would state an expression the service never evaluated. Both are emitted
-/// verbatim. A `$` that is ESCAPED is a literal dollar, not an anchor, so it stays.
-fn unanchored(regex: &str) -> String {
-    let Some(body) = regex.strip_prefix('^') else {
-        return regex.to_string();
-    };
-    match body.strip_suffix('$') {
-        Some(inner) if !ends_with_escape(inner) && wraps_whole_expression(inner) => {
-            inner.to_string()
-        }
-        _ => regex.to_string(),
-    }
-}
-
-/// Whether a `^`/`$` pair around `text` anchors the WHOLE expression, which is what a
-/// whole-value pattern's pair does.
-///
-/// It does not when `text` carries an anchor of its own (so the outer pair belongs to
-/// the branches of an alternation, `^a$|^b$`), nor when `text` alternates at the top
-/// level (`^a|b$`, where the `^` governs only the first branch and the `$` only the
-/// last). A `^`, `$` or `|` inside a character class is a literal or a negation marker
-/// rather than an anchor or an alternation, and one inside a group alternates only
-/// within that group (`^(a|b)$` IS wrapped), so the scan tracks class and group
-/// context. Escapes are honoured throughout.
-fn wraps_whole_expression(text: &str) -> bool {
-    let mut escaped = false;
-    let mut in_class = false;
-    let mut depth = 0_usize;
-    for character in text.chars() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match character {
-            '\\' => escaped = true,
-            '[' if !in_class => in_class = true,
-            ']' if in_class => in_class = false,
-            _ if in_class => {}
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            '^' | '$' => return false,
-            '|' if depth == 0 => return false,
-            _ => {}
-        }
-    }
-    true
-}
-
-/// Whether `text` ends in an escape — an odd number of trailing backslashes, so the
-/// character that followed them was escaped.
-fn ends_with_escape(text: &str) -> bool {
-    text.chars().rev().take_while(|c| *c == '\\').count() % 2 == 1
-}
-
-/// `values` in the order the service declares the enum they came from.
-///
-/// A value set is identified by the values it holds (a runtime `Violation` carries the
-/// set, not the shape it came from), so the enums this service declares in an order the
-/// public model does not list are recognised by their own value sets. Every other value
-/// set is already in its declared order and is passed through.
+/// That it is this service's order too is what the recordings show twelve times over: the
+/// recorded refusals of twelve different enums — two-, three-, five-, six-, twelve- and
+/// twenty-one-valued, on nine operations, three of them sets whose values collide in a
+/// bucket and so depend on the declared sequence — each state exactly the order this
+/// produces, and the unit test below pins every one of them against the model's own
+/// declaration order.
 fn declared_order(values: &[String]) -> Vec<String> {
-    for declared in DECLARED_VALUE_SETS {
-        if is_set_of(values, declared) {
-            return declared.iter().map(|value| (*value).to_string()).collect();
-        }
-    }
-    values.to_vec()
-}
-
-/// Whether `values` holds exactly the values `expected` does, in any order.
-fn is_set_of(values: &[String], expected: &[&str]) -> bool {
-    values.len() == expected.len()
-        && expected
-            .iter()
-            .all(|wanted| values.iter().any(|value| value == wanted))
+    ::service_common::validation_message::hashed_enum_order(values)
+        .into_iter()
+        .map(str::to_string)
+        .collect()
 }
 
 #[cfg(test)]
@@ -465,6 +337,204 @@ mod tests {
     //! `tests/all/validation_message_rules.rs`.
 
     use super::*;
+
+    /// Every enum value set a refusal of this service is RECORDED stating, as the order the
+    /// public model declares the values in and the order AWS listed them in.
+    ///
+    /// The declared order of each is `smithy_query(query="shape",
+    /// shape="com.amazonaws.apigateway#<Enum>")`. The listed order is the recorded refusal
+    /// of a value outside that enum: `Op` on `UpdateDocumentationVersion`, `UpdateRestApi`
+    /// and `UpdateApiKey` (three operations, one order), `EndpointType` on an
+    /// `endpointConfiguration.types` element of `CreateRestApi`, `PutMode` on `PutRestApi`,
+    /// `IntegrationType` and `ResponseTransferMode` on `PutIntegration`, `ApiKeySourceType`
+    /// on `CreateRestApi` (read from the `ResourceStatusReason` a CloudFormation stack's
+    /// `AWS::ApiGateway::RestApi` carries when its declared key source is outside the set,
+    /// which quotes this service's own sentence), `ContentHandlingStrategy` on
+    /// `PutIntegrationResponse`, `DocumentationPartType` on `CreateDocumentationPart`,
+    /// `LocationStatusType` on `GetDocumentationParts`, `EndpointAccessMode` on
+    /// `CreateRestApi`, `QuotaPeriodType` on `CreateUsagePlan`, and `GatewayResponseType` on
+    /// `DeleteGatewayResponse` and `GetGatewayResponse` (two operations, one order).
+    ///
+    /// Written out rather than read from the crate, so a change to the rendering is caught
+    /// here rather than followed.
+    const RECORDED_VALUE_SET_ORDERS: [(&str, &[&str], &[&str]); 12] = [
+        (
+            "Op",
+            &["add", "remove", "replace", "move", "copy", "test"],
+            &["add", "remove", "move", "test", "replace", "copy"],
+        ),
+        (
+            "EndpointType",
+            &["REGIONAL", "EDGE", "PRIVATE"],
+            &["PRIVATE", "EDGE", "REGIONAL"],
+        ),
+        ("PutMode", &["merge", "overwrite"], &["overwrite", "merge"]),
+        (
+            "IntegrationType",
+            &["HTTP", "AWS", "MOCK", "HTTP_PROXY", "AWS_PROXY"],
+            &["HTTP", "MOCK", "AWS_PROXY", "HTTP_PROXY", "AWS"],
+        ),
+        (
+            "ApiKeySourceType",
+            &["HEADER", "AUTHORIZER"],
+            &["AUTHORIZER", "HEADER"],
+        ),
+        (
+            "ContentHandlingStrategy",
+            &["CONVERT_TO_BINARY", "CONVERT_TO_TEXT"],
+            &["CONVERT_TO_TEXT", "CONVERT_TO_BINARY"],
+        ),
+        (
+            "LocationStatusType",
+            &["DOCUMENTED", "UNDOCUMENTED"],
+            &["UNDOCUMENTED", "DOCUMENTED"],
+        ),
+        (
+            "EndpointAccessMode",
+            &["BASIC", "STRICT"],
+            &["STRICT", "BASIC"],
+        ),
+        (
+            "ResponseTransferMode",
+            &["BUFFERED", "STREAM"],
+            &["STREAM", "BUFFERED"],
+        ),
+        (
+            "QuotaPeriodType",
+            &["DAY", "WEEK", "MONTH"],
+            &["MONTH", "WEEK", "DAY"],
+        ),
+        (
+            "DocumentationPartType",
+            &[
+                "API",
+                "AUTHORIZER",
+                "MODEL",
+                "RESOURCE",
+                "METHOD",
+                "PATH_PARAMETER",
+                "QUERY_PARAMETER",
+                "REQUEST_HEADER",
+                "REQUEST_BODY",
+                "RESPONSE",
+                "RESPONSE_HEADER",
+                "RESPONSE_BODY",
+            ],
+            &[
+                "RESPONSE_BODY",
+                "RESPONSE",
+                "METHOD",
+                "MODEL",
+                "AUTHORIZER",
+                "RESPONSE_HEADER",
+                "RESOURCE",
+                "PATH_PARAMETER",
+                "REQUEST_BODY",
+                "QUERY_PARAMETER",
+                "API",
+                "REQUEST_HEADER",
+            ],
+        ),
+        (
+            "GatewayResponseType",
+            &[
+                "DEFAULT_4XX",
+                "DEFAULT_5XX",
+                "RESOURCE_NOT_FOUND",
+                "UNAUTHORIZED",
+                "INVALID_API_KEY",
+                "ACCESS_DENIED",
+                "AUTHORIZER_FAILURE",
+                "AUTHORIZER_CONFIGURATION_ERROR",
+                "INVALID_SIGNATURE",
+                "EXPIRED_TOKEN",
+                "MISSING_AUTHENTICATION_TOKEN",
+                "INTEGRATION_FAILURE",
+                "INTEGRATION_TIMEOUT",
+                "API_CONFIGURATION_ERROR",
+                "UNSUPPORTED_MEDIA_TYPE",
+                "BAD_REQUEST_PARAMETERS",
+                "BAD_REQUEST_BODY",
+                "REQUEST_TOO_LARGE",
+                "THROTTLED",
+                "QUOTA_EXCEEDED",
+                "WAF_FILTERED",
+            ],
+            &[
+                "REQUEST_TOO_LARGE",
+                "RESOURCE_NOT_FOUND",
+                "AUTHORIZER_CONFIGURATION_ERROR",
+                "MISSING_AUTHENTICATION_TOKEN",
+                "BAD_REQUEST_BODY",
+                "INVALID_SIGNATURE",
+                "INVALID_API_KEY",
+                "BAD_REQUEST_PARAMETERS",
+                "AUTHORIZER_FAILURE",
+                "UNAUTHORIZED",
+                "INTEGRATION_TIMEOUT",
+                "ACCESS_DENIED",
+                "DEFAULT_4XX",
+                "DEFAULT_5XX",
+                "WAF_FILTERED",
+                "QUOTA_EXCEEDED",
+                "THROTTLED",
+                "API_CONFIGURATION_ERROR",
+                "UNSUPPORTED_MEDIA_TYPE",
+                "INTEGRATION_FAILURE",
+                "EXPIRED_TOKEN",
+            ],
+        ),
+    ];
+
+    /// `values` as a sequence of owned values, which is how a violation carries a set.
+    fn owned(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    /// A value set is listed in the order the service's own validator holds it in: for
+    /// EVERY enum a recording covers, exactly the recorded order — whatever the set's size
+    /// and whether or not its values collide in a bucket.
+    #[test]
+    fn an_enum_value_set_is_listed_in_the_order_the_service_holds_it_in() {
+        for (case, declared, listed) in RECORDED_VALUE_SET_ORDERS {
+            let actual = declared_order(&owned(declared));
+            assert_eq!(
+                actual, listed,
+                "case {case:?}: expected {listed:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// The listing is a PERMUTATION of the declared sequence and nothing else: every
+    /// declared value comes out exactly once and nothing else comes out, for every recorded
+    /// set and for sets no recording covers — a one-value set, the whole `SecurityPolicy`
+    /// catalog (fourteen values, the largest this service declares), and part of another
+    /// enum's set.
+    #[test]
+    fn a_listed_value_set_holds_exactly_the_values_declared() {
+        let mut sets: Vec<(String, Vec<String>)> = RECORDED_VALUE_SET_ORDERS
+            .iter()
+            .map(|(case, declared, _)| ((*case).to_string(), owned(declared)))
+            .collect();
+        sets.push(("one value".to_string(), owned(&["ONLY"])));
+        sets.push((
+            "SecurityPolicy".to_string(),
+            owned(crate::ops::types::SECURITY_POLICY_VALUES),
+        ));
+        sets.push(("part of a set".to_string(), owned(&["add", "remove"])));
+
+        for (case, declared) in sets {
+            let listed = declared_order(&declared);
+            let mut sorted_listed = listed.clone();
+            sorted_listed.sort();
+            let mut sorted_declared = declared.clone();
+            sorted_declared.sort();
+            assert_eq!(
+                sorted_listed, sorted_declared,
+                "case {case:?}: expected the declared values once each, got {listed:?}"
+            );
+        }
+    }
 
     /// The input schema of the operation a row names: what says how each member of it
     /// travels, which is the one request-shaped fact [`refusal`] reads.
@@ -518,11 +588,12 @@ mod tests {
         }
     }
 
-    /// A pattern loses the whole-value anchor PAIR and nothing else.
+    /// A pattern loses the whole-value anchor PAIR and nothing else — and keeps it when
+    /// the expression inside it can match no characters at all.
     #[test]
     fn a_pattern_is_rendered_without_its_whole_value_anchors() {
         // (case, modelled pattern, rendered pattern)
-        let rows: [(&str, &str, &str); 12] = [
+        let rows: [(&str, &str, &str); 18] = [
             // Source: `smithy_query(query="shape",
             // shape="com.amazonaws.apigateway#StatusCode")`.
             ("the modelled status code", r"^[1-5]\d\d$", r"[1-5]\d\d"),
@@ -541,143 +612,33 @@ mod tests {
             ),
             ("a negated character class", r"^[^/]+$", r"[^/]+"),
             ("a class holding a literal dollar", "^[a-z$]+$", "[a-z$]+"),
+            // An expression that matches the EMPTY value is found inside every value, so
+            // it states nothing once unanchored and is emitted as declared. Source of the
+            // first row: `smithy_query(query="shape",
+            // shape="com.amazonaws.apigateway#DocumentationPartLocationStatusCode")`. The
+            // rows after it are the other ways a model spells such a branch.
+            (
+                "the modelled documentation-part status code",
+                r"^([1-5]\d\d|\*|\s*)$",
+                r"^([1-5]\d\d|\*|\s*)$",
+            ),
+            ("a star quantifier", "^[a-z]*$", "^[a-z]*$"),
+            ("an optional atom", "^a?$", "^a?$"),
+            ("an empty alternative in a group", "^(a|)$", "^(a|)$"),
+            ("a zero-length bound", "^[0-9]{0,3}$", "^[0-9]{0,3}$"),
+            // An expression the matching engine cannot read says nothing about what it
+            // rejects either, so it too is emitted as declared.
+            ("an expression that does not compile", "^[a-z$", "^[a-z$"),
         ];
 
         for (case, modelled, expected) in rows {
-            let actual = unanchored(modelled);
+            let stated = as_rendered(&ViolationKind::Pattern(modelled.to_string()));
+            let ViolationKind::Pattern(actual) = &stated else {
+                panic!("case {case:?} ({modelled}): expected a pattern, got {stated:?}")
+            };
             assert_eq!(
                 actual, expected,
                 "case {case:?} ({modelled}): expected {expected:?}, got {actual:?}"
-            );
-        }
-    }
-
-    /// The order each enum of [`DECLARED_VALUE_SETS`] is listed in, for the test rows
-    /// below.
-    const OP_VALUE_SET: &[&str] = DECLARED_VALUE_SETS[0];
-    const PUT_MODE_VALUE_SET: &[&str] = DECLARED_VALUE_SETS[1];
-    const INTEGRATION_TYPE_VALUE_SET: &[&str] = DECLARED_VALUE_SETS[2];
-    const API_KEY_SOURCE_VALUE_SET: &[&str] = DECLARED_VALUE_SETS[4];
-    const CONTENT_HANDLING_VALUE_SET: &[&str] = DECLARED_VALUE_SETS[5];
-    const DOCUMENTATION_PART_TYPE_VALUE_SET: &[&str] = DECLARED_VALUE_SETS[6];
-    const LOCATION_STATUS_VALUE_SET: &[&str] = DECLARED_VALUE_SETS[7];
-
-    /// A value set is listed in the service's declared order: the recorded order for
-    /// `Op`, for `PutMode`, for `IntegrationType` and for `ApiKeySourceType`, the model's own
-    /// order for every other enum.
-    #[test]
-    fn an_enum_value_set_is_listed_in_the_services_declared_order() {
-        // (case, the set as the model declares it, the set as the service lists it)
-        let rows: [(&str, &[&str], &[&str]); 15] = [
-            (
-                "Op, in the model's declaration order",
-                &["add", "remove", "replace", "move", "copy", "test"],
-                OP_VALUE_SET,
-            ),
-            ("Op, already in the service's order", OP_VALUE_SET, OP_VALUE_SET),
-            // Source: `smithy_query(query="shape",
-            // shape="com.amazonaws.apigateway#PutMode")` declares `[merge, overwrite]`.
-            (
-                "PutMode, in the model's declaration order",
-                &["merge", "overwrite"],
-                PUT_MODE_VALUE_SET,
-            ),
-            (
-                "PutMode, already in the service's order",
-                PUT_MODE_VALUE_SET,
-                PUT_MODE_VALUE_SET,
-            ),
-            // Source: `smithy_query(query="shape",
-            // shape="com.amazonaws.apigateway#ApiKeySourceType")` declares
-            // `[HEADER, AUTHORIZER]`.
-            (
-                "ApiKeySourceType, in the model's declaration order",
-                &["HEADER", "AUTHORIZER"],
-                API_KEY_SOURCE_VALUE_SET,
-            ),
-            (
-                "ApiKeySourceType, already in the service's order",
-                API_KEY_SOURCE_VALUE_SET,
-                API_KEY_SOURCE_VALUE_SET,
-            ),
-            // A set that merely overlaps `Op` keeps its own order and its own members.
-            (
-                "a value set holding some of Op's values",
-                &["add", "remove"],
-                &["add", "remove"],
-            ),
-            // Source: `smithy_query(query="shape",
-            // shape="com.amazonaws.apigateway#IntegrationType")` declares
-            // `[HTTP, AWS, MOCK, HTTP_PROXY, AWS_PROXY]`.
-            (
-                "IntegrationType, in the model's declaration order",
-                &["HTTP", "AWS", "MOCK", "HTTP_PROXY", "AWS_PROXY"],
-                INTEGRATION_TYPE_VALUE_SET,
-            ),
-            (
-                "IntegrationType, already in the service's order",
-                INTEGRATION_TYPE_VALUE_SET,
-                INTEGRATION_TYPE_VALUE_SET,
-            ),
-            // Source: `smithy_query(query="shape",
-            // shape="com.amazonaws.apigateway#ContentHandlingStrategy")` declares
-            // `[CONVERT_TO_BINARY, CONVERT_TO_TEXT]`.
-            (
-                "ContentHandlingStrategy, in the model's declaration order",
-                &["CONVERT_TO_BINARY", "CONVERT_TO_TEXT"],
-                CONTENT_HANDLING_VALUE_SET,
-            ),
-            (
-                "ContentHandlingStrategy, already in the service's order",
-                CONTENT_HANDLING_VALUE_SET,
-                CONTENT_HANDLING_VALUE_SET,
-            ),
-            // Source: `smithy_query(query="shape",
-            // shape="com.amazonaws.apigateway#DocumentationPartType")`.
-            (
-                "DocumentationPartType, in the model's declaration order",
-                &[
-                    "API",
-                    "AUTHORIZER",
-                    "MODEL",
-                    "RESOURCE",
-                    "METHOD",
-                    "PATH_PARAMETER",
-                    "QUERY_PARAMETER",
-                    "REQUEST_HEADER",
-                    "REQUEST_BODY",
-                    "RESPONSE",
-                    "RESPONSE_HEADER",
-                    "RESPONSE_BODY",
-                ],
-                DOCUMENTATION_PART_TYPE_VALUE_SET,
-            ),
-            (
-                "DocumentationPartType, already in the service's order",
-                DOCUMENTATION_PART_TYPE_VALUE_SET,
-                DOCUMENTATION_PART_TYPE_VALUE_SET,
-            ),
-            // Source: `smithy_query(query="shape",
-            // shape="com.amazonaws.apigateway#LocationStatusType")` declares
-            // `[DOCUMENTED, UNDOCUMENTED]`.
-            (
-                "LocationStatusType, in the model's declaration order",
-                &["DOCUMENTED", "UNDOCUMENTED"],
-                LOCATION_STATUS_VALUE_SET,
-            ),
-            (
-                "LocationStatusType, already in the service's order",
-                LOCATION_STATUS_VALUE_SET,
-                LOCATION_STATUS_VALUE_SET,
-            ),
-        ];
-
-        for (case, declared, expected) in rows {
-            let given: Vec<String> = declared.iter().map(|v| (*v).to_string()).collect();
-            let actual = declared_order(&given);
-            assert_eq!(
-                actual, expected,
-                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

@@ -15,19 +15,23 @@
 //! (`<operation>Input` in lowerCamel) when the member travels in the BODY and the member
 //! NAME ALONE when it is read out of the request URI (a path label or a query-string
 //! parameter), and the constraint it failed — with a `@pattern`
-//! emitted without the whole-value anchors the public model adds, and an enum value set
-//! listed in the order the service declares the enum in. The ONE member this service
+//! emitted without the whole-value anchors the public model adds (unless the expression
+//! inside them can match the empty value, which unanchored would state no requirement at
+//! all: such a pattern is emitted as the model declares it), and an enum value set
+//! listed in the order the front door's own validator holds the set in, which is a fixed
+//! permutation of the order the model declares it in. The ONE member this service
 //! checks itself ahead of that layer (`CreateAuthorizer$type`) carries the operation's own
 //! `BadRequestException` and the operation's own SENTENCE for that member instead, which is
 //! the exception the last table below pins.
 //!
 //! The rows span what the rule generalises over rather than repeating one recorded call:
-//! twelve different operations (so the root is shown to be derived per operation, not a
+//! twenty different operations (so the root is shown to be derived per operation, not a
 //! constant), four constraint classes (an enum value set, a `@pattern`, an absent
 //! required member, several violations at once), all three HTTP bindings a violated member
-//! can have (a body member, a URI label and a query-string parameter), five enums whose
-//! value set the service lists in its own order, and a nested member at two different list
-//! positions.
+//! can have (a body member, a URI label and a query-string parameter), nine enums whose
+//! value set the service lists in its own order, two patterns — one stated without its
+//! anchors and one, whose expression can match the empty value, stated with them — and a
+//! nested member at two different list positions.
 
 use serde_json::{json, Value};
 
@@ -69,30 +73,34 @@ const OP_VALUES: [&str; 6] = ["add", "remove", "move", "test", "replace", "copy"
 /// `smithy_query(query="shape", shape="com.amazonaws.apigateway#ApiKeySourceType")`.)
 const API_KEY_SOURCE_VALUES: [&str; 2] = ["AUTHORIZER", "HEADER"];
 
-/// The `GatewayResponseType` value set, in the order the model declares it. Source:
-/// `smithy_query(query="shape", shape="com.amazonaws.apigateway#GatewayResponseType")`.
+/// The `GatewayResponseType` value set as API Gateway lists it. Source: the recorded
+/// refusals of an out-of-enum `responseType` on `DeleteGatewayResponse` and on
+/// `GetGatewayResponse` — two operations, one order. (The public model declares the same
+/// twenty-one values in another order again: `smithy_query(query="shape",
+/// shape="com.amazonaws.apigateway#GatewayResponseType")` gives `[DEFAULT_4XX,
+/// DEFAULT_5XX, RESOURCE_NOT_FOUND, …]`.)
 const GATEWAY_RESPONSE_TYPE_VALUES: [&str; 21] = [
+    "REQUEST_TOO_LARGE",
+    "RESOURCE_NOT_FOUND",
+    "AUTHORIZER_CONFIGURATION_ERROR",
+    "MISSING_AUTHENTICATION_TOKEN",
+    "BAD_REQUEST_BODY",
+    "INVALID_SIGNATURE",
+    "INVALID_API_KEY",
+    "BAD_REQUEST_PARAMETERS",
+    "AUTHORIZER_FAILURE",
+    "UNAUTHORIZED",
+    "INTEGRATION_TIMEOUT",
+    "ACCESS_DENIED",
     "DEFAULT_4XX",
     "DEFAULT_5XX",
-    "RESOURCE_NOT_FOUND",
-    "UNAUTHORIZED",
-    "INVALID_API_KEY",
-    "ACCESS_DENIED",
-    "AUTHORIZER_FAILURE",
-    "AUTHORIZER_CONFIGURATION_ERROR",
-    "INVALID_SIGNATURE",
-    "EXPIRED_TOKEN",
-    "MISSING_AUTHENTICATION_TOKEN",
-    "INTEGRATION_FAILURE",
-    "INTEGRATION_TIMEOUT",
+    "WAF_FILTERED",
+    "QUOTA_EXCEEDED",
+    "THROTTLED",
     "API_CONFIGURATION_ERROR",
     "UNSUPPORTED_MEDIA_TYPE",
-    "BAD_REQUEST_PARAMETERS",
-    "BAD_REQUEST_BODY",
-    "REQUEST_TOO_LARGE",
-    "THROTTLED",
-    "QUOTA_EXCEEDED",
-    "WAF_FILTERED",
+    "INTEGRATION_FAILURE",
+    "EXPIRED_TOKEN",
 ];
 
 /// The `AuthorizerType` value set, in the order the model declares it. Source:
@@ -136,6 +144,30 @@ const DOCUMENTATION_PART_TYPE_VALUES: [&str; 12] = [
     "REQUEST_HEADER",
 ];
 
+/// The `LocationStatusType` value set as API Gateway lists it. Source: the recorded refusal
+/// of an out-of-enum `locationStatus` on `GetDocumentationParts`. (The public model
+/// declares the two values the other way round: `smithy_query(query="shape",
+/// shape="com.amazonaws.apigateway#LocationStatusType")`.)
+const LOCATION_STATUS_VALUES: [&str; 2] = ["UNDOCUMENTED", "DOCUMENTED"];
+
+/// The `EndpointAccessMode` value set as API Gateway lists it. Source: the recorded refusal
+/// of an out-of-enum `endpointAccessMode` on `CreateRestApi`. (The public model declares
+/// the two values the other way round: `smithy_query(query="shape",
+/// shape="com.amazonaws.apigateway#EndpointAccessMode")`.)
+const ENDPOINT_ACCESS_MODE_VALUES: [&str; 2] = ["STRICT", "BASIC"];
+
+/// The `ResponseTransferMode` value set as API Gateway lists it. Source: the recorded
+/// refusal of an out-of-enum `responseTransferMode` on `PutIntegration`. (The public model
+/// declares the two values the other way round: `smithy_query(query="shape",
+/// shape="com.amazonaws.apigateway#ResponseTransferMode")`.)
+const RESPONSE_TRANSFER_MODE_VALUES: [&str; 2] = ["STREAM", "BUFFERED"];
+
+/// The `QuotaPeriodType` value set as API Gateway lists it. Source: the recorded refusal of
+/// an out-of-enum `quota.period` on `CreateUsagePlan`. (The public model declares the same
+/// three values in another order: `smithy_query(query="shape",
+/// shape="com.amazonaws.apigateway#QuotaPeriodType")` gives `[DAY, WEEK, MONTH]`.)
+const QUOTA_PERIOD_VALUES: [&str; 3] = ["MONTH", "WEEK", "DAY"];
+
 /// The sentence `CreateAuthorizer` answers a `type` outside that value set with, written
 /// out here rather than read from the crate so a change of wording is caught rather than
 /// followed. Source: API Gateway's recorded refusal of a `type` outside the catalog.
@@ -145,6 +177,13 @@ const INVALID_AUTHORIZER_TYPE_SENTENCE: &str = "Invalid AuthorizerType specified
 /// `^[1-5]\d\d$` without the whole-value anchors. Source:
 /// `smithy_query(query="shape", shape="com.amazonaws.apigateway#StatusCode")`.
 const STATUS_CODE_PATTERN: &str = r"[1-5]\d\d";
+
+/// The `DocumentationPartLocationStatusCode` shape's regular expression as the service
+/// emits it: exactly as the model declares it, anchors included, because the expression
+/// inside them can match NO characters (its `\s*` branch) and so would state no
+/// requirement at all once unanchored. Source: `smithy_query(query="shape",
+/// shape="com.amazonaws.apigateway#DocumentationPartLocationStatusCode")`.
+const DOCUMENTATION_PART_STATUS_CODE_PATTERN: &str = r"^([1-5]\d\d|\*|\s*)$";
 
 /// The envelope one violation is stated in.
 fn one(clause: &str) -> String {
@@ -396,6 +435,94 @@ async fn a_refused_request_names_the_member_by_its_path_from_the_operations_inpu
                 "Value null at 'createRestApiInput.name' failed to satisfy constraint: \
                  Member must not be null",
             ),
+        ),
+        (
+            // Another body member of the same operation, whose set the service lists in
+            // its own order too.
+            "CreateRestApi, an endpoint access mode outside its enum".to_string(),
+            "POST",
+            "/restapis".to_string(),
+            Some(json!({ "name": "petstore", "endpointAccessMode": "RELAXED" })),
+            one(&clause(
+                "RELAXED",
+                "createRestApiInput.endpointAccessMode",
+                &enum_value_set(&ENDPOINT_ACCESS_MODE_VALUES),
+            )),
+        ),
+        (
+            "PutIntegration, a response transfer mode outside its enum".to_string(),
+            "PUT",
+            "/restapis/abcde12345/resources/fghij67890/methods/GET/integration".to_string(),
+            Some(json!({ "type": "MOCK", "responseTransferMode": "CHUNKED" })),
+            one(&clause(
+                "CHUNKED",
+                "putIntegrationInput.responseTransferMode",
+                &enum_value_set(&RESPONSE_TRANSFER_MODE_VALUES),
+            )),
+        ),
+        (
+            // A nested body member of an operation that takes no API at all.
+            "CreateUsagePlan, a quota period outside its enum".to_string(),
+            "POST",
+            "/usageplans".to_string(),
+            Some(json!({ "name": "plan", "quota": { "limit": 1, "period": "HOUR" } })),
+            one(&clause(
+                "HOUR",
+                "createUsagePlanInput.quota.period",
+                &enum_value_set(&QUOTA_PERIOD_VALUES),
+            )),
+        ),
+        (
+            // A member read out of the QUERY STRING: named alone, in the service's order.
+            "GetDocumentationParts, a location status outside its enum".to_string(),
+            "GET",
+            "/restapis/abcde12345/documentation/parts?locationStatus=PARTIAL".to_string(),
+            None,
+            one(&clause(
+                "PARTIAL",
+                "locationStatus",
+                &enum_value_set(&LOCATION_STATUS_VALUES),
+            )),
+        ),
+        (
+            // The same URI LABEL on two more operations — one that reads and one that
+            // deletes — so the value set follows the ENUM rather than the operation.
+            "GetGatewayResponse, a response type outside its enum".to_string(),
+            "GET",
+            "/restapis/abcde12345/gatewayresponses/DEFAULT_6XX".to_string(),
+            None,
+            one(&clause(
+                "DEFAULT_6XX",
+                "responseType",
+                &enum_value_set(&GATEWAY_RESPONSE_TYPE_VALUES),
+            )),
+        ),
+        (
+            "DeleteGatewayResponse, a response type outside its enum".to_string(),
+            "DELETE",
+            "/restapis/abcde12345/gatewayresponses/DEFAULT_6XX".to_string(),
+            None,
+            one(&clause(
+                "DEFAULT_6XX",
+                "responseType",
+                &enum_value_set(&GATEWAY_RESPONSE_TYPE_VALUES),
+            )),
+        ),
+        (
+            // A `@pattern` whose expression can match the EMPTY value, on a nested body
+            // member: stated as the model declares it, anchors and all.
+            "CreateDocumentationPart, a location status code outside its pattern".to_string(),
+            "POST",
+            "/restapis/abcde12345/documentation/parts".to_string(),
+            Some(json!({
+                "location": { "type": "RESPONSE", "statusCode": "600" },
+                "properties": "{}",
+            })),
+            one(&clause(
+                "600",
+                "createDocumentationPartInput.location.statusCode",
+                &regular_expression(DOCUMENTATION_PART_STATUS_CODE_PATTERN),
+            )),
         ),
     ];
 

@@ -144,6 +144,9 @@
 //!   expression still matches what it matched anchored, and
 //!   [`unanchored_keeping_inner_anchors`] for the services whose refusals quote an
 //!   expression that anchors its own BRANCHES as the model declares it,
+//!   [`unanchored_keeping_a_pair_the_expression_needs`] for the services that quote the
+//!   model's own text wherever the expression inside the pair would state no requirement
+//!   without it,
 //!   [`unanchored_wrapping_an_anchored_expression`] for the services whose refusals quote
 //!   the expression inside the pair only where what the pair encloses carries an anchor of
 //!   its own,
@@ -2478,6 +2481,61 @@ pub fn unanchored_keeping_inner_anchors(regex: &str) -> String {
         return stated;
     }
     regex.to_string()
+}
+
+/// [`unanchored_keeping_inner_anchors`], declining the drop also where what the pair
+/// encloses would state NO requirement once the pair is gone — an expression that
+/// alternates at its top level, or one that can match no characters at all.
+///
+/// Same reading of the pair as [`unanchored`]: the published `@pattern` is the expression a
+/// service advertises with the whole-value pair written around it by the model, and this
+/// rendering is the inverse of that wrapping. What this adds to the reading beside it is
+/// that the pair is only the model's wrapping where the expression inside it still REJECTS
+/// something when it is sought anywhere in a value rather than matched against the whole of
+/// one:
+///
+/// * an expression carrying an anchor of its own is already a whole-value expression before
+///   any wrapping ([`unanchored_keeping_inner_anchors`]'s case);
+/// * an expression alternating at its top level governs only its first and last branch
+///   through the pair, so what is left states a requirement of neither;
+/// * an expression that can match NO characters — a branch spelled `\s*`, an atom spelled
+///   `x?`, an empty alternative, a `{0,n}` bound — is found inside EVERY value, so what is
+///   left is a requirement no value can break, and a client that lifted it out of the
+///   message to re-validate locally would accept what the service rejects.
+///
+/// So a model that declares `^[1-5]\d\d$` for one shape and `^([1-5]\d\d|\*|\s*)$` for
+/// another states the first without its pair and the second as declared, with no list to
+/// maintain: which form a shape takes is read off its own expression. The emptiness is read
+/// off the PARSED expression (the shortest match the maintained parser derives for it), so
+/// it holds however a model spells such a branch; an expression that parser cannot read says
+/// nothing about what it rejects, so its pair stays too.
+///
+/// Which of the renderings a service states is part of its validation-message dialect (the
+/// module docs above), so this is one more dialect beside them rather than a change to any.
+/// The DROP is [`unanchored`]'s and the inner-anchor discriminator
+/// [`unanchored_keeping_inner_anchors`]'s, both called rather than restated, and the CHECK
+/// is always the model's pattern as written.
+#[must_use]
+pub fn unanchored_keeping_a_pair_the_expression_needs(regex: &str) -> String {
+    let stated = unanchored_keeping_inner_anchors(regex);
+    if stated == regex {
+        return stated;
+    }
+    if alternates_at_top_level(&stated) || !states_a_requirement_unanchored(&stated) {
+        return regex.to_string();
+    }
+    stated
+}
+
+/// Whether `expression`, sought ANYWHERE in a value rather than matched against the whole
+/// of it, still REJECTS some value.
+///
+/// It does not when the expression can match no characters at all, which is read off the
+/// shortest match the maintained parser derives for it. An expression the parser cannot
+/// read is treated as stating nothing, because nothing has been shown about what it rejects.
+fn states_a_requirement_unanchored(expression: &str) -> bool {
+    ::regex_syntax::parse(expression)
+        .is_ok_and(|parsed| parsed.properties().minimum_len() != Some(0))
 }
 
 /// [`unanchored_keeping_inner_anchors`], declining the drop for an expression the service

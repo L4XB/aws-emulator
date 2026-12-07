@@ -805,6 +805,58 @@ pub fn patch_security_policy(
     })
 }
 
+/// The `BadRequestException` message for an endpoint access mode that is not one of the
+/// values the modelled `EndpointAccessMode` enum declares
+/// (`smithy_query(query="shape", shape="EndpointAccessMode")`).
+///
+/// API Gateway answers this condition with ONE sentence of entirely fixed text: it names
+/// neither the rejected value, nor the member or patch path that carried it, nor the modes
+/// it would have accepted, as a recorded refusal of an `/endpointAccessMode` replace
+/// shows. One copy for every resource whose `endpointAccessMode` a caller can patch, so a
+/// client classifying this refusal against the operation's other bad requests reads the
+/// same sentence whichever resource it was made on.
+pub const INVALID_ENDPOINT_ACCESS_MODE: &str = "Invalid endpoint access mode";
+
+/// Apply `patch` to an `endpointAccessMode` member: as [`patch_enum_string`], except that
+/// a value outside the member's declared set is refused with
+/// [`INVALID_ENDPOINT_ACCESS_MODE`], the service's own sentence for that condition.
+pub fn patch_endpoint_access_mode(
+    current: &mut Option<String>,
+    patch: &Patch,
+) -> Result<(), PatchFailure> {
+    patch_enum_string_refused_with(
+        current,
+        patch,
+        crate::ops::types::ENDPOINT_ACCESS_MODE_VALUES,
+        |_| INVALID_ENDPOINT_ACCESS_MODE.to_string(),
+    )
+}
+
+/// The `BadRequestException` message for an API key source that is not one of the values
+/// the modelled `ApiKeySourceType` enum declares
+/// (`smithy_query(query="shape", shape="ApiKeySourceType")`).
+///
+/// Entirely fixed text again — the rejected value, the patch path and the sources the
+/// member would have taken are all absent — and cased and punctuated as the recorded
+/// refusal of an `/apiKeySource` replace states it, which is neither the member's own
+/// spelling nor the shape's.
+pub const INVALID_API_KEY_SOURCE: &str = "Invalid Api Key Source.";
+
+/// Apply `patch` to an `apiKeySource` member: as [`patch_enum_string`], except that a
+/// value outside the member's declared set is refused with [`INVALID_API_KEY_SOURCE`], the
+/// service's own sentence for that condition.
+pub fn patch_api_key_source(
+    current: &mut Option<String>,
+    patch: &Patch,
+) -> Result<(), PatchFailure> {
+    patch_enum_string_refused_with(
+        current,
+        patch,
+        crate::ops::types::API_KEY_SOURCE_TYPE_VALUES,
+        |_| INVALID_API_KEY_SOURCE.to_string(),
+    )
+}
+
 /// The `BadRequestException` message for a content handling strategy that is not one of
 /// the values the modelled `ContentHandlingStrategy` enum declares
 /// (`smithy_query(query="shape", shape="ContentHandlingStrategy")`, which

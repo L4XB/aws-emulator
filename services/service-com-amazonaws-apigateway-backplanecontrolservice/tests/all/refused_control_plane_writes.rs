@@ -271,7 +271,8 @@ fn refusals(estate: &Estate) -> Vec<Refusal> {
                 "name": "refused-week-offset",
                 "quota": { "limit": 50, "offset": 7, "period": "WEEK" },
             })),
-            message: "Usage Plan quota offset must be between 0 and 6 in the WEEK period"
+            message: "Usage Plan quota offset must be between 0 and 6 inclusive in the WEEK \
+                      period"
                 .to_string(),
         },
         Refusal {
@@ -279,7 +280,8 @@ fn refusals(estate: &Estate) -> Vec<Refusal> {
             method: "PATCH",
             uri: format!("/usageplans/{}", estate.usage_plan),
             body: Some(patch("/quota/offset", "28")),
-            message: "Usage Plan quota offset must be between 0 and 27 in the MONTH period"
+            message: "Usage Plan quota offset must be between 0 and 27 inclusive in the MONTH \
+                      period"
                 .to_string(),
         },
         Refusal {

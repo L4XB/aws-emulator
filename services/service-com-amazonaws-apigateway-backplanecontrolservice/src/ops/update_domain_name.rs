@@ -271,14 +271,13 @@ fn apply_patch(entry: &mut DomainNameEntry, patch: &Patch) -> Result<(), PatchFa
             patched_certificate_arn(entry.ownership_verification_certificate_arn.as_ref())
         }
         // A patch `value` is a bare string on the wire, so an enum-typed member's value
-        // set is checked here rather than by the boundary validator. `securityPolicy`
-        // carries its own refusal sentence; see `patch_security_policy`.
+        // set is checked here rather than by the boundary validator. `securityPolicy` and
+        // `endpointAccessMode` carry their own refusal sentences; see
+        // `patch_security_policy` and `patch_endpoint_access_mode`.
         "securityPolicy" => patch_security_policy(&mut entry.security_policy, patch),
-        "endpointAccessMode" => patch_enum_string(
-            &mut entry.endpoint_access_mode,
-            patch,
-            ENDPOINT_ACCESS_MODE_VALUES,
-        ),
+        "endpointAccessMode" => {
+            crate::state::patch_endpoint_access_mode(&mut entry.endpoint_access_mode, patch)
+        }
         "routingMode" => patch_enum_string(&mut entry.routing_mode, patch, ROUTING_MODE_VALUES),
         "policy" => patch_optional_string(&mut entry.policy, patch, MAX_POLICY_CHARS),
         "managementPolicy" => {

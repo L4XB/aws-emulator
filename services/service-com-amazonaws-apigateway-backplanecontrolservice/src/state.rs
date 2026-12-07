@@ -3772,12 +3772,13 @@ pub fn max_quota_offset(period: &str) -> Option<i32> {
 
 /// The refusal for an offset outside the window its metering period gives it: the fixed
 /// sentence AWS answers a nonzero offset in the `DAY` period with, stated over the period
-/// that fixed the window and the bound it broke.
+/// that fixed the window and the bound it broke — a bound the sentence states as INCLUSIVE,
+/// as the recorded refusal of an offset one past a `WEEK`'s window does.
 pub fn invalid_quota_offset(period: &str, max: i32) -> String {
     if max == 0 {
         return format!("Usage Plan quota offset must be zero in the {period} period");
     }
-    format!("Usage Plan quota offset must be between 0 and {max} in the {period} period")
+    format!("Usage Plan quota offset must be between 0 and {max} inclusive in the {period} period")
 }
 
 /// The refusal for one negative count of a usage plan's quota: the fixed sentence AWS

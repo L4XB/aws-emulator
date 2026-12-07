@@ -5,9 +5,11 @@
 //!
 //! One rule is under test: a member whose boundary validation this service replaces with
 //! a hand-written predicate is still bounded by that member's modelled `@length`, so a
-//! value past the bound is refused as malformed — before any lookup, so it is never
-//! answered as missing, never stored, and never reported back inside a shape whose
-//! `@length` forbids it.
+//! value past the bound is judged malformed before any lookup — never answered as
+//! missing, and never stored. Where the operation refuses the whole request for such a
+//! value it does so as its modelled `ValidationException`; where its answer carries a
+//! per-item error channel (`BatchDescribeEntities`) the same verdict is reported for that
+//! item, under the id as submitted.
 //!
 //! The rows span the members the rule reaches (`Entity$Type`, `Entity$Identifier`,
 //! `EntityRequest$EntityId`, `DescribeAssessmentRequest$AssessmentIdentifier`), the forms
@@ -501,12 +503,12 @@ async fn a_change_set_reports_no_entity_type_past_the_modelled_length() {
     );
 }
 
-/// RULE, for the `EntityRequest$EntityId` of a batch read: the id is bounded by the
-/// modelled `@length` of `EntityId`, which is the very shape that types the `Errors` and
-/// `EntityDetails` map keys this operation reports an entry under — so an id outside that
-/// length is refused for the whole call, in the sentence a single read of it raises,
-/// rather than reported back as a key no `EntityId` can be, while an id AT the bound
-/// reaches the lookup and is reported under itself.
+/// RULE, for the `EntityRequest$EntityId` of a batch read: the id is judged against the
+/// modelled `EntityId` shape — its `@length(min: 1, max: 255)` as much as its `@pattern` —
+/// and an id outside it is stated in the answer's own per-item `Errors` channel, under the
+/// id as submitted, in the sentence a single read of it raises, while an id AT the bound
+/// reaches the lookup and is reported under itself. Either way the call is served: one
+/// entry's id never costs another entry its answer.
 ///
 /// The rows differ along the size of the submitted id — at the bound, one past it, far
 /// past it, and the empty id the shape's `@length(min: 1)` excludes — and along what sits
@@ -544,9 +546,9 @@ async fn a_batch_read_bounds_each_entity_id_by_its_modelled_length() {
         answer.body
     );
 
-    // Outside the bound: one past it, far past it, and the empty id the key shape's
+    // Outside the bound: one past it, far past it, and the empty id the shape's
     // `@length(min: 1)` excludes — each alone and each beside an entry at the bound, so
-    // the refusal is the whole call's rather than one entry's.
+    // the per-entry report is asserted on a mixed batch too.
     for past in [
         entity_id(ENTITY_MEMBER_MAX + 1),
         entity_id(1024),
@@ -562,7 +564,7 @@ async fn a_batch_read_bounds_each_entity_id_by_its_modelled_length() {
             if beside {
                 entries.insert(0, json!({"Catalog": CATALOG, "EntityId": inside}));
             }
-            let refused = call(
+            let answer = call(
                 &router,
                 "POST",
                 "/BatchDescribeEntities",
@@ -570,37 +572,47 @@ async fn a_batch_read_bounds_each_entity_id_by_its_modelled_length() {
             )
             .await;
             assert_eq!(
-                (refused.status, refused.error_code()),
-                (422, "ValidationException"),
-                "case {case:?}: an id outside the modelled length of the key it would be \
-                 reported under cannot be reported at all, so it is refused for the call, \
-                 got {} {:?} with {:?}",
-                refused.status,
-                refused.error_code(),
-                refused.body
+                (answer.status, answer.error_code()),
+                (200, ""),
+                "case {case:?}: an id outside the modelled length is one entry's fault, \
+                 not the call's, got {} {:?} with {:?}",
+                answer.status,
+                answer.error_code(),
+                answer.body
             );
-            let message = refused.message();
+            let entry = format!("/Errors/{past}");
+            assert_eq!(
+                answer.text(&format!("{entry}/ErrorCode")),
+                "ValidationException",
+                "case {case:?}: the entry must carry the code a single read of that id \
+                 raises, got {:?}",
+                answer.body
+            );
+            let message = answer.text(&format!("{entry}/ErrorMessage"));
             let length = message.chars().count();
             assert!(
                 (1..=EXCEPTION_MESSAGE_MAX).contains(&length),
-                "case {case:?}: the refusal must stay inside its modelled \
+                "case {case:?}: the entry's message must stay inside its modelled \
                  {EXCEPTION_MESSAGE_MAX} characters, got {length}"
             );
             assert_eq!(
                 message,
                 format!(
-                    "[Requested entity id '{past}' is invalid. It should match with \
-                     {ENTITY_ID_PATTERN}.]"
+                    "Requested entity id '{past}' is invalid. It should match with \
+                     {ENTITY_ID_PATTERN}."
                 ),
-                "case {case:?}: the refusal must be the sentence a single read of that id \
+                "case {case:?}: the entry must carry the sentence a single read of that id \
                  raises, naming the id and the syntax it had to satisfy, got {message:?}"
             );
-            assert!(
-                refused.body.pointer("/Errors").is_none()
-                    && refused.body.pointer("/EntityDetails").is_none(),
-                "case {case:?}: a refused call reports no entry at all, got {:?}",
-                refused.body
-            );
+            if beside {
+                assert_eq!(
+                    answer.text(&format!("/Errors/{inside}/ErrorCode")),
+                    "ResourceNotFoundException",
+                    "case {case:?}: the entry beside it must still be reported on its own \
+                     terms, got {:?}",
+                    answer.body
+                );
+            }
         }
     }
 }

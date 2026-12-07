@@ -849,15 +849,16 @@ async fn a_versioned_entity_type_reaches_the_rules_behind_it() {
 }
 
 /// RULE 4: a batch read reports each entry's own failure in `Errors`, keyed by the id
-/// that was asked for, and serves the rest of the batch, so one entry the catalog does not
-/// hold costs the caller nothing but that entry — while an entry whose `EntityId` is no
-/// entity id at all is no key that map can hold, so it is refused for the whole call.
+/// that was asked for, and serves the rest of the batch, so one entry the caller got wrong
+/// costs it nothing but that entry — an entity the catalog does not hold is that entry's
+/// `ResourceNotFoundException`, and an `EntityId` that is no entity id at all is that
+/// entry's `ValidationException`.
 ///
 /// The rows differ along the mix: a missing id alone, two of them, one beside an entity
-/// the catalog holds, and a batch every entry of which resolves; then, for the refusal,
-/// along the way an id can fail the published syntax — a character it admits nowhere, one
-/// the wider shape admits, a value too short, a boundary character and a value past the
-/// published length — each asked alone and beside entries that would have resolved.
+/// the catalog holds, and a batch every entry of which resolves; then, along the way an id
+/// can fail the published syntax — a character it admits nowhere, one the wider shape
+/// admits, a value too short, a boundary character and a value past the published length —
+/// each asked alone and beside entries that do resolve.
 #[tokio::test]
 async fn a_mixed_batch_reports_each_entry_under_its_own_id() {
     let router = emulator();
@@ -984,10 +985,9 @@ async fn a_mixed_batch_reports_each_entry_under_its_own_id() {
         }
     }
 
-    // An `EntityId` that is no entity id at all is no key the `Errors` map reporting it
-    // could be keyed by (`Errors` keys target `EntityId` itself), so the whole call is
-    // refused with the sentence a single read of the same id answers, and nothing of the
-    // batch is reported.
+    // An `EntityId` that is no entity id at all is reported for its OWN entry — the
+    // answer carries a per-item error channel, so what is wrong with one id is stated
+    // there, under the id as submitted, and every entry beside it is still answered.
     let past_bound = "a".repeat(256);
     let malformed = [
         "bad entity id!",
@@ -1003,32 +1003,57 @@ async fn a_mixed_batch_reports_each_entry_under_its_own_id() {
             vec![held.clone(), MISSING.to_string()],
         ] {
             let case = format!(
-                "the malformed id {entity_id:?} beside {} entries that would resolve",
+                "the malformed id {entity_id:?} beside {} entries that resolve",
                 beside.len()
             );
             let mut requested = vec![entity_id.to_string()];
-            requested.extend(beside);
+            requested.extend(beside.clone());
             let answer = batch_read(&router, &requested).await;
             assert_eq!(
-                (answer.status, answer.error_code(), answer.message()),
-                (
-                    422,
-                    "ValidationException",
-                    format!(
-                        "[Requested entity id '{entity_id}' is invalid. \
-                         It should match with {ENTITY_ID_PATTERN}.]"
-                    )
-                ),
-                "case {case:?}: an id no entry could be keyed by must be refused for the \
-                 call, got {} {:?} with {:?}",
+                (answer.status, answer.error_code()),
+                (200, ""),
+                "case {case:?}: one entry's malformed id must not fail the call, got {} \
+                 {:?} with {:?}",
                 answer.status,
                 answer.error_code(),
                 answer.body
             );
-            assert!(
-                answer.body.pointer("/Errors").is_none()
-                    && answer.body.pointer("/EntityDetails").is_none(),
-                "case {case:?}: a refused call reports no entry at all, got {:?}",
+            assert_eq!(
+                (
+                    answer.text(&format!("/Errors/{entity_id}/ErrorCode")),
+                    answer.text(&format!("/Errors/{entity_id}/ErrorMessage"))
+                ),
+                (
+                    "ValidationException".to_string(),
+                    format!(
+                        "Requested entity id '{entity_id}' is invalid. It should match \
+                         with {ENTITY_ID_PATTERN}."
+                    )
+                ),
+                "case {case:?}: the entry must carry the code and sentence a single read \
+                 of that id raises, got {:?}",
+                answer.body
+            );
+            // Everything asked for beside it is still answered, each under its own id.
+            assert_eq!(
+                answer.keys("/EntityDetails"),
+                beside
+                    .iter()
+                    .filter(|id| **id == held)
+                    .cloned()
+                    .collect::<Vec<String>>(),
+                "case {case:?}: the entities the catalog holds must still be served, got \
+                 {:?}",
+                answer.body
+            );
+            let mut expected_errors = vec![entity_id.to_string()];
+            expected_errors.extend(beside.iter().filter(|id| **id != held).cloned());
+            expected_errors.sort();
+            assert_eq!(
+                answer.keys("/Errors"),
+                expected_errors,
+                "case {case:?}: Errors must hold exactly the entries that failed, each \
+                 under the id asked for, got {:?}",
                 answer.body
             );
         }

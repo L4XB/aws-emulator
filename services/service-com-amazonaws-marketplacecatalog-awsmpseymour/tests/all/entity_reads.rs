@@ -495,12 +495,12 @@ async fn a_batch_read_reports_held_entities_and_an_error_for_the_rest() {
     }
 }
 
-/// A batch entry whose id is not in the `EntityId` form is refused for the whole call,
-/// with the `ValidationException` a single read of that id raises: both maps of the answer
-/// are keyed by `EntityId` itself, so such a value is one no entry of the answer could be
-/// reported under, and nothing of the batch is served.
+/// A batch entry whose id is not in the `EntityId` form is reported in the answer's own
+/// per-item channel — one `Errors` entry, keyed by the id as submitted, carrying the
+/// `ValidationException` a single read of that id raises — and the call is still served:
+/// the entries beside it land in `EntityDetails` as if the bad one had not been asked for.
 #[tokio::test]
-async fn a_batch_entry_with_a_malformed_entity_id_refuses_the_call() {
+async fn a_batch_entry_with_a_malformed_entity_id_is_reported_under_that_entry() {
     let router = emulator();
     let held = created_entity(&router, "AmiProduct", "batch-partial").await;
     for entity_id in ["a", "prod_abcdef", "-prod-abcdef", "bad entity id!"] {
@@ -508,36 +508,43 @@ async fn a_batch_entry_with_a_malformed_entity_id_refuses_the_call() {
             batch_describe_entities(&router, &[held.clone(), entity_id.to_string()]).await;
         assert_eq!(
             (answer.status, answer.error_code()),
-            (422, "ValidationException"),
-            "case {entity_id:?}: an id no entry of the answer could be keyed by must be \
-             refused for the call, got {} {:?} with {:?}",
+            (200, ""),
+            "case {entity_id:?}: one entry's malformed id must not fail the call, got {} \
+             {:?} with {:?}",
             answer.status,
             answer.error_code(),
             answer.body
         );
-        let message = answer.text("/Message");
-        assert!(
-            message.contains(ENTITY_ID_PATTERN) && message.contains(entity_id),
-            "case {entity_id:?}: the refusal must name the id and quote the required \
-             form, got {:?}",
-            answer.body
-        );
-        assert!(
-            answer.body.pointer("/EntityDetails").is_none()
-                && answer.body.pointer("/Errors").is_none(),
-            "case {entity_id:?}: a refused call serves no entry at all, got {:?}",
-            answer.body
-        );
-
-        // The entity the other entry asked for is still served once the malformed entry
-        // is gone: the refusal is about the request, not about the catalog.
-        let served = batch_describe_entities(&router, std::slice::from_ref(&held)).await;
         assert_eq!(
-            served.keys("/EntityDetails"),
+            answer.text(&format!("/Errors/{entity_id}/ErrorCode")),
+            "ValidationException",
+            "case {entity_id:?}: the entry must carry the code a single read of that id \
+             raises, got {:?}",
+            answer.body
+        );
+        let message = answer.text(&format!("/Errors/{entity_id}/ErrorMessage"));
+        assert_eq!(
+            message,
+            format!(
+                "Requested entity id '{entity_id}' is invalid. It should match with \
+                 {ENTITY_ID_PATTERN}."
+            ),
+            "case {entity_id:?}: the entry's message must name the id and quote the \
+             required form, got {message:?}"
+        );
+        assert_eq!(
+            answer.keys("/EntityDetails"),
             vec![held.clone()],
-            "case {entity_id:?}: the batch without the malformed entry must serve the \
-             held entity, got {:?}",
-            served.body
+            "case {entity_id:?}: the entry beside the malformed one must still be served, \
+             got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.keys("/Errors"),
+            vec![entity_id.to_string()],
+            "case {entity_id:?}: only the malformed entry is reported as an error, got \
+             {:?}",
+            answer.body
         );
     }
 }

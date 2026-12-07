@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a batch read may KEY its answer by, end to end over HTTP.
+//! What a batch read reports per ENTRY, end to end over HTTP.
 //!
-//! RULE: a member whose boundary validation this service replaces with a predicate of its
-//! own is still bounded by the modelled shape it targets, and for `EntityRequest$EntityId`
-//! that shape (`EntityId`, `@length(min: 1, max: 255)` with
-//! `@pattern("^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$")`) is also the KEY shape of the
-//! `EntityDetails` and `Errors` maps the call answers with
-//! (`smithy_query(query="shape", shape="EntityId,Errors,EntityDetails")`). An id outside
-//! that shape — by its length or by its form — is therefore one no answer could report
-//! under itself: it is refused for the whole call, with the fault a single read of the same
-//! id raises, before any entity is read — and only an id the key shape admits is reported
-//! per entry, under the id that was asked for.
+//! RULE: this operation's answer carries a per-item error channel — `Errors`, keyed by the
+//! `EntityId` that was asked for — so whatever is wrong with ONE entry is reported for
+//! that entry, under the id as submitted, carrying the error a single read of the same id
+//! raises: `ValidationException` and the pattern sentence for an id outside the form this
+//! service publishes for an entity id (`EntityId`'s
+//! `@pattern("^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$")` inside its
+//! `@length(min: 1, max: 255)`, `smithy_query(query="shape",
+//! shape="EntityId,Errors,EntityDetails")`), `ResourceNotFoundException` and the
+//! does-not-exist sentence for an id inside that form the catalog does not hold. The call
+//! itself is served either way, and every entry beside the offending one is answered on
+//! its own terms.
 //!
 //! The rows span what the rule generalises over: the size of the submitted id (at the
 //! bound, one past it, far past it, empty), its form (an id the catalog holds, a
@@ -100,6 +101,16 @@ impl Answer {
             .unwrap_or_default();
         keys.sort();
         keys
+    }
+
+    /// The value the map at `pointer` holds under `key`, addressed through the map rather
+    /// than through a JSON pointer: an id as submitted may carry the `/` and `~` a pointer
+    /// gives a meaning of its own.
+    fn entry(&self, pointer: &str, key: &str) -> Option<Value> {
+        self.body
+            .pointer(pointer)
+            .and_then(Value::as_object)
+            .and_then(|map| map.get(key).cloned())
     }
 }
 
@@ -219,10 +230,9 @@ async fn held_entity(router: &MultiServiceRouter) -> String {
         .unwrap_or_else(|| panic!("the applied change set must leave one entity: {:?}", listed.body))
 }
 
-/// RULE: every key a batch read answers with is a value the key shape admits, and is one
-/// of the ids that were asked for — so an entry the shape admits is reported under its own
-/// id, and an entry outside it refuses the whole call instead of becoming a key the map's
-/// shape cannot hold.
+/// RULE: every key a batch read answers with is one of the ids that were asked for, and an
+/// entry whose id the published form admits is reported under its own id — in
+/// `EntityDetails` when the catalog holds it and in `Errors` when it does not.
 #[tokio::test]
 async fn every_key_a_batch_read_answers_is_one_asked_for_and_inside_the_key_shape() {
     let router = emulator();
@@ -291,16 +301,17 @@ async fn every_key_a_batch_read_answers_is_one_asked_for_and_inside_the_key_shap
     }
 }
 
-/// RULE: an id outside the key shape refuses the WHOLE call with the fault a single read
-/// of the same id raises, reports no entry at all, and leaves the catalog as it was —
-/// wherever in the request list that entry sits and whatever resolves beside it.
+/// RULE: an id outside the published form is reported for ITS OWN entry — with the fault a
+/// single read of the same id raises — whatever sits beside it in the batch and wherever in
+/// the request list it sits, and the catalog is left as it was.
 #[tokio::test]
-async fn an_id_outside_the_key_shape_refuses_the_whole_batch_read() {
+async fn an_id_outside_the_published_form_is_reported_for_its_own_entry() {
     let router = emulator();
     let held = held_entity(&router).await;
 
-    // What the rule generalises over: the sizes the key shape's `@length` excludes — one
-    // character past the bound, far past it, and the empty id its `min: 1` excludes — and
+    // What the rule generalises over: the sizes the published form's `@length` excludes —
+    // one character past the bound, far past it, far enough past it that the sentence
+    // quoting the id has to cut the quote, and the empty id its `min: 1` excludes — and
     // the forms its `@pattern` excludes: a character the pattern admits nowhere, one the
     // wider `ResourceId` admits, a separator at an edge, and a value too short.
     let outside = [
@@ -324,34 +335,52 @@ async fn an_id_outside_the_key_shape_refuses_the_whole_batch_read() {
         ];
         for (position, asked) in batches {
             let case = format!("the id {id:?} ({} characters), {position}", id.chars().count());
-            let refused = batch_read(&router, &asked).await;
+            let answer = batch_read(&router, &asked).await;
             assert_eq!(
-                (refused.status, refused.error_code()),
-                (422, "ValidationException"),
-                "case {case:?}: an id outside the key's own shape must be refused for the \
-                 whole call, got {} {:?} with {:?}",
-                refused.status,
-                refused.error_code(),
-                refused.body
+                (answer.status, answer.error_code()),
+                (200, ""),
+                "case {case:?}: an id outside the published form is one entry's fault, not \
+                 the call's, got {} {:?} with {:?}",
+                answer.status,
+                answer.error_code(),
+                answer.body
             );
-            let message = refused.message();
+            let detail = answer.entry("/Errors", &id).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the entry must be reported under the id as submitted, \
+                     got {:?}",
+                    answer.body
+                )
+            });
+            assert_eq!(
+                detail["ErrorCode"].as_str().unwrap_or_default(),
+                "ValidationException",
+                "case {case:?}: the entry must carry the code a single read of that id \
+                 raises, got {detail:?}"
+            );
+            let message = detail["ErrorMessage"].as_str().unwrap_or_default();
             assert!(
-                message.starts_with("[Requested entity id '")
+                message.starts_with("Requested entity id '")
                     && message.ends_with(&format!(
-                        "' is invalid. It should match with {ENTITY_ID_PATTERN}.]"
+                        "' is invalid. It should match with {ENTITY_ID_PATTERN}."
                     )),
-                "case {case:?}: the refusal must be the sentence a single read of that id \
+                "case {case:?}: the entry must carry the sentence a single read of that id \
                  raises, got {message:?}"
             );
             assert!(
-                refused.body.pointer("/Errors").is_none()
-                    && refused.body.pointer("/EntityDetails").is_none(),
-                "case {case:?}: a refused call reports no entry, so it keys nothing at \
-                 all, got {:?}",
-                refused.body
+                answer.entry("/EntityDetails", &id).is_none(),
+                "case {case:?}: an id that named no entity must not be served, got {:?}",
+                answer.body
             );
+            if asked.contains(&held) {
+                assert!(
+                    answer.keys("/EntityDetails").contains(&held),
+                    "case {case:?}: the entry beside it must still be served, got {:?}",
+                    answer.body
+                );
+            }
 
-            // The refusal changed nothing: the entity beside it is still served.
+            // The read changed nothing: the entity still reads back as it did.
             let after = batch_read(&router, std::slice::from_ref(&held)).await;
             assert!(
                 after.keys("/EntityDetails").contains(&held),
@@ -363,10 +392,11 @@ async fn an_id_outside_the_key_shape_refuses_the_whole_batch_read() {
 }
 
 /// RULE, across the two read paths: a single read and a batch read of the SAME id outside
-/// the key's own shape answer the same fault, so neither path accepts a value the other
-/// refuses.
+/// the published form state the same fault — the single read as its modelled error, the
+/// batch read as that entry's error, the brackets a top-level `Message` wraps its sentence
+/// in being the only difference — so neither path accepts a value the other refuses.
 #[tokio::test]
-async fn one_read_and_a_batch_of_them_refuse_the_same_id() {
+async fn one_read_and_a_batch_of_them_state_the_same_fault_for_the_same_id() {
     let router = emulator();
 
     for id in [
@@ -398,19 +428,32 @@ async fn one_read_and_a_batch_of_them_refuse_the_same_id() {
             single.body
         );
         assert_eq!(
-            (batched.status, batched.error_code()),
-            (422, "ValidationException"),
-            "case {case:?}: the batch read must refuse it the same way, got {} {:?} with \
-             {:?}",
-            batched.status,
-            batched.error_code(),
-            batched.body
+            batched.status, 200,
+            "case {case:?}: the batch read must serve the call and report the entry, got \
+             {} with {:?}",
+            batched.status, batched.body
         );
+        let detail = batched.entry("/Errors", &id).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the entry must be reported under the id as submitted, got \
+                 {:?}",
+                batched.body
+            )
+        });
+        let unbracketed = single
+            .message()
+            .strip_prefix('[')
+            .and_then(|message| message.strip_suffix(']'))
+            .unwrap_or_default()
+            .to_string();
         assert_eq!(
-            batched.message(),
-            single.message(),
-            "case {case:?}: both paths must state the same fault, got {:?} and {:?}",
-            batched.message(),
+            (
+                detail["ErrorCode"].as_str().unwrap_or_default(),
+                detail["ErrorMessage"].as_str().unwrap_or_default()
+            ),
+            (single.error_code(), unbracketed.as_str()),
+            "case {case:?}: both paths must state the same fault, got {detail:?} beside \
+             {:?}",
             single.message()
         );
     }

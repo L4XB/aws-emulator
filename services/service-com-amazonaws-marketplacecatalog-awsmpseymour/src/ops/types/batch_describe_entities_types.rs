@@ -20,9 +20,10 @@ pub struct BatchDescribeEntitiesInput {
 // `skip_validation` names `Catalog` (see `CancelChangeSetInput`) and `EntityId`: the form
 // this service publishes for an entity id is not the one every member naming an entity
 // carries, so each `EntityId` is judged by the handler against that one form — inside the
-// modelled `@length` of the shape it targets, which is the shape the `Errors` and
-// `EntityDetails` keys carry too — and refused in the sentence this service words such a
-// refusal in.
+// modelled `@length` of the shape it targets — and stated in the sentence this service
+// words such a refusal in. For THIS operation that judgement belongs to the per-entry
+// loop: the response carries an `Errors` map keyed by `EntityId`, so a bad id is reported
+// under itself rather than refusing the batch, which a boundary rejection would do.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.marketplacecatalog#EntityRequest",
     skip_validation = ["Catalog", "EntityId"]

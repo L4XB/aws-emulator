@@ -25,10 +25,10 @@
 //! client takes.
 //!
 //! The rows differ along what the rule generalises over: which member carried the value
-//! (ten of them, across seven operations), which operation carried that member, whether
-//! the bounded value is a fault's `Message`, one entry's `ErrorMessage` or the KEY an
-//! entry of a batch answer is reported under, and how far past the bound the submitted
-//! value is (one character, twice it, ten times it).
+//! (nine of them, across six operations), which operation carried that member, whether
+//! the bounded value is a fault's `Message` or one entry's `ErrorMessage` in a batch
+//! answer, and how far past the bound the submitted value is (one character, twice it,
+//! ten times it).
 
 use std::sync::Arc;
 
@@ -270,12 +270,6 @@ fn faults_quoting(value: &str) -> Vec<(&'static str, &'static str, String, Optio
             "/ListTagsForResource".to_string(),
             Some(json!({"ResourceArn": value})),
         ),
-        (
-            "BatchDescribeEntities EntityRequest.EntityId",
-            "POST",
-            "/BatchDescribeEntities".to_string(),
-            Some(json!({"EntityRequestList": [{"Catalog": CATALOG, "EntityId": value}]})),
-        ),
     ]
 }
 
@@ -306,17 +300,17 @@ async fn a_top_level_fault_quoting_a_submitted_value_stays_inside_its_message_le
     }
 }
 
-/// RULE, for what a batch read reports: both the KEY an entry is reported under and the
-/// `ErrorMessage` it carries stay inside the modelled `@length` of the shape that types
-/// them — the key inside `EntityId`'s 255 and the sentence inside
-/// `BatchDescribeErrorMessageContent`'s 2048 — so no id a caller can send takes the ANSWER
-/// out of contract; an id the key shape cannot hold at all refuses the whole call, its
-/// top-level `Message` held to the same bound as any other.
+/// RULE, for what a batch read reports: an entry's `ErrorMessage` stays inside the
+/// modelled `@length` of `BatchDescribeErrorMessageContent` and still names the id it is
+/// about, however long that id was sent — the sentence whole, the quote cut to the room it
+/// leaves — and the entry is keyed by the id as submitted, since that is the only key the
+/// caller could look its own entry up by. The call is served either way: one entry's id is
+/// never the whole call's fault.
 ///
 /// The rows differ along the size of the submitted id: the shortest id the published
-/// syntax admits, one in between, the published bound, one past it, twice it and ten times
-/// it. Each is asked for alone and beside an id the catalog does not hold, so the rule is
-/// asserted on a mixed batch too.
+/// syntax admits, one in between, the published bound, one past it, twice the message bound
+/// and ten times it. Each is asked for alone and beside an id the catalog does not hold,
+/// so the rule is asserted on a mixed batch too.
 #[tokio::test]
 async fn a_batch_answer_keys_and_messages_stay_inside_their_modelled_lengths() {
     let router = emulator();
@@ -332,6 +326,13 @@ async fn a_batch_answer_keys_and_messages_stay_inside_their_modelled_lengths() {
         MESSAGE_MAX * 10,
     ] {
         let entity_id = "a".repeat(size);
+        // An id of alphanumerics is inside the published syntax exactly while it is
+        // inside the modelled length, so what the entry reports follows from its size.
+        let expected_code = if size <= ENTITY_ID_MAX {
+            "ResourceNotFoundException"
+        } else {
+            "ValidationException"
+        };
         for beside in [false, true] {
             let case = format!(
                 "an entry of {size} characters{}",
@@ -349,26 +350,14 @@ async fn a_batch_answer_keys_and_messages_stay_inside_their_modelled_lengths() {
                 Some(json!({"EntityRequestList": entries})),
             )
             .await;
-            if size > ENTITY_ID_MAX {
-                // An id the key's own shape cannot hold is refused for the call, in a
-                // top-level fault bounded like every other one this service quotes.
-                assert_eq!(
-                    (answer.status, answer.error_code()),
-                    (422, "ValidationException"),
-                    "case {case:?}: an id past the key's modelled length must be refused, \
-                     got {} {:?} with {:?}",
-                    answer.status,
-                    answer.error_code(),
-                    answer.body
-                );
-                assert_inside_the_message_bound(&case, &answer.message(), &entity_id);
-                continue;
-            }
             assert_eq!(
-                answer.status, 200,
-                "case {case:?}: a batch read of ids the key admits answers 200, got {} \
-                 with {:?}",
-                answer.status, answer.body
+                (answer.status, answer.error_code()),
+                (200, ""),
+                "case {case:?}: a batch read reports each entry rather than refusing the \
+                 call, got {} {:?} with {:?}",
+                answer.status,
+                answer.error_code(),
+                answer.body
             );
             let reported = answer
                 .body
@@ -383,28 +372,28 @@ async fn a_batch_answer_keys_and_messages_stay_inside_their_modelled_lengths() {
                 answer.body
             );
             for (key, detail) in &reported {
-                let length = key.chars().count();
-                assert!(
-                    (1..=ENTITY_ID_MAX).contains(&length),
-                    "case {case:?}: a reported key must stay inside the modelled \
-                     {ENTITY_ID_MAX} characters of the EntityId that types it, got \
-                     {length}"
-                );
                 let message = detail["ErrorMessage"].as_str().unwrap_or_default();
                 assert_inside_the_message_bound(&case, message, key);
             }
-            assert!(
-                reported.contains_key(&entity_id),
-                "case {case:?}: the entry must be reported under the id that was asked \
-                 for, got {:?}",
-                answer.body
+            let entry = reported.get(&entity_id).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the entry must be reported under the id that was asked \
+                     for, got {:?}",
+                    answer.body
+                )
+            });
+            assert_eq!(
+                entry["ErrorCode"].as_str().unwrap_or_default(),
+                expected_code,
+                "case {case:?}: the entry must carry the code a single read of that id \
+                 raises, got {entry:?}"
             );
         }
     }
 
-    // An id INSIDE that length but outside the published form is no key either, so it is
-    // refused for the whole call as well — the fault quoting it held to the same bound,
-    // and the entry beside it served no more than the entry itself.
+    // An id INSIDE that length but outside the published form is the other half of the
+    // same rule: reported for its own entry, in a sentence held to the same bound, with
+    // the entry beside it served on its own terms.
     for size in [3, ENTITY_ID_MAX] {
         let entity_id = format!("{}!", "a".repeat(size - 1));
         let case = format!("a malformed entry of {size} characters");
@@ -420,18 +409,29 @@ async fn a_batch_answer_keys_and_messages_stay_inside_their_modelled_lengths() {
         .await;
         assert_eq!(
             (answer.status, answer.error_code()),
-            (422, "ValidationException"),
-            "case {case:?}: an id no key of the answer could be must be the modelled 422, \
-             got {} {:?} with {:?}",
+            (200, ""),
+            "case {case:?}: a malformed entry is that entry's fault, not the call's, got \
+             {} {:?} with {:?}",
             answer.status,
             answer.error_code(),
             answer.body
         );
-        assert_inside_the_message_bound(&case, &answer.message(), &entity_id);
-        assert!(
-            answer.body.pointer("/Errors").is_none()
-                && answer.body.pointer("/EntityDetails").is_none(),
-            "case {case:?}: a refused call reports no entry at all, got {:?}",
+        assert_eq!(
+            answer.text(&format!("/Errors/{entity_id}/ErrorCode")),
+            "ValidationException",
+            "case {case:?}: the entry must carry the code a single read of that id raises, \
+             got {:?}",
+            answer.body
+        );
+        assert_inside_the_message_bound(
+            &case,
+            &answer.text(&format!("/Errors/{entity_id}/ErrorMessage")),
+            &entity_id,
+        );
+        assert_eq!(
+            answer.text(&format!("/Errors/{MISSING}/ErrorCode")),
+            "ResourceNotFoundException",
+            "case {case:?}: the entry beside it must be reported on its own terms, got {:?}",
             answer.body
         );
     }

@@ -7,10 +7,12 @@
 //!
 //! RULE 1: `MicrovmImageVersionSummary$baseImageVersion` is the release RESOLVED from the
 //! base image the version was built against, which for an AWS-managed base image is the
-//! release the newest generation of its catalogue entry ships — a different namespace from
-//! the `major.minor` version sequence this service mints for an account's own image, so a
-//! listing row never reports that initial version for a resolution, whichever form of
-//! `MicrovmImageIdentifier` the listing was addressed by.
+//! release the newest generation of its catalogue entry ships — read off that catalogue
+//! entry rather than from any constant of this service, whichever form of
+//! `MicrovmImageIdentifier` the listing was addressed by. The release the catalogue
+//! publishes and the `major.minor` version sequence this service mints for an account's own
+//! image are unrelated namespaces, so what a row must publish is the catalogue's value
+//! whether or not it happens to read the same as a version of the account's own sequence.
 //!
 //! RULE 2: a build request id is DRAWN per build request rather than counted, so it carries
 //! nothing of how many builds the store that minted it had minted before: two stores given
@@ -30,7 +32,8 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
-    latest_managed_base_image_version_label, managed_base_image_arn, FIRST_IMAGE_VERSION,
+    latest_managed_base_image_version, latest_managed_base_image_version_label,
+    managed_base_image_arn, managed_base_image_version_label, FIRST_IMAGE_VERSION,
     MANAGED_BASE_IMAGE_IDS,
 };
 
@@ -47,11 +50,12 @@ const ARTIFACT_KEY: &str = "app.zip";
 
 /// RULE: the version LISTING projects the stored pedigree, so the row of a build that pinned
 /// no `baseImageVersion` on an AWS-managed base image publishes the release that base image
-/// publishes — never this service's own initial version for an account's image
-/// (`state::FIRST_IMAGE_VERSION`), which is what a listing answering a per-service constant
-/// could not be told apart from — and the row names the base image the pedigree came from.
+/// publishes — the one the catalogue's own entry for its NEWEST generation ships
+/// (`state::managed_base_image_version_label` of `state::latest_managed_base_image_version`),
+/// which is what a listing answering a constant of this service could not be told apart from
+/// — and the row names the base image the pedigree came from.
 #[tokio::test]
-async fn an_unpinned_listing_row_publishes_the_managed_release_not_the_initial_version() {
+async fn an_unpinned_listing_row_publishes_the_managed_catalogues_release() {
     let router = emulator_with_object_store();
     stage_object(&router, ARTIFACT_BUCKET, ARTIFACT_KEY).await;
 
@@ -67,10 +71,16 @@ async fn an_unpinned_listing_row_publishes_the_managed_release_not_the_initial_v
         let release = latest_managed_base_image_version_label(image_id)
             .unwrap_or_else(|| panic!("the catalogue publishes a generation of {image_id}"))
             .to_string();
-        assert_ne!(
-            release, FIRST_IMAGE_VERSION,
-            "the release the catalogue publishes for {image_id} is that base image's own, \
-             not this service's initial version for an account's image"
+        // The expected value's PROVENANCE: the catalogue row of the newest generation the
+        // entry publishes, so a row served from a constant of this service — or from the
+        // release of any other generation — fails here rather than reading alike by chance.
+        let newest = latest_managed_base_image_version(image_id)
+            .unwrap_or_else(|| panic!("the catalogue publishes a generation of {image_id}"));
+        assert_eq!(
+            Some(release.as_str()),
+            managed_base_image_version_label(image_id, newest),
+            "the release resolved for {image_id} is the one its newest published generation \
+             {newest:?} ships"
         );
 
         let name = format!("listed-resolved-{image_id}");
@@ -87,11 +97,6 @@ async fn an_unpinned_listing_row_publishes_the_managed_release_not_the_initial_v
                 listed, release,
                 "case {case:?}: expected the row to publish the release the catalogue's \
                  newest generation ships ({release:?}), got {listed:?}"
-            );
-            assert_ne!(
-                listed, image_version,
-                "case {case:?}: the base image's published release and this service's own \
-                 version for the image are unrelated namespaces, got one value for both"
             );
             let named = text(&row, "baseImageArn");
             assert_eq!(

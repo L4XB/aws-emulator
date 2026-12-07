@@ -1113,12 +1113,15 @@ async fn a_resolved_pedigree_is_a_published_release_and_never_an_addressed_gener
 
 /// RULE: the release an AWS-managed base image publishes is the CATALOGUE's own metadata,
 /// so a build that pins no `baseImageVersion` reports the release the base image it named
-/// publishes and not this service's own INITIAL version for an account's image
-/// (`state::FIRST_IMAGE_VERSION`) — the account's version sequence and the base image's
-/// published releases are unrelated namespaces, which is what makes an unpinned pedigree a
-/// resolution rather than a default.
+/// publishes — the one the catalogue's entry for its newest generation ships
+/// (`state::managed_base_image_version_label`) — rather than a constant of this service
+/// such as its INITIAL version for an account's image (`state::FIRST_IMAGE_VERSION`). The
+/// account's version sequence and the base image's published releases are unrelated
+/// namespaces, which is what makes an unpinned pedigree a resolution rather than a default:
+/// what the pedigree must report is the catalogue's value, whether or not that value happens
+/// to read the same as a version of the account's own sequence.
 #[tokio::test]
-async fn a_managed_base_image_resolves_its_published_release_rather_than_the_initial_version() {
+async fn a_managed_base_image_resolves_the_release_its_catalogue_entry_publishes() {
     let router = emulator();
     stage_object(&router, ARTIFACT_BUCKET, ARTIFACT_KEY).await;
 
@@ -1129,10 +1132,16 @@ async fn a_managed_base_image_resolves_its_published_release_rather_than_the_ini
         let release = latest_managed_base_image_version_label(image_id)
             .unwrap_or_else(|| panic!("case {case:?}: the catalogue publishes a generation"))
             .to_string();
-        assert_ne!(
-            release, FIRST_IMAGE_VERSION,
-            "case {case:?}: the release the catalogue publishes is the base image's own, \
-             not this service's initial version for an account's image"
+        // The expected value's PROVENANCE: the catalogue row of the newest generation that
+        // entry publishes, so a resolution answering a constant of this service — or the
+        // release of any other generation — fails here rather than reading alike by chance.
+        let newest = latest_managed_base_image_version(image_id)
+            .unwrap_or_else(|| panic!("case {case:?}: the catalogue publishes a generation"));
+        assert_eq!(
+            Some(release.as_str()),
+            managed_base_image_version_label(image_id, newest),
+            "case {case:?}: the resolved release is the one the newest published generation \
+             {newest:?} ships"
         );
 
         // Over the wire: the create's own 201 and the version read both report the

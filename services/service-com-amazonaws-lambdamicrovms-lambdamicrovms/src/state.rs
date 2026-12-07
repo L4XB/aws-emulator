@@ -622,27 +622,32 @@ pub fn managed_base_image_arn(region: &str, image_id: &str) -> String {
 /// anchored on this service's API-version date. They carry the MILLISECOND component AWS
 /// publishes them with, which is the resolution every instant of this service is kept and
 /// reported at ([`millisecond_precision`]), so a client that keys a cache or a rebuild
-/// decision on an entry's `updatedAt` reads the same value AWS gives it. The release each
-/// generation ships is published metadata of the catalogue too, so the newest generation
-/// of the Amazon Linux 2023 base image ships the release AWS publishes it under (recorded
-/// AWS behaviour) rather than a label that happens to equal this service's own first
-/// version for an account's image ([`FIRST_IMAGE_VERSION`]) — the two namespaces are
-/// unrelated, and an unpinned build must report the base image's own pedigree.
+/// decision on an entry's `updatedAt` reads the same value AWS gives it. The release a
+/// generation ships is published metadata of the catalogue too, and AWS publishes it as
+/// that generation's OWN version: the generation counter written in the `major.minor`
+/// label form every version member of this API carries, so generation `1` of the Amazon
+/// Linux 2023 base image ships release `1.0` — the label AWS reports as the
+/// `baseImageVersion` of an unpinned build on it (recorded AWS behaviour) — and no
+/// generation's label is offset from the counter it is addressed by. That a published
+/// release label can read the same as this service's own initial version for an account's
+/// image ([`FIRST_IMAGE_VERSION`]) is a coincidence of two unrelated namespaces, never a
+/// reason to shift the catalogue's labels: an unpinned build reports the base image's own
+/// pedigree, whatever that pedigree happens to spell.
 pub const MANAGED_BASE_IMAGE_VERSIONS: &[(&str, &str, &str, i64, &[&str])] = &[
-    // Generation 1, shipping base-image release 2.0, published 2026-09-29T17:29:38.629Z.
+    // Generation 1, shipping base-image release 1.0, published 2026-09-29T17:29:38.629Z.
     (
         "al2023-1",
         "1",
-        "2.0",
+        "1.0",
         1_790_702_978_629,
         AL2023_PUBLISHED_ARCHITECTURES,
     ),
-    // Generation 0, shipping the earlier release 1.0 of the same base image, published
+    // Generation 0, shipping the earlier release 0.0 of the same base image, published
     // 2026-06-17T17:00:10.862Z.
     (
         "al2023-1",
         "0",
-        "1.0",
+        "0.0",
         1_781_715_610_862,
         AL2023_PUBLISHED_ARCHITECTURES,
     ),

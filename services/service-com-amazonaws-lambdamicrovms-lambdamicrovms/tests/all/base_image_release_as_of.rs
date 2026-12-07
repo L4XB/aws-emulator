@@ -134,7 +134,11 @@ fn an_unpinned_build_resolves_the_release_published_as_of_the_call() {
 /// is the condition a configuration update needs (`state::image_state_admits_update`).
 /// Polled rather than waited out: what is under test is the pedigree a version records,
 /// never how quickly a build settles.
-async fn poll_until_updatable(router: &MultiServiceRouter, identifier: &str, case: &str) {
+pub(crate) async fn poll_until_updatable(
+    router: &MultiServiceRouter,
+    identifier: &str,
+    case: &str,
+) {
     poll_until(
         case,
         &format!("the image {identifier} settles its own lifecycle work"),
@@ -157,7 +161,7 @@ async fn poll_until_updatable(router: &MultiServiceRouter, identifier: &str, cas
 
 /// `PUT /2025-09-09/microvm-images/{imageIdentifier}`, which mints a further version of
 /// the image, with whatever `extra` adds to the configuration.
-async fn update_image(
+pub(crate) async fn update_image(
     router: &MultiServiceRouter,
     identifier: &str,
     name: &str,
@@ -173,7 +177,7 @@ async fn update_image(
 }
 
 /// `GET /2025-09-09/microvm-images/{imageIdentifier}/versions/{imageVersion}`.
-async fn get_version(
+pub(crate) async fn get_version(
     router: &MultiServiceRouter,
     identifier: &str,
     version: &str,
@@ -192,7 +196,7 @@ async fn get_version(
 
 /// `PATCH /2025-09-09/microvm-images/{imageIdentifier}/versions/{imageVersion}` with the
 /// `status` the request publishes.
-async fn update_version_status(
+pub(crate) async fn update_version_status(
     router: &MultiServiceRouter,
     identifier: &str,
     version: &str,
@@ -212,7 +216,7 @@ async fn update_version_status(
 
 /// The `baseImageVersion` of every row the version listing of `identifier` pages, keyed
 /// by the row's own `imageVersion`.
-async fn listed_pedigrees(
+pub(crate) async fn listed_pedigrees(
     router: &MultiServiceRouter,
     identifier: &str,
     case: &str,

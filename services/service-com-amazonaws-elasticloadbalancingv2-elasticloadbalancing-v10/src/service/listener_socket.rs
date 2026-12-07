@@ -240,6 +240,15 @@ pub struct ListenerSocket {
     /// reaches the data plane. The socket is not a second emulator, it is a second ADDRESS
     /// of this one.
     callback: EmbeddedEmulator,
+    /// The metric store the series this load balancer publishes live in — the one CloudWatch
+    /// itself reads — so a status this socket answers of the load balancer's OWN is counted
+    /// where every other answer of its own is ([`OwnAnswer`]). `None` on an engine that holds
+    /// no metric store.
+    metrics: Option<
+        ::engine::ServiceState<
+            ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
+        >,
+    >,
     /// The core's own TLS server, for a TLS connection this service holds no certificate
     /// key material for. `None` when this emulator has none prepared, in which case such a
     /// connection is closed rather than served in the clear.
@@ -253,6 +262,11 @@ impl ListenerSocket {
         state: ::engine::ServiceState<ElbState>,
         key_material: Option<::engine::ServiceState<CertificateKeyMaterialDirectory>>,
         callback: EmbeddedEmulator,
+        metrics: Option<
+            ::engine::ServiceState<
+                ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
+            >,
+        >,
         upgrader: Option<TlsUpgrader>,
     ) -> Self {
         Self {
@@ -260,6 +274,7 @@ impl ListenerSocket {
             state,
             key_material,
             callback,
+            metrics,
             upgrader,
         }
     }
@@ -375,6 +390,7 @@ impl ListenerSocket {
         let io = ::hyper_util::rt::TokioIo::new(conn);
         let callback = self.callback.clone();
         let state = self.state.clone();
+        let metrics = self.metrics.clone();
         // Which HTTP version is spoken on this connection: the one the handshake SELECTED
         // out of what the listener offered ([`crate::service::alpn_protocols`]). A
         // connection that negotiated `h2` is served HTTP/2, and every other one — a
@@ -395,6 +411,15 @@ impl ListenerSocket {
                 load_balancer_arn: load_balancer_arn.clone(),
                 framings: Arc::clone(&framings),
             };
+            // And the handles an answer the LOAD BALANCER produces itself needs: the headers
+            // the listener reached adds to it, and the series it is counted into
+            // ([`OwnAnswer`]).
+            let own = OwnAnswer {
+                load_balancer_arn: load_balancer_arn.clone(),
+                state: state.clone(),
+                metrics: metrics.clone(),
+                listener_port,
+            };
             async move {
                 // A panic anywhere behind this address — in the dispatch machinery or in
                 // the plane the forwarded leg reaches — is CONTAINED here and answered as
@@ -409,6 +434,7 @@ impl ListenerSocket {
                         answer(
                             callback,
                             framing,
+                            own,
                             load_balancer_name,
                             listener_port,
                             negotiated,
@@ -895,6 +921,7 @@ fn concurrent_streams() -> u32 {
 async fn answer(
     callback: EmbeddedEmulator,
     framing: Framing,
+    own: OwnAnswer,
     load_balancer_name: String,
     listener_port: Option<i32>,
     negotiated: NegotiatedTls,
@@ -902,7 +929,7 @@ async fn answer(
 ) -> ::http::Response<Full<Bytes>> {
     let (parts, body) = request.into_parts();
     if framing.refuses() {
-        let mut refused = generated(BAD_REQUEST, REFUSED_FRAMING);
+        let mut refused = own.generated(BAD_REQUEST, REFUSED_FRAMING);
         refused.headers_mut().insert(
             ::http::header::CONNECTION,
             ::http::HeaderValue::from_static(CLOSE_CONNECTION),
@@ -913,14 +940,17 @@ async fn answer(
     // bodies being read hold at once is then the in-flight cap times the ceiling below,
     // rather than the connection cap (or the number of load balancers) times it.
     let Ok(permit) = in_flight().try_acquire_owned() else {
-        return generated(SERVICE_UNAVAILABLE, SERVER_BUSY);
+        return own.generated(SERVICE_UNAVAILABLE, SERVER_BUSY);
     };
     let limited = Limited::new(body, body_ceiling());
+    // The same handles for the answer this address produces if the request outlives the
+    // deadline below, which is produced OUTSIDE the task the request runs in.
+    let own_after = own.clone();
     let served = ::tokio::time::timeout(request_deadline(), async move {
         // Held for the whole read and dispatch, and released with it.
         let _permit: OwnedSemaphorePermit = permit;
         let Ok(collected) = limited.collect().await else {
-            return generated(PAYLOAD_TOO_LARGE, BODY_TOO_LARGE);
+            return own.generated(PAYLOAD_TOO_LARGE, BODY_TOO_LARGE);
         };
         let Some(forwarded) = forwarded(
             parts,
@@ -929,7 +959,7 @@ async fn answer(
             listener_port,
             &negotiated,
         ) else {
-            return generated(BAD_REQUEST, MALFORMED_REQUEST_TARGET);
+            return own.generated(BAD_REQUEST, MALFORMED_REQUEST_TARGET);
         };
         match callback.http_connector().call(forwarded).await {
             Ok(response) => {
@@ -952,11 +982,11 @@ async fn answer(
             // The data plane is this same process, so this is no answer about a load
             // balancer; it is reported the way the plane reports an answer it could not
             // produce.
-            Err(_) => generated(BAD_GATEWAY, NO_LOAD_BALANCER),
+            Err(_) => own.generated(BAD_GATEWAY, NO_LOAD_BALANCER),
         }
     })
     .await;
-    served.unwrap_or_else(|_| generated(GATEWAY_TIMEOUT, REQUEST_TIMED_OUT))
+    served.unwrap_or_else(|_| own_after.generated(GATEWAY_TIMEOUT, REQUEST_TIMED_OUT))
 }
 
 /// The request the data plane is handed for one client request: the same method, body and
@@ -1126,8 +1156,138 @@ const BODY_TOO_LARGE: &str = "This request is larger than this address accepts.\
 /// The body of an answer for a request that outlasted one request deadline.
 const REQUEST_TIMED_OUT: &str = "This request took longer than this address allows.\n";
 
+/// What the LOAD BALANCER answers at its own socket for a request its data plane never saw —
+/// a framing it refuses, a request target it will not forward, a request it shed at the
+/// in-flight cap, one larger than this address accepts, one that outlived the request deadline
+/// and one that reached no load balancer at all.
+///
+/// Such an answer is the LOAD BALANCER's, so it carries what every other answer of the load
+/// balancer's own carries. Both halves are read through the one reading this crate has of
+/// them, the same ones the data plane takes for the answers IT produces
+/// ([`super::data_plane::serve`]):
+///
+/// * the response headers the LISTENER the connection reached adds on the way out, out of
+///   that listener's own attribute collection ([`super::response_headers`]) — which is where
+///   the load balancer names itself in the `Server` header, and where a listener a caller
+///   removed that header on adds none;
+/// * the `AWS/ApplicationELB` series the load balancer publishes for the traffic it carried
+///   ([`super::request_metrics`]), so a status the load balancer generated HERE is counted into
+///   the same `HTTPCode_ELB_*` series as one its rules generated: "the number of HTTP 4XX
+///   client error codes that originate from the load balancer" is what a refused request is,
+///   and a request nothing counted is a request a client watching those series cannot see.
+///
+/// Cheap to clone — every field is a handle or an id — because the answer for a request that
+/// outlives the deadline is produced outside the task that request runs in.
+#[derive(Clone)]
+struct OwnAnswer {
+    /// The load balancer this socket serves, whose own answer this is.
+    load_balancer_arn: String,
+    /// The ONE shared store the control plane writes, read for the listener's attributes and
+    /// for the load balancer the series are keyed by.
+    state: ::engine::ServiceState<ElbState>,
+    /// The metric store those series live in — the one CloudWatch itself reads — and `None` on
+    /// an engine that holds none, where a datapoint has no home to go to.
+    metrics: Option<
+        ::engine::ServiceState<
+            ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
+        >,
+    >,
+    /// The port of the listener the connection reached, where it reached one: which listener's
+    /// attributes decide the headers this answer leaves with.
+    listener_port: Option<i32>,
+}
+
+impl OwnAnswer {
+    /// One answer of this load balancer's own: the status and body below, the headers its
+    /// listener adds, and the series the status is counted into.
+    fn generated(&self, status: u16, message: &str) -> ::http::Response<Full<Bytes>> {
+        let mut answer = generated(status, message);
+        for (name, value) in self.headers() {
+            let Ok(name) = ::http::header::HeaderName::try_from(name.as_str()) else {
+                continue;
+            };
+            let Ok(value) = ::http::HeaderValue::try_from(value.as_str()) else {
+                continue;
+            };
+            answer.headers_mut().insert(name, value);
+        }
+        self.counted(status);
+        answer
+    }
+
+    /// The response headers the listener the connection reached adds, out of its own attribute
+    /// collection — the load balancer's `Server` header among them.
+    ///
+    /// A connection that reached no listener of this load balancer, and a load balancer this
+    /// store no longer holds, are answered with the load balancer's own `Server` header alone:
+    /// the answer is the load balancer's, and there is no listener whose attributes could say
+    /// anything about it.
+    fn headers(&self) -> Vec<(String, String)> {
+        let mut headers = Vec::new();
+        let attributes = self.listener_attributes();
+        match attributes {
+            Some(attributes) => {
+                super::response_headers::applied(&mut headers, &attributes);
+            }
+            None => headers.push((
+                super::response_headers::SERVER_HEADER.to_string(),
+                super::response_headers::LOAD_BALANCER_SERVER.to_string(),
+            )),
+        }
+        headers
+    }
+
+    /// The whole attribute collection of the listener this connection reached, read under the
+    /// store's own lock — `None` for a connection that reached no listener of this load
+    /// balancer and for a load balancer this store no longer holds.
+    fn listener_attributes(&self) -> Option<Vec<(String, String)>> {
+        let port = self.listener_port?;
+        let store = self.state.lock();
+        let record = store.load_balancers.get(&self.load_balancer_arn)?;
+        let family = record.family();
+        let listener = record
+            .listener_arns
+            .iter()
+            .filter_map(|arn| store.listeners.get(arn))
+            .find(|listener| listener.port == Some(port))?;
+        Some(listener.effective_attributes(family))
+    }
+
+    /// Count this status into the series the LOAD BALANCER publishes for it: the class series
+    /// of a status the load balancer generated itself, and the series that status has of its
+    /// own ([`super::request_metrics`]). No target was chosen for such a request and no target
+    /// answered it, which is what leaves it out of `RequestCount` and out of every target
+    /// series.
+    fn counted(&self, status: u16) {
+        let Some(metrics) = self.metrics.as_ref() else {
+            return;
+        };
+        super::request_metrics::counted_into(
+            metrics,
+            &self.state,
+            &super::request_metrics::Answered {
+                load_balancer_arn: &self.load_balancer_arn,
+                elb_status: status,
+                // The load balancer answered this request itself: no target was reached, so
+                // there is no target status, no target group and no elapsed target time, and
+                // no terminating action of a listener performed it.
+                target_status: None,
+                target_group_arn: None,
+                error_reason: None,
+                target_elapsed: None,
+                actions: &[],
+            },
+            ::std::time::SystemTime::now(),
+        );
+    }
+}
+
 /// One answer of this address's own, for a request the data plane never saw. Plain text, as
 /// a load balancer's own generated answers are.
+///
+/// What such an answer carries BESIDE its status and body — the headers of the listener it
+/// reached and the series it is counted into — is [`OwnAnswer`], which every caller of this
+/// goes through.
 fn generated(status: u16, message: &str) -> ::http::Response<Full<Bytes>> {
     let body = Bytes::from(message.to_string());
     ::http::Response::builder()

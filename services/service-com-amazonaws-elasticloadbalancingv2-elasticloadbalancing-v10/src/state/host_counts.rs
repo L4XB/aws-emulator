@@ -1720,12 +1720,28 @@ pub(crate) fn append_datapoints<Eng: Send + Sync + 'static>(
     published: Vec<(cloudwatch::MetricKey, cloudwatch::StoredDatum)>,
     now: SystemTime,
 ) {
-    if published.is_empty() {
-        return;
-    }
     let Some(state) = cloudwatch::service_state(engine) else {
         return;
     };
+    append_datapoints_to(&state, published, now);
+}
+
+/// [`append_datapoints`] for a publisher that already HOLDS the metric store's handle rather
+/// than an engine to read it off: a socket of this service's own, whose handles are the ones
+/// the create that opened it was given ([`crate::service::listener_socket`]).
+///
+/// The same one write, so neither caller keeps a second copy of the capacity handling or
+/// forgets to make an alarm due.
+pub(crate) fn append_datapoints_to(
+    state: &::engine::ServiceState<
+        ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
+    >,
+    published: Vec<(cloudwatch::MetricKey, cloudwatch::StoredDatum)>,
+    now: SystemTime,
+) {
+    if published.is_empty() {
+        return;
+    }
     let mut store = state.lock();
     let mut written: Vec<cloudwatch::WrittenSeries> = Vec::with_capacity(published.len());
     for (key, datum) in published {

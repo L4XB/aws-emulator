@@ -626,11 +626,13 @@ pub struct LoadBalancerRecord {
     /// carry, and the one whose published hosted zone a read reports
     /// ([`Self::canonical_hosted_zone_id`]).
     pub region: String,
-    /// What this load balancer PUBLISHES as its `DNSName`: the host Elastic Load Balancing
-    /// composes for its FAMILY and SCHEME ([`load_balancer_dns_name`]), carried on the port
-    /// the socket this emulator opened for it answers at — so the one value is both the name
-    /// AWS's form gives this load balancer and an address the client handed it can dial
-    /// ([`load_balancer_endpoint`]).
+    /// What this load balancer PUBLISHES as its `DNSName` ("the public DNS name of the load
+    /// balancer"): the address the client that was handed it can ADDRESS — the `host:port` of
+    /// the socket this emulator opened for it, whose host names the interface the core bound
+    /// its listeners on ([`load_balancer_endpoint`], which states why no name of Elastic Load
+    /// Balancing's own form is published). A load balancer of an engine that vends no listener
+    /// at all has no socket to name, and publishes the name this service mints for its family
+    /// and scheme instead ([`load_balancer_dns_name`]).
     pub dns_name: String,
     /// The `host:port` this emulator SERVES this load balancer at — the address its published
     /// name resolves to, which is the socket the create opened for it. Empty for a load

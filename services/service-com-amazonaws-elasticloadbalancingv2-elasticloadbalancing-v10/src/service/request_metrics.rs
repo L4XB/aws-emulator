@@ -81,7 +81,7 @@ use std::time::{Duration, SystemTime};
 use ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state as cloudwatch;
 
 use crate::state::host_counts::{
-    append_datapoints, epoch_secs, load_balancer_dimension_value, namespace,
+    append_datapoints_to, epoch_secs, load_balancer_dimension_value, namespace,
     target_group_dimension_value, COUNT_UNIT, LOAD_BALANCER_DIMENSION, STORAGE_RESOLUTION_SECS,
     TARGET_GROUP_DIMENSION,
 };
@@ -217,10 +217,31 @@ pub(super) fn counted<Eng: Send + Sync + 'static>(
     answered: &Answered<'_>,
     now: SystemTime,
 ) {
+    let Some(metrics) = cloudwatch::service_state(engine) else {
+        return;
+    };
+    counted_into(&metrics, state, answered, now);
+}
+
+/// [`counted`] for a publisher that already HOLDS the metric store's handle rather than an
+/// engine to read it off: the socket a load balancer is served on, which answers a status of
+/// the load balancer's OWN for a request its data plane never saw
+/// ([`super::listener_socket`]) — a framing it refuses, a target it will not forward, a
+/// request it shed, one larger than it accepts and one that outlived its deadline. Such an
+/// answer is the load balancer's, so it is counted into the same series every other answer of
+/// the load balancer's own is, through this same reading.
+pub(super) fn counted_into(
+    metrics: &::engine::ServiceState<
+        ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
+    >,
+    state: &::engine::ServiceState<ElbState>,
+    answered: &Answered<'_>,
+    now: SystemTime,
+) {
     let Some(subject) = subject(state, answered) else {
         return;
     };
-    append_datapoints(engine, datapoints(&subject, answered, now), now);
+    append_datapoints_to(metrics, datapoints(&subject, answered, now), now);
 }
 
 /// What the series of one answered request are KEYED by: the namespace the load balancer's own

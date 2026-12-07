@@ -58,12 +58,18 @@ const HEADER_VALUE_SUFFIX: &str = ".header_value";
 const SERVER_ENABLED_ATTRIBUTE: &str = "routing.http.response.server.enabled";
 
 /// The response header that switch is about.
-const SERVER_HEADER: &str = "server";
+///
+/// `pub(super)` beside [`LOAD_BALANCER_SERVER`]: an answer the load balancer produces at its
+/// PUBLISHED ADDRESS before any listener of it is selected — a request whose framing it refuses,
+/// one it will not forward at all ([`super::listener_socket`]) — is the load balancer's own
+/// answer too, and it names itself in that answer through these same two values rather than
+/// through a second spelling of them.
+pub(super) const SERVER_HEADER: &str = "server";
 
 /// What an Application Load Balancer names itself in the `Server` header of the answers it
 /// sends — its own product and major version, the one Elastic Load Balancing's v2 load
 /// balancers report.
-const LOAD_BALANCER_SERVER: &str = "awselb/2.0";
+pub(super) const LOAD_BALANCER_SERVER: &str = "awselb/2.0";
 
 /// The response header the attribute `key` configures, or `None` for a key that configures
 /// none: the middle of a `routing.http.response.<header>.header_value` key, with the

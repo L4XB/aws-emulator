@@ -252,6 +252,14 @@ pub async fn open_load_balancer_endpoint<Eng: Send + Sync + 'static>(
         shared.state::<super::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State>(),
         super::certificate_key_material_directory(engine),
         callback,
+        // The metric store the series this load balancer publishes live in, so a status this
+        // socket answers of the LOAD BALANCER's own — a framing it refuses, a target it will
+        // not forward — is counted where every other answer of its own is
+        // ([`crate::service::listener_socket`]). `None` on an engine holding no metric store,
+        // where a datapoint has no home.
+        ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::service_state(
+            engine,
+        ),
         // The core's own TLS server, for a TLS connection whose listener names no
         // certificate this emulator holds key material for. The account's own certificates
         // are served by the handler itself, which is the only way the certificate ACM holds

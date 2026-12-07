@@ -1550,7 +1550,11 @@ async fn still_answers(published: &str) -> bool {
 
 /// The body of one answer read off a connection: everything after the blank line that ends
 /// its head.
-fn body_of(case: &str, raw: &str) -> String {
+///
+/// `pub(crate)` so every suite that reads an answer off a dialled connection reads its body
+/// one way, beside the one dial this crate keeps
+/// ([`crate::alb_desync_mitigation_and_forwarded_for::raw_exchange`]).
+pub(crate) fn body_of(case: &str, raw: &str) -> String {
     raw.split_once("\r\n\r\n")
         .map(|(_head, body)| body.to_string())
         .unwrap_or_else(|| panic!("case {case:?}: no head and body in {raw:?}"))

@@ -288,10 +288,10 @@ fn role_principal() -> Value {
     json!({ "AWS": ADMITTED_ROLE_ARN })
 }
 
-/// The principal `PutPermission`'s own members produce for a named account: the value the
-/// grant carried, the bare account id, under `AWS`.
+/// The principal `PutPermission`'s own members produce for a named account: that account's
+/// root ARN, the canonical spelling of a whole account, under `AWS`.
 fn account_principal() -> Value {
-    json!({ "AWS": ADMITTED_ACCOUNT })
+    json!({ "AWS": format!("arn:aws:iam::{ADMITTED_ACCOUNT}:root") })
 }
 
 const ROWS: &[Row] = &[

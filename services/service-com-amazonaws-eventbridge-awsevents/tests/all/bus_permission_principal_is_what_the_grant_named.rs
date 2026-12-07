@@ -5,23 +5,24 @@
 //! with `X-Amz-Target: AWSEvents.<Operation>`) through the real `MultiServiceRouter`.
 //!
 //! The RULE asserted here: a statement this service ASSEMBLES from a grant's own members
-//! states the value the request supplied as the principal, byte for byte — it is never
-//! rewritten into another spelling of the same account. `PutPermission$Principal` is
+//! names the ACCOUNT the request supplied as its principal, in the canonical spelling a
+//! policy document carries an account principal in — that account's root ARN, which names
+//! the same whole account the bare id does. `PutPermission$Principal` is
 //! "The 12-digit Amazon Web Services account ID that you are permitting to put events to
 //! your default event bus. Specify \"*\" to permit any account", with
 //! `@length(min: 1, max: 12)` and `@pattern ^(\d{12}|\*)$`
 //! (`smithy_query(query="shape",shape="Principal")`), so the member can only ever carry a
-//! bare 12-digit account id or the wildcard — a bare id stays bare under the `AWS`
-//! principal type, and the wildcard stays the bare string the policy language writes
-//! "every principal" as.
+//! bare 12-digit account id or the wildcard — an id is written as that account's root ARN
+//! under the `AWS` principal type, and the wildcard stays the bare string the policy
+//! language writes "every principal" as.
 //!
 //! The rows span what the rule generalises over — which account id the grant names (digits
 //! all the same, leading zeros, the smallest and largest id the pattern admits, this
 //! emulator's own account, another account), and the wildcard both bare and carrying the
 //! organization condition the documentation presents — and the same rule is then asserted
 //! as a FIXED POINT: the document a client reads back and submits again whole installs the
-//! same bytes, which is what lets a reconciler compare `Statement[].Principal.AWS` with
-//! the account id it granted.
+//! same bytes, which is what lets a reconciler compare `Statement[].Principal.AWS` with the
+//! canonical principal of the account it granted.
 
 use serde_json::{json, Value};
 
@@ -35,9 +36,12 @@ const PUT_EVENTS_ACTION: &str = "events:PutEvents";
 /// pattern `^(\d{12}|\*)$`.
 const WILDCARD: &str = "*";
 
-/// The text no statement assembled from a grant's members may carry: an account id is not
-/// expanded into an IAM ARN of any kind.
-const IAM_ARN_PREFIX: &str = "arn:aws:iam:";
+/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, which is how a
+/// policy document names a whole account; composed here so a rendering that keeps the bare
+/// account id fails.
+fn account_root_arn(account_id: &str) -> String {
+    format!("arn:aws:iam::{account_id}:root")
+}
 
 /// One grant row: the `Principal` the request carries, and the element the installed
 /// statement must report for it.
@@ -50,11 +54,11 @@ struct Row {
 }
 
 fn rows() -> Vec<Row> {
-    // A named account: the statement states exactly what the request named.
+    // A named account: the statement names the account the request named.
     let named = |case: &'static str, sid: &'static str, principal: String| Row {
         case,
         sid,
-        expected: json!({ "AWS": principal.clone() }),
+        expected: json!({ "AWS": account_root_arn(&principal) }),
         principal,
         condition: None,
     };
@@ -168,9 +172,9 @@ async fn statements(
         .clone()
 }
 
-/// RULE: the installed statement's `Principal` is the value the grant named.
+/// RULE: the installed statement names the account the grant named.
 #[tokio::test]
-async fn a_grants_statement_states_the_principal_the_request_named() {
+async fn a_grants_statement_names_the_account_the_request_named() {
     let router = emulator();
     let bus = "grant-principal";
     create_bus(&router, bus).await;
@@ -202,11 +206,19 @@ async fn a_grants_statement_states_the_principal_the_request_named() {
             "case {:?}: expected Principal {}, got {statement}",
             row.case, row.expected
         );
-        // No account the grants named is rewritten into an IAM ARN — not the row's own,
-        // and not an earlier row's either, so one grant never rewrites another.
+        // Every account the grants named is stated canonically — the row's own and every
+        // earlier row's — so no statement carries a bare account id.
+        if row.principal != WILDCARD {
+            assert!(
+                document.contains(&account_root_arn(&row.principal)),
+                "case {:?}: expected the granted account's canonical principal in the reported \
+                 policy, got {document}",
+                row.case
+            );
+        }
         assert!(
-            !document.contains(IAM_ARN_PREFIX),
-            "case {:?}: expected no IAM ARN in the reported policy, got {document}",
+            !document.contains(&format!("\"AWS\":\"{}\"", row.principal)),
+            "case {:?}: expected no bare account id in the reported policy, got {document}",
             row.case
         );
     }
@@ -232,10 +244,11 @@ async fn a_grants_statement_states_the_principal_the_request_named() {
     }
 }
 
-/// RULE, as a fixed point: a reconciler that reads the policy back finds the account id it
-/// granted, and submitting the document it read back whole installs the same bytes.
+/// RULE, as a fixed point: a reconciler that reads the policy back finds the canonical
+/// principal of the account it granted, and submitting the document it read back whole
+/// installs the same bytes.
 #[tokio::test]
-async fn the_granted_account_id_is_what_a_reader_finds_and_can_put_back() {
+async fn the_granted_account_is_what_a_reader_finds_and_can_put_back() {
     let router = emulator();
     let bus = "grant-principal-round-trip";
     create_bus(&router, bus).await;
@@ -248,7 +261,7 @@ async fn the_granted_account_id_is_what_a_reader_finds_and_can_put_back() {
         let sid = "RoundTrip";
         grant(&router, case, bus, sid, principal, None).await;
 
-        // What a reconciler compares: the set of account ids the policy names.
+        // What a reconciler compares: the account principals the policy names.
         let granted: Vec<Value> = statements(&router, case, bus)
             .await
             .iter()
@@ -256,9 +269,9 @@ async fn the_granted_account_id_is_what_a_reader_finds_and_can_put_back() {
             .collect();
         assert_eq!(
             granted,
-            vec![json!(principal)],
-            "case {case:?}: expected the granted account id among the policy's principals, \
-             got {granted:?}"
+            vec![json!(account_root_arn(principal))],
+            "case {case:?}: expected the granted account's canonical principal among the \
+             policy's principals, got {granted:?}"
         );
 
         // The document a client READ, submitted back whole: the statement it carries is

@@ -237,19 +237,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // recognises a presented key only by a digest a stored token carries. An id
         // naming no token of this account — never created, or already deleted — has
         // nothing to release, so it is refused rather than reported as a delete.
-        if account.remove_token(&input.token_id).is_none() {
+        // `remove_token` hands back the record it released, which is what the response
+        // reports: the id is read off the stored token, not off the request path.
+        let Some(token) = account.remove_token(&input.token_id) else {
             return Err(
                 DeleteWorkspaceServiceAccountTokenErrorModeled::ResourceNotFoundException(
                     crate::state::service_account_token_not_found(&input.token_id),
                 )
                 .into(),
             );
-        }
+        };
 
         // The ids reported are the ones read off the records the delete reached, not
         // echoes of the request path.
         Ok(DeleteWorkspaceServiceAccountTokenOutput {
-            token_id: input.token_id,
+            token_id: token.id,
             service_account_id,
             workspace_id,
         })

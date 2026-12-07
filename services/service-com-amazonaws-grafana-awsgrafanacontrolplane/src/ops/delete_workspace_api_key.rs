@@ -186,6 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        let workspace_id = workspace.id.clone();
 
         // Removing a key is a change TO that workspace, so a workspace whose previous
         // accepted change is still in flight — a deletion that takes the keys with the
@@ -198,16 +199,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(DeleteWorkspaceApiKeyErrorModeled::ConflictException(conflict).into());
         }
 
-        if workspace.api_keys.remove(&input.key_name).is_none() {
+        let Some(key) = workspace.api_keys.remove(&input.key_name) else {
             return Err(DeleteWorkspaceApiKeyErrorModeled::ResourceNotFoundException(
                 crate::state::api_key_not_found(&input.key_name),
             )
             .into());
-        }
+        };
 
+        // The names reported are the ones read off the records the delete reached, not
+        // echoes of the request path.
         Ok(DeleteWorkspaceApiKeyOutput {
-            key_name: input.key_name,
-            workspace_id: input.workspace_id,
+            key_name: key.name,
+            workspace_id,
         })
     }
 }

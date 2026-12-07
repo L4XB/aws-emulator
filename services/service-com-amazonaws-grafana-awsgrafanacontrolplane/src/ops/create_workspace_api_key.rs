@@ -286,21 +286,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // validator has already refused anything outside that.
         let seconds_to_live =
             ::std::time::Duration::from_secs(u64::from(input.seconds_to_live.unsigned_abs()));
-        workspace.api_keys.insert(
-            input.key_name.clone(),
-            crate::state::ApiKey {
-                name: input.key_name.clone(),
-                role: input.key_role,
-                created: now,
-                expires: now + seconds_to_live,
-                token_digest,
-            },
-        );
+        let stored = crate::state::ApiKey {
+            name: input.key_name,
+            role: input.key_role,
+            created: now,
+            expires: now + seconds_to_live,
+            token_digest,
+        };
 
-        Ok(CreateWorkspaceApiKeyOutput {
-            key_name: input.key_name,
+        // The response reports the record that was stored, read off it; only the key is
+        // not stored, because no later call reports it.
+        let output = CreateWorkspaceApiKeyOutput {
+            key_name: stored.name.clone(),
             key,
-            workspace_id: input.workspace_id,
-        })
+            workspace_id: workspace.id.clone(),
+        };
+        workspace.api_keys.insert(stored.name.clone(), stored);
+
+        Ok(output)
     }
 }

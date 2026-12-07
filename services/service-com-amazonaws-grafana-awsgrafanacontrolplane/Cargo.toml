@@ -38,6 +38,9 @@ service-common = { path = "../common" }
 # Declares one module per `tests/all/<name>.rs`, so a new suite of this crate's one
 # integration-test target is a new file with no declaration to edit.
 automod = { workspace = true }
+# Escapes a resource name into one `@httpLabel` path segment, the way a client sends a
+# name carrying characters a URI path reserves.
+percent-encoding = "2.3"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

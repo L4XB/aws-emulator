@@ -26,7 +26,9 @@ pub struct ListRecommendationsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#RecommendationSummary")]
+/// Declared WITHOUT `#[smithy_macros::smithy(shape = ...)]`: its `createdAt` and `updatedAt`
+/// carry `@timestampFormat("date-time")` on the MEMBER, which the derive drops, so this
+/// shape's schema and serializer are hand-written in [`super::recommendation_wire`].
 #[derive(Debug, Clone)]
 pub struct RecommendationSummary {
     pub recommendation_id: String,

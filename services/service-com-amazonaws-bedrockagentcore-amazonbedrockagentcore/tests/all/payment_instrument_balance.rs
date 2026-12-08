@@ -5,7 +5,8 @@
 //! RULE: a balance read answers from the instrument this plane holds — the manager the
 //! request names has to be one the account holds (else the plane's own denial), the id has
 //! to name an instrument that manager owns on the connector the request named (else the
-//! modelled 404 naming the id that resolved to nothing), and the balance reported is the one
+//! modelled 404, whose sentence names the id that resolved to nothing and the scope it was
+//! resolved in), and the balance reported is the one
 //! this emulator holds for that wallet in the token asked for, on the chain asked for, with
 //! that token's decimal places and the network family that chain belongs to.
 //!
@@ -46,8 +47,20 @@ const TOKEN: &str = "USDC";
 const TOKEN_DECIMALS: i64 = 6;
 
 /// A `paymentInstrumentId` of the modelled form that no create here ever minted
-/// (`^payment-instrument-[0-9a-zA-Z-]{15}$`).
+/// (`PaymentInstrumentId` is length 34..35, pattern
+/// `^(payment-instrument-[0-9a-zA-Z-]{15}|aws\.agentcorepayments\.awsbilling\.v1)$`, source:
+/// `smithy_query(query="shape", shape="PaymentInstrumentId")`).
 const GHOST_INSTRUMENT_ID: &str = "payment-instrument-00000000ghost12";
+
+/// A second id nothing created, spelling the same prefixed form over the rest of the
+/// character class the pattern admits (`-`, digits and both letter cases), so the refusal is
+/// asserted on more than one id shape: the fifteen characters after the prefix make it the 34
+/// the shape's minimum length admits.
+const MIXED_GHOST_INSTRUMENT_ID: &str = "payment-instrument-aA0-zZ9-bB8-xY7";
+
+/// The OTHER alternative `PaymentInstrumentId` admits: the fixed 35-character AWS billing
+/// instrument, from the same shape's pattern.
+const BILLING_INSTRUMENT_ID: &str = "aws.agentcorepayments.awsbilling.v1";
 
 /// A manager of the modelled form that no create ever made.
 const GHOST_MANAGER_ARN: &str =
@@ -365,10 +378,14 @@ async fn every_listed_instrument_answers_a_balance_read() {
 }
 
 /// A balance read of an instrument this plane holds none of is refused 404
-/// `ResourceNotFoundException`, and the sentence names the id that resolved to nothing.
+/// `ResourceNotFoundException`, and the sentence is the plane's WHOLE one: the fixed text
+/// before the id, the id the request carried, and the clause scoping the refusal to the user
+/// and the manager it was made under.
 ///
-/// Rows differ along WHY the id addresses no instrument of the request: nothing ever created
-/// it, it belongs to another manager, or it draws on another connector.
+/// Rows differ along WHY the id addresses no instrument of the request (nothing ever created
+/// it, it belongs to another manager, it draws on another connector), along which form of
+/// `PaymentInstrumentId` the request spelled, and along whether the request carried the
+/// plane's optional user and agent headers — the sentence is the same one in every row.
 #[tokio::test]
 async fn a_balance_read_of_an_instrument_this_plane_holds_none_of_is_refused_404() {
     let Fixture {
@@ -380,36 +397,54 @@ async fn a_balance_read_of_an_instrument_this_plane_holds_none_of_is_refused_404
     let held = create_instrument(&router, &manager, CONNECTOR, "ETHEREUM").await;
     let elsewhere = create_instrument(&router, &other_manager, CONNECTOR, "ETHEREUM").await;
 
-    // (case, the manager read under, the connector named, the instrument named)
-    let cases: Vec<(&str, &str, &str, &str)> = vec![
+    // (case, the manager read under, the connector named, the instrument named, the user the
+    // read was made for)
+    let cases: Vec<(&str, &str, &str, &str, Option<&str>)> = vec![
         (
             "an id nothing ever created",
             manager.as_str(),
             CONNECTOR,
             GHOST_INSTRUMENT_ID,
+            None,
+        ),
+        (
+            "an id nothing created, read for a user",
+            manager.as_str(),
+            CONNECTOR,
+            MIXED_GHOST_INSTRUMENT_ID,
+            Some("balance-reader"),
+        ),
+        (
+            "the AWS billing instrument, which no create here minted",
+            manager.as_str(),
+            CONNECTOR,
+            BILLING_INSTRUMENT_ID,
+            Some("billing-reader"),
         ),
         (
             "an instrument of another manager",
             manager.as_str(),
             CONNECTOR,
             elsewhere.as_str(),
+            None,
         ),
         (
             "an instrument drawn on another connector",
             manager.as_str(),
             OTHER_CONNECTOR,
             held.as_str(),
+            Some("balance-reader"),
         ),
     ];
 
-    for (case, read_under, connector, instrument) in cases {
+    for (case, read_under, connector, instrument, user_id) in cases {
         let (status, body) = balance(
             &router,
             read_under,
             connector,
             instrument,
             "BASE",
-            None,
+            user_id,
             None,
         )
         .await;
@@ -422,10 +457,11 @@ async fn a_balance_read_of_an_instrument_this_plane_holds_none_of_is_refused_404
             "ResourceNotFoundException",
             "case {case:?}: expected ResourceNotFoundException, got {body:?}"
         );
+        // The whole sentence: only the instrument id varies with the request.
         assert_eq!(
             message(&body),
-            format!("Payment instrument not found: {instrument}"),
-            "case {case:?}: expected the refusal to name the instrument, got {:?}",
+            format!("Payment instrument not found: {instrument} for the given user and manager."),
+            "case {case:?}: expected the plane's whole refusal sentence, got {:?}",
             message(&body)
         );
     }

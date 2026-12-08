@@ -91,13 +91,29 @@ pub const CRYPTO_WALLET_NETWORK_SOLANA: &str = "SOLANA";
 
 /// How this plane words a payment instrument it holds none of, beside the manager-level
 /// sentence ([`super::PAYMENT_MANAGER_NOT_FOUND_MESSAGE`]): the instrument level names the
-/// instrument the caller asked for, so a client is told WHICH id resolved to nothing. One
-/// sentence for the instrument level of the plane, so two operations cannot word the same
-/// condition differently; which modelled error carries it is each operation's own choice.
+/// instrument the caller asked for AND the scope that id was resolved in, so a client is told
+/// WHICH id resolved to nothing and that it resolved to nothing for the user and the payment
+/// manager the request was made under rather than account-wide. One sentence for the
+/// instrument level of the plane, so two operations cannot word the same condition
+/// differently; which modelled error carries it is each operation's own choice.
+///
+/// The whole sentence is fixed text but for the instrument id the request carried:
+/// [`PAYMENT_INSTRUMENT_NOT_FOUND_PREFIX`] before it and
+/// [`PAYMENT_INSTRUMENT_NOT_FOUND_SUFFIX`] after it.
 #[must_use]
 pub fn payment_instrument_not_found(payment_instrument_id: &str) -> String {
-    format!("Payment instrument not found: {payment_instrument_id}")
+    format!(
+        "{PAYMENT_INSTRUMENT_NOT_FOUND_PREFIX}{payment_instrument_id}\
+         {PAYMENT_INSTRUMENT_NOT_FOUND_SUFFIX}"
+    )
 }
+
+/// The fixed text [`payment_instrument_not_found`] states before the instrument id.
+pub const PAYMENT_INSTRUMENT_NOT_FOUND_PREFIX: &str = "Payment instrument not found: ";
+
+/// The fixed text [`payment_instrument_not_found`] states after it: the clause that scopes
+/// the refusal to the user and the payment manager the request named.
+pub const PAYMENT_INSTRUMENT_NOT_FOUND_SUFFIX: &str = " for the given user and manager.";
 
 /// The balance of a token this emulator holds for a wallet nothing has moved funds into or
 /// out of, in that token's smallest denomination.

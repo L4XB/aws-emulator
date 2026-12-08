@@ -9,6 +9,9 @@
 //! ([`mint_recommendation_id`], [`recommendation_arn`]). `GetRecommendation` reports one of
 //! them back, so a `recommendationId` this plane holds no job for is refused with the
 //! shared not-found sentence ([`super::resource_not_found_message`]).
+//! `ListRecommendations` reports the jobs this plane holds in ONE total order
+//! ([`RecommendationRecord::order_key`], newest first), which is the order every page of a
+//! walk is cut from, so a job a listing reports is reported on exactly one of its pages.
 //!
 //! A job's `status` is read off the CLOCK rather than stored: `StartRecommendation` answers
 //! 202 Accepted, so a job that was just started is still `PENDING`, is `IN_PROGRESS` once
@@ -32,7 +35,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
-use crate::ops::types::RecommendationConfig;
+use crate::ops::types::{RecommendationConfig, RecommendationSummary};
 
 use super::{
     resource_not_found_message, ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState,
@@ -160,6 +163,29 @@ impl RecommendationRecord {
             _ => self.created_at,
         }
     }
+
+    /// This job as the modelled `RecommendationSummary`, which is what a listing reports:
+    /// the job's identity, what it optimizes and where its lifecycle has got to as of
+    /// `now`, without the configuration a read of the job itself carries.
+    pub fn summary(&self, now: SystemTime) -> RecommendationSummary {
+        RecommendationSummary {
+            recommendation_id: self.recommendation_id.clone(),
+            recommendation_arn: self.recommendation_arn.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            r#type: self.r#type.clone(),
+            status: self.status_as_of(now).to_string(),
+            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
+            updated_at: ::aws_smithy_types::DateTime::from(self.updated_at_as_of(now)),
+        }
+    }
+
+    /// The total order recommendation jobs are reported in: newest first, with the start
+    /// sequence breaking a tie between two jobs started in the same millisecond, so one
+    /// state always paginates the same way and a job appears on exactly one page of a walk.
+    pub fn order_key(&self) -> (SystemTime, u64) {
+        (self.created_at, self.seq)
+    }
 }
 
 /// Mint a `recommendationId` for a job of `name` started at `created_at`.
@@ -257,6 +283,15 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
             };
             self.recommendation_idempotency.remove(&oldest);
         }
+    }
+
+    /// Every recommendation job this store holds, newest first ([`RecommendationRecord::
+    /// order_key`]) — the one order every page of a listing is cut from, so following a
+    /// token reports each held job exactly once.
+    pub fn recommendations_newest_first(&self) -> Vec<&RecommendationRecord> {
+        let mut jobs: Vec<&RecommendationRecord> = self.recommendations.values().collect();
+        jobs.sort_by_key(|job| std::cmp::Reverse(job.order_key()));
+        jobs
     }
 
     /// The recommendation job a read addressed, or the sentence naming it as the missing

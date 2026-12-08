@@ -316,6 +316,38 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
     // `AWS::RedshiftServerless::Snapshot` has no row: `CreateSnapshot` publishes no pattern for
     // either of the names it takes (`namespaceName`, `snapshotName` are plain strings in that
     // model), so there is no published form a declaration of that type could be held to here.
+    //
+    // `AWS::CloudFront::OriginAccessControl` publishes ONE property,
+    // `OriginAccessControlConfig`, whose members are the members of the Amazon CloudFront shape
+    // of that name (`smithy_query(query="shape", shape="OriginAccessControlConfig")` of the
+    // `com-amazonaws-cloudfront-cloudfront2020-05-31` model) — the configuration
+    // `CreateOriginAccessControl` is given whole. Each member that API publishes as an ENUM has
+    // its value set stated by this type's schema as the ANCHORED ALTERNATION of those values, in
+    // the order the model declares them, so the text a refusal quotes is that alternation. Each
+    // row names the CHAIN down to the judged member, which is the path the refusal reports it at.
+    //
+    // `SigningProtocol` is "the signing protocol of the origin access control, which determines
+    // how CloudFront signs (authenticates) requests", whose "only valid values are `sigv4` and
+    // `sigv4a`" (`OriginAccessControlSigningProtocols`).
+    PatternedProperty {
+        resource_type: crate::state::template::CLOUDFRONT_ORIGIN_ACCESS_CONTROL,
+        property: &["OriginAccessControlConfig", "SigningProtocol"],
+        pattern: r"^(sigv4|sigv4a)$",
+    },
+    // ...and `SigningBehavior` "specifies which requests CloudFront signs (adds authentication
+    // information to)", one of the four values `OriginAccessControlSigningBehaviors` publishes
+    // (`never`, `always`, `no-override` and the `always-amz-auth` only a Lambda-Web origin takes).
+    PatternedProperty {
+        resource_type: crate::state::template::CLOUDFRONT_ORIGIN_ACCESS_CONTROL,
+        property: &["OriginAccessControlConfig", "SigningBehavior"],
+        pattern: r"^(never|always|no-override|always-amz-auth)$",
+    },
+    // The config's `OriginAccessControlOriginType` is deliberately NOT a row, though that API
+    // publishes it as an enum too: the service that owns the resource admits an origin type
+    // BEYOND the set its published enum states (the origin of an API Gateway endpoint), so a
+    // declaration held to the alternation of the published values would be refused here for a
+    // value that service creates a control for — which is the reading every value this stage
+    // cannot decide gets: left to the owning service, which judges it on the create itself.
 ];
 
 /// `Some(failure)` for a resource carrying a property value outside the pattern its type's
@@ -746,6 +778,70 @@ mod tests {
                 "a hypervisor whose log group is the empty value its form admits",
                 crate::state::template::BACKUP_GATEWAY_HYPERVISOR,
                 json!({"Host": "10.0.0.5", "Name": "unlogged", "LogGroupArn": ""}),
+                None,
+            ),
+            // The members of a configuration whose value set its API publishes as an enum,
+            // judged inside the ONE property their type carries them under.
+            (
+                "an origin access control signing with a protocol its set does not state",
+                crate::state::template::CLOUDFRONT_ORIGIN_ACCESS_CONTROL,
+                json!({"OriginAccessControlConfig": {
+                    "Name": "oac", "SigningProtocol": "sigv2",
+                    "SigningBehavior": "always", "OriginAccessControlOriginType": "s3"}}),
+                Some((
+                    &["OriginAccessControlConfig", "SigningProtocol"],
+                    "OriginAccessControlConfig/SigningProtocol",
+                    "sigv2",
+                )),
+            ),
+            (
+                "an origin access control whose protocol is spelled in the wrong case",
+                crate::state::template::CLOUDFRONT_ORIGIN_ACCESS_CONTROL,
+                json!({"OriginAccessControlConfig": {
+                    "Name": "oac", "SigningProtocol": "SIGV4",
+                    "SigningBehavior": "always", "OriginAccessControlOriginType": "s3"}}),
+                Some((
+                    &["OriginAccessControlConfig", "SigningProtocol"],
+                    "OriginAccessControlConfig/SigningProtocol",
+                    "SIGV4",
+                )),
+            ),
+            (
+                "an origin access control signing with the OTHER protocol its set states",
+                crate::state::template::CLOUDFRONT_ORIGIN_ACCESS_CONTROL,
+                json!({"OriginAccessControlConfig": {
+                    "Name": "oac", "SigningProtocol": "sigv4a",
+                    "SigningBehavior": "no-override", "OriginAccessControlOriginType": "lambda"}}),
+                None,
+            ),
+            (
+                "an origin access control whose signing behaviour is no behaviour of its set",
+                crate::state::template::CLOUDFRONT_ORIGIN_ACCESS_CONTROL,
+                json!({"OriginAccessControlConfig": {
+                    "Name": "oac", "SigningProtocol": "sigv4",
+                    "SigningBehavior": "sometimes", "OriginAccessControlOriginType": "s3"}}),
+                Some((
+                    &["OriginAccessControlConfig", "SigningBehavior"],
+                    "OriginAccessControlConfig/SigningBehavior",
+                    "sometimes",
+                )),
+            ),
+            (
+                "an origin access control whose origin type its published enum does not state, \
+                 which the owning service admits and this stage leaves to it",
+                crate::state::template::CLOUDFRONT_ORIGIN_ACCESS_CONTROL,
+                json!({"OriginAccessControlConfig": {
+                    "Name": "oac", "SigningProtocol": "sigv4",
+                    "SigningBehavior": "always",
+                    "OriginAccessControlOriginType": "execute-api"}}),
+                None,
+            ),
+            (
+                "an origin access control whose protocol has not landed yet",
+                crate::state::template::CLOUDFRONT_ORIGIN_ACCESS_CONTROL,
+                json!({"OriginAccessControlConfig": {
+                    "Name": "oac", "SigningProtocol": {"Ref": "Protocol"},
+                    "SigningBehavior": "always", "OriginAccessControlOriginType": "s3"}}),
                 None,
             ),
         ];

@@ -1334,7 +1334,7 @@ impl ChannelNamespaceRecord {
     /// The single projection the create, the update and `GetChannelNamespace` answer with,
     /// so none of the three can disagree about one namespace. `ListChannelNamespaces`
     /// answers the LISTING projection of the same record
-    /// ([`Self::to_channel_namespace_summary`]), which is this one without the member the
+    /// ([`Self::to_channel_namespace_summary`]), which is this one without the members the
     /// model reserves to the per-namespace read.
     ///
     /// The namespace's COLLECTION members — its two authorization overrides and its
@@ -1367,18 +1367,26 @@ impl ChannelNamespaceRecord {
         }
     }
 
-    /// This record as a LISTING reports it: the projection above WITHOUT the namespace's
-    /// handler code.
+    /// This record as a LISTING reports it: the namespace's IDENTITY alone — the `Api` it
+    /// belongs to, its name, its ARN, its tags and its two instants — and none of its
+    /// CONFIGURATION.
     ///
     /// `ListChannelNamespaces` "returns only high level details for the channel namespace.
     /// To retrieve code handlers, use `GetChannelNamespace`"
-    /// (`smithy_query(query="doc", shape="ListChannelNamespaces")`), so `codeHandlers` is
-    /// the member a listing leaves to the per-namespace read — the same split
-    /// [`EventApiRecord::to_api_summary`] applies to an `Api`'s own listing. Every other
-    /// member agrees between the two calls, because both project this one record.
+    /// (`smithy_query(query="doc", shape="ListChannelNamespaces")`), so everything that says
+    /// how the namespace BEHAVES — the handler code, the handler configuration and the two
+    /// authorization overrides — is left to the per-namespace read, and a client that found a
+    /// namespace in the listing reads its configuration from `GetChannelNamespace` rather than
+    /// concluding from an absent override that the namespace configures none. It is the same
+    /// split [`EventApiRecord::to_api_summary`] applies to an `Api`'s own listing, which holds
+    /// back that API's `eventConfig`. Every member the listing DOES carry is the value the
+    /// per-namespace read answers, because both project this one record.
     pub fn to_channel_namespace_summary(&self) -> ChannelNamespace {
         ChannelNamespace {
             code_handlers: None,
+            handler_configs: None,
+            publish_auth_modes: None,
+            subscribe_auth_modes: None,
             ..self.to_channel_namespace()
         }
     }

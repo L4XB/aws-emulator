@@ -10,9 +10,9 @@
 //!    the `dns` records of its data plane, and every OTHER member of the entry is the value
 //!    `GetApi` answers for that API;
 //! 2. `ListChannelNamespaces` "returns only high level details for the channel namespace. To
-//!    retrieve code handlers, use `GetChannelNamespace`" — so an entry carries every member
-//!    `GetChannelNamespace` answers for that namespace EXCEPT its `codeHandlers`, which the
-//!    per-namespace read serves.
+//!    retrieve code handlers, use `GetChannelNamespace`" — so an entry carries the
+//!    namespace's identity members only, leaves its whole configuration to the per-namespace
+//!    read, and reports for each member it does carry the value that read answers.
 //!
 //! The rows differ along what each rule generalises over: the API's authorization
 //! configuration and how many providers it sets up, whether it carries `ownerContact` and
@@ -42,6 +42,16 @@ use crate::resource_tags::encode_label;
 /// `Code`'s published maximum length, the bound on `codeHandlers`
 /// (`@length` 1..32768, `smithy_query(query="shape", shape="Code")`).
 const CODE_MAX_LEN: usize = 32_768;
+
+/// The members of a channel namespace only `GetChannelNamespace` serves: its whole
+/// configuration. Which members an entry DOES carry is
+/// `crate::channel_namespace_listing_summary`'s subject.
+const NAMESPACE_DETAIL_MEMBERS: &[&str] = &[
+    "codeHandlers",
+    "handlerConfigs",
+    "publishAuthModes",
+    "subscribeAuthModes",
+];
 
 /// One API of the listing table: how it is created, and what the create carries beyond the
 /// authorization configuration every Event API needs.
@@ -261,9 +271,10 @@ fn namespace_rows() -> Vec<NamespaceRow> {
     ]
 }
 
-/// RULE 2: every `ListChannelNamespaces` entry is the body `GetChannelNamespace` answers for
-/// the same namespace WITHOUT its `codeHandlers` — the operation "returns only high level
-/// details for the channel namespace. To retrieve code handlers, use `GetChannelNamespace`"
+/// RULE 2: every `ListChannelNamespaces` entry is the SUMMARY of the namespace the reader
+/// answers — the identity members only, with the namespace's whole configuration left to the
+/// per-namespace read — because the operation "returns only high level details for the channel
+/// namespace. To retrieve code handlers, use `GetChannelNamespace`"
 /// (`smithy_query(query="doc", shape="ListChannelNamespaces")`).
 #[tokio::test]
 async fn a_listed_channel_namespace_carries_the_members_the_reader_serves() {
@@ -323,12 +334,14 @@ async fn a_listed_channel_namespace_carries_the_members_the_reader_serves() {
             .find(|entry| entry["name"] == json!(row.name))
             .cloned()
             .unwrap_or(Value::Null);
-        assert!(
-            entry.get("codeHandlers").is_none(),
-            "case {:?}: expected the entry to hold back the namespace's code handlers, got \
-             {entry}",
-            row.case
-        );
+        for member in NAMESPACE_DETAIL_MEMBERS {
+            assert!(
+                entry.get(member).is_none(),
+                "case {:?}: expected the entry to leave {member:?} to the per-namespace read, \
+                 got {entry}",
+                row.case
+            );
+        }
         let read = get_namespace(&router, &api_id, row.name).await;
         assert_eq!(
             read.status, 200,
@@ -341,17 +354,16 @@ async fn a_listed_channel_namespace_carries_the_members_the_reader_serves() {
             "case {:?}: expected the read to serve the namespace's code handlers, got {read:?}",
             row.case
         );
-        // Every OTHER member agrees between the two calls, because both project the one
-        // stored namespace: the read's body without its code handlers IS the entry.
-        let mut served = read.body["channelNamespace"].clone();
-        if let Some(members) = served.as_object_mut() {
-            members.remove("codeHandlers");
+        // Every member the entry DOES carry agrees with the read, because both project the
+        // one stored namespace.
+        let served = read.body["channelNamespace"].clone();
+        for (member, carried) in entry.as_object().into_iter().flatten() {
+            assert_eq!(
+                carried, &served[member],
+                "case {:?}: expected {member:?} to be the value the read answers, got {read:?} \
+                 and {entry}",
+                row.case
+            );
         }
-        assert_eq!(
-            served, entry,
-            "case {:?}: expected the entry to be the read without its code handlers, got \
-             {read:?} and {entry}",
-            row.case
-        );
     }
 }

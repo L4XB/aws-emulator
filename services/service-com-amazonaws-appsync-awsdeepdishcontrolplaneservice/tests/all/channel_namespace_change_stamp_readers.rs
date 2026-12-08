@@ -202,8 +202,9 @@ async fn a_change_stamps_one_record_and_every_reader_reports_it() {
             "case {case:?}: expected the read to answer the updated namespace, got {read:?}"
         );
 
-        // So does the listing, which reports the same record the reader serves — minus the
-        // namespace's own `codeHandlers`, the one member the listing leaves to that reader.
+        // So does the listing, which summarises the same record the reader serves: every
+        // member the entry carries is that reader's value for it (which members a summary
+        // carries is `crate::channel_namespace_listing_summary`'s subject).
         let listing = list_namespaces(&router, &api_id).await;
         assert_eq!(
             listing.status, 200,
@@ -216,15 +217,13 @@ async fn a_change_stamps_one_record_and_every_reader_reports_it() {
             "case {case:?}: expected the listing to report the stamps the update wrote, got \
              {listed_target:?}"
         );
-        let mut expected_entry = namespace.clone();
-        if let Some(members) = expected_entry.as_object_mut() {
-            members.remove("codeHandlers");
+        for (member, carried) in listed_target.as_object().into_iter().flatten() {
+            assert_eq!(
+                carried, &namespace[member],
+                "case {case:?}: expected the entry's {member:?} to be the updated \
+                 namespace's own, got {listed_target:?}"
+            );
         }
-        assert_eq!(
-            listed_target, expected_entry,
-            "case {case:?}: expected the listing to report the updated namespace without its \
-             code handlers, got {listed_target:?}"
-        );
 
         // A namespace this call did not address was not changed by it: neither the one
         // beside it under the same API, nor the one of the same name under another.

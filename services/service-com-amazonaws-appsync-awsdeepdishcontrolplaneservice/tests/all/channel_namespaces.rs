@@ -14,8 +14,9 @@
 //! 3. a namespace's authorization override is valid only where the API's own
 //!    authorization providers set its type up, on either override member;
 //! 4. a listing reports the stored namespaces in one stable order, cut into pages a
-//!    `nextToken` resumes, and carries the same members the reader serves — their code
-//!    handlers among them;
+//!    `nextToken` resumes, and agrees with the reader about every member it carries
+//!    (which members a summary carries is `crate::channel_namespace_listing_summary`'s
+//!    subject);
 //! 5. an update REPLACES the namespace's configuration and leaves its identity and
 //!    creation instant alone;
 //! 6. a namespace is addressed by name under its own `Api`, so a name no namespace of
@@ -706,23 +707,24 @@ async fn the_listing_pages_the_stored_namespaces_with_their_code_handlers() {
             "case the whole listing: expected the namespace's identity in the entry, \
              got {namespace:?}"
         );
-        // And the entry is the body the reader answers, member for member, except for the
-        // code handlers the reader alone serves.
+        // And every member the entry carries is the value the reader answers for it: the
+        // entry is a SUMMARY of the one stored namespace, so the two cannot disagree about
+        // a member both report (`crate::channel_namespace_listing_summary` is where which
+        // members those are is asserted).
         let read = get_namespace(&router, &api_id, name).await;
         assert_eq!(
             read.body["channelNamespace"]["codeHandlers"].as_str(),
             Some(seed_handlers(name).as_str()),
             "case the reader for {name:?}: expected the stored code handlers, got {read:?}"
         );
-        let mut served = read.body["channelNamespace"].clone();
-        if let Some(members) = served.as_object_mut() {
-            members.remove("codeHandlers");
+        let served = read.body["channelNamespace"].clone();
+        for (member, carried) in namespace.as_object().into_iter().flatten() {
+            assert_eq!(
+                carried, &served[member],
+                "case the reader for {name:?}: expected {member:?} to be the value the read \
+                 answers, got {read:?} and {namespace:?}"
+            );
         }
-        assert_eq!(
-            &served,
-            namespace,
-            "case the reader for {name:?}: expected the entry the listing carried, got {read:?}"
-        );
     }
 
     // Paging: the rows differ along the page size, from one namespace per page to more

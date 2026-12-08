@@ -201,9 +201,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every entry is the LISTING projection of the one stored record
         // (`crate::state::ChannelNamespaceRecord::to_channel_namespace_summary`): this
         // operation "returns only high level details for the channel namespace. To retrieve
-        // code handlers, use `GetChannelNamespace`", so an entry carries every member the
-        // per-namespace read carries EXCEPT the namespace's own handler code, and a client
-        // that found a namespace here reads that code from the per-namespace read.
+        // code handlers, use `GetChannelNamespace`", so an entry carries the namespace's
+        // IDENTITY only — the API it belongs to, its name, its ARN, its tags and its two
+        // instants — and the per-namespace read is what serves the configuration that says
+        // how the namespace behaves.
         Ok(ListChannelNamespacesOutput {
             channel_namespaces: Some(
                 page.items

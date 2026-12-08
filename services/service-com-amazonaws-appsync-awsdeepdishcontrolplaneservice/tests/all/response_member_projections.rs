@@ -5,11 +5,13 @@
 //! Three rules, each asserted over a TABLE that spans the class it generalises over
 //! rather than the one request that exposed it:
 //!
-//! 1. every reply that reports a channel namespace carries the namespace's collection
-//!    members — `handlerConfigs`, `publishAuthModes` and `subscribeAuthModes` — as the
-//!    EMPTY collection where the namespace configures none of them, so a client reads
-//!    `handlerConfigs.onPublish` and iterates either override on every namespace
-//!    instead of having to tell an unconfigured member from one the reply left out;
+//! 1. every reply that REPORTS a channel namespace's configuration — the create, the
+//!    per-namespace read and the update — carries the namespace's collection members
+//!    `handlerConfigs`, `publishAuthModes` and `subscribeAuthModes` as the EMPTY collection
+//!    where the namespace configures none of them, so a client reads
+//!    `handlerConfigs.onPublish` and iterates either override on every namespace instead of
+//!    having to tell an unconfigured member from one the reply left out (the listing is a
+//!    summary and carries none of the three — `crate::channel_namespace_listing_summary`);
 //! 2. a data source reports a `serviceRoleArn` only where AppSync reaches it by
 //!    assuming a role: "the system assumes this role when accessing the data source",
 //!    so a type it reaches without credentials of its own keeps no service role, even
@@ -166,10 +168,10 @@ fn assert_reports_collections(
     );
 }
 
-/// Rule 1: the create, the read, the listing and the update all report the namespace's
+/// Rule 1: the create, the per-namespace read and the update all report the namespace's
 /// handler configuration and both authorization overrides — the empty collection where
-/// the namespace configures none — and an update that carries nothing leaves every one
-/// of the three reported as empty rather than absent.
+/// the namespace configures none — while the listing reports none of them, and an update
+/// that carries nothing leaves every one of the three reported as empty rather than absent.
 #[tokio::test]
 async fn every_channel_namespace_reply_reports_its_handler_and_auth_members() {
     let router = router();
@@ -213,8 +215,9 @@ async fn every_channel_namespace_reply_reports_its_handler_and_auth_members() {
             &expected_subscribe,
         );
 
-        // The listing answers the same record (minus the code handlers it withholds),
-        // so it reports the three members too.
+        // The listing is a SUMMARY of the same record, so it reports none of the three: a
+        // client that found the namespace there reads its configuration from the
+        // per-namespace read.
         let listed = call(
             &router,
             "GET",
@@ -233,14 +236,13 @@ async fn every_channel_namespace_reply_reports_its_handler_and_auth_members() {
             .find(|namespace| namespace["name"] == json!(row.name))
             .cloned()
             .unwrap_or(Value::Null);
-        assert_reports_collections(
-            case,
-            "list",
-            &entry,
-            &expected_handlers,
-            &expected_publish,
-            &expected_subscribe,
-        );
+        for member in ["handlerConfigs", "publishAuthModes", "subscribeAuthModes"] {
+            assert!(
+                entry.get(member).is_none(),
+                "case {case:?} (list): expected the entry to leave {member:?} to the \
+                 per-namespace read, got {entry}"
+            );
+        }
 
         // An update that carries none of the three clears them, and the reply reports
         // each one as the EMPTY collection it now is rather than leaving it out.

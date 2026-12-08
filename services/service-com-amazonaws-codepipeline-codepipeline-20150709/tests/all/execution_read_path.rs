@@ -23,9 +23,8 @@
 //! * `ActionState$entityUrl` is the action type's published `entityUrlTemplate` with its
 //!   placeholders resolved for the read \u2014 every `{Config:<property>}` reference replaced
 //!   by the action's configuration value for that property, and the console and Region the
-//!   template names resolved to this emulator and the Region read for \u2014 announced on the
-//!   address the read reached this emulator at, and is absent for an action type that
-//!   publishes no template;
+//!   template names resolved to the Region's own AWS console and the Region read for \u2014 and
+//!   is absent for an action type that publishes no template;
 //! * retrying a stage runs its failed action AGAIN, and each ATTEMPT is an action
 //!   execution of its own: the history holds one record per attempt, each under its own
 //!   `actionExecutionId`.
@@ -727,10 +726,13 @@ async fn an_action_state_reports_its_action_types_entity_url_resolved_for_the_ac
         });
         // The published template is a template: the console it opens in, the Region that
         // console is read in and the action's configuration are all placeholders a read
-        // resolves. The console a client of this deployment reaches is this emulator, so
-        // what is compared below is the resource under that address.
+        // resolves. The console a deep link opens in is that Region's own AWS console, so
+        // what is compared below is the whole resolved link.
         let resolved = template
-            .replace("{Console}", "")
+            .replace(
+                "{Console}",
+                &crate::reported_action_links::console_base("us-east-1"),
+            )
             .replace("{Region}", "us-east-1")
             .replace("{Config:RepositoryName}", repository)
             .replace("{Config:BranchName}", branch);
@@ -739,9 +741,8 @@ async fn an_action_state_reports_its_action_types_entity_url_resolved_for_the_ac
             "case {case:?}: every reference of the template is resolved by the action's \
              configuration and the Region read for, got {resolved}"
         );
-        // The resource the published template names for this action, which is what the
-        // state reports — announced on the address the read reached this emulator at, so
-        // what is compared is the resource below that address.
+        // The link the published template names for this action, which is what the state
+        // reports.
 
         let state = emulator
             .cp_ok("GetPipelineState", &json!({"name": pipeline}))
@@ -753,8 +754,7 @@ async fn an_action_state_reports_its_action_types_entity_url_resolved_for_the_ac
             })
             .to_string();
         assert_eq!(
-            crate::reported_action_links::announced_resource(&reported),
-            crate::reported_action_links::announced_resource(&resolved),
+            reported, resolved,
             "case {case:?}: the action's state links the resource its configuration \
              names ({resolved:?}), got {reported:?}"
         );

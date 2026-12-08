@@ -125,8 +125,8 @@
 //! The place a template IS resolved is the other end of it: the link an action's state
 //! reports for the resource that action acts on ([`super::action_urls`]), which is a URL
 //! a caller FOLLOWS rather than a template a console renders — so there the console
-//! placeholder resolves to the console this deployment serves and the Region placeholder
-//! to the Region the state is read for.
+//! placeholder resolves to the AWS console base of the partition the Region read for
+//! belongs to and the Region placeholder to that Region.
 //!
 //! A partner's own pages name no console and no Region, and a provider whose reference
 //! page states no console page for the resource its action acts on carries no template at
@@ -140,8 +140,9 @@ use super::*;
 ///
 /// A console link is a link into ONE console, which the published template names with
 /// this placeholder rather than with a host: the template is reported as it stands (see
-/// the module note), and only the link RESOLVED from it names a console — the one this
-/// deployment serves ([`super::action_urls`]).
+/// the module note), and only the link RESOLVED from it names a console — the AWS console
+/// base of the partition the Region that link is read for belongs to
+/// ([`super::action_urls::console_base`]).
 pub const CATALOG_CONSOLE_PLACEHOLDER: &str = "{Console}";
 
 /// What a published template in this table writes the Region as.

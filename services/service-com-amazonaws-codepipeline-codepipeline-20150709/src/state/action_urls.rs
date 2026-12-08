@@ -20,26 +20,34 @@
 //!
 //! # Which HOST the reported URL names
 //!
-//! `ActionState$entityUrl` is a link a CALLER FOLLOWS ("[a] URL link for more information
-//! about the state of the action, such as a deployment group details page"), so it is
-//! announced on the address this emulator was reached at
-//! ([`super::announced_authority`]) — the only address a client of this emulator resolves.
-//! A link announced on any other host is one no component of this deployment serves: a
-//! client that follows it leaves the emulated environment altogether.
+//! The host is the TEMPLATE's, never this emulator's. A reported link names a page of the
+//! system the action acts on — `ActionState$entityUrl` is "[a] URL link for more
+//! information about the state of the action, such as a deployment group details page",
+//! and the template it comes from is "[t]he URL returned to the CodePipeline console that
+//! provides a deep link to the resources of the external system" — and that system is not
+//! this process: no plane of this emulator serves a console, a repository browser or a
+//! function page. So the link is the published template RESOLVED, host included: an
+//! absolute template keeps the absolute address its provider publishes, and the console
+//! placeholder a template of the service's own catalog carries
+//! ([`super::CATALOG_CONSOLE_PLACEHOLDER`]) resolves to the AWS console base of the
+//! partition the Region read for belongs to ([`console_base`]), with the Region itself
+//! taken from the template's own `{Region}` placeholder — the only reading under which the
+//! placeholders of one template resolve to the one page, and under which two action types
+//! deep-linking into two different systems report two different hosts.
 //!
-//! So a reported link is the published template with the console and Region placeholders
-//! it carries resolved for this read, its `{Config:<property>}` references filled in, and
-//! its scheme and authority replaced by this emulator's ([`announced_on`]): WHICH resource
-//! the link names — the path, the query and the fragment the template lays out, carrying
-//! the segments the action's own configuration gives — is the action type's and the
-//! action's, and WHERE it is served is this emulator's.
+//! Holding the link to an address of THIS emulator instead would report a page nothing
+//! serves: a client following it reaches this service's own API endpoint, where no such
+//! resource exists, and a client parsing it to recover the console reads an emulator port.
+//! An address a caller DIALS — the trigger URL a webhook publishes for a provider to POST
+//! to — is the other kind of URL and keeps that reading
+//! ([`super::announced_address`]): it addresses a resource this emulator really answers
+//! for.
 //!
-//! That is not the reading for the TEXT of a modelled member this service PUBLISHES about
-//! another system. An action type's `entityUrlTemplate` is "[t]he URL returned to the
-//! CodePipeline console that provides a deep link to the resources of the external
-//! system", a template a console resolves rather than an address this service hands out,
-//! so the catalog reports it as that system publishes it, placeholders and all
-//! ([`super::built_in_catalog`]), and only the link RESOLVED from it is announced here.
+//! Resolving a template is also not what the CATALOG does with it. A published
+//! `entityUrlTemplate` is reported as its provider publishes it, placeholders and all
+//! ([`super::built_in_catalog`]), because there the member is a template a console
+//! resolves; only the link resolved from it, which a caller follows, names one console and
+//! one Region.
 //!
 //! Nothing here opens a connection or resolves a name: the template is a response string
 //! and the result is one too.
@@ -83,24 +91,19 @@ pub fn action_type_settings(
 ///
 /// `region` is the Region the state is being read for — the Region whose console page the
 /// action type's template lays out ([`resolve_catalog_placeholders`]).
-///
-/// `authority` is the `host[:port]` this emulator was reached at
-/// ([`super::announced_authority`]), which the reported link is announced on (see the
-/// module note on the host a followed link carries).
 pub fn action_entity_url(
     store: &ComAmazonawsCodepipelineCodepipeline20150709State,
     action: &ActionDeclaration,
     execution: Option<&PipelineExecutionRecord>,
     region: &str,
-    authority: &str,
 ) -> Option<String> {
     let template = action_type_settings(store, &action.action_type_id)?.entity_url_template?;
-    let template = resolve_catalog_placeholders(&template, region, authority);
+    let template = resolve_catalog_placeholders(&template, region);
     let variables = execution
         .map(PipelineExecutionRecord::resolution_variables)
         .unwrap_or_default();
     let configuration = execution::resolved_configuration(action, &variables);
-    announced_on(authority, &resolve_url_template(&template, &configuration)?)
+    resolve_url_template(&template, &configuration)
 }
 
 /// `template` with the two placeholders a PUBLISHED template carries for the console it
@@ -110,70 +113,53 @@ pub fn action_entity_url(
 ///
 /// A published template keeps both (`super::built_in_catalog` states why), and this is the
 /// one end that resolves them: a link a caller FOLLOWS names one console and one Region,
-/// and the console a client of this deployment can reach is this emulator itself
-/// ([`announced_on`] holds every reported link to that same address), so the console
-/// placeholder resolves to the address this read arrived on and the Region placeholder to
-/// the Region the state is read for. A template naming neither — a partner's own page, or
-/// one a caller registered — resolves to itself.
-fn resolve_catalog_placeholders(template: &str, region: &str, authority: &str) -> String {
+/// so the console placeholder resolves to the AWS console base of the Region's partition
+/// ([`console_base`]) and the Region placeholder to that Region. A template naming neither
+/// — a partner's own page, or one a caller registered — resolves to itself, host and all.
+fn resolve_catalog_placeholders(template: &str, region: &str) -> String {
     template
-        .replace(
-            super::CATALOG_CONSOLE_PLACEHOLDER,
-            &format!("{ANNOUNCED_SCHEME}{authority}"),
-        )
+        .replace(super::CATALOG_CONSOLE_PLACEHOLDER, &console_base(region))
         .replace(super::CATALOG_REGION_PLACEHOLDER, region)
 }
 
-/// The scheme every address this emulator announces is reached over: every listener of
-/// this process presents the core's certificate, so a link it hands out is an HTTPS one
-/// ([`super::announced_authority`] answers an authority for exactly that reason).
-const ANNOUNCED_SCHEME: &str = "https://";
+/// The scheme a console base is reached over: the AWS console is served over HTTPS and
+/// nothing else, so a link into it carries that scheme whatever the template's own text is.
+const CONSOLE_SCHEME: &str = "https://";
 
-/// `link` as this emulator announces it: the resource `link` names — its path, query and
-/// fragment — served on `authority`.
+/// The AWS console base a deep link into `region`'s console opens at: the scheme and host
+/// of the console the Region's PARTITION is administered through, with no trailing slash,
+/// so a template appends its own path, query and fragment to it.
 ///
-/// A published template names the external system's own console, which no component of
-/// this deployment serves, so the part of a FOLLOWED link that says WHERE is this
-/// emulator's and the part that says WHICH RESOURCE is the template's. `None` when the
-/// result would pass [`MAX_URL`], the length the member carrying it is modelled for.
+/// A console base is the partition's ([`PARTITION_CONSOLE_HOSTS`]) rather than one host per
+/// Region: a template that opens on the console placeholder names the Region in its own
+/// `{Region}` query or fragment ([`super::CATALOG_REGION_PLACEHOLDER`]), which is where the
+/// console reads which Region's page to show. So a Region decides the console HOST only
+/// where its partition has a console of its own.
 ///
-/// `link`'s own authority is dropped when it has one — a scheme and authority
-/// (`https://host/path`), or an authority alone (`//host/path`) — and a reference that
-/// names none is a path of this emulator's as it stands. A `://` that appears only AFTER
-/// the path has begun is part of the path, the query or the fragment and names no
-/// authority, so a template carrying one in a query keeps it.
-pub fn announced_on(authority: &str, link: &str) -> Option<String> {
-    let resource = match link.split_once("://") {
-        // A scheme, which is the text before the separator, only when the separator comes
-        // before the path, the query and the fragment all begin.
-        Some((scheme, rest))
-            if !scheme.is_empty() && !scheme.contains(['/', '?', '#']) =>
-        {
-            after_authority(rest)
-        }
-        _ => match link.strip_prefix("//") {
-            Some(rest) => after_authority(rest),
-            None => link,
-        },
-    };
-    let announced = match resource.chars().next() {
-        None => format!("{ANNOUNCED_SCHEME}{authority}"),
-        Some('/') => format!("{ANNOUNCED_SCHEME}{authority}{resource}"),
-        // A relative reference, or one opening straight on a query or a fragment, is
-        // served at the root of this emulator.
-        Some(_) => format!("{ANNOUNCED_SCHEME}{authority}/{resource}"),
-    };
-    (announced.chars().count() <= MAX_URL).then_some(announced)
+/// `region` is a Region label (`super::request_region` admits nothing else), so the result
+/// is one of the stated console hosts and never a host a request chose.
+#[must_use]
+pub fn console_base(region: &str) -> String {
+    let host = PARTITION_CONSOLE_HOSTS
+        .into_iter()
+        .find_map(|(prefix, host)| region.starts_with(prefix).then_some(host))
+        .unwrap_or(DEFAULT_CONSOLE_HOST);
+    format!("{CONSOLE_SCHEME}{host}")
 }
 
-/// What follows the authority at the start of `rest`: its path, query and fragment, or the
-/// empty string for a reference that is an authority and nothing else.
-fn after_authority(rest: &str) -> &str {
-    match rest.find(['/', '?', '#']) {
-        Some(at) => &rest[at..],
-        None => "",
-    }
-}
+/// The console host of each partition whose Regions carry a label prefix of their own: the
+/// China Regions (`cn-`) are administered through `console.amazonaws.cn` and the GovCloud
+/// Regions (`us-gov-`) through `console.amazonaws-us-gov.com`. The prefixes are the ones AWS
+/// partitions its Region labels by, read here as the partition of a Region is read
+/// everywhere.
+const PARTITION_CONSOLE_HOSTS: [(&str, &str); 2] = [
+    ("cn-", "console.amazonaws.cn"),
+    ("us-gov-", "console.amazonaws-us-gov.com"),
+];
+
+/// The console host of every Region that belongs to no partition of its own: the commercial
+/// partition's, which is the partition every ARN this emulator mints names.
+const DEFAULT_CONSOLE_HOST: &str = "console.aws.amazon.com";
 
 /// `template` with every `{Config:<property>}` reference replaced by `configuration`'s
 /// value for that property.

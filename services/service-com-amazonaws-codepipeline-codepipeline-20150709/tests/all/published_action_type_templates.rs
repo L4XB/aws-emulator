@@ -18,10 +18,9 @@
 //! is written into that text, so the catalog reads the same for every reader.
 //!
 //! The one end that RESOLVES such a template is the other one: `ActionState$entityUrl`, a
-//! link a caller follows, where the console placeholder resolves to the console this
-//! deployment serves (the emulator the read arrived at), the Region placeholder to the
-//! Region the state is read for, and each configuration reference to the value the
-//! action's own configuration gives it.
+//! link a caller follows, where the console placeholder resolves to the AWS console base of
+//! the Region the state is read for, the Region placeholder to that Region, and each
+//! configuration reference to the value the action's own configuration gives it.
 //!
 //! The rows span what the rule generalises over: the category, the owner, how many
 //! `settings` members the provider publishes and which, whether the template names a
@@ -299,8 +298,8 @@ async fn no_published_template_names_a_console_host_of_its_own() {
 /// One row of [`an_action_states_link_resolves_the_template_the_catalog_publishes`].
 struct LinkRow {
     case: &'static str,
-    /// The endpoint the reading request addressed, which the reported link is announced
-    /// on and the console it names resolves to.
+    /// The endpoint the reading request addressed, which the reported link does not
+    /// depend on.
     host: &'static str,
     /// The Region every call of the row is signed for.
     region: &'static str,
@@ -353,8 +352,8 @@ fn declaration_of(row: &LinkRow, name: &str) -> (Value, usize) {
 }
 
 /// RULE at the other end of the template: the link an action's state reports is the
-/// PUBLISHED template resolved for the read — the console placeholder the emulator the
-/// read arrived at, the Region placeholder the Region read for, and each configuration
+/// PUBLISHED template resolved for the read — the console placeholder the AWS console base
+/// of the Region read for, the Region placeholder that Region, and each configuration
 /// reference the action's own value.
 ///
 /// The template is read back out of `ListActionTypes` rather than written out here, so
@@ -417,12 +416,12 @@ async fn an_action_states_link_resolves_the_template_the_catalog_publishes() {
             })
             .to_string();
 
-        // The link the published template resolves to for this action, read at this
-        // endpoint: the console a client of this deployment reaches is the emulator it is
-        // talking to.
-        let origin = format!("https://{}", row.host);
+        // The link the published template resolves to for this action: the console
+        // placeholder names the Region's own AWS console, and a partner's template names
+        // the partner's own host, which the resolved link keeps.
+        let console = crate::reported_action_links::console_base(row.region);
         let mut expected = template
-            .replace(CATALOG_CONSOLE_PLACEHOLDER, &origin)
+            .replace(CATALOG_CONSOLE_PLACEHOLDER, &console)
             .replace(CATALOG_REGION_PLACEHOLDER, row.region);
         for (property, value) in row.configuration.as_object().into_iter().flatten() {
             let value = value.as_str().unwrap_or_default();
@@ -434,15 +433,12 @@ async fn an_action_states_link_resolves_the_template_the_catalog_publishes() {
              read, got {expected:?}",
             row.case
         );
-        // A partner's template names the partner's host, and a followed link is announced
-        // on this emulator whatever host its template named.
-        let expected = match expected.split_once("://") {
-            Some((_, rest)) => match rest.find(['/', '?', '#']) {
-                Some(at) => format!("{origin}{}", &rest[at..]),
-                None => origin.clone(),
-            },
-            None => format!("{origin}/{expected}"),
-        };
+        assert!(
+            !expected.contains(row.host),
+            "case {:?}: the resolved link names the system the action acts on, not the \
+             endpoint the read arrived at, got {expected:?}",
+            row.case
+        );
 
         let state = emulator
             .ok_addressed(

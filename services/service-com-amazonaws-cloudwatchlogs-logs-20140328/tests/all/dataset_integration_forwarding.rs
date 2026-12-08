@@ -54,11 +54,16 @@ use crate::harness::{now_ms, REGION};
 
 /// The action an integration's execution role has to allow on a log group for that group's
 /// events to be routed into the dataset, as IAM names it.
-const INTEGRATE_ACTION: &str = "logs:IntegrateWithDataset";
+///
+/// `pub(crate)` here, and on the harness and the helpers below, because the suite about what
+/// the integration's LIFECYCLE does to the forwarding
+/// (`crate::dataset_integration_forwarding_lifecycle`) drives the same four services over the
+/// same wire: one standing-up of a dataset integration in this target, not two.
+pub(crate) const INTEGRATE_ACTION: &str = "logs:IntegrateWithDataset";
 
 /// The principal a dataset integration's execution role trusts, in the global spelling a client
 /// writes one for this service in.
-const SERVICE_PRINCIPAL: &str = "logs.amazonaws.com";
+pub(crate) const SERVICE_PRINCIPAL: &str = "logs.amazonaws.com";
 
 /// The access-key id every call presents; nothing signs, so it only fills the credential scope
 /// the Region is read from.
@@ -66,11 +71,11 @@ const ACCESS_KEY: &str = "AKIDEXAMPLE";
 
 /// Milliseconds in one second, between the unit a log event states its instant in and the unit
 /// the query language's own reading of an instant takes.
-const MILLIS_PER_SECOND: i64 = 1_000;
+pub(crate) const MILLIS_PER_SECOND: i64 = 1_000;
 
 /// This service beside CloudWatch Observability Admin, IAM and CloudWatch Omni, all on ONE shared
 /// engine, as the production router mounts them.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
     engine: Arc<engine::InMemoryEngine>,
     /// The Omni service, for the identity a handler of it is driven under.
@@ -81,7 +86,7 @@ struct Emulator {
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Signing is not the subject here, so requests are unauthenticated; the credential
@@ -143,7 +148,7 @@ impl Emulator {
     }
 
     /// One CloudWatch Logs call that must succeed.
-    async fn logs_ok(&self, case: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn logs_ok(&self, case: &str, operation: &str, body: &Value) -> Value {
         let (status, parsed) = self.logs(operation, body).await;
         assert_eq!(
             status, 200,
@@ -154,7 +159,11 @@ impl Emulator {
 
     /// One CloudWatch Observability Admin call over its restJson1 wire: its status and parsed
     /// body.
-    async fn observability_admin(&self, operation: &str, body: &Value) -> (u16, Value) {
+    pub(crate) async fn observability_admin(
+        &self,
+        operation: &str,
+        body: &Value,
+    ) -> (u16, Value) {
         let request = http::Request::builder()
             .method("POST")
             .uri(format!("/{operation}"))
@@ -179,7 +188,7 @@ impl Emulator {
     /// One `awsQuery` IAM action that must succeed, which is how the integration's execution
     /// role is written: through IAM's OWN API, so the documents this service reads are the ones
     /// IAM stored.
-    async fn iam_ok(&self, case: &str, action: &str, parameters: &[(&str, String)]) {
+    pub(crate) async fn iam_ok(&self, case: &str, action: &str, parameters: &[(&str, String)]) {
         let mut body = format!("Action={action}&Version=2010-05-08");
         for (name, value) in parameters {
             body.push('&');
@@ -213,7 +222,7 @@ impl Emulator {
     }
 
     /// An open telemetry query session of the Omni service.
-    async fn query_session(&self) -> String {
+    pub(crate) async fn query_session(&self) -> String {
         StartTelemetryQuerySession::new(Arc::clone(&self.engine))
             .handle(
                 StartTelemetryQuerySessionInput { session_name: None },
@@ -225,7 +234,7 @@ impl Emulator {
     }
 
     /// The rows the telemetry query `query_string` answers, run in `session`.
-    async fn rows_of(&self, case: &str, session: &str, query_string: &str) -> Vec<Row> {
+    pub(crate) async fn rows_of(&self, case: &str, session: &str, query_string: &str) -> Vec<Row> {
         let submitted = StartTelemetryQuery::new(Arc::clone(&self.engine))
             .handle(
                 StartTelemetryQueryInput {
@@ -261,7 +270,7 @@ impl Emulator {
 }
 
 /// One result row as the wire carries one: a map of column to value.
-type Row = HashMap<String, String>;
+pub(crate) type Row = HashMap<String, String>;
 
 /// The request metadata every Omni handler call here is driven under.
 fn signed_parts() -> http::request::Parts {
@@ -276,13 +285,13 @@ fn signed_parts() -> http::request::Parts {
 }
 
 /// The ARN of the role IAM holds under `name`. An IAM ARN carries no Region.
-fn role_arn(name: &str) -> String {
+pub(crate) fn role_arn(name: &str) -> String {
     format!("arn:aws:iam::{}:role/{name}", engine::emulator_account_id())
 }
 
 /// The ARN of the log group `log_group`, with the trailing `:*` that covers the streams under it
 /// when `with_streams` is set — the two published forms of one group's name.
-fn log_group_arn(log_group: &str, with_streams: bool) -> String {
+pub(crate) fn log_group_arn(log_group: &str, with_streams: bool) -> String {
     let streams = if with_streams { ":*" } else { "" };
     format!(
         "arn:aws:logs:{REGION}:{}:log-group:{log_group}{streams}",
@@ -305,7 +314,12 @@ fn integration_policy(resources: &[String]) -> String {
 
 /// Write the execution role `name` through IAM's own API: trusted by this service, and allowed
 /// to integrate `resources` with the dataset.
-async fn execution_role(aws: &Emulator, case: &str, name: &str, resources: &[String]) -> String {
+pub(crate) async fn execution_role(
+    aws: &Emulator,
+    case: &str,
+    name: &str,
+    resources: &[String],
+) -> String {
     aws.iam_ok(
         case,
         "CreateRole",
@@ -333,8 +347,8 @@ async fn execution_role(aws: &Emulator, case: &str, name: &str, resources: &[Str
 
 /// Establish the account's dataset integration under `role`, through that service's own create,
 /// and read it back through its own get — so the integration the forwarding reads is the record
-/// a client can see.
-async fn dataset_integration(aws: &Emulator, case: &str, role: &str) {
+/// a client can see. Answers the ARN the create minted, which is how a caller addresses it.
+pub(crate) async fn dataset_integration(aws: &Emulator, case: &str, role: &str) -> String {
     let (status, created) = aws
         .observability_admin("CreateDatasetIntegration", &json!({"RoleArn": role}))
         .await;
@@ -357,10 +371,11 @@ async fn dataset_integration(aws: &Emulator, case: &str, role: &str) {
         Some(role),
         "case {case:?}: the integration holds the role the create named, got {read}"
     );
+    arn.to_string()
 }
 
 /// Create `log_group` with the streams `streams`.
-async fn log_group(aws: &Emulator, case: &str, log_group: &str, streams: &[&str]) {
+pub(crate) async fn log_group(aws: &Emulator, case: &str, log_group: &str, streams: &[&str]) {
     aws.logs_ok(case, "CreateLogGroup", &json!({"logGroupName": log_group}))
         .await;
     for stream in streams {
@@ -374,7 +389,7 @@ async fn log_group(aws: &Emulator, case: &str, log_group: &str, streams: &[&str]
 }
 
 /// Ingest one event of `message` at `timestamp_ms` into the stream `stream` of `log_group`.
-async fn put_event(
+pub(crate) async fn put_event(
     aws: &Emulator,
     case: &str,
     log_group: &str,
@@ -408,7 +423,7 @@ fn instant_text(timestamp_ms: i64) -> String {
 
 /// The query that reads every record of `log_group` in the window `[from_ms, to_ms]`, ordered by
 /// the instant each record carries.
-fn readback_query(log_group: &str, from_ms: i64, to_ms: i64) -> String {
+pub(crate) fn readback_query(log_group: &str, from_ms: i64, to_ms: i64) -> String {
     format!(
         "SELECT `{TELEMETRY_INSTANT_FIELD}`, `{TELEMETRY_LOG_GROUP_FIELD}`, \
          `{TELEMETRY_LOG_STREAM_FIELD}`, `{TELEMETRY_MESSAGE_FIELD}` FROM {DEFAULT_DATASTORE} \

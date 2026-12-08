@@ -516,7 +516,7 @@ fn parsed_query(explanation: &crate::state::MatchExplanation) -> Option<GeocodeP
                     start_index: Some(matched.start_index),
                     end_index: Some(matched.end_index),
                     value: Some(matched.value.clone()),
-                    query_component: Some(matched.query_component.clone()),
+                    query_component: matched.query_component.clone(),
                 })
                 .collect::<Vec<_>>()
         })
@@ -539,7 +539,7 @@ fn parsed_query(explanation: &crate::state::MatchExplanation) -> Option<GeocodeP
                 start_index: Some(matched.start_index),
                 end_index: Some(matched.end_index),
                 value: Some(matched.value.clone()),
-                query_component: Some(matched.query_component.clone()),
+                query_component: matched.query_component.clone(),
             }]
         }),
         address: parsed_address.then_some(address),

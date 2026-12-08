@@ -99,6 +99,26 @@ pub const PRICING_BUCKET_STORAGE: &str = "Storage";
 /// `QueryComponents` member.
 pub const QUERY_COMPONENT_FREE_TEXT: &str = "Query";
 
+/// The longest `ParsedQueryComponent$QueryComponent` the model can carry: that
+/// member targets `SensitiveString` under `@length(min: 0, max: 11)`, so a longer
+/// designation is not a value the member admits.
+///
+/// SOURCE: `com.amazonaws.geoplaces#ParsedQueryComponent`
+/// (`smithy_query(query="shape",shape="ParsedQueryComponent")`).
+pub const QUERY_COMPONENT_MAX_LENGTH: usize = 11;
+
+/// `ParsedQueryComponent$QueryComponent` for a span that came from `source` — the
+/// request member the text was read from — or `None` when that member's name is
+/// longer than [`QUERY_COMPONENT_MAX_LENGTH`].
+///
+/// `QueryComponent` is an optional member, so a span whose source the modeled
+/// length cannot spell is still reported in full — its indices, its value, and the
+/// `ParsedQuery.Address` key it is filed under already name the component — just
+/// without a designation the member cannot hold.
+pub fn modeled_query_component(source: &str) -> Option<String> {
+    (source.chars().count() <= QUERY_COMPONENT_MAX_LENGTH).then(|| source.to_string())
+}
+
 /// The address components a query is matched and parsed against, COARSEST FIRST:
 /// the `GeocodeQueryComponents` members, which are also the members
 /// `MatchScores.Components.Address` scores and `ParsedQuery.Address` keys.
@@ -965,8 +985,9 @@ pub struct ComponentMatch {
     pub value: String,
     /// `ParsedQueryComponent$QueryComponent`: the request member the text came
     /// from — a `QueryComponents` member's name, or
-    /// [`QUERY_COMPONENT_FREE_TEXT`].
-    pub query_component: String,
+    /// [`QUERY_COMPONENT_FREE_TEXT`] — as far as the member's modeled length can
+    /// spell it, which is what [`modeled_query_component`] decides.
+    pub query_component: Option<String>,
 }
 
 /// How a query matched one place, component by component: the data behind a
@@ -2237,7 +2258,7 @@ impl PlaceRecord {
                     start_index: found.start_index,
                     end_index: found.end_index,
                     value: found.value,
-                    query_component: QUERY_COMPONENT_FREE_TEXT.to_string(),
+                    query_component: modeled_query_component(QUERY_COMPONENT_FREE_TEXT),
                 });
             }
             for component in ADDRESS_COMPONENTS {
@@ -2254,7 +2275,7 @@ impl PlaceRecord {
                         start_index: found.start_index,
                         end_index: found.end_index,
                         value: found.value,
-                        query_component: QUERY_COMPONENT_FREE_TEXT.to_string(),
+                        query_component: modeled_query_component(QUERY_COMPONENT_FREE_TEXT),
                     });
                 }
             }
@@ -2269,7 +2290,7 @@ impl PlaceRecord {
                 start_index: 0,
                 end_index: value.chars().count() as i32,
                 value: value.clone(),
-                query_component: (*component).to_string(),
+                query_component: modeled_query_component(component),
             });
         }
         explanation

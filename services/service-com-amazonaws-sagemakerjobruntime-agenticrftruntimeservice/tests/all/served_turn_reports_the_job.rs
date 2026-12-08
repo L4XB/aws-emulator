@@ -32,15 +32,9 @@ use smithy_server_runtime::MultiServiceRouter;
 // job-directory setup every suite of this crate drives (`tests/all/harness.rs`).
 use crate::harness::{
     completion_document, create_job_at_arn, job_arn, mounted_service, send, served_completion,
-    Reply, ACCOUNT, JOB_ARN_HEADER, REGION, SAMPLE_PATH, SAMPLE_STREAM_PATH, TRAJECTORY_ID_HEADER,
+    Reply, ACCOUNT, EVALUATION_CATEGORY, JOB_ARN_HEADER, REGION, ROLLOUT_CATEGORY, SAMPLE_PATH,
+    SAMPLE_STREAM_PATH, TRAJECTORY_ID_HEADER,
 };
-
-/// The `JobCategory` values the SageMaker control plane creates a job under.
-///
-/// Catalog source: `smithy_query(query="shape",shape="JobCategory",
-/// model_path="services/service-com-amazonaws-sagemaker-sagemaker/smithy-model/com-amazonaws-sagemaker-sagemaker.json")`
-/// — exactly `AgentRFT` and `AgentRFTEvaluation`.
-const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
 
 /// One way of addressing a job: the ARN a call carries, and the job that ARN resolves to as
 /// the shared directory identifies one.
@@ -84,23 +78,23 @@ fn rows() -> Vec<Row> {
     vec![
         Row {
             case: "the very spelling the control plane minted",
-            first: minted(JOB_CATEGORIES[0], "rollout-1"),
-            later: minted(JOB_CATEGORIES[0], "rollout-1"),
+            first: minted(ROLLOUT_CATEGORY, "rollout-1"),
+            later: minted(ROLLOUT_CATEGORY, "rollout-1"),
         },
         Row {
             case: "the same job addressed through another account",
-            first: minted(JOB_CATEGORIES[0], "rollout-2"),
-            later: spelling("aws", REGION, "210987654321", JOB_CATEGORIES[0], "rollout-2"),
+            first: minted(ROLLOUT_CATEGORY, "rollout-2"),
+            later: spelling("aws", REGION, "210987654321", ROLLOUT_CATEGORY, "rollout-2"),
         },
         Row {
             case: "the same evaluation job addressed through another account",
-            first: minted(JOB_CATEGORIES[1], "eval-1"),
-            later: spelling("aws", REGION, "123456789012", JOB_CATEGORIES[1], "eval-1"),
+            first: minted(EVALUATION_CATEGORY, "eval-1"),
+            later: spelling("aws", REGION, "123456789012", EVALUATION_CATEGORY, "eval-1"),
         },
         Row {
             case: "the same job addressed through a third account",
-            first: minted(JOB_CATEGORIES[0], "rollout-3"),
-            later: spelling("aws", REGION, "000000000001", JOB_CATEGORIES[0], "rollout-3"),
+            first: minted(ROLLOUT_CATEGORY, "rollout-3"),
+            later: spelling("aws", REGION, "000000000001", ROLLOUT_CATEGORY, "rollout-3"),
         },
         Row {
             case: "the same evaluation job addressed through two other accounts",
@@ -108,31 +102,31 @@ fn rows() -> Vec<Row> {
                 "aws",
                 REGION,
                 "123456789012",
-                JOB_CATEGORIES[1],
+                EVALUATION_CATEGORY,
                 "eval-2",
             ),
             later: spelling(
                 "aws",
                 REGION,
                 "210987654321",
-                JOB_CATEGORIES[1],
+                EVALUATION_CATEGORY,
                 "eval-2",
             ),
         },
         Row {
             case: "another job name, in the account the first was addressed in",
-            first: minted(JOB_CATEGORIES[0], "rollout-5"),
-            later: minted(JOB_CATEGORIES[0], "rollout-6"),
+            first: minted(ROLLOUT_CATEGORY, "rollout-5"),
+            later: minted(ROLLOUT_CATEGORY, "rollout-6"),
         },
         Row {
             case: "the same job name under another job category",
-            first: minted(JOB_CATEGORIES[0], "rollout-7"),
-            later: minted(JOB_CATEGORIES[1], "rollout-7"),
+            first: minted(ROLLOUT_CATEGORY, "rollout-7"),
+            later: minted(EVALUATION_CATEGORY, "rollout-7"),
         },
         Row {
             case: "another job name, addressed through another account",
-            first: minted(JOB_CATEGORIES[0], "rollout-8"),
-            later: spelling("aws", REGION, "210987654321", JOB_CATEGORIES[0], "rollout-9"),
+            first: minted(ROLLOUT_CATEGORY, "rollout-8"),
+            later: spelling("aws", REGION, "210987654321", ROLLOUT_CATEGORY, "rollout-9"),
         },
     ]
 }
@@ -290,11 +284,11 @@ async fn every_turn_of_one_rollout_reports_one_model_across_every_spelling() {
     // One job, addressed through each account the ARN pattern lets a call vary without
     // changing the partition or the Region the call is addressed to.
     let spellings = [
-        minted(JOB_CATEGORIES[0], "rollout-10"),
-        spelling("aws", REGION, "210987654321", JOB_CATEGORIES[0], "rollout-10"),
-        spelling("aws", REGION, "123456789012", JOB_CATEGORIES[0], "rollout-10"),
-        spelling("aws", REGION, "000000000001", JOB_CATEGORIES[0], "rollout-10"),
-        spelling("aws", REGION, ACCOUNT, JOB_CATEGORIES[0], "rollout-10"),
+        minted(ROLLOUT_CATEGORY, "rollout-10"),
+        spelling("aws", REGION, "210987654321", ROLLOUT_CATEGORY, "rollout-10"),
+        spelling("aws", REGION, "123456789012", ROLLOUT_CATEGORY, "rollout-10"),
+        spelling("aws", REGION, "000000000001", ROLLOUT_CATEGORY, "rollout-10"),
+        spelling("aws", REGION, ACCOUNT, ROLLOUT_CATEGORY, "rollout-10"),
     ];
     let job = spellings[0].job.clone();
 

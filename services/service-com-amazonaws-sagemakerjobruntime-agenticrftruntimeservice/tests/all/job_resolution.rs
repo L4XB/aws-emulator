@@ -38,16 +38,9 @@ use smithy_server_runtime::MultiServiceRouter;
 // The shared harness: the wire-answer reduction and the job-directory setup every suite
 // of this crate drives (`tests/all/harness.rs`).
 use crate::harness::{
-    create_job, delete_job, job_arn, mounted_service, send, Reply, JOB_ARN_HEADER, SAMPLE_PATH,
-    SAMPLE_STREAM_PATH, TRAJECTORY_ID_HEADER,
+    create_job, delete_job, job_arn, mounted_service, send, Reply, EVALUATION_CATEGORY,
+    JOB_ARN_HEADER, ROLLOUT_CATEGORY, SAMPLE_PATH, SAMPLE_STREAM_PATH, TRAJECTORY_ID_HEADER,
 };
-
-/// The `JobCategory` values the SageMaker control plane creates a job under.
-///
-/// Catalog source: `smithy_query(query="shape",shape="JobCategory",
-/// model_path="services/service-com-amazonaws-sagemaker-sagemaker/smithy-model/com-amazonaws-sagemaker-sagemaker.json")`
-/// — exactly `AgentRFT` and `AgentRFTEvaluation`.
-const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
 
 async fn sample(
     router: &MultiServiceRouter,
@@ -191,13 +184,13 @@ async fn a_sampling_call_for_a_created_job_is_served_however_the_arn_addresses_i
     let rows: Vec<(&str, &str, String, String)> = vec![
         (
             "the ARN the control plane minted",
-            JOB_CATEGORIES[0],
+            ROLLOUT_CATEGORY,
             "rollout-1".to_string(),
             job_arn("aws", "us-east-1", "000000000000", "AgentRFT", "rollout-1"),
         ),
         (
             "the evaluation category",
-            JOB_CATEGORIES[1],
+            EVALUATION_CATEGORY,
             "eval-1".to_string(),
             job_arn(
                 "aws",
@@ -209,31 +202,31 @@ async fn a_sampling_call_for_a_created_job_is_served_however_the_arn_addresses_i
         ),
         (
             "addressed through a third account",
-            JOB_CATEGORIES[0],
+            ROLLOUT_CATEGORY,
             "rollout-2".to_string(),
             job_arn("aws", "us-east-1", "210987654321", "AgentRFT", "rollout-2"),
         ),
         (
             "addressed through another account",
-            JOB_CATEGORIES[0],
+            ROLLOUT_CATEGORY,
             "rollout-3".to_string(),
             job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "rollout-3"),
         ),
         (
             "addressed through a third account",
-            JOB_CATEGORIES[0],
+            ROLLOUT_CATEGORY,
             "rollout-4".to_string(),
             job_arn("aws", "us-east-1", "000000000001", "AgentRFT", "rollout-4"),
         ),
         (
             "a name at its 63-character maximum",
-            JOB_CATEGORIES[0],
+            ROLLOUT_CATEGORY,
             long_name.clone(),
             job_arn("aws", "us-east-1", "000000000000", "AgentRFT", &long_name),
         ),
         (
             "a name of one character",
-            JOB_CATEGORIES[0],
+            ROLLOUT_CATEGORY,
             "r".to_string(),
             job_arn("aws", "us-east-1", "000000000000", "AgentRFT", "r"),
         ),

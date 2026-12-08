@@ -40,16 +40,9 @@ use smithy_server_runtime::MultiServiceRouter;
 // of this crate drives (`tests/all/harness.rs`).
 use crate::harness::{
     create_job_at_arn, delete_job, job_arn, minted_job_arn, mounted_service, register_job, send,
-    Reply, ACCOUNT, COMPLETE_ROLLOUT_PATH, JOB_ARN_HEADER, SAMPLE_PATH, SAMPLE_STREAM_PATH,
-    TRAJECTORY_ID_HEADER, UPDATE_REWARD_PATH,
+    Reply, ACCOUNT, COMPLETE_ROLLOUT_PATH, EVALUATION_CATEGORY, JOB_ARN_HEADER, ROLLOUT_CATEGORY,
+    SAMPLE_PATH, SAMPLE_STREAM_PATH, TRAJECTORY_ID_HEADER, UPDATE_REWARD_PATH,
 };
-
-/// The `JobCategory` values the SageMaker control plane creates a job under.
-///
-/// Catalog source: `smithy_query(query="shape",shape="JobCategory",
-/// model_path="services/service-com-amazonaws-sagemaker-sagemaker/smithy-model/com-amazonaws-sagemaker-sagemaker.json")`
-/// — exactly `AgentRFT` and `AgentRFTEvaluation`.
-const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
 
 /// One sampling call, which is what captures a turn and creates the trajectory.
 async fn sample(router: &MultiServiceRouter, path: &str, arn: &str, trajectory_id: &str) -> Reply {
@@ -190,9 +183,9 @@ fn rows() -> Vec<Row> {
     vec![
         Row {
             case: "no job was ever created and nothing was sampled",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             name: "ghost-run",
-            arn: minted_job_arn(JOB_CATEGORIES[0], "ghost-run"),
+            arn: minted_job_arn(ROLLOUT_CATEGORY, "ghost-run"),
             trajectory_id: "traj-1".to_string(),
             sampled_id: None,
             turns: 0,
@@ -201,9 +194,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "the job resolves but the id was never sampled",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             name: "empty-run",
-            arn: minted_job_arn(JOB_CATEGORIES[0], "empty-run"),
+            arn: minted_job_arn(ROLLOUT_CATEGORY, "empty-run"),
             trajectory_id: "traj-1".to_string(),
             sampled_id: None,
             turns: 0,
@@ -212,9 +205,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "a sibling id of the same job was sampled instead",
-            category: JOB_CATEGORIES[1],
+            category: EVALUATION_CATEGORY,
             name: "sibling-run",
-            arn: minted_job_arn(JOB_CATEGORIES[1], "sibling-run"),
+            arn: minted_job_arn(EVALUATION_CATEGORY, "sibling-run"),
             trajectory_id: "traj-asked".to_string(),
             sampled_id: Some("traj-other".to_string()),
             turns: 2,
@@ -223,9 +216,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "three turns captured, then the job was deleted",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             name: "deleted-run",
-            arn: minted_job_arn(JOB_CATEGORIES[0], "deleted-run"),
+            arn: minted_job_arn(ROLLOUT_CATEGORY, "deleted-run"),
             trajectory_id: "traj-1".to_string(),
             sampled_id: Some("traj-1".to_string()),
             turns: 3,
@@ -234,9 +227,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "the name was re-created under the other job category",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             name: "moved-run",
-            arn: minted_job_arn(JOB_CATEGORIES[0], "moved-run"),
+            arn: minted_job_arn(ROLLOUT_CATEGORY, "moved-run"),
             trajectory_id: "traj-1".to_string(),
             sampled_id: Some("traj-1".to_string()),
             turns: 1,
@@ -245,13 +238,13 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "an ARN of another account, then deleted",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             name: "far-gone-run",
             arn: job_arn(
                 "aws",
                 "us-east-1",
                 "123456789012",
-                JOB_CATEGORIES[0],
+                ROLLOUT_CATEGORY,
                 "far-gone-run",
             ),
             trajectory_id: at_max_id.clone(),
@@ -262,9 +255,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "the minted ARN with one captured turn",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             name: "served-run",
-            arn: minted_job_arn(JOB_CATEGORIES[0], "served-run"),
+            arn: minted_job_arn(ROLLOUT_CATEGORY, "served-run"),
             trajectory_id: "traj-1".to_string(),
             sampled_id: Some("traj-1".to_string()),
             turns: 1,
@@ -273,13 +266,13 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "an ARN of another account, id at the 256 maximum",
-            category: JOB_CATEGORIES[1],
+            category: EVALUATION_CATEGORY,
             name: "served-far",
             arn: job_arn(
                 "aws",
                 "us-east-1",
                 "210987654321",
-                JOB_CATEGORIES[1],
+                EVALUATION_CATEGORY,
                 "served-far",
             ),
             trajectory_id: at_max_id.clone(),
@@ -290,9 +283,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "the job was deleted and re-created at the same ARN",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             name: "back-run",
-            arn: minted_job_arn(JOB_CATEGORIES[0], "back-run"),
+            arn: minted_job_arn(ROLLOUT_CATEGORY, "back-run"),
             trajectory_id: "t".to_string(),
             sampled_id: Some("t".to_string()),
             turns: 4,
@@ -337,16 +330,13 @@ async fn apply_setup(engine: &engine::InMemoryEngine, router: &MultiServiceRoute
         }
         Directory::RecreatedUnderOtherCategory => {
             delete_job(engine, row.category, row.name);
-            let other = JOB_CATEGORIES
-                .iter()
-                .find(|category| **category != row.category)
-                .expect("the model declares two job categories");
-            register_job(
-                engine,
-                other,
-                row.name,
-                &minted_job_arn(other, row.name),
-            );
+            // The two categories this suite's rows address a job under, so the
+            // re-registration lands under the OTHER one of them.
+            let other = [ROLLOUT_CATEGORY, EVALUATION_CATEGORY]
+                .into_iter()
+                .find(|category| *category != row.category)
+                .expect("a category this suite's rows do not already name");
+            register_job(engine, other, row.name, &minted_job_arn(other, row.name));
         }
     }
 }
@@ -518,12 +508,12 @@ async fn the_shared_resolution_keys_each_rollout_call_on_its_own_pair() {
             "the same trajectory id under two different jobs",
             vec![
                 Pair {
-                    arn: minted_job_arn(JOB_CATEGORIES[0], "keyed-run-a"),
+                    arn: minted_job_arn(ROLLOUT_CATEGORY, "keyed-run-a"),
                     trajectory_id: "shared-id",
                     turns: 1,
                 },
                 Pair {
-                    arn: minted_job_arn(JOB_CATEGORIES[0], "keyed-run-b"),
+                    arn: minted_job_arn(ROLLOUT_CATEGORY, "keyed-run-b"),
                     trajectory_id: "shared-id",
                     turns: 2,
                 },
@@ -534,12 +524,12 @@ async fn the_shared_resolution_keys_each_rollout_call_on_its_own_pair() {
             "two trajectory ids under one job, the second one named",
             vec![
                 Pair {
-                    arn: minted_job_arn(JOB_CATEGORIES[1], "keyed-eval"),
+                    arn: minted_job_arn(EVALUATION_CATEGORY, "keyed-eval"),
                     trajectory_id: "traj-1",
                     turns: 3,
                 },
                 Pair {
-                    arn: minted_job_arn(JOB_CATEGORIES[1], "keyed-eval"),
+                    arn: minted_job_arn(EVALUATION_CATEGORY, "keyed-eval"),
                     trajectory_id: "traj-2",
                     turns: 1,
                 },
@@ -550,7 +540,7 @@ async fn the_shared_resolution_keys_each_rollout_call_on_its_own_pair() {
             "three pairs across two jobs and two accounts, the middle one named",
             vec![
                 Pair {
-                    arn: minted_job_arn(JOB_CATEGORIES[0], "keyed-run-c"),
+                    arn: minted_job_arn(ROLLOUT_CATEGORY, "keyed-run-c"),
                     trajectory_id: "traj-1",
                     turns: 2,
                 },
@@ -559,14 +549,14 @@ async fn the_shared_resolution_keys_each_rollout_call_on_its_own_pair() {
                         "aws",
                         "us-east-1",
                         "123456789012",
-                        JOB_CATEGORIES[0],
+                        ROLLOUT_CATEGORY,
                         "keyed-run-d",
                     ),
                     trajectory_id: "traj-1",
                     turns: 1,
                 },
                 Pair {
-                    arn: minted_job_arn(JOB_CATEGORIES[0], "keyed-run-c"),
+                    arn: minted_job_arn(ROLLOUT_CATEGORY, "keyed-run-c"),
                     trajectory_id: "traj-2",
                     turns: 4,
                 },

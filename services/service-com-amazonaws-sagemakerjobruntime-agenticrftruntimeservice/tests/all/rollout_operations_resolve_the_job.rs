@@ -40,16 +40,9 @@ use smithy_server_runtime::MultiServiceRouter;
 // of this crate drives (`tests/all/harness.rs`).
 use crate::harness::{
     delete_job, job_arn, mounted_service, register_job, send_in_region, Reply, ACCOUNT,
-    COMPLETE_ROLLOUT_PATH, JOB_ARN_HEADER, REGION, SAMPLE_PATH, SAMPLE_STREAM_PATH,
-    TRAJECTORY_ID_HEADER, UPDATE_REWARD_PATH,
+    COMPLETE_ROLLOUT_PATH, EVALUATION_CATEGORY, JOB_ARN_HEADER, REGION, ROLLOUT_CATEGORY,
+    SAMPLE_PATH, SAMPLE_STREAM_PATH, TRAJECTORY_ID_HEADER, UPDATE_REWARD_PATH,
 };
-
-/// The `JobCategory` values the SageMaker control plane creates a job under.
-///
-/// Catalog source: `smithy_query(query="shape",shape="JobCategory",
-/// model_path="services/service-com-amazonaws-sagemaker-sagemaker/smithy-model/com-amazonaws-sagemaker-sagemaker.json")`
-/// — exactly `AgentRFT` and `AgentRFTEvaluation`.
-const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
 
 /// An OpenAI-compatible chat-completions request body.
 fn chat_payload(text: &str) -> Vec<u8> {
@@ -211,12 +204,12 @@ async fn every_operation_refuses_a_job_arn_addressed_to_another_region() {
     ];
 
     for (case, partition, arn_region, account, serving_region, refused) in rows {
-        let arn = job_arn(partition, arn_region, account, JOB_CATEGORIES[0], "run-1");
+        let arn = job_arn(partition, arn_region, account, ROLLOUT_CATEGORY, "run-1");
         for operation in OPERATIONS {
             let (engine, router) = mounted_service();
             // The job EXISTS wherever it can be registered, so a row is refused for how its
             // ARN is addressed and not for a job that was never created.
-            register_job(&engine, JOB_CATEGORIES[0], "run-1", &arn);
+            register_job(&engine, ROLLOUT_CATEGORY, "run-1", &arn);
             let reply = call(
                 &router,
                 operation,
@@ -262,16 +255,18 @@ async fn every_operation_refuses_a_job_arn_addressed_to_another_region() {
 /// the ARN, before anything the ARN names is resolved — and gets past that check for either
 /// category the control plane does create jobs under.
 ///
-/// Rows differ along the category segment: each modelled value, a value outside the
-/// vocabulary, one differing only in case, and ones using the `_` and `-` characters the
-/// `@pattern` admits there.
+/// Rows differ along the category segment: the two values of the shared catalog this
+/// suite's rows address a job under, a value outside the vocabulary, one differing only in
+/// case, and ones using the `_` and `-` characters the `@pattern` admits there. The WHOLE
+/// catalog is driven against this check by
+/// `shared_harness_is_one_path::every_operation_gets_past_the_category_check_for_every_catalog_category`.
 #[tokio::test]
 async fn every_operation_refuses_a_job_arn_naming_an_unknown_job_category() {
     // (case, the category the ARN spells, whether the category is one jobs are created
     // under)
     let rows: [(&str, &str, bool); 6] = [
-        ("the training category", JOB_CATEGORIES[0], true),
-        ("the evaluation category", JOB_CATEGORIES[1], true),
+        ("the training category", ROLLOUT_CATEGORY, true),
+        ("the evaluation category", EVALUATION_CATEGORY, true),
         ("a category of another resource kind", "Widget", false),
         (
             "the training category in another case",
@@ -374,19 +369,19 @@ async fn the_job_lookup_belongs_to_the_calls_that_route_a_turn() {
     ];
 
     for (case, directory, job_name, trajectory_id) in rows {
-        let arn = job_arn("aws", REGION, ACCOUNT, JOB_CATEGORIES[0], job_name);
+        let arn = job_arn("aws", REGION, ACCOUNT, ROLLOUT_CATEGORY, job_name);
         let (engine, router) = mounted_service();
         match directory {
             Directory::NeverCreated => {}
             Directory::Deleted => {
-                register_job(&engine, JOB_CATEGORIES[0], job_name, &arn);
-                delete_job(&engine, JOB_CATEGORIES[0], job_name);
+                register_job(&engine, ROLLOUT_CATEGORY, job_name, &arn);
+                delete_job(&engine, ROLLOUT_CATEGORY, job_name);
             }
             Directory::RecreatedUnderOtherCategory => {
-                register_job(&engine, JOB_CATEGORIES[0], job_name, &arn);
-                delete_job(&engine, JOB_CATEGORIES[0], job_name);
-                let other_arn = job_arn("aws", REGION, ACCOUNT, JOB_CATEGORIES[1], job_name);
-                register_job(&engine, JOB_CATEGORIES[1], job_name, &other_arn);
+                register_job(&engine, ROLLOUT_CATEGORY, job_name, &arn);
+                delete_job(&engine, ROLLOUT_CATEGORY, job_name);
+                let other_arn = job_arn("aws", REGION, ACCOUNT, EVALUATION_CATEGORY, job_name);
+                register_job(&engine, EVALUATION_CATEGORY, job_name, &other_arn);
             }
         }
 
@@ -550,9 +545,9 @@ async fn a_seal_that_would_revive_a_platform_failed_rollout_names_the_terminatio
     ];
 
     for (case, seal, rewarded, current, target) in rows {
-        let arn = job_arn("aws", REGION, ACCOUNT, JOB_CATEGORIES[0], "seal-run");
+        let arn = job_arn("aws", REGION, ACCOUNT, ROLLOUT_CATEGORY, "seal-run");
         let (engine, router) = mounted_service();
-        register_job(&engine, JOB_CATEGORIES[0], "seal-run", &arn);
+        register_job(&engine, ROLLOUT_CATEGORY, "seal-run", &arn);
 
         // One captured turn, so a `ready` seal and the reward submission that may follow it
         // are not refused for their own rules.

@@ -40,8 +40,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // of this crate drives (`tests/all/harness.rs`).
 use crate::harness::{
     create_job_at_arn, job_arn, mounted_service, send, served_completion, Reply,
-    COMPLETE_ROLLOUT_PATH, JOB_ARN_HEADER, SAMPLE_PATH, SAMPLE_STREAM_PATH, TRAJECTORY_ID_HEADER,
-    UPDATE_REWARD_PATH,
+    COMPLETE_ROLLOUT_PATH, EVALUATION_CATEGORY, JOB_ARN_HEADER, ROLLOUT_CATEGORY, SAMPLE_PATH,
+    SAMPLE_STREAM_PATH, TRAJECTORY_ID_HEADER, UPDATE_REWARD_PATH,
 };
 
 /// One `Sample` or `SampleWithResponseStream` call.
@@ -141,13 +141,6 @@ struct Row {
     same_job: bool,
 }
 
-/// The `JobCategory` values the SageMaker control plane creates a job under.
-///
-/// Catalog source: `smithy_query(query="shape",shape="JobCategory",
-/// model_path="services/service-com-amazonaws-sagemaker-sagemaker/smithy-model/com-amazonaws-sagemaker-sagemaker.json")`
-/// — exactly `AgentRFT` and `AgentRFTEvaluation`.
-const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
-
 /// The one account and Region this emulator serves, as the control plane mints an ARN in
 /// them.
 fn minted(category: &str, name: &str) -> String {
@@ -158,42 +151,42 @@ fn rows() -> Vec<Row> {
     vec![
         Row {
             case: "the very spelling the control plane minted",
-            first: minted(JOB_CATEGORIES[0], "rollout-1"),
-            later: minted(JOB_CATEGORIES[0], "rollout-1"),
+            first: minted(ROLLOUT_CATEGORY, "rollout-1"),
+            later: minted(ROLLOUT_CATEGORY, "rollout-1"),
             same_job: true,
         },
         Row {
             case: "the same job addressed through another account",
-            first: minted(JOB_CATEGORIES[0], "rollout-2"),
+            first: minted(ROLLOUT_CATEGORY, "rollout-2"),
             later: job_arn(
                 "aws",
                 "us-east-1",
                 "210987654321",
-                JOB_CATEGORIES[0],
+                ROLLOUT_CATEGORY,
                 "rollout-2",
             ),
             same_job: true,
         },
         Row {
             case: "the same evaluation job addressed through another account",
-            first: minted(JOB_CATEGORIES[1], "eval-1"),
+            first: minted(EVALUATION_CATEGORY, "eval-1"),
             later: job_arn(
                 "aws",
                 "us-east-1",
                 "123456789012",
-                JOB_CATEGORIES[1],
+                EVALUATION_CATEGORY,
                 "eval-1",
             ),
             same_job: true,
         },
         Row {
             case: "the same job addressed through a third account",
-            first: minted(JOB_CATEGORIES[0], "rollout-3"),
+            first: minted(ROLLOUT_CATEGORY, "rollout-3"),
             later: job_arn(
                 "aws",
                 "us-east-1",
                 "000000000001",
-                JOB_CATEGORIES[0],
+                ROLLOUT_CATEGORY,
                 "rollout-3",
             ),
             same_job: true,
@@ -204,38 +197,38 @@ fn rows() -> Vec<Row> {
                 "aws",
                 "us-east-1",
                 "123456789012",
-                JOB_CATEGORIES[1],
+                EVALUATION_CATEGORY,
                 "eval-2",
             ),
             later: job_arn(
                 "aws",
                 "us-east-1",
                 "210987654321",
-                JOB_CATEGORIES[1],
+                EVALUATION_CATEGORY,
                 "eval-2",
             ),
             same_job: true,
         },
         Row {
             case: "another job name, in the account the first was addressed in",
-            first: minted(JOB_CATEGORIES[0], "rollout-5"),
-            later: minted(JOB_CATEGORIES[0], "rollout-6"),
+            first: minted(ROLLOUT_CATEGORY, "rollout-5"),
+            later: minted(ROLLOUT_CATEGORY, "rollout-6"),
             same_job: false,
         },
         Row {
             case: "the same job name under another job category",
-            first: minted(JOB_CATEGORIES[0], "rollout-7"),
-            later: minted(JOB_CATEGORIES[1], "rollout-7"),
+            first: minted(ROLLOUT_CATEGORY, "rollout-7"),
+            later: minted(EVALUATION_CATEGORY, "rollout-7"),
             same_job: false,
         },
         Row {
             case: "another job name, addressed through another account",
-            first: minted(JOB_CATEGORIES[0], "rollout-8"),
+            first: minted(ROLLOUT_CATEGORY, "rollout-8"),
             later: job_arn(
                 "aws",
                 "us-east-1",
                 "210987654321",
-                JOB_CATEGORIES[0],
+                ROLLOUT_CATEGORY,
                 "rollout-9",
             ),
             same_job: false,

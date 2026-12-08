@@ -17,6 +17,12 @@
 //! offers, and pins the reduction itself over the decorations an `x-amzn-errortype` value
 //! can carry and the body forms a refusal can arrive in.
 //!
+//! RULE (the catalog the harness states once): which job categories exist is the SageMaker
+//! control plane's `JobCategory` vocabulary, so one statement of it serves every suite,
+//! and every operation of this data plane judges the category segment of a `JobArn`
+//! against the whole of it — a segment the vocabulary holds gets past that check, and one
+//! it does not is refused `400 ValidationException` naming the category and the ARN.
+//!
 //! Every answer goes over the wire through a [`MultiServiceRouter`], and the store is read
 //! afterwards the way the NEXT request would read it.
 
@@ -29,8 +35,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // suite of this crate drives (`tests/all/harness.rs`).
 use crate::harness::{
     create_job, create_job_at_arn, job_arn, minted_job_arn, mounted_service, register_job, send,
-    Reply, ACCOUNT, COMPLETE_ROLLOUT_PATH, JOB_ARN_HEADER, SAMPLE_PATH, SAMPLE_STREAM_PATH,
-    TRAJECTORY_ID_HEADER, UPDATE_REWARD_PATH,
+    Reply, ACCOUNT, COMPLETE_ROLLOUT_PATH, EVALUATION_CATEGORY, JOB_ARN_HEADER, JOB_CATEGORIES,
+    ROLLOUT_CATEGORY, SAMPLE_PATH, SAMPLE_STREAM_PATH, TRAJECTORY_ID_HEADER, UPDATE_REWARD_PATH,
 };
 
 /// The four operations the model binds, each named by the path it is bound to.
@@ -486,5 +492,136 @@ async fn the_reduction_strips_every_decoration_an_error_type_can_carry() {
             reply.status,
             reply.text()
         );
+    }
+}
+
+/// The sentence a call whose `JobArn` names a category no job is created under is refused
+/// with, written out here — the fixed text, the category the ARN spelled and the ARN
+/// itself — rather than taken from the code under test.
+fn unrecognized_category_sentence(category: &str, job_arn: &str) -> String {
+    format!("Unrecognized job category '{category}' in ARN: {job_arn}")
+}
+
+/// RULE (the catalog the harness states once): every operation of this data plane judges a
+/// `JobArn`'s category segment against the WHOLE of the control plane's `JobCategory`
+/// vocabulary — each category the catalog holds gets past that check and reaches the job
+/// resolution, and a segment the catalog does not hold is refused
+/// `400 ValidationException` naming the category and the ARN, before anything the ARN
+/// names is resolved.
+///
+/// Rows differ along the category segment: EVERY entry of the shared catalog
+/// ([`JOB_CATEGORIES`]), and values outside it — one naming another resource kind, one
+/// differing from a catalog entry only in case, one extending a catalog entry, and one
+/// spelling a catalog entry with the `_` the member's `@pattern` admits there. Each row is
+/// driven through all four operations, which together are the operations the suites that
+/// used to restate this catalog by hand drive.
+#[tokio::test]
+async fn every_operation_gets_past_the_category_check_for_every_catalog_category() {
+    // The two categories the harness NAMES are entries of the one catalog it states, so a
+    // row of any suite that addresses a job under one of them addresses it under a
+    // category the service recognises — and they are two distinct entries, so a row that
+    // needs two categories gets two.
+    for named in [ROLLOUT_CATEGORY, EVALUATION_CATEGORY] {
+        assert!(
+            JOB_CATEGORIES.contains(&named),
+            "case {named:?}: expected a category the harness names to be an entry of the catalog, \
+             which holds {JOB_CATEGORIES:?}"
+        );
+    }
+    assert_ne!(
+        ROLLOUT_CATEGORY, EVALUATION_CATEGORY,
+        "case \"the pair the harness names\": expected two distinct categories, got \
+         {ROLLOUT_CATEGORY:?} twice"
+    );
+
+    // (case, the category the ARN spells, whether it is a category jobs are created under)
+    let mut rows: Vec<(String, &str, bool)> = JOB_CATEGORIES
+        .iter()
+        .map(|category| (format!("the catalog entry {category}"), *category, true))
+        .collect();
+    rows.extend([
+        (
+            "a category of another resource kind".to_string(),
+            "Widget",
+            false,
+        ),
+        (
+            "a catalog entry in another case".to_string(),
+            "agentrft",
+            false,
+        ),
+        (
+            "a catalog entry carrying a suffix".to_string(),
+            "AgentRFTExtra",
+            false,
+        ),
+        (
+            "a catalog entry spelled with the underscore the pattern admits".to_string(),
+            "Agent_RFT",
+            false,
+        ),
+    ]);
+
+    for (case, category, recognised) in rows {
+        let arn = minted_job_arn(category, "catalog-run");
+        for (operation, path) in OPERATIONS {
+            let (engine, router) = mounted_service();
+            // The job EXISTS under whatever category the row spells, so what the row shows
+            // is what the service makes of the CATEGORY and not of a missing registration.
+            create_job(&engine, category, "catalog-run");
+
+            let reply = call(&router, path, &arn, "traj-1").await;
+            let sentence = unrecognized_category_sentence(category, &arn);
+            if recognised {
+                assert_ne!(
+                    reply.message(),
+                    sentence,
+                    "case {case:?}/{operation}: expected a category the catalog holds not to be \
+                     refused for its category, got {} / {}",
+                    reply.status,
+                    reply.text()
+                );
+                // The sampling pair routes the turn, so a category the catalog holds is
+                // served and the turn is the one the NEXT request would read; the rollout
+                // pair's own answers for a resolved job belong to their own suites.
+                if path == SAMPLE_PATH || path == SAMPLE_STREAM_PATH {
+                    assert_eq!(
+                        reply.status,
+                        200,
+                        "case {case:?}/{operation}: expected 200 for a created job of a catalog \
+                         category, got {} {:?} / {}",
+                        reply.status,
+                        reply.error_type,
+                        reply.text()
+                    );
+                    let store = engine.state::<ServiceState>();
+                    let guard = store.lock();
+                    let turns = guard
+                        .trajectory(&arn, "traj-1")
+                        .map_or(0, |trajectory| trajectory.turns.len());
+                    assert_eq!(
+                        turns, 1,
+                        "case {case:?}/{operation}: expected the store to hold the one captured \
+                         turn, got {turns}"
+                    );
+                }
+            } else {
+                assert_eq!(
+                    (reply.status, reply.error_code(), reply.message()),
+                    (400, "ValidationException".to_string(), sentence.clone()),
+                    "case {case:?}/{operation}: expected 400 ValidationException {sentence:?}, \
+                     got {} {:?} / {}",
+                    reply.status,
+                    reply.error_type,
+                    reply.text()
+                );
+                let held = engine.state::<ServiceState>().lock().trajectories.len();
+                assert_eq!(
+                    held, 0,
+                    "case {case:?}/{operation}: expected the refused call to write nothing, got \
+                     {held} trajectory/ies"
+                );
+            }
+        }
     }
 }

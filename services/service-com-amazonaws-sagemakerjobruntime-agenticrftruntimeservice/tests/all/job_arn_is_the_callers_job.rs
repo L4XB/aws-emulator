@@ -44,30 +44,13 @@ use smithy_server_runtime::MultiServiceRouter;
 // of this crate drives (`tests/all/harness.rs`).
 use crate::harness::{
     create_job, create_job_at_arn, job_arn, mounted_service, send_in_region, Reply, ACCOUNT,
-    COMPLETE_ROLLOUT_PATH, JOB_ARN_HEADER, REGION, SAMPLE_PATH, SAMPLE_STREAM_PATH,
+    COMPLETE_ROLLOUT_PATH, JOB_ARN_HEADER, JOB_CATEGORIES, REGION, SAMPLE_PATH, SAMPLE_STREAM_PATH,
     TRAJECTORY_ID_HEADER, UPDATE_REWARD_PATH,
 };
 
 /// `JobArn`'s modelled `@length` bounds
 /// (`smithy_query(query="shape",shape="JobArn")`).
 const JOB_ARN_MAX: usize = 256;
-
-/// The categories the SageMaker control plane creates a job under, which are the only
-/// categories a job ARN this endpoint answers for can carry.
-///
-/// Catalog source: `smithy_query(query="shape",shape="JobCategory",
-/// model_path="services/service-com-amazonaws-sagemaker-sagemaker/smithy-model/com-amazonaws-sagemaker-sagemaker.json")`
-/// — the control plane's own `JobCategory` enum, these seven values, written out here so
-/// the expectation does not come from the code under test.
-const JOB_CATEGORIES: [&str; 7] = [
-    "AgentRFT",
-    "SyntheticDataGeneration",
-    "DataQualityEvaluation",
-    "AgentRFTEvaluation",
-    "GenAIEvaluation",
-    "GapAnalysis",
-    "DataTransformation",
-];
 
 /// Every operation of this service, with the URI the model binds it to
 /// (`smithy_query(query="digest")`): all four carry `JobArn`, so all four read it in the

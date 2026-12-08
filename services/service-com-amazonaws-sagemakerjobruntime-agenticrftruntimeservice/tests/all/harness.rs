@@ -2,7 +2,7 @@
 
 //! The ONE test harness every suite of this crate shares.
 //!
-//! Two things every suite of this crate needs, stated here ONCE instead of once per
+//! Three things every suite of this crate needs, stated here ONCE instead of once per
 //! suite:
 //!
 //! * how a wire answer is REDUCED to what a suite asserts on — the status, the bare
@@ -16,12 +16,18 @@
 //!   operation that creates, lists or deletes a job, so the shared job directory the
 //!   SageMaker control plane writes is the only place an ARN can be resolved
 //!   ([`mounted_service`], [`create_job`], [`create_job_at_arn`], [`register_job`],
-//!   [`delete_job`]).
+//!   [`delete_job`]);
+//! * which CATEGORIES a job comes to exist under, and so which categories a job ARN this
+//!   endpoint answers for can carry ([`JOB_CATEGORIES`], with [`ROLLOUT_CATEGORY`] and
+//!   [`EVALUATION_CATEGORY`] naming the two entries this crate's rows address a job
+//!   under).
 //!
-//! It owns no assertion and no expectation: a suite states its own rule, its own rows
-//! and its own messages, and reaches the emulator through the request and reduction
-//! helpers below so that a change to how the emulator renders an error envelope is
-//! chased through one body rather than one per suite.
+//! It owns no assertion and no expectation about what THIS service answers: a suite
+//! states its own rule, its own rows and its own messages, and reaches the emulator
+//! through the request and reduction helpers below so that a change to how the emulator
+//! renders an error envelope is chased through one body rather than one per suite. The
+//! category catalog is not such an expectation either — it is the vocabulary ANOTHER
+//! service's model declares, which the suites of this crate assemble an ARN out of.
 
 use std::sync::Arc;
 
@@ -356,6 +362,34 @@ pub fn completion_document(body: &[u8]) -> Value {
 pub fn served_completion(reply: &Reply) -> Value {
     completion_document(&reply.body)
 }
+
+/// The `JobCategory` values the SageMaker control plane creates a job under, which are the
+/// only categories a job ARN this endpoint answers for can carry.
+///
+/// Catalog source: `smithy_query(query="shape",shape="JobCategory",
+/// model_path="services/service-com-amazonaws-sagemaker-sagemaker/smithy-model/com-amazonaws-sagemaker-sagemaker.json")`
+/// — the control plane's own `JobCategory` enum, these seven values, written out here so
+/// no suite's expectation comes from the code under test, and written out ONCE so a change
+/// to that enum reaches one place rather than one place per suite.
+pub const JOB_CATEGORIES: [&str; 7] = [
+    "AgentRFT",
+    "SyntheticDataGeneration",
+    "DataQualityEvaluation",
+    "AgentRFTEvaluation",
+    "GenAIEvaluation",
+    "GapAnalysis",
+    "DataTransformation",
+];
+
+/// The category of [`JOB_CATEGORIES`] under which a job that RUNS agentic
+/// reinforcement-fine-tuning rollouts is created: the category a row of this crate's
+/// suites addresses a job under when the category itself is not what the row varies.
+pub const ROLLOUT_CATEGORY: &str = JOB_CATEGORIES[0];
+
+/// The category of [`JOB_CATEGORIES`] under which a job that EVALUATES such rollouts is
+/// created: the second category this crate's suites name, so a row that needs two jobs of
+/// DIFFERENT categories has one to pair with [`ROLLOUT_CATEGORY`].
+pub const EVALUATION_CATEGORY: &str = JOB_CATEGORIES[3];
 
 /// A job ARN assembled from the parts the modelled
 /// `^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:job/[a-zA-Z0-9_\-]+/[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`

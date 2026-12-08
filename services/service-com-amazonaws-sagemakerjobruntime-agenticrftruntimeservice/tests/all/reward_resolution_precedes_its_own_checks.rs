@@ -41,16 +41,9 @@ use smithy_server_runtime::MultiServiceRouter;
 // this crate drives (`tests/all/harness.rs`).
 use crate::harness::{
     delete_job, job_arn, mounted_service, register_job, send, Reply, ACCOUNT,
-    COMPLETE_ROLLOUT_PATH, JOB_ARN_HEADER, SAMPLE_PATH, SAMPLE_STREAM_PATH, TRAJECTORY_ID_HEADER,
-    UPDATE_REWARD_PATH,
+    COMPLETE_ROLLOUT_PATH, EVALUATION_CATEGORY, JOB_ARN_HEADER, ROLLOUT_CATEGORY, SAMPLE_PATH,
+    SAMPLE_STREAM_PATH, TRAJECTORY_ID_HEADER, UPDATE_REWARD_PATH,
 };
-
-/// The `JobCategory` values the SageMaker control plane creates a job under.
-///
-/// Catalog source: `smithy_query(query="shape",shape="JobCategory",
-/// model_path="services/service-com-amazonaws-sagemaker-sagemaker/smithy-model/com-amazonaws-sagemaker-sagemaker.json")`
-/// — exactly `AgentRFT` and `AgentRFTEvaluation`.
-const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
 
 /// The `ClientToken` the seeding `CompleteRollout` of a row carries.
 const SEALING_TOKEN: &str = "tok-complete";
@@ -279,9 +272,9 @@ fn rows() -> Vec<Row> {
     vec![
         Row {
             case: "a first submission on a trajectory sealed ready",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             job_name: "served-run",
-            arn: job_arn("aws", "us-east-1", ACCOUNT, JOB_CATEGORIES[0], "served-run"),
+            arn: job_arn("aws", "us-east-1", ACCOUNT, ROLLOUT_CATEGORY, "served-run"),
             trajectory_id: "traj-1".to_string(),
             turns: 1,
             seal: Some("ready"),
@@ -291,13 +284,13 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "a replay of the scores already recorded",
-            category: JOB_CATEGORIES[1],
+            category: EVALUATION_CATEGORY,
             job_name: "eval-run",
             arn: job_arn(
                 "aws",
                 "us-east-1",
                 ACCOUNT,
-                JOB_CATEGORIES[1],
+                EVALUATION_CATEGORY,
                 "eval-run",
             ),
             trajectory_id: at_max_id.clone(),
@@ -313,13 +306,13 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "scores that would replace the ones already recorded",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             job_name: "rewarded-run",
             arn: job_arn(
                 "aws",
                 "us-east-1",
                 "123456789012",
-                JOB_CATEGORIES[0],
+                ROLLOUT_CATEGORY,
                 "rewarded-run",
             ),
             trajectory_id: "traj-replace".to_string(),
@@ -335,9 +328,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "a submission on a trajectory CompleteRollout has not sealed",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             job_name: "open-run",
-            arn: job_arn("aws", "us-east-1", ACCOUNT, JOB_CATEGORIES[0], "open-run"),
+            arn: job_arn("aws", "us-east-1", ACCOUNT, ROLLOUT_CATEGORY, "open-run"),
             trajectory_id: "traj-open".to_string(),
             turns: 2,
             seal: None,
@@ -351,13 +344,13 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "a submission on a trajectory sealed failed",
-            category: JOB_CATEGORIES[1],
+            category: EVALUATION_CATEGORY,
             job_name: "failed-run",
             arn: job_arn(
                 "aws",
                 "us-east-1",
                 "123456789012",
-                JOB_CATEGORIES[1],
+                EVALUATION_CATEGORY,
                 "failed-run",
             ),
             trajectory_id: "traj-failed".to_string(),
@@ -373,9 +366,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "fewer scores than the trajectory captured turns",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             job_name: "short-run",
-            arn: job_arn("aws", "us-east-1", ACCOUNT, JOB_CATEGORIES[0], "short-run"),
+            arn: job_arn("aws", "us-east-1", ACCOUNT, ROLLOUT_CATEGORY, "short-run"),
             trajectory_id: "traj-short".to_string(),
             turns: 3,
             seal: Some("ready"),
@@ -389,9 +382,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "more scores than the trajectory captured turns",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             job_name: "long-run",
-            arn: job_arn("aws", "us-east-1", ACCOUNT, JOB_CATEGORIES[0], "long-run"),
+            arn: job_arn("aws", "us-east-1", ACCOUNT, ROLLOUT_CATEGORY, "long-run"),
             trajectory_id: "t".to_string(),
             turns: 1,
             seal: Some("ready"),
@@ -401,9 +394,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "a pair no sampling call ever captured",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             job_name: "empty-run",
-            arn: job_arn("aws", "us-east-1", ACCOUNT, JOB_CATEGORIES[0], "empty-run"),
+            arn: job_arn("aws", "us-east-1", ACCOUNT, ROLLOUT_CATEGORY, "empty-run"),
             trajectory_id: "traj-absent".to_string(),
             turns: 0,
             seal: None,
@@ -421,13 +414,13 @@ fn rows() -> Vec<Row> {
             // invalid whether or not the ARN resolves — the same ordering an empty list
             // already gets against a trajectory that does not exist.
             case: "a submission carrying no score at all",
-            category: JOB_CATEGORIES[0],
+            category: ROLLOUT_CATEGORY,
             job_name: "scoreless-run",
             arn: job_arn(
                 "aws",
                 "us-east-1",
                 ACCOUNT,
-                JOB_CATEGORIES[0],
+                ROLLOUT_CATEGORY,
                 "scoreless-run",
             ),
             trajectory_id: "traj-scoreless".to_string(),

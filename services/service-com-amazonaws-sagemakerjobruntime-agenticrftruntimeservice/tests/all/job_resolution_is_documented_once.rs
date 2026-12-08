@@ -38,18 +38,12 @@ use smithy_server_runtime::MultiServiceRouter;
 // of this crate drives (`tests/all/harness.rs`).
 use crate::harness::{
     create_job_at_arn, job_arn, mounted_service, send, Reply, COMPLETE_ROLLOUT_PATH,
-    JOB_ARN_HEADER, SAMPLE_PATH, SAMPLE_STREAM_PATH, TRAJECTORY_ID_HEADER, UPDATE_REWARD_PATH,
+    EVALUATION_CATEGORY, JOB_ARN_HEADER, ROLLOUT_CATEGORY, SAMPLE_PATH, SAMPLE_STREAM_PATH,
+    TRAJECTORY_ID_HEADER, UPDATE_REWARD_PATH,
 };
 
 /// The crate's own README, the prose statement of the rule this suite pins.
 const README: &str = include_str!("../../README.md");
-
-/// The `JobCategory` values the SageMaker control plane creates a job under.
-///
-/// Catalog source: `smithy_query(query="shape",shape="JobCategory",
-/// model_path="services/service-com-amazonaws-sagemaker-sagemaker/smithy-model/com-amazonaws-sagemaker-sagemaker.json")`
-/// — exactly `AgentRFT` and `AgentRFTEvaluation`.
-const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
 
 /// The README section that states the rule, from its heading to the next heading.
 fn documented_rule() -> &'static str {
@@ -199,7 +193,7 @@ async fn every_operation_resolves_the_job_the_readme_documents() {
                 "aws",
                 "us-east-1",
                 "000000000000",
-                JOB_CATEGORIES[0],
+                ROLLOUT_CATEGORY,
                 "documented-run",
             ),
         ),
@@ -209,7 +203,7 @@ async fn every_operation_resolves_the_job_the_readme_documents() {
                 "aws",
                 "us-east-1",
                 "210987654321",
-                JOB_CATEGORIES[1],
+                EVALUATION_CATEGORY,
                 "documented-eval",
             ),
         ),
@@ -219,7 +213,7 @@ async fn every_operation_resolves_the_job_the_readme_documents() {
                 "aws",
                 "us-east-1",
                 "123456789012",
-                JOB_CATEGORIES[0],
+                ROLLOUT_CATEGORY,
                 &long_name,
             ),
         ),
@@ -229,7 +223,7 @@ async fn every_operation_resolves_the_job_the_readme_documents() {
                 "aws",
                 "us-east-1",
                 "210987654321",
-                JOB_CATEGORIES[1],
+                EVALUATION_CATEGORY,
                 "r",
             ),
         ),

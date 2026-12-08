@@ -98,7 +98,7 @@ use super::types::*;
 // scored or how large it may be: the per-document inference, and the per-language
 // engine behind it, lives with `DetectSentiment`, and the per-document byte quota
 // lives with the state module, so the two operations cannot drift apart.
-use super::detect_sentiment::score_sentiment;
+use super::detect_sentiment::{score_sentiment, Scored};
 
 /// The most documents one batch may carry: the ONE ceiling the whole `BatchDetect*`
 /// family shares, [`crate::state::MAX_BATCH_DOCUMENTS`], documented twice in this
@@ -251,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .enumerate()
             .map(|(position, text)| {
                 let (sentiment, sentiment_score) =
-                    score_sentiment(text, &input.language_code);
+                    score_sentiment(text, &input.language_code, Scored::Document);
                 BatchDetectSentimentItemResult {
                     index: i32::try_from(position).ok(),
                     sentiment: Some(sentiment),

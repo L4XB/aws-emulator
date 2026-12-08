@@ -628,9 +628,11 @@ async fn a_mention_in_an_unambiguous_clause_carries_that_label() {
 /// mention's clause carries no evidence for stay far below any threshold it sets.
 ///
 /// The rows differ along what the clause around the mention carries: plain fact, one
-/// evaluative word, several, and a document whose two clauses point opposite ways, so
-/// a scorer assigning members from a table of constants would disagree with at least
-/// one row.
+/// evaluative word, several, a document whose two clauses point opposite ways, and one
+/// clause carrying both polarities at once — so a scorer assigning members from a table
+/// of constants would disagree with at least one row. The last column says whether the
+/// mention's own clause expresses BOTH polarities, which is the only thing that leaves
+/// the `MIXED` reading of one predication open.
 #[tokio::test]
 async fn a_mention_carries_one_distribution_concentrated_on_its_label() {
     let comprehend = Comprehend::new();
@@ -640,26 +642,39 @@ async fn a_mention_carries_one_distribution_concentrated_on_its_label() {
     /// What a class the mention's clause carries no evidence for may be reported at.
     const UNSUPPORTED_CLASS_CEILING: f64 = 1e-4;
 
-    for (case, text, expected) in [
+    for (case, text, expected, clause_carries_both) in [
         (
             "a factual mention",
             "The invoice arrived on Tuesday.",
             vec![("invoice", "NEUTRAL"), ("Tuesday", "NEUTRAL")],
+            false,
         ),
         (
             "one evaluative word",
             "Acme was wonderful.",
             vec![("Acme", "POSITIVE")],
+            false,
         ),
         (
             "several evaluative words",
             "Acme was wonderful and the staff were excellent and helpful.",
             vec![("Acme", "POSITIVE")],
+            false,
         ),
         (
+            // Two clauses, each carrying one polarity: the span bearing on a mention is
+            // cut at the clause boundary, so neither mention's own clause carries both.
             "two clauses pointing opposite ways",
             "The food was great but the service was terrible.",
             vec![("food", "POSITIVE"), ("service", "NEGATIVE")],
+            false,
+        ),
+        (
+            // ONE clause carrying both polarities, which is what MIXED reports.
+            "both polarities in one clause",
+            "Acme was wonderful and awful.",
+            vec![("Acme", "MIXED")],
+            true,
         ),
     ] {
         let output = analyse(&comprehend, text).await;
@@ -713,21 +728,32 @@ async fn a_mention_carries_one_distribution_concentrated_on_its_label() {
                 let residual = sentiment["SentimentScore"][other]
                     .as_f64()
                     .unwrap_or(f64::NAN);
-                // Every member is a reading the clause leaves open, `MIXED` included:
-                // it says both signed readings stand in the clause at once, which one
-                // word the lexicon missed is enough to leave open, so all four stay
-                // strictly positive.
+                // Every member the clause leaves open stays strictly positive. `MIXED`
+                // is open only where both signed readings stand in the clause ITSELF:
+                // the clause is one predication about this mention, with no second one
+                // in it to hide the other polarity in, so a clause carrying at most one
+                // polarity closes the reading and reports it as exactly 0.
                 assert!(
                     (0.0..1.0 - MENTION_CONCENTRATION).contains(&residual),
                     "case {case:?}: expected {other} on {mention:?} inside \
                      [0, {}), got {residual} in {sentiment}",
                     1.0 - MENTION_CONCENTRATION
                 );
-                assert!(
-                    residual > 0.0,
-                    "case {case:?}: expected {other} on {mention:?}, a reading the \
-                     clause leaves open, above 0, got {residual} in {sentiment}"
-                );
+                let closed = other == "Mixed" && !clause_carries_both;
+                if closed {
+                    assert_eq!(
+                        residual, 0.0,
+                        "case {case:?}: {mention:?} stands in a clause expressing at \
+                         most one polarity, so Mixed is exactly 0, got {residual} in \
+                         {sentiment}"
+                    );
+                } else {
+                    assert!(
+                        residual > 0.0,
+                        "case {case:?}: expected {other} on {mention:?}, a reading the \
+                         clause leaves open, above 0, got {residual} in {sentiment}"
+                    );
+                }
             }
         }
 
@@ -1330,10 +1356,10 @@ async fn a_mention_relevance_rests_on_the_recognisers_confidence_for_it() {
 
 /// `MIXED` is the confidence a clause carries BOTH polarities, so it is reported as
 /// measured: the leading reading where the clause carries both in balance, and — where
-/// it carries at most one — the room the two signed readings leave TOGETHER, which is
-/// strictly positive, since the lexicon can miss the word that shows either, and
-/// strictly below the room each of them keeps on its own. No member of the
-/// distribution is a flat impossibility.
+/// the clause carries at most one — exactly 0. A mention's sentiment is read over the
+/// ONE predication bearing on it, and that one predication cannot express both
+/// polarities at once while its own material carries only one: there is no second
+/// clause in the span for the other to stand in.
 ///
 /// The rows differ along how many polarities the clause the mention sits in carries:
 /// none, one of each, and both at once.
@@ -1374,19 +1400,14 @@ async fn mention_sentiment_reports_mixed_as_measured() {
             );
         } else {
             // MIXED says a positive AND a negative sentiment stand in the clause at
-            // once, which one word of the other polarity the lexicon missed is enough
-            // to leave open, so a clause carrying at most one of them keeps the room
-            // its own material leaves that reading: strictly positive and strictly
-            // below the room either signed reading keeps on its own.
-            let signed = scores["Positive"]
-                .as_f64()
-                .unwrap_or(f64::NAN)
-                .min(scores["Negative"].as_f64().unwrap_or(f64::NAN));
-            assert!(
-                mixed > 0.0 && mixed < signed,
-                "case {case:?}: the clause carries at most one polarity, so MIXED keeps \
-                 the room the clause leaves it, below the narrower signed room {signed}, \
-                 got {mixed} in {scores}"
+            // once. The clause is the one predication that bears on this mention, so
+            // both have to stand in IT: a clause carrying at most one polarity leaves
+            // the reading closed, and the member is exactly 0 rather than a room the
+            // span does not leave.
+            assert_eq!(
+                mixed, 0.0,
+                "case {case:?}: the clause expresses at most one polarity, so MIXED is \
+                 exactly 0, got {mixed} in {scores}"
             );
         }
         for open in ["Positive", "Negative", "Neutral"] {

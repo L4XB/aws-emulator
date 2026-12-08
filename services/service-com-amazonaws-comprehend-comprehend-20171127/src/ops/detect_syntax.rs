@@ -1011,8 +1011,16 @@ impl Tagger {
     /// Every reading `token` carries on its own, before the context it stands in.
     ///
     /// `sentence_initial` says whether the token opens a sentence, where
-    /// capitalisation carries no proper-noun evidence.
-    fn readings(&self, token: &str, sentence_initial: bool) -> Readings {
+    /// capitalisation carries no proper-noun evidence, and `capitals_are_evidence`
+    /// whether the sentence the token stands in draws a case distinction at all
+    /// ([`capitals_are_evidence`]): where it does not, no capital of it is read as a
+    /// name's, so the word is read from its own classes and its position.
+    fn readings(
+        &self,
+        token: &str,
+        sentence_initial: bool,
+        capitals_are_evidence: bool,
+    ) -> Readings {
         let mut readings = Readings::default();
         let mut letters = false;
         let mut digits = false;
@@ -1084,8 +1092,11 @@ impl Tagger {
             readings.support("NOUN", CUE_COMMON_NOUN);
         }
         // Capitalisation away from the start of a sentence, and all-capital acronyms,
-        // are evidence of a proper noun.
-        if is_acronym(token) || (!sentence_initial && starts_uppercase(token)) {
+        // are evidence of a proper noun — in a sentence that draws the distinction at
+        // all. Where every word of the sentence carries a capital there is no such
+        // evidence to read (`capitals_are_evidence`).
+        if capitals_are_evidence && (is_acronym(token) || (!sentence_initial && starts_uppercase(token)))
+        {
             readings.support("PROPN", CUE_CAPITALISATION);
         }
         // A capitalised word a NAME lexicon carries NAMES something, which is what
@@ -1387,6 +1398,69 @@ impl AnalysedToken<'_> {
     }
 }
 
+/// One segmented piece of a document, before its readings are collected: its span, the
+/// sentence it stands in, and the two things about that sentence a reading needs.
+#[derive(Debug)]
+struct SegmentedPiece<'a> {
+    text: &'a str,
+    begin: usize,
+    end: usize,
+    byte_begin: usize,
+    byte_end: usize,
+    /// Which sentence of the document the piece stands in, counted from the first.
+    sentence: usize,
+    /// Whether the piece OPENS its sentence, where orthography demands a capital.
+    sentence_initial: bool,
+    /// Whether the document writes this piece unbroken (a mail address, a URL).
+    unbroken: bool,
+}
+
+/// The fewest words a sentence must hold before its own orthography can say that the
+/// capitals in it are the writer's rather than a name's.
+///
+/// A name written as a whole line of its own is a few words long (`Amazon Web
+/// Services`), so a short line of capitalised words really can be one name and is left
+/// to be read as one. A line of this many words with no lower-case word anywhere in it
+/// is a headline, a title-cased heading or a line set in capitals.
+const CAPITALS_THROUGHOUT_WORDS: usize = 4;
+
+/// Whether a capital carried by a word of each sentence is EVIDENCE of a name, by
+/// sentence.
+///
+/// A capital says something about the use of a word only where the document DRAWS the
+/// distinction: in running English text a capital away from the start of a sentence
+/// marks a name, which is why it is read as one ([`CUE_CAPITALISATION`]) — but a
+/// sentence that writes every one of its words with a capital draws no distinction at
+/// all, so the capital is the writer's orthography (a headline, a heading, a line set
+/// in capitals) exactly as it is at the start of a sentence, and it says nothing about
+/// any one word of it. Such a sentence is then read from what its words' own classes
+/// and their positions say, which is what decides `NOUN` against `PROPN` there, rather
+/// than from a capital every word carries.
+///
+/// A sentence holding a word in lower case does draw the distinction, and so does a
+/// short line, which can be one name ([`CAPITALS_THROUGHOUT_WORDS`]).
+fn capitals_are_evidence(pieces: &[SegmentedPiece<'_>], sentences: usize) -> Vec<bool> {
+    let mut words = vec![0usize; sentences];
+    let mut lowercase = vec![0usize; sentences];
+    for piece in pieces {
+        if !piece.text.chars().any(char::is_alphabetic) {
+            continue;
+        }
+        let Some(counted) = words.get_mut(piece.sentence) else {
+            continue;
+        };
+        *counted += 1;
+        if !starts_uppercase(piece.text) {
+            lowercase[piece.sentence] += 1;
+        }
+    }
+    (0..sentences)
+        .map(|sentence| {
+            lowercase[sentence] > 0 || words[sentence] < CAPITALS_THROUGHOUT_WORDS
+        })
+        .collect()
+}
+
 /// Segment `text` into tokens, read each one's own evidence, and resolve the readings
 /// the context they stand in speaks for or against.
 ///
@@ -1455,9 +1529,15 @@ pub(crate) fn analyse(text: &str) -> Vec<AnalysedToken<'_>> {
     // The words whose own form says where they end, read before the word rules, since
     // those rules break on the separators inside one.
     let unbroken = non_linguistic_words(text);
-    let mut tokens: Vec<AnalysedToken<'_>> = Vec::new();
+    // PASS 1 segments the document; PASS 2 reads each piece. The two are apart because
+    // whether a capital on a word is evidence at all is a property of the SENTENCE the
+    // word stands in ([`capitals_are_evidence`]), which is known only once that whole
+    // sentence has been segmented.
+    let mut pieces: Vec<SegmentedPiece<'_>> = Vec::new();
     let mut index = 0usize;
     let mut sentence_initial = true;
+    // Which sentence the piece being read stands in, counted from the first.
+    let mut sentence = 0usize;
 
     while index < characters.len() {
         let (byte, character) = characters[index];
@@ -1484,7 +1564,28 @@ pub(crate) fn analyse(text: &str) -> Vec<AnalysedToken<'_>> {
         let piece = &text[byte..end_byte];
         index = end;
 
-        let readings = if unbroken_end.is_some() {
+        if sentence_initial && !pieces.is_empty() {
+            sentence += 1;
+        }
+        pieces.push(SegmentedPiece {
+            text: piece,
+            begin,
+            end,
+            byte_begin: byte,
+            byte_end: end_byte,
+            sentence,
+            sentence_initial,
+            unbroken: unbroken_end.is_some(),
+        });
+        sentence_initial = piece.chars().all(|c| SENTENCE_FINAL.contains(&c));
+    }
+
+    // PASS 2: each piece's own readings, read with what its sentence's orthography
+    // leaves the capital it may carry.
+    let capitals_are_evidence = capitals_are_evidence(&pieces, sentence + 1);
+    let mut tokens: Vec<AnalysedToken<'_>> = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        let readings = if piece.unbroken {
             // Nothing else reads such a word: its form decides its class, as a
             // token's Unicode categories decide punctuation's. The class is the
             // NOMINAL one: a mail address or a URL names a thing and fills the
@@ -1497,21 +1598,27 @@ pub(crate) fn analyse(text: &str) -> Vec<AnalysedToken<'_>> {
             readings.claimed = true;
             readings
         } else {
-            tagger.readings(piece, sentence_initial)
+            tagger.readings(
+                piece.text,
+                piece.sentence_initial,
+                capitals_are_evidence
+                    .get(piece.sentence)
+                    .copied()
+                    .unwrap_or(true),
+            )
         };
-        sentence_initial = piece.chars().all(|c| SENTENCE_FINAL.contains(&c));
 
         tokens.push(AnalysedToken {
-            text: piece,
-            begin,
-            end,
-            byte_begin: byte,
-            byte_end: end_byte,
-            lowercase: piece.to_lowercase(),
+            text: piece.text,
+            begin: piece.begin,
+            end: piece.end,
+            byte_begin: piece.byte_begin,
+            byte_end: piece.byte_end,
+            lowercase: piece.text.to_lowercase(),
             readings,
             predicative: false,
             verbal_reading_live: false,
-            unbroken: unbroken_end.is_some(),
+            unbroken: piece.unbroken,
         });
     }
 

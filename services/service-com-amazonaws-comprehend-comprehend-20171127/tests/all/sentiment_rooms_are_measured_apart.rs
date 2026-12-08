@@ -298,6 +298,71 @@ fn mention_of(answer: &Value, name: &str) -> Value {
     panic!("case {name:?}: expected a mention of {name:?}, got {answer}")
 }
 
+/// Assert everything one MENTION's reported distribution must satisfy.
+///
+/// A mention's sentiment is read over the ONE predication that bears on it, and the
+/// `MIXED` reading of a single predication needs both polarities to stand in THAT span:
+/// a span carrying at most one leaves the reading closed, so the member is exactly 0,
+/// and the three readings the span does leave open are measured apart exactly as a
+/// document's are.
+fn assert_one_mention_distribution(case: &str, scores: &Value, carries_both: bool) {
+    let read = members(case, scores);
+    let open: Vec<(&'static str, f64)> = read
+        .iter()
+        .copied()
+        .filter(|(member, _)| carries_both || *member != "Mixed")
+        .collect();
+
+    for (member, score) in &open {
+        assert!(
+            *score > 0.0 && *score < 1.0,
+            "case {case:?}: the clause leaves this reading open and none is certain, so \
+             {member} is strictly inside (0, 1), got {score} in {scores}"
+        );
+    }
+    if !carries_both {
+        let mixed = read
+            .iter()
+            .find(|(member, _)| *member == "Mixed")
+            .map_or(f64::NAN, |(_, score)| *score);
+        assert_eq!(
+            mixed, 0.0,
+            "case {case:?}: one predication carrying at most one polarity does not \
+             express both at once, so Mixed is exactly 0, got {mixed} in {scores}"
+        );
+    }
+
+    let total: f64 = read.iter().map(|(_, score)| score).sum();
+    assert!(
+        (total - 1.0).abs() < 1e-5,
+        "case {case:?}: the four members are one distribution over the mention's own \
+         clause, so they sum to 1, got {total} from {scores}"
+    );
+
+    for (index, (member, score)) in open.iter().enumerate() {
+        for (other, other_score) in open.iter().skip(index + 1) {
+            assert!(
+                score != other_score,
+                "case {case:?}: {member} and {other} are two different readings of the \
+                 clause, so they are measured apart rather than handed one value, got \
+                 {score} for both in {scores}"
+            );
+            // The signature of a room SPLIT between two members instead of measured
+            // for each: one member comes back as exactly half, or exactly twice, the
+            // other.
+            let ratio = score / other_score;
+            for (name, fraction) in [("half", 0.5f64), ("twice", 2.0f64)] {
+                assert!(
+                    (ratio - fraction).abs() > 1e-9,
+                    "case {case:?}: {member} is exactly {name} {other}, which is a \
+                     fraction of one room rather than a reading of the clause, got \
+                     {score} against {other_score} in {scores}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn every_mention_sentiment_distribution_is_measured_apart_too() {
     let comprehend = Comprehend::new();
@@ -324,7 +389,13 @@ async fn every_mention_sentiment_distribution_is_measured_apart_too() {
             .zip(0..)
         {
             let case = format!("entity {index} mention {position}");
-            assert_one_distribution(&case, &mention["MentionSentiment"]["SentimentScore"]);
+            // Every sentence of the document is plain fact, so no mention's clause
+            // carries both polarities.
+            assert_one_mention_distribution(
+                &case,
+                &mention["MentionSentiment"]["SentimentScore"],
+                false,
+            );
             mentions += 1;
         }
     }
@@ -337,9 +408,11 @@ async fn every_mention_sentiment_distribution_is_measured_apart_too() {
     // Two mentions standing in two different sentences of one document are two
     // readings over two pieces of material, so neither sentence's room is a copy of
     // the other's — however alike the two sentences are counted as tallies of words.
+    // `Mixed` is not one of them here: neither clause expresses both polarities, so the
+    // reading is closed in both and the member is 0 in both.
     let first = mention_of(&answer, "Example Corp");
     let second = mention_of(&answer, "Seattle");
-    for member in MEMBERS {
+    for member in MEMBERS.iter().filter(|member| **member != "Mixed") {
         assert!(
             first[*member] != second[*member],
             "case \"two sentences of one document\": {member} is measured over each \

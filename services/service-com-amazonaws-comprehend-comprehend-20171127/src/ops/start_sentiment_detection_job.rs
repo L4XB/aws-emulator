@@ -136,7 +136,11 @@ const FAMILY: JobFamily = JobFamily::SentimentDetection;
 /// `DetectSentiment` gives it — read in the job's own `LanguageCode`, which covers
 /// every document of the run ("All documents must be in the same language").
 fn output_entry(document: &Document<'_>, language_code: &str) -> ::serde_json::Value {
-    let (sentiment, score) = super::detect_sentiment::score_sentiment(document.text, language_code);
+    let (sentiment, score) = super::detect_sentiment::score_sentiment(
+        document.text,
+        language_code,
+        super::detect_sentiment::Scored::Document,
+    );
     let mut entry = ::serde_json::json!({
         "File": document.file,
         "Sentiment": sentiment,

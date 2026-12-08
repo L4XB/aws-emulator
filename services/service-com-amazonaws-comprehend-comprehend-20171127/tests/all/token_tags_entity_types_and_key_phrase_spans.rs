@@ -27,9 +27,11 @@
 //!    phrase ends in the text — at a word of the document — never at a fixed character
 //!    boundary.
 //! 5. `SentimentScore.Mixed` is the confidence that a positive AND a negative sentiment
-//!    stand in the text at once, which one word of the other polarity the lexicon missed
-//!    is enough to leave open, so a text carrying at most one polarity keeps the room
-//!    its own material leaves that reading — below either signed room, never a flat 0.
+//!    stand in the text at once. Over a DOCUMENT, whose many predications can each hide
+//!    the word of the other polarity the lexicon missed, a text carrying at most one
+//!    polarity still keeps the room it leaves that reading; over the ONE predication a
+//!    mention's sentiment is read from, both polarities have to stand in that span, so a
+//!    clause carrying at most one reports the member as exactly 0.
 
 use serde_json::{json, Value};
 
@@ -648,38 +650,63 @@ async fn mixed_is_reported_only_where_both_polarities_stand_in_the_text() {
         }
     }
 
-    // And a targeted-sentiment mention reads the same way: the clause bearing on the
-    // mention is scored by the same scorer, so a mention standing in a clause of plain
-    // fact keeps the same room for MIXED — above zero and below either signed room.
-    let output = comprehend
-        .ok(
-            "DetectTargetedSentiment",
-            &json!({ "Text": "Maria works at Globex in Seattle.", "LanguageCode": "en" }),
-        )
-        .await;
-    let mentions: Vec<Value> = output["Entities"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .flat_map(|entity| entity["Mentions"].as_array().cloned().unwrap_or_default())
-        .collect();
-    assert!(
-        !mentions.is_empty(),
-        "case \"a factual document\": expected mentions, got {output}"
-    );
-    for mention in &mentions {
-        let scores = &mention["MentionSentiment"]["SentimentScore"];
-        let mixed = scores["Mixed"].as_f64().unwrap_or(f64::NAN);
-        let signed = scores["Positive"]
-            .as_f64()
-            .unwrap_or(f64::NAN)
-            .min(scores["Negative"].as_f64().unwrap_or(f64::NAN));
+    // And a targeted-sentiment mention is read over the ONE predication bearing on it,
+    // where the MIXED reading is open only if both polarities stand in THAT span: a
+    // mention in a clause of plain fact reports it as exactly 0, and a mention whose
+    // own clause carries both reports it above 0.
+    for (case, text, clause_carries_both) in [
+        (
+            "a factual document",
+            "Maria works at Globex in Seattle.",
+            false,
+        ),
+        (
+            "a mention whose clause carries both polarities",
+            "Globex was excellent and awful.",
+            true,
+        ),
+    ] {
+        let output = comprehend
+            .ok(
+                "DetectTargetedSentiment",
+                &json!({ "Text": text, "LanguageCode": "en" }),
+            )
+            .await;
+        let mentions: Vec<Value> = output["Entities"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|entity| entity["Mentions"].as_array().cloned().unwrap_or_default())
+            .collect();
         assert!(
-            mixed > 0.0 && mixed < signed,
-            "case \"a factual document\": the clause carries at most one polarity, so \
-             MIXED keeps the room the clause leaves it, below the narrower signed room \
-             {signed}, got {mention}"
+            !mentions.is_empty(),
+            "case {case:?}: expected mentions, got {output}"
         );
+        for mention in &mentions {
+            let scores = &mention["MentionSentiment"]["SentimentScore"];
+            let mixed = scores["Mixed"].as_f64().unwrap_or(f64::NAN);
+            if clause_carries_both {
+                assert!(
+                    mixed > 0.0,
+                    "case {case:?}: both polarities stand in the mention's own clause, \
+                     so MIXED is supported, got {mention}"
+                );
+            } else {
+                assert_eq!(
+                    mixed, 0.0,
+                    "case {case:?}: the mention's clause expresses at most one polarity, \
+                     so MIXED is exactly 0, got {mention}"
+                );
+            }
+            for name in ["Positive", "Negative", "Neutral"] {
+                let reported = scores[name].as_f64().unwrap_or(f64::NAN);
+                assert!(
+                    reported > 0.0,
+                    "case {case:?}: {name} is a reading a word the lexicon missed could \
+                     open, so it stays above 0, got {reported} in {mention}"
+                );
+            }
+        }
     }
 }

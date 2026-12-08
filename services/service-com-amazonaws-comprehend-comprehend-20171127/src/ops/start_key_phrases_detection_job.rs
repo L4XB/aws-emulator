@@ -457,6 +457,16 @@ const DETERMINER_TAG: &str = "DET";
 /// A run that holds no head at all — a bare figure, a determiner on its own, an
 /// adjective in a predicate, a word the document writes unbroken — yields no phrase
 /// rather than one invented from it.
+///
+/// A DETERMINER is where one phrase ends and the next begins. It OPENS a noun phrase
+/// (which is what [`DETERMINER_TAG`] already says of the determiner a coordination may
+/// not reach across), so a determiner standing behind a run that has already found its
+/// head closes that phrase at its own head and opens a phrase of its own: `river stone
+/// the mill race` is the two phrases English writes there and not one. Without that cut
+/// a determiner is read as a modifier INSIDE the phrase in front of it, and a document
+/// that writes nominals on without punctuation comes back as ONE phrase reaching to
+/// wherever the nominal material stops — the end of the document, for a document that
+/// ends in it — instead of one phrase per phrase the document holds.
 fn noun_phrase_runs(
     tokens: &[crate::ops::detect_syntax::AnalysedToken<'_>],
 ) -> Vec<(usize, usize)> {
@@ -471,6 +481,16 @@ fn noun_phrase_runs(
             && !token.written_unbroken()
             && crate::ops::detect_syntax::NOUN_PHRASE_MODIFIER_TAGS.contains(&tag)
         {
+            // The phrase a determiner opens is one of its own: the run in front of it
+            // is complete as soon as it holds a head, so it is reported at that head
+            // and this determiner starts the next phrase. A determiner standing in a
+            // run that has found no head yet is still opening THIS phrase (`all the
+            // king's men`), so it joins it.
+            if tag == DETERMINER_TAG && head.is_some() {
+                if let (Some(opened), Some(closed)) = (first.take(), head.take()) {
+                    runs.push((opened, closed));
+                }
+            }
             first = first.or(Some(position));
             if crate::ops::detect_syntax::NOUN_PHRASE_HEAD_TAGS.contains(&tag)
                 && !token.verbal_reading_live()

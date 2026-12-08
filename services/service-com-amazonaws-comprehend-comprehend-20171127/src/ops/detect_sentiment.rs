@@ -1503,12 +1503,13 @@ const SENTIMENT_CONTRAST_EXPONENT: i32 = 6;
 /// document, and the residual members of one
 /// document are ordered by what that document itself says.
 ///
-/// `MIXED` keeps such a room too, and keeps it for ANY document, because it is a
-/// reading a missed word opens like the other three: it is the confidence that the text
-/// expresses a positive AND a negative sentiment at once, and a text the engine read as
-/// one-sided expresses both as soon as the lexicon missed one word of the other
-/// polarity in it. What the text rules out is not the reading but how much room it
-/// leaves it, and that room is counted like the other three: a weight over the
+/// `MIXED` keeps such a room over a DOCUMENT, because over a document it is a reading
+/// a missed word opens like the other three: it is the confidence that the text
+/// expresses a positive AND a negative sentiment at once, and a document the engine
+/// read as one-sided expresses both as soon as the lexicon missed one word of the other
+/// polarity in any one of the predications it is made of. What the document rules out is
+/// not the reading but how much room it leaves it, and that room is counted like the
+/// other three: a weight over the
 /// document's own words — the share of the open material that leaves the positive
 /// reading open times the share that leaves the negative one open — and not the PRODUCT
 /// of two such rooms, which is a quantity on the square of the scale the other three
@@ -1516,8 +1517,12 @@ const SENTIMENT_CONTRAST_EXPONENT: i32 = 6;
 /// of magnitude below where the document's own material leaves it. So it is strictly
 /// below either signed room, since neither share is the whole, and falls away faster
 /// than either as the document leans one way — which is what a client comparing
-/// residuals between documents reads, and what reporting the flat 0.0 of an impossible
-/// reading destroys.
+/// residuals between documents reads.
+///
+/// Over the ONE predication that bears on a mention there is no such room: the other
+/// polarity would have to stand in THAT span, so a span whose material carries at most
+/// one polarity leaves the reading closed and the member is exactly 0. [`Scored`] is
+/// what the caller says which of the two it is scoring.
 ///
 /// The room is conceded by the reading the document's own material supports, which is
 /// the only one with anything to concede, so the four still sum to 1. A class the
@@ -1536,6 +1541,34 @@ const MISSED_READING_WEIGHT: f64 = 1e-5;
 /// polarity the lexicon might have missed, and a reading nothing else supports may not
 /// grow into a confidence a caller could act on however long the document runs.
 const MISSED_READING_WORD_CEILING: f64 = 500.0;
+
+/// WHAT the text handed to [`score_sentiment`] is, which is what decides whether the
+/// `MIXED` reading is open where the text's own material carries at most one polarity.
+///
+/// `MIXED` is "the level of confidence that Amazon Comprehend has in the accuracy of
+/// its detection of the MIXED sentiment" — the reading that a positive AND a negative
+/// sentiment stand in the text at once. Whether a text the engine read as one-sided
+/// could still carry both depends on how much text there is to carry them:
+///
+/// * A DOCUMENT is many predications, and the lexicon could have missed the word of
+///   the other polarity in any one of them, so the reading stays open and keeps the
+///   room the document leaves it ([`MISSED_READING_WEIGHT`]).
+/// * The span that bears on ONE MENTION is one predication about one entity
+///   (`crate::ops::detect_targeted_sentiment::bearing_span` cuts it at its own clause
+///   and at the mentions either side of it). There is no second predication in it to
+///   hide the other polarity in: both polarities have to stand in THAT span for the
+///   sentiment of that mention to be mixed, so where its material carries at most one
+///   the reading is not open at all and the member is exactly 0, while a span that
+///   really does carry both is reported with the share its own material gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scored {
+    /// A whole submitted document (`DetectSentiment`, `BatchDetectSentiment`, a
+    /// sentiment job's document).
+    Document,
+    /// The one predication that bears on a mention (`DetectTargetedSentiment` and the
+    /// batch and job forms of it).
+    OnePredication,
+}
 
 /// The words of `text` that leave a reading open, in the document's own words: `share`
 /// of them, plus the one word any document could have hidden a missed reading in, and
@@ -1662,12 +1695,13 @@ fn open_signed_shares(compound: f64) -> (f64, f64) {
 /// documents are not one shared literal, no two members of ONE document are one shared
 /// literal or an exact fraction of each other ([`open_signed_shares`]), and the
 /// residual members of ONE document are
-/// ordered by what that document itself leaves open. `MIXED` is one of them for any
-/// document: it says both polarities stand in the text at once, which one word the
-/// lexicon missed is enough to open for a text the engine read as one-sided, so it
-/// keeps the share of the open material that leaves the two signed readings open at
+/// ordered by what that document itself leaves open. `MIXED` is one of them for a
+/// DOCUMENT: it says both polarities stand in the text at once, which one word the
+/// lexicon missed in any one of the document's many predications is enough to open, so
+/// it keeps the share of the open material that leaves the two signed readings open at
 /// once — on the scale the other rooms are counted on and strictly below either signed
-/// one. The verdict is the arg-max of the four the response carries.
+/// one. Over the ONE predication a mention's sentiment is read from it is not
+/// ([`Scored`]). The verdict is the arg-max of the four the response carries.
 ///
 /// Visible to the crate because `DetectTargetedSentiment` scores the clause each
 /// mention sits in through exactly this function, and `BatchDetectSentiment` scores
@@ -1680,7 +1714,14 @@ fn open_signed_shares(compound: f64) -> (f64, f64) {
 /// which engine reads it ([`read_polarity`]); the calibration below is the same for
 /// every language, so two documents are reported on one scale whichever engine read
 /// them.
-pub(crate) fn score_sentiment(text: &str, language_code: &str) -> (String, SentimentScore) {
+///
+/// `scored` says WHAT the text is — a document, or the one predication that bears on a
+/// mention — which is what decides whether the `MIXED` reading is open at all.
+pub(crate) fn score_sentiment(
+    text: &str,
+    language_code: &str,
+    scored: Scored,
+) -> (String, SentimentScore) {
     let reading = read_polarity(text, language_code);
     let positive_share = reading.positive;
     let negative_share = reading.negative;
@@ -1735,12 +1776,13 @@ pub(crate) fn score_sentiment(text: &str, language_code: &str) -> (String, Senti
     // net polarity, which hands the two readings a single value for every document the
     // engine measured no net polarity in;
     // `NEUTRAL` is open over the words it read as polar, which it could have over-read;
-    // `MIXED` is open over the same material at once — it is the reading that both
-    // polarities stand in the text, which one word the lexicon missed is enough to open
-    // for a text the engine read as one-sided — so its room is the share of the open
-    // material that leaves the positive reading open times the share that leaves the
-    // negative one open, a room on the scale the other three are counted on and
-    // strictly below either signed one. No member is reported as a flat impossibility.
+    // `MIXED` is open over the same material at once where the text is a DOCUMENT — the
+    // reading that both polarities stand in it, which one word the lexicon missed in any
+    // one of its predications is enough to open — so its room there is the share of the
+    // open material that leaves the positive reading open times the share that leaves
+    // the negative one open, a room on the scale the other three are counted on and
+    // strictly below either signed one. Over the one predication a mention's sentiment
+    // is read from, the reading is closed rather than roomy ([`Scored`]).
     let (open_positive_share, open_negative_share) = open_signed_shares(reading.compound);
     // The characters the document is written with, which is what the material leaving
     // a reading open is counted in: built once per scored text and read once per
@@ -1754,7 +1796,17 @@ pub(crate) fn score_sentiment(text: &str, language_code: &str) -> (String, Senti
         open_positive,
         open_negative,
         MISSED_READING_WEIGHT * open_reading_words(&document, text, signed.clamp(0.0, 1.0)),
-        MISSED_READING_WEIGHT * unread * open_positive_share * open_negative_share,
+        // `MIXED` keeps a room only where the text can leave it one, which is what
+        // [`Scored`] decides: a document's many predications can each hide the word of
+        // the other polarity the lexicon missed, while the one predication a mention's
+        // sentiment is read from cannot — there, both polarities have to stand in that
+        // span, and the member is the share the span's own material gives them.
+        match scored {
+            Scored::Document => {
+                MISSED_READING_WEIGHT * unread * open_positive_share * open_negative_share
+            }
+            Scored::OnePredication => 0.0,
+        },
     ];
     // The supported reading is the arg-max, taken as the LAST of equal readings
     // because `ranked_labels` resolves a tie to the FIRST of them: the concession
@@ -1893,7 +1945,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`read_polarity`]), so the language of an accepted request is never a
         // refusal: membership of the enum is enforced at the boundary, from the
         // model, and that is the whole of what this operation refuses a language for.
-        let (sentiment, sentiment_score) = score_sentiment(&input.text, &input.language_code);
+        let (sentiment, sentiment_score) =
+            score_sentiment(&input.text, &input.language_code, Scored::Document);
         Ok(DetectSentimentOutput {
             sentiment: Some(sentiment),
             sentiment_score: Some(sentiment_score),

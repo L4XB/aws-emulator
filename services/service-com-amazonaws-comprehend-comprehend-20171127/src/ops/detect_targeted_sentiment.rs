@@ -148,7 +148,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::ops::detect_entities::{Characters, Reading, EVIDENCE_PER_CAPITALIZED_CHAR};
-use crate::ops::detect_sentiment::score_sentiment;
+use crate::ops::detect_sentiment::{score_sentiment, Scored};
 
 /// The largest `Text` this operation accepts, in UTF-8 bytes.
 ///
@@ -1726,7 +1726,7 @@ pub(crate) fn analyse(text: &str, language_code: &str) -> Vec<TargetedSentimentE
                 let (from, to) =
                     bearing_span(text, &words, &tags, &sentences, &mentions, *index);
                 let (sentiment, sentiment_score) =
-                    score_sentiment(&text[from..to], language_code);
+                    score_sentiment(&text[from..to], language_code, Scored::OnePredication);
                 TargetedSentimentMention {
                     score: Some(relevance(
                         mention.score,

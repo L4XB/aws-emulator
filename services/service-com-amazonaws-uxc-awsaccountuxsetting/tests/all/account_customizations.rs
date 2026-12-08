@@ -10,7 +10,7 @@
 //! `body_validation_refusals`; this one covers what the service ACCEPTS and
 //! persists.
 
-use crate::support::{reported, reported_owned};
+use crate::support::{assert_well_formed_token, pagination_token_message, reported, reported_owned};
 use crate::wire::{
     build_router, call, get_customizations, legal_region, list_page, list_services_uri,
     strings, update_customizations, whole_catalog,
@@ -410,39 +410,6 @@ async fn bad_page_inputs_are_refused() {
             "case {name:?}: expected a ValidationException, got {error_type:?} ({body})"
         );
     }
-}
-
-/// The pagination framework's refusal message for a continuation token that does
-/// not decode as a cursor: a fixed template whose only variable part is the
-/// operation name.
-fn pagination_token_message(operation: &str) -> String {
-    format!(
-        "Pagination token exception in operation '{operation}': invalid payload wrapping schema 0"
-    )
-}
-
-/// The modelled `NextToken` constraints — `@length(32, 512)` and
-/// `@pattern ^[-A-Za-z0-9+/_]+=*$`
-/// (`smithy_query(query="operation", operation="ListServices")`) — asserted on
-/// every row of the table below, so a case cannot accidentally exercise the
-/// boundary validator instead of the cursor decode.
-fn assert_well_formed_token(name: &str, token: &str) {
-    assert!(
-        (32..=512).contains(&token.len()),
-        "case {name:?}: a row must satisfy @length(32, 512), got {} chars",
-        token.len()
-    );
-    let (body, padding) = match token.find('=') {
-        Some(at) => token.split_at(at),
-        None => (token, ""),
-    };
-    let charset_ok = body
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'+' | b'/' | b'_'));
-    assert!(
-        !body.is_empty() && charset_ok && padding.bytes().all(|b| b == b'='),
-        "case {name:?}: a row must satisfy @pattern ^[-A-Za-z0-9+/_]+=*$, got {token:?}"
-    );
 }
 
 /// The rule, over a table spanning the class: a `nextToken` that SATISFIES the

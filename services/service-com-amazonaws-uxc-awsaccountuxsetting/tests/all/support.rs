@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a suite EXPECTS, in one place: how a list setting reads back, and how a
-//! body this service refuses at its front door is answered.
+//! What a suite EXPECTS, in one place: how a list setting reads back, how a page
+//! token a listing issues is shaped, and how a body this service refuses at its
+//! front door is answered.
 //!
 //! The harness that drives requests is `crate::wire`; this module holds only the
 //! expectation helpers the suites share, so none of them re-derives the rule it is
@@ -60,6 +61,48 @@ pub fn members(body: &Value, member: &str) -> Vec<String> {
                 .to_string()
         })
         .collect()
+}
+
+/// The pagination framework's refusal message for a continuation token that does
+/// not decode as a cursor for a listing: a fixed template whose only variable part
+/// is the operation name.
+///
+/// Stated here, once, because it is what tells a stale or forged cursor apart from
+/// an ordinary member-constraint violation — both answer HTTP 400
+/// `ValidationException` — so two suites asserting it must assert the SAME
+/// template.
+pub fn pagination_token_message(operation: &str) -> String {
+    format!(
+        "Pagination token exception in operation '{operation}': invalid payload wrapping schema 0"
+    )
+}
+
+/// The modelled `NextToken` constraints — `@length(32, 512)` and
+/// `@pattern ^[-A-Za-z0-9+/_]+=*$`
+/// (`smithy_query(query="operation", operation="ListServices")`) — asserted on a
+/// token a suite is about to send, so no case can accidentally exercise the member
+/// validator instead of the cursor guard.
+///
+/// Transcribed by hand from the model, like the sibling predicates in
+/// `crate::wire`, and stated here once so one suite cannot keep asserting an older
+/// reading of the constraint than its neighbour.
+pub fn assert_well_formed_token(case: &str, token: &str) {
+    assert!(
+        (32..=512).contains(&token.len()),
+        "case {case:?}: a row must satisfy @length(32, 512), got {} chars ({token:?})",
+        token.len()
+    );
+    let (body, padding) = match token.find('=') {
+        Some(at) => token.split_at(at),
+        None => (token, ""),
+    };
+    let charset_ok = body
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'+' | b'/' | b'_'));
+    assert!(
+        !body.is_empty() && charset_ok && padding.bytes().all(|b| b == b'='),
+        "case {case:?}: a row must satisfy @pattern ^[-A-Za-z0-9+/_]+=*$, got {token:?}"
+    );
 }
 
 /// The error code this service's front door names for a body it refuses. NOT a

@@ -15,6 +15,7 @@
 //! asserts the `nextToken` it gets back is the forgery for the position the page
 //! ended at.
 
+use crate::support::{assert_well_formed_token, pagination_token_message};
 use crate::wire::{build_router, call, list_page, list_services_uri, whole_catalog};
 use serde_json::Value;
 
@@ -25,39 +26,6 @@ use serde_json::Value;
 /// transcription honest.
 fn forged_cursor(offset: usize) -> String {
     aws_smithy_types::base64::encode(format!("uxc/service-catalog/offset={offset:012}"))
-}
-
-/// The pagination framework's refusal message for a continuation token that does
-/// not decode as a cursor for this listing: a fixed template whose only variable
-/// part is the operation name.
-fn pagination_token_message(operation: &str) -> String {
-    format!(
-        "Pagination token exception in operation '{operation}': invalid payload wrapping schema 0"
-    )
-}
-
-/// The modelled `NextToken` constraints — `@length(32, 512)` and
-/// `@pattern ^[-A-Za-z0-9+/_]+=*$`
-/// (`smithy_query(query="operation", operation="ListServices")`) — asserted on
-/// every row, so no case can accidentally exercise the member validator instead of
-/// the cursor guard.
-fn assert_well_formed_token(case: &str, token: &str) {
-    assert!(
-        (32..=512).contains(&token.len()),
-        "case {case:?}: a row must satisfy @length(32, 512), got {} chars ({token:?})",
-        token.len()
-    );
-    let (body, padding) = match token.find('=') {
-        Some(at) => token.split_at(at),
-        None => (token, ""),
-    };
-    let charset_ok = body
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'+' | b'/' | b'_'));
-    assert!(
-        !body.is_empty() && charset_ok && padding.bytes().all(|b| b == b'='),
-        "case {case:?}: a row must satisfy @pattern ^[-A-Za-z0-9+/_]+=*$, got {token:?}"
-    );
 }
 
 /// The forging format is the handler's own: the token the service MINTS for the
@@ -219,4 +187,75 @@ async fn an_absent_token_still_starts_the_listing_and_a_refusal_changes_nothing(
         next.is_none(),
         "an unsized page holding the whole catalog must carry no nextToken, got {next:?}"
     );
+}
+
+/// The crate's two shared `nextToken` expectations — `assert_well_formed_token`
+/// and `pagination_token_message` in `crate::support` — driven end-to-end through
+/// `ListServices` from one row of each class the two suites that share them cover.
+///
+/// What no other case asserts: the tokens this listing MINTS are themselves held to
+/// the shared well-formedness predicate, so the rule the suites judge a forged or
+/// invented row by is the rule an issued token satisfies. Then the shared message
+/// template is asserted once per class of refused token — a cursor forged at a
+/// position the mint can never issue (this suite's class) and a token that clears
+/// the member constraints while being no cursor at all (the class
+/// `account_customizations` rows span) — so both former callers of the helpers
+/// reach them through the one shared statement.
+#[tokio::test]
+async fn the_shared_next_token_expectations_hold_on_every_listing_path() {
+    let router = build_router();
+    let catalog = whole_catalog(&router).await;
+    let len = catalog.len();
+    assert!(
+        len > 4,
+        "the seeded catalog must hold enough entries to page over, got {len}"
+    );
+
+    // The admitted path: every token this listing issues satisfies the modelled
+    // `NextToken` constraints the shared predicate states, at every page size.
+    for size in [1_usize, 2, len / 2] {
+        let (_, token) = list_page(&router, Some(size as i64), None).await;
+        let issued = token.unwrap_or_else(|| {
+            panic!("case maxResults={size}: a first page of the catalog must carry a nextToken")
+        });
+        assert_well_formed_token(&format!("the token issued for maxResults={size}"), &issued);
+    }
+
+    // The refused path: one row from each of the two classes the suites cover,
+    // judged by the one shared message template.
+    let expected = pagination_token_message("ListServices");
+    let rows: Vec<(String, String)> = vec![
+        (
+            "a cursor one position past the catalog's last entry".to_string(),
+            forged_cursor(len),
+        ),
+        (
+            "a well-formed token that is no cursor at all".to_string(),
+            "A".repeat(32),
+        ),
+    ];
+
+    for (case, token) in rows {
+        assert_well_formed_token(&case, &token);
+
+        let uri = list_services_uri(None, Some(&token));
+        let (status, error_type, body) = call(&router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} ({body})"
+        );
+        assert_eq!(
+            error_type, "ValidationException",
+            "case {case:?}: expected a ValidationException, got {error_type:?} ({body})"
+        );
+        assert_eq!(
+            body.get("message").and_then(Value::as_str),
+            Some(expected.as_str()),
+            "case {case:?}: expected the pagination-token exception message, got {body:?}"
+        );
+        assert!(
+            body.get("fieldList").is_none(),
+            "case {case:?}: a cursor-decode failure names no member, got {body:?}"
+        );
+    }
 }

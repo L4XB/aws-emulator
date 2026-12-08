@@ -1192,9 +1192,11 @@ fn names_an_update(input: &UpdateTableInput) -> bool {
 /// (`smithy_query(query="operation",operation="UpdateTable")` also declares
 /// `TableThroughputMode`, `GlobalSecondaryIndexUpdates`' siblings
 /// `GlobalTableWitnessUpdates` and `VectorIndexUpdates`,
-/// `GlobalTableSettingsReplicationMode`, `DisassociationProtectionEnabled` and
-/// `MultiRegionConsistency`, which qualifies another member's change rather than asking for
-/// one — [`UPDATABLE_MEMBERS`] says why). Nothing
+/// `GlobalTableSettingsReplicationMode` and `DisassociationProtectionEnabled`). It DOES name
+/// `MultiRegionConsistency`, which the model declares on this input too even though it
+/// qualifies another member's change rather than asking for one ([`UPDATABLE_MEMBERS`] says
+/// why): the sentence is what tells a caller which members it may set, so a member the input
+/// accepts is listed whether or not a request may ask a change through it alone. Nothing
 /// in the model derives that list, so the sentence is held here as the one text the
 /// service states, and the members a request may actually ask a change through stay
 /// [`UPDATABLE_MEMBERS`] — a caller reading the message gets the service's own
@@ -1202,8 +1204,8 @@ fn names_an_update(input: &UpdateTableInput) -> bool {
 /// DynamoDB.
 const EMPTY_UPDATE_MESSAGE: &str = "At least one of ProvisionedThroughput, BillingMode, \
      UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, \
-     MultiAccountReplicaReady, ReplicaTransitRoleArn, DeletionProtectionEnabled, \
-     OnDemandThroughput, WarmThroughput or TableClass is required";
+     MultiAccountReplicaReady, ReplicaTransitRoleArn, MultiRegionConsistency, \
+     DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or TableClass is required";
 
 /// Whether this request asks DynamoDB for work that OUTLIVES the call, which is the
 /// part of an `UpdateTable` the clock has to finish ("while it's executing, the table

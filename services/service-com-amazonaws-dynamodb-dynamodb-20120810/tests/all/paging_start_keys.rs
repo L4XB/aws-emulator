@@ -12,8 +12,8 @@
 //!    left out, a declared key attribute stated in another TYPE than the schema declares —
 //!    is refused as the
 //!    invalid TOKEN it is: 400 `ValidationException` stating that the starting key is
-//!    invalid and then the schema's own mismatch as the reason, rather than that mismatch
-//!    ALONE, which is what AWS words for a `Key` member that addresses ONE
+//!    invalid and NOTHING after it, rather than the schema's own mismatch, which is what AWS
+//!    words for a `Key` member that addresses ONE
 //!    item and is what `GetItem` and `DeleteItem` carry;
 //! 3. the refusal is the same for both paged reads and for both key schemas a table can
 //!    declare, and a refused request pages nothing.
@@ -29,12 +29,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::emulator::{call, emulator, error_code, message, ok};
 
 /// The refusal AWS states for a starting key that is not a key of the schema being
-/// paged, as this crate records it: the invalid-token sentence over the reason clause for
-/// that defect, which is the mismatch the schema states.
+/// paged, as this crate records it: the invalid-token sentence, which is the whole message.
 fn start_key_invalid() -> String {
-    service_com_amazonaws_dynamodb_dynamodb_20120810::state::start_key_invalid_message(
-        KEY_SCHEMA_MISMATCH,
-    )
+    service_com_amazonaws_dynamodb_dynamodb_20120810::state::START_KEY_INVALID_MESSAGE.to_string()
 }
 
 /// The sentence AWS states for a `Key` MEMBER that is not the table's primary key, which
@@ -177,7 +174,7 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
     // schema does not declare, an extra attribute beside the key, a declared key attribute
     // left out, a key attribute carrying another TYPE than the schema declares, and a map
     // carrying no attribute at all each leave the token no key of that schema, so each earns
-    // the one invalid-token refusal over the schema's own mismatch as its reason. Each is
+    // the one invalid-token refusal, with no reason clause after it. Each is
     // refused the same way whichever of the two paged reads carries it and whichever key
     // schema the table declares.
     let invalid = start_key_invalid();

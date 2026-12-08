@@ -26,18 +26,18 @@
 //! surfaces, the action their elements state, how far past the cap the list went, and both
 //! ends of the bound, with the bound itself driven as the served call it is.
 //!
-//! RULE 3 — a value the table-naming member's own declared minimum turns down is reported
-//! by that minimum on the operations that answer such a value with this service's own
-//! reading of that selector: the member admits a table's ARN as well as a name
+//! RULE 3 — WHICH bound an EMPTY table name is reported against follows the refusal that
+//! states it. The member admits a table's ARN as well as a name
 //! (`smithy_query(query="operation", operation="UpdateItem,GetItem,PutItem,Scan")` gives
-//! `TableName` target `TableArn`, `@length` 1..1024), so the empty name is ONE clause naming
-//! that minimum with the submitted value quoted, counted beside every other member the same
-//! request broke — one value reported against one bound, whether that clause stands alone or
-//! among others. The 3..255 form a table NAME takes answers for every value the minimum
-//! ADMITS, on those operations as on the rest, and for the empty name on the operations whose
-//! refusal of the member is the request validator's own. The rows span both groups, the
-//! operations inside each, how many other members the same request breaks, and the names on
-//! either side of the minimum.
+//! `TableName` target `TableArn`, `@length` 1..1024), so on the operations whose refusal of a
+//! request stating no value for another required member masks the name form the empty name is
+//! ONE clause naming that member's own minimum, with the submitted value quoted, counted
+//! beside every other member the same request broke. Every other refusal states the 3..255
+//! form a table NAME takes, one clause per rule of it the value breaks — for the empty name
+//! the floor of 3 AND the pattern, since the expression admits one or more characters. The
+//! 3..255 form also answers for every value the minimum ADMITS, on every operation alike. The
+//! rows span both groups, the operations inside each, how many other members the same request
+//! breaks, and the names on either side of the minimum.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
 //! doors use.
@@ -342,16 +342,27 @@ async fn a_list_at_the_cap_is_served_and_applied() {
 }
 
 // ===========================================================================
-// RULE 3. A name below the member's own minimum is reported by that minimum
+// RULE 3. WHICH bound an empty name is reported by follows the refusal
 // ===========================================================================
 
 #[tokio::test]
-async fn a_name_below_the_members_declared_minimum_is_reported_by_that_minimum() {
+async fn an_empty_name_is_reported_by_the_bound_the_refusal_states_it_against() {
     let router = seeded().await;
 
-    // The clause the minimum the member declares earns, with the submitted name quoted.
+    // The clause the minimum the member declares earns, with the submitted name quoted — what
+    // the operations that mask the name FORM for a request stating no value for another
+    // required member state.
     let below_the_minimum = "Value '' at 'tableName' failed to satisfy constraint: Member must \
                              have length greater than or equal to 1"
+        .to_string();
+    // The two clauses the FORM a table NAME takes earns for the same value: the expression
+    // admits one or more characters, so the name of no characters breaks the floor and the
+    // pattern both.
+    let below_the_form = "Value '' at 'tableName' failed to satisfy constraint: Member must have \
+                          length greater than or equal to 3"
+        .to_string();
+    let outside_the_pattern = "Value '' at 'tableName' failed to satisfy constraint: Member must \
+                               satisfy regular expression pattern: [a-zA-Z0-9_.-]+"
         .to_string();
     let capacity = "Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: \
                     Member must satisfy enum value set: [INDEXES, TOTAL, NONE]"
@@ -361,7 +372,7 @@ async fn a_name_below_the_members_declared_minimum_is_reported_by_that_minimum()
         .to_string();
 
     // The rows: the operation that resolves a table, the request, and the clauses its
-    // refusal states in order — the name's among them exactly once.
+    // refusal states in order.
     let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
         (
             "an update breaking two enumerated members and stating no key",
@@ -390,7 +401,8 @@ async fn a_name_below_the_members_declared_minimum_is_reported_by_that_minimum()
             "GetItem",
             json!({"TableName": "", "ReturnConsumedCapacity": "BOGUS"}),
             vec![
-                below_the_minimum.clone(),
+                below_the_form.clone(),
+                outside_the_pattern.clone(),
                 absent_clause("key"),
                 capacity.clone(),
             ],
@@ -408,37 +420,33 @@ async fn a_name_below_the_members_declared_minimum_is_reported_by_that_minimum()
     ];
 
     for (case, operation, request, clauses) in rows {
+        let masked = clauses.contains(&below_the_minimum);
         let stated = refusal(&router, case, operation, request).await;
         let expected = validation_envelope(&clauses);
         assert_eq!(
             stated, expected,
             "case {case:?} ({operation}): expected the message {expected:?}, got {stated:?}"
         );
-        // Never the form a table NAME takes, whose rules are about a value the minimum
-        // admits.
-        for absent in [
-            "greater than or equal to 3",
-            "regular expression pattern",
-        ] {
-            assert!(
-                !stated.contains(absent),
-                "case {case:?} ({operation}): the refusal must not state {absent:?}, got \
-                 {stated:?}"
-            );
+        // Where the operation masks it, never the form a table NAME takes: one value, one
+        // bound, and it is the one that refusal states it against.
+        if masked {
+            for absent in [
+                "greater than or equal to 3",
+                "regular expression pattern",
+            ] {
+                assert!(
+                    !stated.contains(absent),
+                    "case {case:?} ({operation}): the refusal must not state {absent:?}, got \
+                     {stated:?}"
+                );
+            }
         }
     }
 
     // The other group, read back beside it: an operation whose refusal of that member is the
     // request validator's own states the FORM for the same value, so the line between the two
     // is visible rather than assumed.
-    let form = validation_envelope(&[
-        "Value '' at 'tableName' failed to satisfy constraint: Member must have length greater \
-         than or equal to 3"
-            .to_string(),
-        "Value '' at 'tableName' failed to satisfy constraint: Member must satisfy regular \
-         expression pattern: [a-zA-Z0-9_.-]+"
-            .to_string(),
-    ]);
+    let form = validation_envelope(&[below_the_form, outside_the_pattern]);
     for operation in ["DescribeContinuousBackups", "DescribeTimeToLive"] {
         let case = format!("an empty name on {operation}");
         let stated = refusal(&router, &case, operation, json!({"TableName": ""})).await;

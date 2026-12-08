@@ -127,7 +127,16 @@ pub fn table_name_form_clauses(operation: &str, req: &RtRequest) -> Vec<String> 
 ///
 /// Empty for every request that violates none of them, which is every request of every
 /// operation that has no such constraint.
-pub fn service_checked_clauses(operation: &str, req: &RtRequest) -> Vec<String> {
+///
+/// `protocol` is the wire protocol the request arrived in, for the one clause that quotes a
+/// refused member as the service's request validator renders it: the value is read back
+/// through the framework's OWN deserializer for the served input, so this layer cannot
+/// disagree with the handler that renders the same member.
+pub fn service_checked_clauses(
+    operation: &str,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<String> {
     if operation != TRANSACT_WRITE_ITEMS && operation != BATCH_WRITE_ITEM {
         return Vec::new();
     }
@@ -138,7 +147,7 @@ pub fn service_checked_clauses(operation: &str, req: &RtRequest) -> Vec<String> 
         return Vec::new();
     };
     if operation == BATCH_WRITE_ITEM {
-        return request_items_key_clauses(&document);
+        return request_items_key_clauses(protocol, req, &document);
     }
     transact_items_clauses(&document)
 }
@@ -151,12 +160,15 @@ pub fn service_checked_clauses(operation: &str, req: &RtRequest) -> Vec<String> 
 /// addresses nothing. It is read HERE so the clause joins the clauses of the other members
 /// the same request broke: a request whose ONLY defect is such a key never reaches that walk's
 /// refusal and is answered by the HANDLER's own check of it
-/// (`crate::state::batch_table_key`), whose clause quotes the map in the object rendering
-/// that check states rather than as the JSON read here.
+/// (`crate::state::batch_table_key`), which quotes the map in the same rendering.
 ///
 /// ONE clause however many keys name no table: the clause names the MAP member, which is
 /// violated once — the path it is reported under names no key.
-fn request_items_key_clauses(document: &Value) -> Vec<String> {
+fn request_items_key_clauses(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    document: &Value,
+) -> Vec<String> {
     let Some(entries) = document.get(REQUEST_ITEMS_MEMBER).and_then(Value::as_object) else {
         // No map at all is the parameter this operation requires itself carrying nothing,
         // which is a refusal of its own, and a member that is not a map does not decode into
@@ -166,13 +178,19 @@ fn request_items_key_clauses(document: &Value) -> Vec<String> {
     if entries.keys().all(|key| crate::state::names_a_table(key)) {
         return Vec::new();
     }
-    // The map as the clause quotes it: the JSON the request carried, with its entries in
-    // name order, which is how the handler's own clause about the same key renders it
-    // (`crate::state::rendered_batch_write_request_items_json`). It restates the members the
-    // BODY carried, so the clause grows with the request rather than faster than it.
-    let ordered: ::std::collections::BTreeMap<&String, &Value> = entries.iter().collect();
-    let quoted = ::serde_json::to_string(&ordered).unwrap_or_default();
-    vec![crate::state::batch_table_key_clause(&quoted)]
+    // The map as the clause quotes it: the OBJECT rendering the service's request validator
+    // states a refused structure value with, over the map read back through the framework's
+    // own deserializer for this input — the ONE rendering a clause about this member carries,
+    // which is what the handler's own clause about the same key states
+    // (`crate::state::rendered_batch_write_request_items`). A body no input can be read from
+    // has no map to render, and the clause then states the member and the requirement alone.
+    let quoted = decoded::<crate::ops::types::BatchWriteItemInput>(
+        protocol,
+        req,
+        crate::ops::types::BATCH_WRITE_ITEM_INPUT_SCHEMA,
+    )
+    .map(|input| crate::state::rendered_batch_write_request_items(&input.request_items));
+    vec![crate::state::batch_table_key_clause(quoted.as_deref())]
 }
 
 /// The clause a `TransactWriteItems` body earns when one of its elements states none of
@@ -521,20 +539,21 @@ fn broken_bounds(member: &::aws_smithy_schema::Schema, document: &Value) -> Vec<
 /// would have used, rather than by the wider modelled bound — and a value that takes the
 /// form earns no violation here at all, exactly as it earns none from that handler.
 ///
-/// A value the member's OWN declared MINIMUM turns down is the one exception, and it is read
-/// off the operation: that minimum is `@length` 1 (`smithy_query(query="shape",
-/// shape="com.amazonaws.dynamodb#TableArn")`), so the one value below it is the name of no
-/// characters, and the operations that answer such a value with this service's own reading of
-/// that selector report it by that minimum here too
-/// (`super::states_unusable_table_name_clause`) — one value, one bound, whether that clause is
-/// the whole refusal or stands beside the clauses of the other members the same request broke.
-/// Every other operation states the form for it, as it does for every value the minimum
-/// admits.
+/// A value the member's OWN declared MINIMUM turns down is not an exception here: the one
+/// value below that minimum (`@length` 1 — `smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#TableArn")`) is the name of no characters, which is a NAME
+/// the form has two things to say about, so it earns the form's floor and its pattern like
+/// any other name outside the form. The operations that answer such a value with this
+/// service's own reading of that selector report it by the member's minimum instead, and
+/// that reading answers BEFORE these violations are stated and masks every other member's
+/// clause (`super::unusable_table_name_clause`); where it does not answer — because the same
+/// request states no value for another member the input requires — the refusal is the
+/// validator's, and every clause of it is the form's.
 ///
 /// The violations are the walk's own shape, so they are worded by the one renderer that
 /// words the walk's clauses and ordered among the other members' by the one order the
 /// refusal states them in (`super::validation_envelope`).
-pub fn table_name_form_violations(operation: &str, req: &RtRequest) -> Vec<Violation> {
+pub fn table_name_form_violations(req: &RtRequest) -> Vec<Violation> {
     let Some(body) = req.body().bytes() else {
         return Vec::new();
     };
@@ -546,9 +565,6 @@ pub fn table_name_form_violations(operation: &str, req: &RtRequest) -> Vec<Viola
         // different refusal.
         return Vec::new();
     };
-    if submitted.is_empty() && super::states_unusable_table_name_clause(operation) {
-        return Vec::new();
-    }
     let echoed = crate::state::echoed_table_name(submitted);
     crate::state::submitted_table_name_rules(submitted)
         .into_iter()

@@ -104,9 +104,10 @@ pub fn batch_write_request_items_required() -> String {
 /// caller can see WHICH map its rejected key sat in. Each of the two batched operations
 /// renders its own `RequestItems` the way its recorded refusals state it:
 /// `BatchGetItem` as the JSON the request carried
-/// ([`rendered_batch_get_request_items`]), and `BatchWriteItem` as the JSON of its own map
-/// ([`rendered_batch_write_request_items_json`]) — the object rendering beside it is what a
-/// refusal about this map's VALUES states.
+/// ([`rendered_batch_get_request_items`]), and `BatchWriteItem` in the OBJECT rendering the
+/// service's own request validator states a refused structure value with
+/// ([`rendered_batch_write_request_items`]) — the one rendering a clause about THAT member
+/// carries, whichever constraint of it was broken.
 ///
 /// It is a closure rather than a value because it is needed only by the refusal: a served
 /// batch renders nothing.
@@ -148,8 +149,9 @@ pub fn names_a_table(key: &str) -> bool {
 ///
 /// One wording for the two readings of one key, so they cannot drift apart: the requirement
 /// set is the one [`batch_table_key`] states, and `quoted_map` is the map as the reading that
-/// states the clause renders it.
-pub fn batch_table_key_clause(quoted_map: &str) -> String {
+/// states the clause renders it — `None` where that reading has no map to render, which is a
+/// body no input could be built from at all.
+pub fn batch_table_key_clause(quoted_map: Option<&str>) -> String {
     let requirements = [
         max_length_requirement(MAX_TABLE_NAME_LENGTH),
         min_length_requirement(MIN_TABLE_NAME_LENGTH),
@@ -157,7 +159,7 @@ pub fn batch_table_key_clause(quoted_map: &str) -> String {
     ];
     constraint_clause(
         REQUEST_ITEMS_MEMBER_PATH,
-        Some(quoted_map),
+        quoted_map,
         &::service_common::validation_message::map_key_set_requirement(&requirements),
     )
 }
@@ -348,7 +350,9 @@ pub fn applied_batch_write_entries<'requests>(
 /// This is the OBJECT rendering the service's own request validator states a refused
 /// structure value with — `{<table>=[WriteRequest(putRequest=PutRequest(item={<attribute>=
 /// AttributeValue(…)}, …), deleteRequest=null)]}` — which is the form the recorded
-/// refusals of this member carry, and NOT the JSON the request arrived as (that is what
+/// refusals of this member carry, whichever constraint of it was broken: the bound its
+/// values are held to ([`batch_write_requests_outside_bound`]) and the form its KEYS must
+/// take ([`batch_table_key`]) alike. It is NOT the JSON the request arrived as (that is what
 /// `BatchGetItem`'s own member is quoted as — [`rendered_batch_get_request_items`]).
 /// Every value in it comes from the request; the field names and their order are the
 /// renderer's fixed frame ([`CORAL_ATTRIBUTE_VALUE_FIELDS`]).
@@ -1047,66 +1051,6 @@ pub fn rendered_transact_get_items(items: &[TransactGetItem]) -> String {
     out.into_text()
 }
 
-/// A `BatchWriteItem`'s `RequestItems` map as the request carried it: the JSON rendering of
-/// that member, which is the value a refusal of one of its KEYS quotes ([`batch_table_key`],
-/// and the reader that states the same clause off the body).
-///
-/// The KEY refusal of either batched operation quotes the map as JSON
-/// ([`rendered_batch_get_request_items`] is the read's); the object rendering beside it
-/// ([`rendered_batch_write_request_items`]) is what a refusal about this map's VALUES states,
-/// which is a different clause about the same member.
-///
-/// It is the request's own value re-rendered rather than the request bytes, which no handler
-/// is handed: every member the request sent is written, under the name the model spells it on
-/// the wire, and no member it left out is. The rendering therefore grows with the request
-/// rather than faster than it — it restates the members the body carried, where the OBJECT
-/// rendering writes a field frame per attribute value and is held to a ceiling of its own
-/// ([`MAX_RENDERED_VALUE_BYTES`]).
-///
-/// A map arrives as a `HashMap`, whose iteration order
-/// is not the request's, so the table entries are written in NAME order: one submitted map
-/// renders one way, whatever order its JSON arrived in — and the reader that renders the same
-/// map off the BODY orders its entries the same way, so one key earns one clause whichever
-/// layer states it.
-pub fn rendered_batch_write_request_items_json(
-    request_items: &HashMap<String, Vec<WriteRequest>>,
-) -> String {
-    let entries: Vec<String> = request_items
-        .iter()
-        .collect::<BTreeMap<_, _>>()
-        .into_iter()
-        .map(|(table, requests)| {
-            let rendered: Vec<String> = requests.iter().map(rendered_write_request_json).collect();
-            rendered_json_member(table, &format!("[{}]", rendered.join(",")))
-        })
-        .collect();
-    format!("{{{}}}", entries.join(","))
-}
-
-/// One `WriteRequest` as the JSON object the request carried: the operation member it states,
-/// under the name the model spells it on the wire, and nothing of the one it does not.
-fn rendered_write_request_json(request: &WriteRequest) -> String {
-    let mut members: Vec<String> = Vec::new();
-    if let Some(put) = request.put_request.as_ref() {
-        members.push(rendered_json_member(
-            "PutRequest",
-            &format!(
-                "{{{}}}",
-                rendered_json_member("Item", &item_json(&put.item).to_string())
-            ),
-        ));
-    }
-    if let Some(delete) = request.delete_request.as_ref() {
-        members.push(rendered_json_member(
-            "DeleteRequest",
-            &format!(
-                "{{{}}}",
-                rendered_json_member("Key", &item_json(&delete.key).to_string())
-            ),
-        ));
-    }
-    format!("{{{}}}", members.join(","))
-}
 
 /// A `BatchGetItem`'s `RequestItems` map as the request carried it: the JSON rendering of
 /// that member, which is the value a refusal of one of its KEYS quotes

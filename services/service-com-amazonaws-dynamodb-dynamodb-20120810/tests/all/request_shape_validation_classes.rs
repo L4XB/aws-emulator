@@ -6,9 +6,11 @@
 //! recorded request, and every assertion names its case and the value it actually read.
 //!
 //! RULE 1 — a `RequestItems` map KEY that satisfies none of the constraints a table name
-//! is held to is refused as a map key, and the clause QUOTES the map that key sat in, as
-//! the JSON the request carried it as: a request-validator clause states the value it
-//! refused, which is the only place the offending map is reported. The rows span the way
+//! is held to is refused as a map key, and the clause QUOTES the map that key sat in: a
+//! request-validator clause states the value it refused, which is the only place the
+//! offending map is reported. The batched READ's map is quoted as the JSON the request
+//! carried it as; the batched WRITE's is quoted in the OBJECT rendering every clause about
+//! THAT member carries. The rows span the way
 //! the key breaks the constraints, the members the entry carried, the datatypes its keys
 //! hold, the number of entries in the map, and a value whose characters JSON escapes.
 //!
@@ -128,6 +130,28 @@ fn map_key_clause(quoted: Option<&str>) -> String {
     )
 }
 
+/// The attribute-value frame the OBJECT rendering writes a value in: every field of the
+/// service's own attribute value object, in its order, `field` carrying `value` and every
+/// other unset. Written out here rather than read off the crate under test, so the RENDERING
+/// is what these rows are held to.
+fn attribute_value_frame(field: &str, value: &str) -> String {
+    const FIELDS: [&str; 16] = [
+        "s", "n", "b", "iNT", "dECIMAL", "dOUBLE", "sS", "nS", "bS", "iNTSET", "dECIMALSET",
+        "dOUBLESET", "m", "l", "nULL", "bOOL",
+    ];
+    let rendered: Vec<String> = FIELDS
+        .iter()
+        .map(|declared| {
+            if *declared == field {
+                format!("{declared}={value}")
+            } else {
+                format!("{declared}=null")
+            }
+        })
+        .collect();
+    format!("AttributeValue({})", rendered.join(", "))
+}
+
 #[tokio::test]
 async fn a_refused_request_items_key_quotes_the_map_the_request_sent() {
     let router = emulator();
@@ -210,12 +234,12 @@ async fn a_refused_request_items_key_quotes_the_map_the_request_sent() {
         );
     }
 
-    // The batched WRITE's clause quotes the same map as the JSON the request carried too:
-    // one rendering for the KEY refusal of either batched operation, over the members of its
-    // own request objects (`crate::state::rendered_batch_write_request_items_json`). The
-    // OBJECT form the service's own request validator states a refused structure value with
-    // is what a refusal about this map's VALUES carries instead
-    // (`tests/all/map_value_bound_clause.rs`).
+    // The batched WRITE's clause quotes its own map in the OBJECT rendering the service's
+    // request validator states a refused structure value with
+    // (`crate::state::rendered_batch_write_request_items`): the ONE rendering a clause about
+    // THAT member carries, whichever constraint of it was broken — the bound its values are
+    // held to included (`tests/all/map_value_bound_clause.rs` pins that clause). The batched
+    // READ's own map is quoted as the JSON above.
     let (status, body) = call(
         &router,
         "BatchWriteItem",
@@ -223,7 +247,11 @@ async fn a_refused_request_items_key_quotes_the_map_the_request_sent() {
     )
     .await;
     let said = message(&body);
-    let expected = map_key_clause(Some(r#"{"ab":[{"PutRequest":{"Item":{"pk":{"S":"a"}}}}]}"#));
+    let expected = map_key_clause(Some(&format!(
+        "{{ab=[WriteRequest(putRequest=PutRequest(item={{pk={}}}, workloadProfileName=null), \
+         deleteRequest=null)]}}",
+        attribute_value_frame("s", "a")
+    )));
     assert_eq!(
         (status, said.as_str()),
         (400, expected.as_str()),
@@ -243,8 +271,12 @@ async fn a_refused_request_items_key_quotes_the_map_the_request_sent() {
     .await;
     let said = message(&body);
     let expected = map_key_clause(Some(&format!(
-        "{{\"{BATCHED}\":[{{\"PutRequest\":{{\"Item\":{{\"pk\":{{\"S\":\"b\"}}}}}}}}],\
-         \"ab\":[{{\"DeleteRequest\":{{\"Key\":{{\"pk\":{{\"S\":\"a\"}}}}}}}}]}}"
+        "{{{BATCHED}=[WriteRequest(putRequest=PutRequest(item={{pk={}}}, \
+         workloadProfileName=null), deleteRequest=null)], \
+         ab=[WriteRequest(putRequest=null, deleteRequest=DeleteRequest(key={{pk={}}}, \
+         workloadProfileName=null))]}}",
+        attribute_value_frame("s", "b"),
+        attribute_value_frame("s", "a")
     )));
     assert_eq!(
         (status, said.as_str()),

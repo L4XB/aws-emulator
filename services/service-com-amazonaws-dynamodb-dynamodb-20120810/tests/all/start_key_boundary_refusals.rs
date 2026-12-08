@@ -7,7 +7,7 @@
 //!
 //! 1. a token that is no key of the schema being paged is refused as the invalid TOKEN
 //!    it is — the sentence states the starting key invalid, names neither the attribute
-//!    nor the schema, and states the mismatch the schema found as its reason clause —
+//!    nor the schema, and states nothing after it —
 //!    whichever paged read carries it, whether it
 //!    names an attribute that schema declares no key for, carries a spare one beside the key,
 //!    leaves a declared key attribute out, or states one of them in another type than
@@ -37,10 +37,9 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// AWS's fixed refusal of a starting key that is no key of the schema being paged — an
 /// attribute that schema declares no key for, a spare attribute beside the key, a declared
 /// key attribute left out, a declared key attribute stated in another type than the schema
-/// declares, or no attribute at all: the invalid-token statement over the mismatch that
-/// schema states as its reason.
-const START_KEY_INVALID: &str = "The provided starting key is invalid: The provided key \
-                                 element does not match the schema";
+/// declares, or no attribute at all: the invalid-token statement, which is the whole
+/// message.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// The same refusal for a token whose key elements are TYPED against the schema: a key
 /// element of another type is no key of that schema either.

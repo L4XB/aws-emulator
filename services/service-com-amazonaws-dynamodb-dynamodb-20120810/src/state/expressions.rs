@@ -539,7 +539,10 @@ const PLACEHOLDER_PREFIX: char = ':';
 /// Where the token standing at `at` ends: a run of word characters is one token
 /// ([`is_expression_word_char`]), and any other character stands for a token of its own.
 ///
-/// With the one refinement the grammar makes inside such a run: a run that BEGINS with a digit
+/// With two refinements the grammar makes. A `#` or `:` PREFIX belongs to the run that
+/// follows it — the prefix and the name after it are ONE token of the grammar
+/// ([`ALIAS_PREFIX`], [`PLACEHOLDER_PREFIX`]), which is what the lexer reads and what the
+/// window a refusal quotes closes at. And a run that BEGINS with a digit
 /// is a NUMBER, and a number ends where its digits do — "an attribute name must … begin with a
 /// letter" is what makes the letters after those digits a token of their own rather than part
 /// of a name (`smithy_query(query="doc", shape="com.amazonaws.dynamodb#ProjectionExpression")`
@@ -548,6 +551,15 @@ const PLACEHOLDER_PREFIX: char = ':';
 /// and not the run it opened.
 fn token_end_at(characters: &[char], at: usize) -> usize {
     match characters.get(at) {
+        // A prefix with no name after it is no token of the grammar at all, so it stands for
+        // one of its own, exactly as every other such character does.
+        Some(&(ALIAS_PREFIX | PLACEHOLDER_PREFIX))
+            if characters
+                .get(at + 1)
+                .is_some_and(|held| is_expression_word_char(*held)) =>
+        {
+            token_end_at(characters, at + 1)
+        }
         Some(c) if c.is_ascii_digit() => digits_end(characters, at),
         Some(c) if is_expression_word_char(*c) => characters[at..]
             .iter()
@@ -1026,6 +1038,29 @@ fn token_text(token: &ExprToken) -> String {
         ExprToken::Plus => "+".to_string(),
         ExprToken::Minus => "-".to_string(),
     }
+}
+
+/// Whether a token can BEGIN an operand: a name, an alias standing for one, or a
+/// placeholder standing for a value. A `(` does not, on its own — it continues the name
+/// before it into a function CALL, and opens a group only where the grammar reads one.
+fn begins_an_operand(token: &ExprToken) -> bool {
+    matches!(
+        token,
+        ExprToken::Word(_) | ExprToken::Alias(_) | ExprToken::Placeholder(_)
+    )
+}
+
+/// Whether a token can END an operand: the last token of a document path (a name, an alias,
+/// a list index), a placeholder, or the `)` that closes a nested call.
+fn ends_an_operand(token: &ExprToken) -> bool {
+    matches!(
+        token,
+        ExprToken::Word(_)
+            | ExprToken::Alias(_)
+            | ExprToken::Placeholder(_)
+            | ExprToken::Index(_)
+            | ExprToken::Close
+    )
 }
 
 /// Split one expression into tokens, refusing a text or a token count past the bounds
@@ -3372,6 +3407,11 @@ impl<'a> ExprParser<'a> {
     /// is the request's: `a == :v` reads back as `== :v` rather than as the two `=`
     /// tokens re-rendered with a space between them. Without the text the window is
     /// rendered from the tokens ([`token_window`]).
+    ///
+    /// A window that has no token AFTER it — the parse ran out of text — closes at the END
+    /// of the expression rather than at the end of the last token, so whatever the caller
+    /// wrote past that token is in it: `#a = ` reads back as `= `, the trailing space
+    /// included, because that text is where the expression ran out.
     fn near_text_at(&self, at: usize) -> String {
         let Some(ExpressionSource { characters, spans }) = self.source else {
             return token_window(self.tokens, at);
@@ -3382,7 +3422,11 @@ impl<'a> ExprParser<'a> {
         let first = at.saturating_sub(1).min(last_token);
         let last = (at + 1).min(last_token);
         let start = spans.get(first).map_or(0, |span| span.0);
-        let end = spans.get(last).map_or(start, |span| span.1);
+        let end = if at > last_token {
+            characters.len()
+        } else {
+            spans.get(last).map_or(start, |span| span.1)
+        };
         characters
             .get(start..end.max(start))
             .map(|window| window.iter().collect())
@@ -3855,12 +3899,28 @@ impl<'a> ExprParser<'a> {
     /// The walk is bounded by [`MAX_EXPRESSION_TOKENS`], like every other pass over an
     /// expression's tokens, so what one request can ask this for is a constant of this
     /// service rather than a function of its text.
+    ///
+    /// `None` as well for a list that is no LIST: an operand list states its operands
+    /// separated by `,`, so a token that begins an operand standing straight after one that
+    /// ends an operand ([`begins_an_operand`], [`ends_an_operand`]) leaves the text no
+    /// operand list to count — `begins_with(a :v)` is one token where the separator or the
+    /// closing parenthesis belongs. Such text is the syntax error the parse stops at
+    /// ([`Self::syntax`]), which names that token, rather than an arity the caller never
+    /// stated.
     fn operands_in_call(&self) -> Option<usize> {
         let mut depth = 0usize;
         let mut separators = 0usize;
         let mut written = false;
         let mut closed = false;
+        let mut previous: Option<&ExprToken> = None;
         for token in self.tokens.iter().skip(self.at) {
+            if depth == 0
+                && previous.is_some_and(ends_an_operand)
+                && begins_an_operand(token)
+            {
+                return None;
+            }
+            previous = Some(token);
             match token {
                 ExprToken::Open => {
                     depth += 1;

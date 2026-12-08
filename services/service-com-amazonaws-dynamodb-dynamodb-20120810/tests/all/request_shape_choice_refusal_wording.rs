@@ -761,6 +761,28 @@ async fn a_projections_paths_are_held_to_the_overlap_rule_before_its_names_are_r
 // RULE 6. What a batched write's own request map masks, and what it joins
 // ===========================================================================
 
+/// The attribute-value frame the OBJECT rendering writes a value in: every field of the
+/// service's own attribute value object, in its order, `field` carrying `value` and every
+/// other unset. Written out here rather than read off the crate under test, so the RENDERING
+/// is what the row below is held to.
+fn attribute_value_frame(field: &str, value: &str) -> String {
+    const FIELDS: [&str; 16] = [
+        "s", "n", "b", "iNT", "dECIMAL", "dOUBLE", "sS", "nS", "bS", "iNTSET", "dECIMALSET",
+        "dOUBLESET", "m", "l", "nULL", "bOOL",
+    ];
+    let rendered: Vec<String> = FIELDS
+        .iter()
+        .map(|declared| {
+            if *declared == field {
+                format!("{declared}={value}")
+            } else {
+                format!("{declared}=null")
+            }
+        })
+        .collect();
+    format!("AttributeValue({})", rendered.join(", "))
+}
+
 #[tokio::test]
 async fn a_batched_writes_request_map_decides_which_clauses_its_refusal_counts() {
     let router = emulator();
@@ -797,8 +819,8 @@ async fn a_batched_writes_request_map_decides_which_clauses_its_refusal_counts()
     }
 
     // A KEY that names no table is NOT masking: it is counted beside the clauses of the
-    // other members the same request broke, in front of them, and quotes the map as the JSON
-    // the request carried.
+    // other members the same request broke, in front of them, and quotes the map in the
+    // OBJECT rendering every clause about that member carries.
     let stated = refusal(
         &router,
         "a key that names no table, beside a report member outside its set",
@@ -808,11 +830,14 @@ async fn a_batched_writes_request_map_decides_which_clauses_its_refusal_counts()
     )
     .await;
     let expected = validation_envelope(&[
-        "Value '{\"ab\":[{\"PutRequest\":{\"Item\":{\"pk\":{\"S\":\"k\"}}}}]}' at 'requestItems' \
-         failed to satisfy constraint: Map keys must satisfy constraint: [Member must have \
-         length less than or equal to 255, Member must have length greater than or equal to 3, \
-         Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]"
-            .to_string(),
+        format!(
+            "Value '{{ab=[WriteRequest(putRequest=PutRequest(item={{pk={}}}, \
+             workloadProfileName=null), deleteRequest=null)]}}' at 'requestItems' \
+             failed to satisfy constraint: Map keys must satisfy constraint: [Member must have \
+             length less than or equal to 255, Member must have length greater than or equal to \
+             3, Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]",
+            attribute_value_frame("s", "k")
+        ),
         capacity_clause("BOGUS"),
     ]);
     assert_eq!(

@@ -411,13 +411,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved first, in the order the tables were walked in, so which refusal a key that
         // names no table earns does not depend on the request map's iteration order.
         //
-        // The clause a refused key earns quotes the map that key sat in, as the JSON the
-        // request carried — the rendering the KEY refusals of this member state
-        // ([`crate::state::rendered_batch_write_request_items_json`]).
+        // The clause a refused key earns quotes the map that key sat in, in the OBJECT
+        // rendering the service's own request validator states a refused structure value
+        // with — the one rendering every clause about this member carries
+        // ([`crate::state::rendered_batch_write_request_items`]).
         let mut resolved: Vec<(String, &str, &Vec<WriteRequest>)> = Vec::new();
         for (table_key, requests) in addressed {
             let name = crate::state::batch_table_key(table_key, &region, || {
-                Some(crate::state::rendered_batch_write_request_items_json(
+                Some(crate::state::rendered_batch_write_request_items(
                     &input.request_items,
                 ))
             })

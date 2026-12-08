@@ -5,8 +5,7 @@
 //!
 //! THE RULE: a resume token is read back through the schema being paged, and a token that is
 //! no key of that schema is refused as the invalid TOKEN it is — AWS's fixed sentence
-//! naming neither the attribute nor the schema, over the reason clause for that defect, the
-//! mismatch the schema states — whether it names an
+//! naming neither the attribute nor the schema, and nothing after it — whether it names an
 //! attribute the schema declares no key for, carries one beside the key, LEAVES A DECLARED
 //! KEY ATTRIBUTE OUT, carries no attribute at all, or carries exactly that schema's key
 //! attributes while stating one of the TABLE's in another TYPE than the schema declares.
@@ -36,9 +35,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
 /// AWS's refusal of a token that is no key of the schema being paged: the invalid-token
-/// sentence over the mismatch that schema states as its reason.
-const INVALID: &str = "The provided starting key is invalid: The provided key element does \
-                       not match the schema";
+/// sentence, which is the whole message.
+const INVALID: &str = "The provided starting key is invalid";
 
 /// AWS's refusal of a token that carries exactly the key attributes of the schema being
 /// paged while stating one of the TABLE's in another type than that schema declares: a key

@@ -768,7 +768,6 @@ fn states_absent_member_as_clause(operation: &str) -> bool {
 /// `@required`, the same target shapes — so this list is the only place the difference is
 /// recorded, and an operation later observed to mask the form that way needs its own entry.
 /// `tests/all/validation_envelope_member_forms.rs` reads both sides back side by side.
-/// `tests/all/validation_envelope_member_forms.rs` reads both sides back side by side.
 ///
 /// Sorted, which [`masks_the_name_form`] relies on for `binary_search` and
 /// `form_masked_by_an_absence_is_sorted` pins.
@@ -1875,7 +1874,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                 // ([`validation_envelope`]) — in the form the operation being served states
                 // its clauses in, which the scope below is not entered for yet.
                 request_layer::BodyReading::Invalid(violations) => {
-                    if let Some(message) = body_violation_refusal(operation, req, violations) {
+                    let protocol = svc.definition().wire_protocol(req);
+                    if let Some(message) =
+                        body_violation_refusal(operation, protocol.protocol(), req, violations)
+                    {
                         return self.answered(req, validation_refusal(message));
                     }
                     req
@@ -1910,11 +1912,21 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // which is the elapsed time its latency series reports
             // ([`request_latency_metrics`]).
             let started = ::std::time::Instant::now();
-            // The clause a capped list past its maximum earns, read off the request
-            // while it is still in hand ([`request_constraints::capped_list_clause`]).
-            let capped_list = {
+            // The clause a capped list past its maximum earns, and the clause a member this
+            // service checks itself earns, both read off the request while it is still in
+            // hand ([`request_constraints::capped_list_clause`],
+            // [`request_constraints::service_checked_clauses`] — the second quotes a refused
+            // member back through the framework's own reader for the served input).
+            let (capped_list, service_checked) = {
                 let protocol = svc.definition().wire_protocol(req);
-                request_constraints::capped_list_clause(operation, protocol.protocol(), req)
+                (
+                    request_constraints::capped_list_clause(operation, protocol.protocol(), req),
+                    request_constraints::service_checked_clauses(
+                        operation,
+                        protocol.protocol(),
+                        req,
+                    ),
+                )
             };
             let answered = SERVED_CLAUSE_FORM
                 .scope(
@@ -1938,13 +1950,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                                         SERVED_MEMBER_ORDER.scope(
                                         operation_member_order(operation),
                                         SERVED_TABLE_NAME_FORM_VIOLATIONS.scope(
-                                        request_constraints::table_name_form_violations(
-                                            operation, req,
-                                        ),
+                                        request_constraints::table_name_form_violations(req),
                                         SERVED_SERVICE_CHECKED_CLAUSES.scope(
-                                            request_constraints::service_checked_clauses(
-                                                operation, req,
-                                            ),
+                                            service_checked,
                                             SERVED_MASKING_CLAUSE.scope(
                                             request_constraints::empty_write_request_list_clause(
                                                 operation, req,
@@ -2058,6 +2066,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
 /// strings.
 fn body_violation_refusal(
     operation: &str,
+    protocol: &dyn ::smithy_server_runtime::ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
     violations: &[Violation],
 ) -> Option<String> {
@@ -2074,10 +2083,12 @@ fn body_violation_refusal(
                         || {
                             SERVED_MEMBER_ORDER.sync_scope(operation_member_order(operation), || {
                             SERVED_TABLE_NAME_FORM_VIOLATIONS.sync_scope(
-                                request_constraints::table_name_form_violations(operation, req),
+                                request_constraints::table_name_form_violations(req),
                                 || {
                             SERVED_SERVICE_CHECKED_CLAUSES.sync_scope(
-                                request_constraints::service_checked_clauses(operation, req),
+                                request_constraints::service_checked_clauses(
+                                    operation, protocol, req,
+                                ),
                                 || {
                                     SERVED_MASKING_CLAUSE.sync_scope(
                                         request_constraints::empty_write_request_list_clause(
@@ -2903,15 +2914,17 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
     // inside the element it is about.
     &["globalSecondaryIndexes", "localSecondaryIndexes"],
     // The members of a KEYED ITEM WRITE, which the model declares as `TableName`, `Key`,
-    // then (far later) `ReturnValues` and `ReturnConsumedCapacity`
+    // then (far later) `ReturnValues`, `ReturnConsumedCapacity` and
+    // `ReturnItemCollectionMetrics`
     // (`smithy_query(query="operation", operation="UpdateItem")`): the service states the
     // capacity member's clause first, then the table name's, then the returned-values
-    // member's, and an absent member's last — not the order it declares them in, which is
-    // the order the keyed READ above is stated in.
+    // member's, then the item-collection member's, and an absent member's last — not the
+    // order it declares them in, which is the order the keyed READ above is stated in.
     &[
         "returnConsumedCapacity",
         "tableName",
         "returnValues",
+        "returnItemCollectionMetrics",
         "key",
     ],
     // The three members a single-item write names the REPORT it wants under, which the model
@@ -3198,18 +3211,47 @@ fn unusable_table_name_clause(violations: &[Violation]) -> Option<String> {
 /// while the recorded refusal of such a value states the clause for the first bound alone —
 /// the one a caller fixes the value by.
 ///
-/// The ONE exception is the member that NAMES a table: the clauses that member earns are not
-/// the walk's at all but the form a table name takes, which states one clause per rule the
-/// submitted name breaks ([`stating_the_table_name_form`] substitutes them for whatever the
-/// walk reported about it).
+/// The ONE exception is a value held to the form a TABLE NAME takes, every rule of which a
+/// refusal states ([`states_a_table_name_form_rule`]): the form is the whole shape the value
+/// has to have, and a refusal that stated one of its rules would send the caller back for the
+/// other. It holds wherever a member carries such a value — the member that NAMES the table a
+/// request addresses, whose clauses are substituted for the walk's by
+/// [`stating_the_table_name_form`], and a member whose own declared `@length` and `@pattern`
+/// ARE that form, where the walk itself reports both.
 fn first_per_member(violations: &[Violation]) -> Vec<Violation> {
     let mut kept: Vec<Violation> = Vec::with_capacity(violations.len());
     for violation in violations {
-        if !kept.iter().any(|held| held.path == violation.path) {
+        let held = kept.iter().find(|held| held.path == violation.path);
+        let keep = match held {
+            None => true,
+            Some(held) => {
+                states_a_table_name_form_rule(held) && states_a_table_name_form_rule(violation)
+            }
+        };
+        if keep {
             kept.push(violation.clone());
         }
     }
     kept
+}
+
+/// Whether `violation` reports one of the rules of the form a table NAME takes: its `@length`
+/// floor, or the expression its characters must satisfy
+/// (`crate::state::MIN_TABLE_NAME_LENGTH`, `crate::state::TABLE_NAME_PATTERN` — the bounds
+/// the model declares on the shape a table-name member targets,
+/// `smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableName")`).
+///
+/// Read off the BOUND the violation carries rather than off the member it is about, so the
+/// rule holds for every member whose value is held to that form and for none whose bounds
+/// merely happen to be reported together.
+fn states_a_table_name_form_rule(violation: &Violation) -> bool {
+    match &violation.kind {
+        ViolationKind::MinLength(min) => {
+            *min == i64::try_from(crate::state::MIN_TABLE_NAME_LENGTH).unwrap_or(i64::MAX)
+        }
+        ViolationKind::Pattern(pattern) => pattern == crate::state::TABLE_NAME_PATTERN,
+        _ => false,
+    }
 }
 
 /// The member of [`SERVICE_REQUIRED_MEMBERS`] this refusal found absent, named as the

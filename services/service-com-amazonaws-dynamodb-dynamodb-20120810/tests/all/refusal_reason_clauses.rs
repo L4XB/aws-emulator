@@ -9,9 +9,9 @@
 //! asserted over a TABLE of inputs rather than one request:
 //!
 //! RULE A — a resume token the read cannot place in the schema being paged is refused with
-//! the invalid-token sentence AND the reason clause for the defect found: a token that is no
-//! key of that schema states the mismatch the schema states ("The provided key element does
-//! not match the schema"), so the prefix never stands alone. The rows span HOW the token
+//! the invalid-token sentence, and a token that is no key of that schema states that sentence
+//! ALONE: the whole message is fixed text, with no reason clause and nothing of the token in
+//! it. The rows span HOW the token
 //! fails to be that key, the schema being paged and the read carrying it.
 //!
 //! RULE B — a constraint clause about a capped list of request OBJECTS quotes the rejected
@@ -69,16 +69,14 @@ const ONE_VIOLATION: &str = "1 validation error detected: ";
 /// The clause every refusal of a parameter VALUE in this service opens with.
 const INVALID_PARAMETER: &str = "One or more parameter values were invalid";
 
-/// The invalid-token sentence every refusal of an unusable resume token opens with.
+/// The invalid-token sentence every refusal of an unusable resume token opens with, and
+/// which is the WHOLE message for a token that is no key of the schema being paged.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The reason clause a token that is no key of the schema being paged earns.
+/// The clause the schema states for a key member that is not the table's primary key, which
+/// a resume token's refusal never carries: the token names no key, so there is no mismatch
+/// to report.
 const NOT_THE_SCHEMA: &str = "The provided key element does not match the schema";
-
-/// The whole refusal such a token earns.
-fn start_key_not_the_schema() -> String {
-    format!("{START_KEY_INVALID}: {NOT_THE_SCHEMA}")
-}
 
 /// An emulator holding that table, with the index above and one stored item.
 async fn seeded() -> MultiServiceRouter {
@@ -130,16 +128,16 @@ async fn refused(router: &MultiServiceRouter, case: &str, operation: &str, body:
 }
 
 // ===========================================================================
-// RULE A. An unusable resume token states the reason it is unusable
+// RULE A. An unusable resume token states the invalid-token sentence alone
 // ===========================================================================
 
 #[tokio::test]
-async fn an_unusable_resume_token_states_the_reason_after_the_invalid_token_sentence() {
+async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
     let router = seeded().await;
 
     // Each row: HOW the token fails to be a key of the schema being paged, and the index the
     // read pages (none for the base table). Every one of them is a map that is not that
-    // schema's key, so every one earns the same reason clause.
+    // schema's key, so every one earns the same fixed sentence.
     let rows: Vec<(&str, Option<&str>, Value)> = vec![
         (
             "an attribute the base-table schema declares no key for",
@@ -175,7 +173,7 @@ async fn an_unusable_resume_token_states_the_reason_after_the_invalid_token_sent
         ),
     ];
 
-    let expected = start_key_not_the_schema();
+    let expected = START_KEY_INVALID;
     for (case, index, token) in rows {
         for operation in ["Query", "Scan"] {
             let case = format!("{case} on {operation}");
@@ -196,9 +194,9 @@ async fn an_unusable_resume_token_states_the_reason_after_the_invalid_token_sent
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"
             );
-            assert_ne!(
-                stated, START_KEY_INVALID,
-                "case {case:?}: the invalid-token sentence must not stand alone, got {stated:?}"
+            assert!(
+                !stated.contains(NOT_THE_SCHEMA),
+                "case {case:?}: the refusal states no key-schema mismatch, got {stated:?}"
             );
         }
     }

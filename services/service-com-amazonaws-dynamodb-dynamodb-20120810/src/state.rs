@@ -258,20 +258,21 @@ pub fn missing_statement_item_key_message(attribute: &str) -> String {
 /// How an `ExclusiveStartKey` this service cannot resume a read from is refused: a
 /// resume token is not an item selector — a caller gets it from the previous page's
 /// `LastEvaluatedKey` — so AWS states the TOKEN invalid, in this fixed sentence that names
-/// neither the attribute nor the schema, and then the REASON it is invalid for
-/// ([`start_key_invalid_message`]): the sentence is a PREFIX, never the whole message.
+/// neither the attribute nor the schema.
 ///
-/// The reason a token that is NO KEY of the schema being paged earns is the one mismatch
-/// sentence that schema states ([`KEY_SCHEMA_MISMATCH_MESSAGE`]). A map carrying an
-/// attribute the schema declares no key for, one carrying a spare attribute beside the key,
-/// one that LEAVES OUT a key attribute the schema declares, and one carrying no attribute
-/// at all are all of them tokens that are not this schema's key, so all of them earn it —
-/// and so does a token that carries exactly those key attributes while stating one of them
-/// in another TYPE than the schema declares: a key element of another type is no key of that
-/// schema either, and the reason reports neither which element it was nor what the schema
-/// declares for it. A token whose value the request's reader cannot read at all states the
-/// datatype fact as its reason instead (`crate::service::attribute_value_members`), and a
-/// parallel scan resuming another segment's token states that segment pair
+/// A token that is NO KEY of the schema being paged earns this sentence AND NOTHING ELSE:
+/// the whole message is fixed text, with no variable part and no trailing reason clause. A
+/// map carrying an attribute the schema declares no key for, one carrying a spare attribute
+/// beside the key, one that LEAVES OUT a key attribute the schema declares, one carrying no
+/// attribute at all, and one that carries exactly those key attributes while stating one of
+/// them in another TYPE than the schema declares are all of them tokens that are not this
+/// schema's key, so all of them earn it — and the refusal reports neither which element it
+/// was nor what the schema declares for it.
+///
+/// A token whose value the request's reader cannot read AT ALL is a different defect — the
+/// value carries no datatype rather than no key — and states that fact behind this sentence
+/// ([`start_key_invalid_message`], from `crate::service::attribute_value_members`), as a
+/// parallel scan resuming ANOTHER SEGMENT's token states that segment pair
 /// (`crate::ops::scan`).
 ///
 /// A cursor read through a secondary INDEX tells the mistyped case further, on the read that
@@ -281,11 +282,12 @@ pub fn missing_statement_item_key_message(attribute: &str) -> String {
 /// which).
 pub const START_KEY_INVALID_MESSAGE: &str = "The provided starting key is invalid";
 
-/// The whole refusal of such a token: the invalid-token sentence above, and after it the
-/// reason clause for the defect that was found.
+/// The refusal of such a token for a defect that is NOT its shape against the schema being
+/// paged: the invalid-token sentence above, and after it the reason clause for the defect
+/// that was found.
 ///
-/// The one place the two halves are joined, so every surface that cannot resume a token
-/// states them the same way round and no path states the prefix alone.
+/// The one place the two halves are joined, so every surface that states a reason behind
+/// that sentence states them the same way round.
 pub fn start_key_invalid_message(reason: &str) -> String {
     format!("{START_KEY_INVALID_MESSAGE}: {reason}")
 }
@@ -307,7 +309,7 @@ pub fn start_key_invalid_message(reason: &str) -> String {
 ///
 /// A resume token that leaves a declared key element OUT is no key of the schema being
 /// paged either, so it earns that same invalid-token refusal
-/// ([`start_key_invalid_message`]).
+/// ([`START_KEY_INVALID_MESSAGE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeySource {
     Item,
@@ -331,9 +333,9 @@ impl KeySource {
                 RequestError::Validation(missing_statement_item_key_message(attribute))
             }
             // A resume token that leaves out a key attribute the schema declares carries
-            // no key of that schema, so it is the invalid TOKEN over that mismatch as its
-            // reason — the same refusal every other map that is not this schema's key
-            // earns, which is why it shares the arm below.
+            // no key of that schema, so it is the invalid TOKEN and nothing more — the same
+            // refusal every other map that is not this schema's key earns, which is why it
+            // shares the arm below.
             Self::StartKey | Self::BatchItem | Self::TransactItem | Self::Key => self.mismatch(),
         }
     }
@@ -355,10 +357,9 @@ impl KeySource {
     fn mismatch(self) -> RequestError {
         match self {
             // A token that is no key of the schema being paged is the invalid token it is,
-            // with the mismatch that schema states as the REASON clause after it.
-            Self::StartKey => RequestError::Validation(start_key_invalid_message(
-                KEY_SCHEMA_MISMATCH_MESSAGE,
-            )),
+            // stated in that fixed sentence alone: the schema's own mismatch sentence is
+            // what a member that NAMES a key earns, and a resume token names none.
+            Self::StartKey => RequestError::Validation(START_KEY_INVALID_MESSAGE.to_string()),
             Self::Item | Self::StatementItem | Self::BatchItem | Self::TransactItem | Self::Key => {
                 RequestError::Validation(KEY_SCHEMA_MISMATCH_MESSAGE.to_string())
             }

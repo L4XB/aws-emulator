@@ -287,26 +287,35 @@ async fn a_table_name_beside_another_member_is_held_to_the_name_form() {
 
 /// RULE 2, the other half: WHICH ORDER the clauses of one refusal are stated in is a fact of
 /// the OPERATION — the keyed read states its members in the order the model declares them,
-/// while the keyed write states the same three members in an order of its own.
+/// while the keyed write states the same members in an order of its own.
 #[tokio::test]
-async fn two_operations_state_the_same_three_members_in_their_own_orders() {
+async fn two_operations_state_the_same_members_in_their_own_orders() {
     let router = seeded().await;
 
     let below_the_floor = "Value '' at 'tableName' failed to satisfy constraint: Member must \
                            have length greater than or equal to 1";
+    let below_the_form = "Value '' at 'tableName' failed to satisfy constraint: Member must \
+                          have length greater than or equal to 3";
+    let outside_the_pattern = "Value '' at 'tableName' failed to satisfy constraint: Member must \
+                               satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
     let absent_key =
         "Value null at 'key' failed to satisfy constraint: Member must not be null".to_string();
     let capacity = "Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: \
                     Member must satisfy enum value set: [INDEXES, TOTAL, NONE]";
 
-    // The same three members broken by the same values, on the two operations that carry
-    // them: only the ORDER differs.
+    // The same members broken by the same values, on the two operations that carry
+    // them. The keyed READ states them in the order the model declares them and holds the
+    // name to the FORM a table name takes, both of whose rules the empty name breaks; the
+    // keyed WRITE states the same members in an order of its own and masks that form for a
+    // request stating no value for a member its input requires, reporting the name by its own
+    // member's floor instead.
     let rows: Vec<(&str, &str, Vec<String>)> = vec![
         (
             "a keyed read",
             "GetItem",
             vec![
-                below_the_floor.to_string(),
+                below_the_form.to_string(),
+                outside_the_pattern.to_string(),
                 absent_key.clone(),
                 capacity.to_string(),
             ],

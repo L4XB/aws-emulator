@@ -471,9 +471,9 @@ async fn a_table_listing_states_its_page_size_clause_before_its_cursor_clause() 
 /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BatchGetRequestMap")`
 /// gives a key of `TableArn`, length 1..1024).
 ///
-/// `quoted` is the map the clause states as the value it refused, which BOTH batched
-/// operations render as the JSON the request carried
-/// (`request_shape_validation_classes` spans that rule).
+/// `quoted` is the map the clause states as the value it refused: the batched READ renders
+/// it as the JSON the request carried, the batched WRITE in the OBJECT rendering every clause
+/// about its own map carries (`request_shape_validation_classes` spans that rule).
 fn map_key_clause(quoted: Option<&str>) -> String {
     let value = match quoted {
         Some(rendered) => format!("Value '{rendered}' at"),
@@ -485,6 +485,28 @@ fn map_key_clause(quoted: Option<&str>) -> String {
          Member must have length greater than or equal to 3, Member must satisfy regular \
          expression pattern: [a-zA-Z0-9_.-]+]"
     )
+}
+
+/// The attribute-value frame that OBJECT rendering writes a value in: every field of the
+/// service's own attribute value object, in its order, `field` carrying `value` and every
+/// other unset. Written out here rather than read off the crate under test, so the RENDERING
+/// is what these rows are held to.
+fn attribute_value_frame(field: &str, value: &str) -> String {
+    const FIELDS: [&str; 16] = [
+        "s", "n", "b", "iNT", "dECIMAL", "dOUBLE", "sS", "nS", "bS", "iNTSET", "dECIMALSET",
+        "dOUBLESET", "m", "l", "nULL", "bOOL",
+    ];
+    let rendered: Vec<String> = FIELDS
+        .iter()
+        .map(|declared| {
+            if *declared == field {
+                format!("{declared}={value}")
+            } else {
+                format!("{declared}=null")
+            }
+        })
+        .collect();
+    format!("AttributeValue({})", rendered.join(", "))
 }
 
 #[tokio::test]
@@ -541,8 +563,9 @@ async fn a_request_items_key_that_addresses_no_table_is_refused_as_a_map_key() {
         )
         .await;
         let written = format!(
-            "{{{}:[{{\"PutRequest\":{{\"Item\":{{\"pk\":{{\"S\":\"one\"}}}}}}}}]}}",
-            serde_json::Value::String(key.clone())
+            "{{{key}=[WriteRequest(putRequest=PutRequest(item={{pk={}}}, \
+             workloadProfileName=null), deleteRequest=null)]}}",
+            attribute_value_frame("s", "one")
         );
         assert_eq!(
             (code.as_str(), stated.as_str()),

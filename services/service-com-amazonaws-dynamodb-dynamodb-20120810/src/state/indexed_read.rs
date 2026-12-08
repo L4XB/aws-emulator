@@ -636,7 +636,7 @@ pub enum EmptyStartKeyElement<'i> {
 /// ([`resume_from`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MistypedStartKeyElement {
-    /// The fixed invalid-token refusal ([`crate::state::start_key_invalid_message`]): what
+    /// The fixed invalid-token refusal ([`crate::state::START_KEY_INVALID_MESSAGE`]): what
     /// `Query` states, whichever schema it pages.
     InvalidToken,
     /// The sentence that details the element: what `Scan` states.

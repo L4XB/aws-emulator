@@ -13,7 +13,8 @@
 use super::*;
 
 /// The requirement phrase for a value that is spelled as an ARN and CANNOT BE READ AS ONE:
-/// a field missing or empty, or a field count that is not an ARN's.
+/// a field missing or empty, a field count that is not an ARN's, or a resource portion that
+/// is not a bare name of the form a table name takes.
 ///
 /// A member that takes either a name or an ARN (`TableArn`, which the data-plane
 /// `TableName` members target) states the ARN FORM rather than the name's pattern when
@@ -22,13 +23,12 @@ use super::*;
 ///
 /// The clause states the ARN template AND the form a RESOURCE NAME must take, which is the
 /// table name's own ([`MIN_TABLE_NAME_LENGTH`], [`MAX_TABLE_NAME_LENGTH`],
-/// [`TABLE_NAME_PATTERN`]): no resource name could be read out of such a value at all, so
-/// what the clause states is the whole form the value should have taken.
-///
-/// A value that IS a well-formed ARN of a table, whose own TABLE NAME breaks that form, is a
-/// different clause: the rule (or rules) that name broke, stated over the table name of the
-/// ARN and without the template ([`arn_table_name_requirement`]) — the value took an ARN's
-/// shape, so the shape is not what a caller has to correct.
+/// [`TABLE_NAME_PATTERN`]), with the three rules of that form stated in THIS order — the
+/// ceiling, the floor, then the expression. It is the whole form the value should have
+/// taken, which is what a caller holding an ARN whose resource portion addresses something
+/// deeper than a table (`<table>/index/<i>`, `<table>/stream/<label>`) has to correct: such
+/// a value names no table's resource name at all, so the shape of the ARN is reported
+/// rather than the characters of a bare name the caller never sent.
 pub fn arn_form_requirement() -> String {
     format!(
         "Valid ARN format is \
@@ -40,45 +40,17 @@ pub fn arn_form_requirement() -> String {
     )
 }
 
-/// The requirement phrase for a well-formed table ARN whose own TABLE NAME breaks the form a
-/// table name must take: the rule (or rules) that name broke, each stated over the TABLE NAME
-/// OF THE ARN.
-///
-/// The value WAS read as a table's ARN, so what a caller has to correct is the name inside it
-/// rather than the shape of an ARN: the clause names the rules that name broke and states no
-/// template, which is what a value no ARN could be read from earns instead
-/// ([`arn_form_requirement`]).
-///
-/// EVERY rule the name breaks is stated, in the order a name is read ([`table_name_rules`]),
-/// exactly as the clauses of a BARE name's refusal are ([`table_name_form_clauses`]): one
-/// name can break two of them at once, and a refusal that stated one would send the caller
-/// back for the other.
-///
-/// A rule whose phrase is not worded over the subject this clause replaces keeps that phrase
-/// WHOLE ([`TableNameRule::requirement_body`]), so a phrase reworded later reads as its own
-/// author wrote it rather than with two subjects in it.
-fn arn_table_name_requirement(name: &str) -> String {
-    table_name_rules(name)
-        .into_iter()
-        .map(|rule| match rule.requirement_body() {
-            Some(body) => format!("{ARN_TABLE_NAME} {body}"),
-            None => rule.requirement(),
-        })
-        .collect::<Vec<String>>()
-        .join(", ")
-}
-
-/// The subject that clause states each rule over: the TABLE NAME an ARN of this member's one
-/// resource kind carries.
-const ARN_TABLE_NAME: &str = "Table name of ARN";
-
 /// The form a table name must take: 3..=255 characters of
 /// `[a-zA-Z0-9_.-]` (the `CreateTable$TableName` doc's own length and pattern —
 /// the data-plane members target `TableArn`, which widens the modelled bound to
 /// 1..=1024 so an ARN fits, while the name inside it keeps these).
-pub(super) const MIN_TABLE_NAME_LENGTH: usize = 3;
+///
+/// Public because a layer that reports a violation of this form STRUCTURALLY reads the
+/// form's own rules back off them (`crate::service`, which keeps every clause of this form
+/// in one refusal rather than the first).
+pub const MIN_TABLE_NAME_LENGTH: usize = 3;
 pub(super) const MAX_TABLE_NAME_LENGTH: usize = 255;
-pub(super) const TABLE_NAME_PATTERN: &str = "^[a-zA-Z0-9_.-]+$";
+pub const TABLE_NAME_PATTERN: &str = "^[a-zA-Z0-9_.-]+$";
 
 /// How AWS's refusals name the table-name member: the `tableName` path its own
 /// request validator reports this constraint against, with the rejected name
@@ -221,20 +193,15 @@ fn resolve_table_name_framed(
             }
             // The resource NAME of a table's ARN is the table name, so it is held to
             // the table name's own form — and a well-formed table ARN whose name breaks
-            // it is refused by the rule (or rules) THAT NAME broke, stated over the table
-            // name of the ARN and over the whole ARN that was sent
-            // ([`arn_table_name_requirement`]): what is unacceptable is the name inside
-            // the ARN, not the characters of a bare name the caller never sent, and not
-            // the shape of an ARN, which the value took. A resource name that is a PATH
-            // (`<table>/index/<i>`, `<table>/stream/<label>`) addresses something deeper
-            // than the table and breaks the form on the separator, as does an ARN with no
-            // resource name at all.
+            // it is refused by the ARN FORM, because the value is then no ARN of a table
+            // at all: a resource name that is a PATH (`<table>/index/<i>`,
+            // `<table>/stream/<label>`) addresses something deeper than the table and
+            // breaks the form on the separator, as does an ARN with no resource name at
+            // all, so what the caller has to correct is the whole shape the value should
+            // have taken ([`arn_form_requirement`] states the template and the three rules
+            // of that form at once).
             if table_name_violation(path).is_some() {
-                return Err(invalid_member(
-                    member,
-                    Some(table_name),
-                    &arn_table_name_requirement(path),
-                ));
+                return Err(malformed_arn());
             }
             path
         }
@@ -316,28 +283,7 @@ impl TableNameRule {
             Self::OutsidePattern(pattern) => pattern_requirement(pattern),
         }
     }
-
-    /// The same phrase with the SUBJECT it is worded over left off, for the one clause that
-    /// states these rules over another subject ([`arn_table_name_requirement`] states them
-    /// over the TABLE NAME of an ARN).
-    ///
-    /// Taken off the phrase itself rather than written out again, so each rule is spelled in
-    /// exactly one place ([`REQUIREMENT_SUBJECT`]). `None` where the phrase is NOT worded over
-    /// that subject, so a phrase reworded later cannot silently be restated with two subjects
-    /// in it — `arn_table_name_requirement` keeps the phrase whole instead
-    /// (`every_rules_subject_is_the_one_that_is_replaced` reads the three rules back).
-    fn requirement_body(self) -> Option<String> {
-        self.requirement()
-            .strip_prefix(REQUIREMENT_SUBJECT)
-            .map(str::to_string)
-    }
 }
-
-/// The subject every requirement phrase of this service is worded over — `Member must have
-/// length …`, which [`min_length_requirement`] and its siblings spell — so a clause stating
-/// one of those rules over ANOTHER subject replaces this word rather than spelling the rule
-/// a second time.
-const REQUIREMENT_SUBJECT: &str = "Member ";
 
 /// Every rule of that form `name` breaks, in the order a refusal states them
 /// ([`table_name_violations`] words the same rules).
@@ -590,30 +536,3 @@ pub(super) fn table_arn_region(table_name: &str) -> Option<&str> {
         .filter(|region| !region.is_empty())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{TableNameRule, REQUIREMENT_SUBJECT};
-
-    #[test]
-    fn every_rules_subject_is_the_one_that_is_replaced() {
-        // The clause about the TABLE NAME of an ARN restates each of these rules over another
-        // subject by replacing the one the shared phrases word them over, so the phrase has to
-        // BE worded over that subject. Each rule is read back here, so a phrase reworded later
-        // fails this rather than reaching a caller with two subjects in it or none.
-        let rules = [
-            TableNameRule::TooShort(3),
-            TableNameRule::TooLong(255),
-            TableNameRule::OutsidePattern("^[a-z]+$"),
-        ];
-        for rule in rules {
-            let stated = rule.requirement();
-            let body = rule.requirement_body();
-            assert_eq!(
-                body.as_deref().map(|body| format!("{REQUIREMENT_SUBJECT}{body}")),
-                Some(stated.clone()),
-                "case {rule:?}: expected the phrase to be the subject and the body it leaves, \
-                 got {stated:?} and {body:?}"
-            );
-        }
-    }
-}

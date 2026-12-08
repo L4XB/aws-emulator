@@ -9,16 +9,22 @@
 //! table in this parameter" (the `DescribeTable$TableName` doc). The rule asserted here is
 //! about what a refusal SAYS:
 //!
-//! * a value spelled as an ARN is parsed as one, and its RESOURCE NAME is held to the form
-//!   a table name takes (3..=255 characters of `[a-zA-Z0-9_.-]`, the
-//!   `CreateTable$TableName` doc's own bounds) — a violation is stated as the rule (or
-//!   rules) that name broke, over the TABLE NAME of the ARN and over the whole ARN that was
-//!   sent, while a value no ARN can be read from at all states the ARN-format clause, which
-//!   carries the template and the three resource-name sub-clauses;
+//! * a value spelled as an ARN is parsed as one, and a value no ARN OF A TABLE can be read
+//!   from — a field missing or empty, a field count that is not an ARN's, or a resource
+//!   portion that is not a bare name of the form a table name takes (3..=255 characters of
+//!   `[a-zA-Z0-9_.-]`, the `CreateTable$TableName` doc's own bounds) — states the ARN-format
+//!   clause, which carries the template and the three resource-name sub-clauses in one
+//!   sentence: the value took an ARN's shape and the shape is what it failed as, so what the
+//!   caller is told is the whole form the value should have taken;
 //! * the bare-name clauses (`Member must have length ...`, `Member must satisfy regular
 //!   expression pattern: ...`) state a violation only for a value sent as a bare name:
 //!   telling a caller that a well-formed ARN failed a table-name character pattern names
 //!   a constraint the value was never held to.
+//!
+//! The rows span HOW the resource name is unacceptable (a sub-resource path, below the
+//! minimum, past the maximum, an excluded character, absent) and over which operation the
+//! value arrived, and they are contrasted with the refusals that must NOT change: another
+//! resource type, a bare name, and the table's own ARN, which resolves.
 //!
 //! The rows span HOW the resource name is unacceptable (a sub-resource path, below the
 //! minimum, past the maximum, an excluded character, absent) and over which operation the
@@ -51,9 +57,9 @@ const MIN_NAME_LENGTH: usize = 3;
 const MAX_NAME_LENGTH: usize = 255;
 const NAME_PATTERN: &str = "[a-zA-Z0-9_.-]+";
 
-/// The whole message a value NO ARN can be read from earns: the validation envelope, the
-/// member it came in, the value as the request spelled it, and the ARN-format constraint with
-/// its resource-name sub-clauses.
+/// The whole message a value NO ARN OF A TABLE can be read from earns: the validation
+/// envelope, the member it came in, the value as the request spelled it, and the ARN-format
+/// constraint with its resource-name sub-clauses.
 fn arn_format_message(value: &str) -> String {
     format!(
         "1 validation error detected: Value '{value}' at 'tableName' failed to satisfy \
@@ -63,27 +69,6 @@ fn arn_format_message(value: &str) -> String {
          must have length greater than or equal to {MIN_NAME_LENGTH}, Resource name must \
          satisfy regular expression pattern: {NAME_PATTERN}"
     )
-}
-
-/// The whole message a well-formed table ARN whose own TABLE NAME breaks that form earns:
-/// the same envelope, member and echoed value, and `requirement` — the rule (or rules) the
-/// name broke, stated over the table name of the ARN.
-fn arn_table_name_message(value: &str, requirement: &str) -> String {
-    format!(
-        "1 validation error detected: Value '{value}' at 'tableName' failed to satisfy \
-         constraint: {requirement}"
-    )
-}
-
-/// Each rule of that form as the clause states it over the ARN's table name.
-fn too_short() -> String {
-    format!("Table name of ARN must have length greater than or equal to {MIN_NAME_LENGTH}")
-}
-fn too_long() -> String {
-    format!("Table name of ARN must have length less than or equal to {MAX_NAME_LENGTH}")
-}
-fn outside_pattern() -> String {
-    format!("Table name of ARN must satisfy regular expression pattern: {NAME_PATTERN}")
 }
 
 /// Create the table every row addresses and wait for it to report `ACTIVE`, so a refusal
@@ -133,63 +118,57 @@ async fn refusal(
 }
 
 #[tokio::test]
-async fn an_arn_whose_resource_name_is_not_a_table_s_is_refused_by_that_names_own_rule() {
+async fn an_arn_whose_resource_name_is_not_a_table_s_is_refused_by_the_arn_format() {
     let router = emulator();
     table(&router).await;
 
-    // The rows differ in HOW the ARN's resource name fails the table-name form, and so in
-    // the rule (or rules) the clause states: a sub-resource path (a stream's, an index's,
-    // and one deeper still) breaks the pattern on its separator, a name below the documented
-    // minimum and one past the documented maximum break a length bound, a character the
-    // pattern excludes breaks the pattern, and NO resource name at all breaks the minimum
-    // and the pattern both — each stated in the order a name is read.
+    // The rows differ in HOW the ARN's resource name fails the table-name form: a
+    // sub-resource path (a stream's, an index's, and one deeper still) breaks the pattern on
+    // its separator, a name below the documented minimum and one past the documented maximum
+    // break a length bound, a character the pattern excludes breaks the pattern, and NO
+    // resource name at all breaks the minimum and the pattern both. Every one of them is a
+    // value no ARN OF A TABLE can be read from, so every one states the one ARN-format
+    // clause, which carries the whole form such a value should have taken.
     let longest_name = "z".repeat(MAX_NAME_LENGTH + 1);
-    let values: Vec<(&str, String, String)> = vec![
+    let values: Vec<(&str, String)> = vec![
         (
             "a stream sub-resource path",
             format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{TABLE}/stream/2026-01-01T00:00:00.000"),
-            outside_pattern(),
         ),
         (
             "an index sub-resource path",
             format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{TABLE}/index/by-part"),
-            outside_pattern(),
         ),
         (
             "a path deeper than a sub-resource",
             format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{TABLE}/stream/label/extra"),
-            outside_pattern(),
         ),
         (
             "a resource name one character below the minimum length",
             format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/ab"),
-            too_short(),
         ),
         (
             "a resource name one character past the maximum length",
             format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{longest_name}"),
-            too_long(),
         ),
         (
             "a resource name holding a character the pattern excludes",
             format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/bad name!"),
-            outside_pattern(),
         ),
         (
             "no resource name at all",
             format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/"),
-            format!("{}, {}", too_short(), outside_pattern()),
         ),
     ];
 
-    for (case, value, requirement) in &values {
-        let expected = arn_table_name_message(value, requirement);
+    for (case, value) in &values {
+        let expected = arn_format_message(value);
         for (operation, request) in requests(value) {
             let (code, stated) = refusal(&router, case, operation, request).await;
             assert_eq!(
                 (code.as_str(), stated.as_str()),
                 ("ValidationException", expected.as_str()),
-                "case {case:?} ({operation}): expected the table-name clause, got {code} with \
+                "case {case:?} ({operation}): expected the ARN-format clause, got {code} with \
                  {stated:?}"
             );
             assert!(

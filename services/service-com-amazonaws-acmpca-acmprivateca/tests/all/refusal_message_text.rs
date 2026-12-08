@@ -818,3 +818,144 @@ async fn a_next_token_resumes_only_the_listing_of_the_ca_it_was_minted_over() {
         );
     }
 }
+
+/// The same rule for `ListCertificateAuthorityAssociations`, spanned along the dimension
+/// that decides what a handler reading a FOREIGN cursor as one of its own would answer:
+/// where the receiving CA's associated-resource ARNs sort against the key the cursor
+/// carries.
+///
+/// Every key at or below it answers an EMPTY page, so the caller concludes the CA has no
+/// associated resource at all; keys straddling it silently drop the head of the listing;
+/// every key above it serves a page the caller never asked to resume. The cursor belongs to
+/// the pair (operation, CA), so all three are refused with the service's own sentence
+/// instead, the refusal reports no page, and the receiving CA's listing is untouched by it:
+/// its own cursor still walks every association it holds.
+///
+/// A resource is associated with at most ONE private CA —
+/// `CreateCertificateAuthorityAssociation` answers `ConflictException` for a resource
+/// another CA already issues for — so each row associates resources of its own.
+#[tokio::test]
+async fn an_association_cursor_is_refused_by_the_association_listing_of_another_ca() {
+    let emulator = Emulator::new();
+    let setup = "association-cursor-scope";
+    let resource = |name: &str| format!("arn:aws:es:{REGION}:{ACCOUNT}:domain/{name}");
+
+    // The CA whose listing mints the cursor under test. Its first page of one stops at the
+    // lower of its two associations, so the key the cursor carries is `.../domain/mike` and
+    // the rows below sort their own resources around it.
+    let donor = service_affiliated_ca(&emulator, "association-cursor-donor", "ACM").await;
+    for name in ["mike", "november"] {
+        emulator
+            .ok(
+                setup,
+                "CreateCertificateAuthorityAssociation",
+                &json!({
+                    "CertificateAuthorityArn": donor,
+                    "AssociatedResourceArn": resource(name),
+                }),
+            )
+            .await;
+    }
+
+    let expected = invalid_next_token_message("ListCertificateAuthorityAssociations");
+    // The rows differ along where the receiving CA's keys sort against that one key.
+    let rows: [(&str, [&str; 2]); 3] = [
+        ("every association sorting below the cursor", ["alpha", "bravo"]),
+        ("associations straddling the cursor", ["charlie", "zulu"]),
+        ("every association sorting above the cursor", ["papa", "quebec"]),
+    ];
+
+    for (row, names) in rows {
+        let receiver = service_affiliated_ca(&emulator, row, "ACM").await;
+        for name in names {
+            emulator
+                .ok(
+                    row,
+                    "CreateCertificateAuthorityAssociation",
+                    &json!({
+                        "CertificateAuthorityArn": receiver,
+                        "AssociatedResourceArn": resource(name),
+                    }),
+                )
+                .await;
+        }
+        let listing = CaListing {
+            operation: "ListCertificateAuthorityAssociations",
+            items_member: "Associations",
+            key_member: "AssociatedResourceArn",
+            minted_over: donor.clone(),
+            other: receiver.clone(),
+        };
+        let (cursor, donor_key) = first_page_of_one(&emulator, &listing, &donor).await;
+
+        let case = format!("a cursor of another CA's associations, with {row}");
+        let answer = emulator
+            .refused(
+                &case,
+                listing.operation,
+                &json!({"CertificateAuthorityArn": receiver, "NextToken": cursor}),
+                "InvalidNextTokenException",
+            )
+            .await;
+        let message = error_message(&answer, &case);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        for member in ["Associations", "NextToken", "ServiceAffiliation"] {
+            assert!(
+                answer.get(member).is_none(),
+                "case {case:?}: a refusal must report no page, got {answer:?}"
+            );
+        }
+
+        // The receiving CA's own listing is what it was: every association it holds, in
+        // resource order, and its own first page plus its continuation are that same set.
+        let mut held: Vec<String> = names.iter().map(|name| resource(name)).collect();
+        held.sort();
+        let whole = emulator
+            .ok(
+                &case,
+                listing.operation,
+                &json!({"CertificateAuthorityArn": receiver}),
+            )
+            .await;
+        let every = page_keys(&whole, &listing, &case);
+        assert_eq!(
+            every, held,
+            "case {case:?}: the refusal must leave the listing whole {held:?}, got {every:?}"
+        );
+        let (own_cursor, own_key) = first_page_of_one(&emulator, &listing, &receiver).await;
+        let resumed = emulator
+            .ok(
+                &case,
+                listing.operation,
+                &json!({"CertificateAuthorityArn": receiver, "NextToken": own_cursor}),
+            )
+            .await;
+        let mut walked = vec![own_key];
+        walked.extend(page_keys(&resumed, &listing, &case));
+        assert_eq!(
+            walked, held,
+            "case {case:?}: this CA's own cursor must walk its own listing {held:?}, \
+             got {walked:?}"
+        );
+
+        // And the cursor still resumes the listing it WAS minted over, past the key its
+        // first page reported: it was refused for being another CA's, not for being spent.
+        let donor_case = format!("the cursor on its own CA, with {row}");
+        let donor_tail = emulator
+            .ok(
+                &donor_case,
+                listing.operation,
+                &json!({"CertificateAuthorityArn": donor, "NextToken": cursor}),
+            )
+            .await;
+        let tail = page_keys(&donor_tail, &listing, &donor_case);
+        assert!(
+            !tail.is_empty() && tail.iter().all(|key| key.as_str() > donor_key.as_str()),
+            "case {donor_case:?}: the cursor must resume its own listing past {donor_key:?}, \
+             got {tail:?}"
+        );
+    }
+}

@@ -209,19 +209,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let target_id = crate::state::target_id_of(&input.target).to_string();
         let target_type = crate::state::target_type_of(&input.target);
 
-        // "Organization enrollment configurations can't be created for the
-        // management account." Which account that is does not depend on whether
-        // an organization is recorded yet: the account this emulator serves is
-        // the management account this service's operations are served as, and
-        // the master account the Organizations store records is one too
-        // (`crate::state::OrganizationHierarchy::is_management_account`). A
-        // request targeting it is refused and stores nothing.
+        // The organization the target is resolved through, read from the store
+        // the Organizations control plane owns — before this service's store is
+        // locked, so no call holds two stores at once. Nothing is DECIDED from
+        // it until the enrollment gate below has answered: the snapshot is only
+        // taken here.
         let hierarchy = crate::state::OrganizationHierarchy::read(&*self.engine);
-        if hierarchy.is_management_account(&target_id) {
-            return Err(invalid_parameter(
-                crate::state::management_account_target_message(&target_id),
-            ));
-        }
 
         // Which accounts have opted in to Compute Optimizer, read from the
         // service that owns that record: the configuration enables Automation
@@ -252,6 +245,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 PutOrganizationEnrollmentConfigurationErrorModeled::OptInRequiredException(refusal)
                     .into(),
             );
+        }
+
+        // "Organization enrollment configurations can't be created for the
+        // management account." Which account that is does not depend on whether
+        // an organization is recorded yet: the account this emulator serves is
+        // the management account this service's operations are served as, and
+        // the master account the Organizations store records is one too
+        // (`crate::state::OrganizationHierarchy::is_management_account`). A
+        // request targeting it is refused and stores nothing. Judged AFTER the
+        // gate, because resolving the target the request names against the
+        // organization is exactly what an unenrolled caller is refused ahead
+        // of; it is still ahead of the client-token ledger and of anything
+        // being read or written.
+        if hierarchy.is_management_account(&target_id) {
+            return Err(invalid_parameter(
+                crate::state::management_account_target_message(&target_id),
+            ));
         }
 
         match guard.classify_token(client_token, Self::NAME, &request_fingerprint) {

@@ -195,19 +195,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let target_id = crate::state::target_id_of(&input.target).to_string();
 
-        // "The management account can't be specified as an account target" —
-        // the rule the `OrganizationTarget` union states for every operation
-        // that carries one, so a request naming it is refused here BEFORE the
-        // client-token ledger and the store are reached, exactly as the sibling
-        // put refuses it. Which account that is holds whether or not an
-        // organization is recorded yet
-        // (`crate::state::OrganizationHierarchy::is_management_account`).
+        // The organization the target is resolved through, read from the store
+        // the Organizations control plane owns — before this service's store is
+        // locked, so no call holds two stores at once. Nothing is DECIDED from
+        // it until the enrollment gate below has answered: the snapshot is only
+        // taken here.
         let hierarchy = crate::state::OrganizationHierarchy::read(&*self.engine);
-        if hierarchy.is_management_account(&target_id) {
-            return Err(invalid_parameter(
-                crate::state::management_account_target_not_allowed_message(&target_id),
-            ));
-        }
 
         // The request as THIS handler reads it, which is what its client token
         // ties (`crate::state::request_fingerprint`): the token itself is left
@@ -234,6 +227,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+
+        // "The management account can't be specified as an account target" —
+        // the rule the `OrganizationTarget` union states for every operation
+        // that carries one, so a request naming it is refused BEFORE the
+        // client-token ledger and before anything is read or written, exactly
+        // as the sibling put refuses it. Which account that is holds whether or
+        // not an organization is recorded yet
+        // (`crate::state::OrganizationHierarchy::is_management_account`).
+        // Judged AFTER the gate, because resolving the target the request names
+        // against the organization is exactly what an unenrolled caller is
+        // refused ahead of.
+        if hierarchy.is_management_account(&target_id) {
+            return Err(invalid_parameter(
+                crate::state::management_account_target_not_allowed_message(&target_id),
+            ));
         }
 
         match guard.classify_token(client_token, Self::NAME, &request_fingerprint) {

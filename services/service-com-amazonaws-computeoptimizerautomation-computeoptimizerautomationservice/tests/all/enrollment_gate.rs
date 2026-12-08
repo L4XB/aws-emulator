@@ -47,14 +47,38 @@ const ABSENT_ACTION_ID: &str = "gateaction000001";
 /// call this suite drives through the gate.
 const GATE_MEMBER_ACCOUNT_ID: &str = "123456789012";
 
+/// An `OrganizationRuleMode` value, from
+/// `smithy_query(query="shape",shape="OrganizationRuleMode")`, for the
+/// organization-configuration write this suite drives through the gate. Spelled
+/// out rather than imported from the crate so a wrong value in the
+/// implementation cannot make a case pass, and shared with
+/// [`crate::gated_operation_census`] so the one spelling serves both.
+pub(crate) const GATE_RULE_MODE: &str = "AnyAllowed";
+
+/// The one `OrganizationEnrollmentConfigurationType` the model declares
+/// (`smithy_query(query="shape",shape="OrganizationEnrollmentConfigurationType")`),
+/// for the organization-configuration delete this suite drives through the gate
+/// — shared with [`crate::gated_operation_census`] for the same reason.
+pub(crate) const GATE_CONFIGURATION_TYPE: &str = "OrganizationRuleMode";
+
+/// The two operations the gate does NOT cover, named once here so the census
+/// below and the check that it is complete ([`crate::gated_operation_census`])
+/// read the exception from one place.
+pub(crate) const UNGATED_OPERATIONS: [&str; 2] =
+    ["GetEnrollmentConfiguration", "UpdateEnrollmentConfiguration"];
+
 /// Every operation the gate covers, with a well-formed request for it and the
 /// status it answers once the account IS opted in and the store is empty — the
 /// operation's own outcome, which the gate is what stands in front of.
 ///
-/// This is every operation of the service except
-/// `GetEnrollmentConfiguration` and `UpdateEnrollmentConfiguration`, the two the
-/// gate does not cover.
-fn gated_calls() -> Vec<(&'static str, Value, u16)> {
+/// This is every operation of the service except [`UNGATED_OPERATIONS`], the two
+/// the gate does not cover — a claim that is itself asserted against the model's
+/// own list of bound operations in [`crate::gated_operation_census`], so an
+/// operation the model binds cannot sit outside this table.
+///
+/// The rows are walked in order against ONE store, so a row that writes comes
+/// after the rows that read what it would change.
+pub(crate) fn gated_calls() -> Vec<(&'static str, Value, u16)> {
     let arn = absent_rule_arn();
     vec![
         (
@@ -113,6 +137,40 @@ fn gated_calls() -> Vec<(&'static str, Value, u16)> {
         (
             "DisassociateAccounts",
             json!({"accountIds": [GATE_MEMBER_ACCOUNT_ID]}),
+            200,
+        ),
+        (
+            "TagResource",
+            json!({
+                "resourceArn": arn,
+                "ruleRevision": 1,
+                "tags": [{"key": "team", "value": "gate"}]
+            }),
+            404,
+        ),
+        (
+            "RollbackAutomationEvent",
+            json!({"eventId": ABSENT_EVENT_ID}),
+            404,
+        ),
+        ("ListRecommendedActionSummaries", json!({}), 200),
+        ("ListOrganizationalUnits", json!({}), 200),
+        ("ListOrganizationEnrollmentConfigurations", json!({}), 200),
+        (
+            "PutOrganizationEnrollmentConfiguration",
+            json!({
+                "target": {"accountId": GATE_MEMBER_ACCOUNT_ID},
+                "organizationRuleMode": GATE_RULE_MODE
+            }),
+            200,
+        ),
+        // After the put above, so the pair leaves the store as it found it.
+        (
+            "DeleteOrganizationEnrollmentConfiguration",
+            json!({
+                "target": {"accountId": GATE_MEMBER_ACCOUNT_ID},
+                "configurationTypes": [GATE_CONFIGURATION_TYPE]
+            }),
             200,
         ),
     ]

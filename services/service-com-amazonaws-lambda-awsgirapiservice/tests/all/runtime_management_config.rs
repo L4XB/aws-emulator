@@ -17,8 +17,8 @@
 //! Every row drives real HTTP requests through the router and reads the configuration
 //! back through `GetRuntimeManagementConfig`, so a value that was answered but never
 //! stored fails here. The rows differ along what the rule generalises over: the modelled
-//! mode (the whole [`UPDATE_RUNTIME_ON_VALUES`] set), the form of the runtime version
-//! ARN (both branches of the member's own pattern, see [`RUNTIME_VERSION_ARNS`]), the
+//! mode (the whole [`UPDATE_RUNTIME_ON_VALUES`] set), the runtime version pinned (see
+//! [`RUNTIME_VERSION_ARNS`]), the
 //! version the configuration is addressed on (`$LATEST` implicitly, `$LATEST`
 //! explicitly, a published version number, a qualified `FunctionName`, an alias), the
 //! documented `FunctionName` form, and how many calls have been made (none, one,
@@ -86,13 +86,16 @@ const MANUAL: &str = "Manual";
 /// neither the model's declaration order nor ascending order.
 const REPORTED_VALUE_SET: &str = "FunctionUpdate, Manual, Auto";
 
-/// One runtime version ARN per branch of the `RuntimeVersionArn` pattern, from
-/// `smithy_query(query="shape", shape="RuntimeVersionArn")`:
-/// `arn:<partition>:lambda:<region>::runtime:<id>` and
-/// `arn:<partition>:lambda:<region>:<account>:runtime/<name>/version/<version>`.
+/// Two runtime versions as this Region publishes them, which is the one form Lambda serves
+/// a runtime version in: `arn:<partition>:lambda:<region>::runtime:<digest>`, the first
+/// branch of the member's pattern (`smithy_query(query="shape",
+/// shape="RuntimeVersionArn")`). The second branch names a version of a CUSTOMER-MANAGED
+/// runtime, which this service holds no registry of, so it is refused rather than stored —
+/// `runtime_version_reference.rs` pins that admission rule; the rows here pin what storing
+/// a configuration does.
 const RUNTIME_VERSION_ARNS: &[&str] = &[
     "arn:aws:lambda:us-east-1::runtime:8eeff65f6809a3ce81507fe733fe09b835899b99481ba22fd75b5a7338290ec1",
-    "arn:aws:lambda:us-east-1:000000000000:runtime/python3.12/version/a1b2c3d4e5",
+    "arn:aws:lambda:us-east-1::runtime:3f2a9c1d3f2a9c1d3f2a9c1d3f2a9c1d3f2a9c1d3f2a9c1d3f2a9c1d3f2a9c1d",
 ];
 
 /// What a dispatched request answered.
@@ -390,7 +393,7 @@ struct Case {
 }
 
 /// The rows. Between them they cover the whole [`UPDATE_RUNTIME_ON_VALUES`] set, both
-/// [`RUNTIME_VERSION_ARNS`] forms, the documented `FunctionName` forms, addressing a
+/// [`RUNTIME_VERSION_ARNS`] versions, the documented `FunctionName` forms, addressing a
 /// version implicitly / by `Qualifier` / by a qualified name, and one, several or no
 /// calls at all.
 fn cases() -> Vec<Case> {
@@ -435,7 +438,7 @@ fn cases() -> Vec<Case> {
             }],
             expected: ("FunctionUpdate", None),
         },
-        // Manual pins a runtime version, in the first pattern branch, addressed by the
+        // Manual pins a runtime version, addressed by the
         // documented partial ARN.
         Case {
             name: "Manual pins a runtime version ARN, addressed by a partial arn",
@@ -450,7 +453,7 @@ fn cases() -> Vec<Case> {
             }],
             expected: (MANUAL, Some(RUNTIME_VERSION_ARNS[0])),
         },
-        // Several calls, ending on the second pattern branch: the last one wins, and
+        // Several calls, ending on the second runtime version: the last one wins, and
         // the ARN it pinned replaces the one before it.
         Case {
             name: "several calls end on the latest Manual runtime version",

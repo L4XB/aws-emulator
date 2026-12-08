@@ -705,6 +705,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "The capacity provider configuration for the function" names a capacity provider
+        // of this account, whose compute the function would run on, so the reference this
+        // update would store is RESOLVED before anything is applied: a provider this
+        // account holds nothing under describes a placement that could never be made, and
+        // the update is refused with the provider's own not-found sentence rather than
+        // leaving the function naming nothing — the same reading `CreateFunction` makes of
+        // the member (see [`crate::state::absent_capacity_provider_refusal`]).
+        if let Some(message) = crate::state::absent_capacity_provider_refusal(
+            &store,
+            input.capacity_provider_config.as_ref(),
+        ) {
+            return Err(resource_not_found(message));
+        }
+
         let record = store
             .functions
             .get_mut(&reference.name)
@@ -1118,12 +1132,17 @@ fn invalid_parameter(message: String) -> UpdateFunctionConfigurationError {
 
 /// The modelled 404 this operation answers a `FunctionName` it holds no record of with.
 fn not_found(region: &str, name: &str) -> UpdateFunctionConfigurationError {
+    resource_not_found(format!(
+        "Function not found: {}",
+        crate::state::function_arn(region, name)
+    ))
+}
+
+/// The modelled 404 this operation answers a reference it resolves no resource for with.
+fn resource_not_found(message: String) -> UpdateFunctionConfigurationError {
     UpdateFunctionConfigurationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         r#type: None,
-        message: Some(format!(
-            "Function not found: {}",
-            crate::state::function_arn(region, name)
-        )),
+        message: Some(message),
     })
     .into()
 }

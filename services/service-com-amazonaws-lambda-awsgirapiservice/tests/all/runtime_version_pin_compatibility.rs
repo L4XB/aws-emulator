@@ -5,9 +5,11 @@
 //!
 //! RULE: a runtime version is a BUILD of ONE managed runtime, so the two readings of it agree
 //! on which runtime it belongs to. `PutRuntimeManagementConfig` with `UpdateRuntimeOn`
-//! `Manual` resolves the `RuntimeVersionArn` it is offered to the runtime that version is a
-//! build of and refuses — HTTP 400 `InvalidParameterValueException`, persisting nothing — one
-//! that is not the runtime the addressed version is configured with; and the record that opens
+//! `Manual` resolves the `RuntimeVersionArn` it is offered — first to a runtime version this
+//! service serves at all, then to the runtime that version is a build of — and refuses —
+//! HTTP 400 `InvalidParameterValueException`, persisting nothing — a reference that names no
+//! served version, and one that is a build of another runtime than the addressed version is
+//! configured with; and the record that opens
 //! a new execution environment's log names the BUILD of the function's runtime
 //! (`<family>:<line>.v<build>`) beside the ARN of that same version, rather than the runtime
 //! identifier.
@@ -15,8 +17,8 @@
 //! The rows differ along what the rule generalises over: which runtime the function is
 //! configured with (python, node and java functions, so no row is keyed to one language),
 //! which runtime the offered version belongs to (the function's own, another one, and no
-//! runtime at all), which of the two forms the model's `RuntimeVersionArn` pattern admits the
-//! ARN is written in, and — for the environment's own record — which engine ran it.
+//! runtime at all), whether the reference names a runtime version this service serves at all,
+//! and — for the environment's own record — which engine ran it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -144,15 +146,28 @@ async fn get_runtime_management(router: &MultiServiceRouter, name: &str) -> Answ
 #[derive(Clone, Copy, Debug)]
 enum ArnForm {
     /// `arn:<partition>:lambda:<region>::runtime:<id>`, the version as this account reports it
-    /// for a function on that runtime — the first branch of the member's pattern.
+    /// for a function on that runtime — the first branch of the member's pattern, and the one
+    /// form Lambda publishes a runtime version in.
     Reported,
     /// `arn:<partition>:lambda:<region>:<account>:runtime/<name>/version/<version>`, the second
-    /// branch, which names the runtime in the path itself.
+    /// branch, which names a version of a CUSTOMER-MANAGED runtime: this service holds no
+    /// registry of those, so the reference resolves to nothing whichever runtime it names.
     Path,
 }
 
+/// What a row's pin earns.
+#[derive(Clone, Copy, Debug)]
+enum Outcome {
+    /// The pin is stored and reported back.
+    Stored,
+    /// Refused: the version is a build of another runtime than the function's.
+    Incompatible,
+    /// Refused: the reference names no runtime version this service serves.
+    Unresolvable,
+}
+
 /// One pin: the runtime the function is configured with, the runtime the offered version
-/// belongs to, how the ARN is written, and whether the pin holds.
+/// belongs to, how the ARN is written, and what the pin earns.
 struct Pin {
     case: &'static str,
     /// The runtime the function under test is created with.
@@ -160,8 +175,7 @@ struct Pin {
     /// The runtime whose version is offered, or `None` for an ARN that is no runtime's version.
     offered: Option<&'static str>,
     form: ArnForm,
-    /// Whether the pin is stored, rather than refused.
-    accepted: bool,
+    outcome: Outcome,
 }
 
 /// The rows. Between them they cover the function's own version and another runtime's, three
@@ -173,48 +187,49 @@ fn pins() -> Vec<Pin> {
             runtime: PYTHON_RUNTIME,
             offered: Some(PYTHON_RUNTIME),
             form: ArnForm::Reported,
-            accepted: true,
+            outcome: Outcome::Stored,
         },
         Pin {
             case: "a python function pinned to a node runtime's version",
             runtime: PYTHON_RUNTIME,
             offered: Some(NODE_RUNTIME),
             form: ArnForm::Reported,
-            accepted: false,
+            outcome: Outcome::Incompatible,
         },
         Pin {
             case: "a node function pinned to a java runtime's version",
             runtime: NODE_RUNTIME,
             offered: Some(JAVA_RUNTIME),
             form: ArnForm::Reported,
-            accepted: false,
+            outcome: Outcome::Incompatible,
         },
         Pin {
-            case: "a java function pinned to its own runtime version in the path form",
+            case: "a java function pinned to its own runtime in the account-scoped form",
             runtime: JAVA_RUNTIME,
             offered: Some(JAVA_RUNTIME),
             form: ArnForm::Path,
-            accepted: true,
+            outcome: Outcome::Unresolvable,
         },
         Pin {
-            case: "a java function pinned to a python runtime's version in the path form",
+            case: "a java function pinned to a python runtime in the account-scoped form",
             runtime: JAVA_RUNTIME,
             offered: Some(PYTHON_RUNTIME),
             form: ArnForm::Path,
-            accepted: false,
+            outcome: Outcome::Unresolvable,
         },
         Pin {
             case: "a python function pinned to a version that is no runtime's",
             runtime: PYTHON_RUNTIME,
             offered: None,
             form: ArnForm::Reported,
-            accepted: true,
+            outcome: Outcome::Stored,
         },
     ]
 }
 
-/// RULE: a `Manual` pin is refused unless the runtime version it names is a build of the
-/// runtime the addressed version is configured with, and a refused pin stores nothing.
+/// RULE: a `Manual` pin is refused unless the reference names a runtime version this service
+/// serves AND that version is a build of the runtime the addressed version is configured
+/// with, and a refused pin stores nothing.
 #[tokio::test]
 async fn a_manual_pin_is_refused_unless_the_version_is_a_build_of_the_functions_runtime() {
     for (index, row) in pins().iter().enumerate() {
@@ -225,7 +240,8 @@ async fn a_manual_pin_is_refused_unless_the_version_is_a_build_of_the_functions_
         given_function(&router, case, &name, row.runtime).await;
         // The version OFFERED, written in the form the row asks for: the reported form is the
         // ARN this account reports for a function on that runtime, read back off a function of
-        // its own rather than spelled here, and the path form names the runtime itself.
+        // its own rather than spelled here, and the account-scoped form names a version of a
+        // customer-managed runtime of this account.
         let offered = match (row.offered, row.form) {
             (Some(runtime), ArnForm::Reported) => {
                 let holder = format!("runtime-holder-{index}");
@@ -243,7 +259,7 @@ async fn a_manual_pin_is_refused_unless_the_version_is_a_build_of_the_functions_
         };
 
         let written = put_runtime_management(&router, &name, MANUAL, Some(&offered)).await;
-        if row.accepted {
+        if matches!(row.outcome, Outcome::Stored) {
             assert_eq!(
                 written.status,
                 200,
@@ -276,11 +292,18 @@ async fn a_manual_pin_is_refused_unless_the_version_is_a_build_of_the_functions_
             "case {case:?}: expected {INVALID_PARAMETER}, got {}",
             written.text()
         );
-        let expected = format!(
-            "Runtime version ARN ({offered}) is not compatible with your function's runtime \
-             ({}).",
-            row.runtime
-        );
+        let expected = match row.outcome {
+            Outcome::Stored => unreachable!("a stored pin is answered above"),
+            Outcome::Incompatible => format!(
+                "Runtime version ARN ({offered}) is not compatible with your function's runtime \
+                 ({}).",
+                row.runtime
+            ),
+            Outcome::Unresolvable => format!(
+                "Invalid runtime version ARN ({offered}). Check the runtime version ARN and \
+                 retry the request."
+            ),
+        };
         assert_eq!(
             refusal_message(&written),
             Some(expected.clone()),

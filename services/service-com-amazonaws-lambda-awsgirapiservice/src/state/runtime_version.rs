@@ -15,8 +15,19 @@
 //! ([`runtime_named_by_version_arn`]): the runtime an offered `RuntimeVersionArn` is a build
 //! of is what decides whether a function may be pinned to it at all, which is the one
 //! compatibility judgement `PutRuntimeManagementConfig` makes.
+//!
+//! Resolution also decides whether an offered reference names a runtime version THIS SERVICE
+//! SERVES at all ([`runtime_version_is_served`]): the versions it serves are the builds of the
+//! managed runtimes, published account-less in one Region, and a reference of the
+//! account-scoped form names a version of a CUSTOMER-MANAGED runtime
+//! (`FunctionRuntimeConfig$RuntimeArn`'s `…:<account>:runtime/<name>` resource), which this
+//! service holds no registry of and therefore resolves to nothing.
 
 use sha2::Digest as _;
+
+/// The partition every ARN this emulator mints carries, which is the partition a runtime
+/// version it publishes belongs to.
+const SERVED_PARTITION: &str = "aws";
 
 /// The ARN of the managed runtime version a function is pinned to:
 /// `arn:aws:lambda:<region>::runtime:<digest>`, the first form the model's
@@ -30,7 +41,8 @@ use sha2::Digest as _;
 #[must_use]
 pub fn runtime_version_arn(region: &str, runtime: &str) -> String {
     format!(
-        "arn:aws:lambda:{region}::runtime:{}",
+        "arn:{SERVED_PARTITION}:{}:{region}::{RUNTIME_VERSION_RESOURCE_TYPE}{DIGEST_SEPARATOR}{}",
+        super::ARN_NAMESPACE,
         runtime_version_digest(runtime)
     )
 }
@@ -46,17 +58,22 @@ pub fn runtime_version_digest(runtime: &str) -> String {
     ::hex::encode(sha2::Sha256::digest(runtime.as_bytes()))
 }
 
-/// How the resource of the SECOND form the `RuntimeVersionArn` pattern admits opens:
-/// `arn:<partition>:lambda:<region>:<account>:runtime/<name>/version/<version>`, which names
-/// the runtime it is a version OF in the path itself.
-const RUNTIME_PATH_PREFIX: &str = ":runtime/";
+/// The ARN resource TYPE both forms the model's `RuntimeVersionArn` pattern admits carry:
+/// `…::runtime:<digest>` for a managed runtime's published version, and
+/// `…:<account>:runtime/<name>/version/<version>` for a version of a customer-managed
+/// runtime.
+const RUNTIME_VERSION_RESOURCE_TYPE: &str = "runtime";
+
+/// What separates that resource type from the DIGEST in the form Lambda publishes a managed
+/// runtime's version under.
+const DIGEST_SEPARATOR: &str = ":";
+
+/// What separates it from the runtime NAME in the account-scoped form, which names the
+/// runtime it is a version OF in the path itself.
+const PATH_SEPARATOR: &str = "/";
 
 /// What separates that path's runtime name from the version under it.
 const RUNTIME_PATH_VERSION_INFIX: &str = "/version/";
-
-/// How the resource of the FIRST form opens: `arn:<partition>:lambda:<region>::runtime:<id>`,
-/// whose id is the digest above.
-const RUNTIME_DIGEST_PREFIX: &str = ":runtime:";
 
 /// The runtime identifier the runtime version `arn` is a build OF, or `None` for an ARN this
 /// account holds no runtime version under.
@@ -66,17 +83,93 @@ const RUNTIME_DIGEST_PREFIX: &str = ":runtime:";
 /// runtime's version ARN carries ([`runtime_version_digest`]), over the runtimes the model's
 /// own `Runtime` enum declares. A runtime version this emulator mints for no runtime at all
 /// names none, which is all that can be said about it.
+///
+/// The value is UNTRUSTED request text, so its fields come from the crate's ONE shared ARN
+/// parse (`service_common::arn`) and the resource is only ever split and compared: nothing
+/// here indexes, slices or does arithmetic on it.
 #[must_use]
 pub fn runtime_named_by_version_arn(arn: &str) -> Option<String> {
-    if let Some((_, path)) = arn.split_once(RUNTIME_PATH_PREFIX) {
+    let resource = runtime_version_resource(arn)?;
+    if let Some(path) = resource.strip_prefix(PATH_SEPARATOR) {
         let (name, _version) = path.split_once(RUNTIME_PATH_VERSION_INFIX)?;
         return (!name.is_empty()).then(|| name.to_string());
     }
-    let (_, digest) = arn.split_once(RUNTIME_DIGEST_PREFIX)?;
+    let digest = resource.strip_prefix(DIGEST_SEPARATOR)?;
     crate::ops::RUNTIME_VALUES
         .iter()
         .find(|runtime| runtime_version_digest(runtime) == digest)
         .map(|runtime| (*runtime).to_string())
+}
+
+/// What `arn` writes AFTER the runtime-version resource type — the separator and everything
+/// under it — or `None` when `arn` is no runtime-version ARN of this service at all.
+fn runtime_version_resource(arn: &str) -> Option<&str> {
+    ::service_common::arn::parse_of(arn, super::ARN_NAMESPACE)?
+        .resource
+        .strip_prefix(RUNTIME_VERSION_RESOURCE_TYPE)
+}
+
+/// How many hexadecimal digits the digest a published runtime version's ARN carries is
+/// written in: the whole SHA-256 of the build ([`runtime_version_digest`]), which is the
+/// width this service mints one at and the width AWS publishes one at.
+const DIGEST_HEX_DIGITS: usize = 64;
+
+/// Whether `arn` names a runtime version this service SERVES in `region` — the one question
+/// that decides whether a caller may pin a function to it.
+///
+/// A runtime version is a build Lambda itself publishes, addressed by the ARN Lambda mints
+/// for it: the partition's `lambda` namespace, the Region the build is published in, NO
+/// account — the version belongs to the service rather than to a caller's account — and the
+/// build's digest as its resource ([`runtime_version_arn`]). So a reference is served when it
+/// is that ARN in the Region the version addressed by the call lives in, and nothing else is:
+///
+/// * the account-scoped `runtime/<name>/version/<version>` form the member's pattern also
+///   admits names a version of a CUSTOMER-MANAGED runtime (`FunctionRuntimeConfig$RuntimeArn`
+///   is the ARN of one), which is a resource of an account; this service holds no registry of
+///   those, so no such reference resolves to a version it could run;
+/// * a reference naming another Region names a version published there, which is not one this
+///   Region serves;
+/// * a resource that is no runtime-version digest names no build.
+///
+/// The width of the digest is the one this service mints ([`DIGEST_HEX_DIGITS`] lowercase
+/// hexadecimal digits); WHICH builds exist is not something an emulator can enumerate, so a
+/// well-formed published reference of this Region is served.
+#[must_use]
+pub fn runtime_version_is_served(arn: &str, region: &str) -> bool {
+    let Some(parsed) = ::service_common::arn::parse_of(arn, super::ARN_NAMESPACE) else {
+        return false;
+    };
+    if parsed.partition != SERVED_PARTITION || parsed.region != region || !parsed.account.is_empty()
+    {
+        return false;
+    }
+    parsed
+        .resource
+        .strip_prefix(RUNTIME_VERSION_RESOURCE_TYPE)
+        .and_then(|resource| resource.strip_prefix(DIGEST_SEPARATOR))
+        .is_some_and(is_version_digest)
+}
+
+/// Whether `digest` is the digest of a runtime build: the SHA-256 this service writes a
+/// version's ARN with, in lowercase hexadecimal.
+fn is_version_digest(digest: &str) -> bool {
+    digest.len() == DIGEST_HEX_DIGITS
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+/// The refusal a `RuntimeVersionArn` that names no runtime version this service serves gets
+/// ([`runtime_version_is_served`]).
+///
+/// Fixed text whose one variable part is the rejected reference, echoed exactly as the request
+/// spelled it, followed by what the caller has to do about it.
+#[must_use]
+pub fn invalid_runtime_version_arn_message(runtime_version_arn: &str) -> String {
+    format!(
+        "Invalid runtime version ARN ({runtime_version_arn}). Check the runtime version ARN \
+         and retry the request."
+    )
 }
 
 /// What a runtime version's build NUMBER is written after, as AWS publishes one: a version of
@@ -161,6 +254,119 @@ pub fn incompatible_runtime_version_message(runtime_version_arn: &str, runtime: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Region the rows below are read in.
+    const REGION: &str = "us-east-1";
+
+    /// A reference this service SERVES is the ARN it publishes a version of a managed runtime
+    /// under, in the Region the call addresses; every other shape the member's pattern admits
+    /// names a version it does not serve.
+    ///
+    /// The rows differ along what the rule generalises over: the form (published and
+    /// account-scoped), the Region, the partition, the account field, the resource type and
+    /// the width and alphabet of the digest. The published rows are the ARN this module mints
+    /// for each runtime the model declares, so no row is keyed to one runtime.
+    #[test]
+    fn only_a_version_this_region_publishes_is_served() {
+        for runtime in crate::ops::RUNTIME_VALUES {
+            let arn = runtime_version_arn(REGION, runtime);
+            assert!(
+                runtime_version_is_served(&arn, REGION),
+                "case {runtime:?}: expected the published ARN {arn:?} to be served"
+            );
+            // The same version, as another Region publishes it: not a version of this one.
+            let elsewhere = runtime_version_arn("eu-west-2", runtime);
+            assert!(
+                !runtime_version_is_served(&elsewhere, REGION),
+                "case {runtime:?}: expected {elsewhere:?} not to be served in {REGION}"
+            );
+            // The account-scoped form names a version of a customer-managed runtime, which
+            // this service holds no registry of.
+            let path =
+                format!("arn:aws:lambda:{REGION}:000000000000:runtime/{runtime}/version/1");
+            assert!(
+                !runtime_version_is_served(&path, REGION),
+                "case {runtime:?}: expected the account-scoped {path:?} not to be served"
+            );
+        }
+
+        let digest = runtime_version_digest("python3.12");
+        // (the case, the reference, whether this Region serves it)
+        let cases: Vec<(&str, String, bool)> = vec![
+            (
+                "the published form",
+                format!("arn:aws:lambda:{REGION}::runtime:{digest}"),
+                true,
+            ),
+            (
+                "a digest no runtime of this emulator is",
+                format!("arn:aws:lambda:{REGION}::runtime:{}", "0".repeat(DIGEST_HEX_DIGITS)),
+                true,
+            ),
+            (
+                "another partition's version",
+                format!("arn:aws-us-gov:lambda:{REGION}::runtime:{digest}"),
+                false,
+            ),
+            (
+                "an account-scoped reference",
+                format!("arn:aws:lambda:{REGION}:000000000000:runtime:{digest}"),
+                false,
+            ),
+            (
+                "a digest one digit short",
+                format!("arn:aws:lambda:{REGION}::runtime:{}", &digest[..digest.len() - 1]),
+                false,
+            ),
+            (
+                "a digest one digit long",
+                format!("arn:aws:lambda:{REGION}::runtime:{digest}0"),
+                false,
+            ),
+            (
+                "a digest in upper case",
+                format!("arn:aws:lambda:{REGION}::runtime:{}", digest.to_uppercase()),
+                false,
+            ),
+            (
+                "a resource that is no digest",
+                format!("arn:aws:lambda:{REGION}::runtime:latest"),
+                false,
+            ),
+            (
+                "another resource type of this service",
+                format!("arn:aws:lambda:{REGION}::function:probe"),
+                false,
+            ),
+            (
+                "another vendor's resource",
+                format!("arn:aws:greengrass:{REGION}::runtime:{digest}"),
+                false,
+            ),
+            ("no ARN at all", digest.clone(), false),
+            ("nothing at all", String::new(), false),
+        ];
+        for (case, reference, expected) in cases {
+            let actual = runtime_version_is_served(&reference, REGION);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} ({reference:?}): expected served {expected}, got {actual}"
+            );
+        }
+    }
+
+    /// The digest a published version's ARN carries is written at the width this module
+    /// admits, so what is minted is what is served.
+    #[test]
+    fn a_minted_digest_is_as_wide_as_an_admitted_one() {
+        for runtime in crate::ops::RUNTIME_VALUES {
+            let digest = runtime_version_digest(runtime);
+            assert!(
+                is_version_digest(&digest),
+                "case {runtime:?}: expected the minted digest {digest:?} to be an admitted one"
+            );
+        }
+    }
 
     /// A runtime version ARN this emulator mints for a runtime resolves BACK to that runtime,
     /// in both forms the model's `RuntimeVersionArn` pattern admits, and an ARN that is no

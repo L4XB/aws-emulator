@@ -66,13 +66,15 @@ const MANUAL: &str = "Manual";
 /// FunctionUpdate`.
 const UPDATE_RUNTIME_ON_VALUES: &[&str] = &["Auto", "Manual", "FunctionUpdate"];
 
-/// One runtime version ARN per branch of the `RuntimeVersionArn` pattern, from
-/// `smithy_query(query="shape", shape="RuntimeVersionArn")`:
-/// `arn:<partition>:lambda:<region>::runtime:<id>` and
-/// `arn:<partition>:lambda:<region>:<account>:runtime/<name>/version/<version>`.
+/// Two runtime versions as this Region publishes them, which is the one form Lambda serves
+/// a runtime version in: `arn:<partition>:lambda:<region>::runtime:<digest>`, the first
+/// branch of the `RuntimeVersionArn` pattern (`smithy_query(query="shape",
+/// shape="RuntimeVersionArn")`). Its second branch names a version of a customer-managed
+/// runtime, which this service resolves nothing for — `runtime_version_reference.rs` pins
+/// that refusal; the rows here are about the update window a stored configuration opens.
 const RUNTIME_VERSION_ARNS: &[&str] = &[
     "arn:aws:lambda:us-east-1::runtime:8eeff65f6809a3ce81507fe733fe09b835899b99481ba22fd75b5a7338290ec1",
-    "arn:aws:lambda:us-east-1:000000000000:runtime/python3.12/version/a1b2c3d4e5",
+    "arn:aws:lambda:us-east-1::runtime:3f2a9c1d3f2a9c1d3f2a9c1d3f2a9c1d3f2a9c1d3f2a9c1d3f2a9c1d3f2a9c1d",
 ];
 
 /// Lambda's sentence for the manual mode without the runtime version ARN that mode
@@ -546,8 +548,8 @@ async fn a_modification_is_refused_while_an_update_of_the_function_is_in_flight(
 
 #[tokio::test]
 async fn an_accepted_runtime_management_write_puts_the_function_in_flight() {
-    // One row per modelled mode, and one per branch of the `RuntimeVersionArn` pattern
-    // for the mode that pins one: whichever configuration is stored, storing it is an
+    // One row per modelled mode, and one per runtime version this Region publishes for the
+    // mode that pins one: whichever configuration is stored, storing it is an
     // update of the function.
     let writes: Vec<(&str, Option<&str>)> = vec![
         ("Auto", None),

@@ -885,6 +885,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "The capacity provider configuration for the function" names a capacity provider
+        // of this account, whose compute the function would run on, so the reference is
+        // RESOLVED before the function is created: a provider this account holds nothing
+        // under describes a placement that could never be made, and the create is refused
+        // with the provider's own not-found sentence rather than storing a function that
+        // names nothing (see [`crate::state::absent_capacity_provider_refusal`]).
+        if let Some(message) = crate::state::absent_capacity_provider_refusal(
+            &store,
+            input.capacity_provider_config.as_ref(),
+        ) {
+            return Err(CreateFunctionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    r#type: None,
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // The size and the digest of the package this create stored, read by the one
         // reading both operations that store a package share
         // (`crate::state::package_code_identity`): the bytes of an uploaded archive, or

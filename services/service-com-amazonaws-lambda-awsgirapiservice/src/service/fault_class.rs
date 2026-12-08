@@ -174,6 +174,17 @@ const NAMES_NO_CLASS: &[NamesNoClass] = &[
         operation: "ListVersionsByFunction",
         shape: "InvalidParameterValueException",
     },
+    // The PARAMETER refusal of `PutRuntimeManagementConfig`, recorded with its message alone
+    // (corpus `simparity-wire-aws-v1`, fixture `lambda-runtime-version-arn-pattern`, step
+    // `task#6`, where a `RuntimeVersionArn` naming no runtime version the service serves is
+    // answered `400 InvalidParameterValueException` with no `Type` member at all). The
+    // sibling runtime-management operation answers no such refusal, and the same shape raised
+    // by the other function-configuration operations IS recorded with the member, which is
+    // why this row names this operation alone.
+    NamesNoClass {
+        operation: "PutRuntimeManagementConfig",
+        shape: "InvalidParameterValueException",
+    },
     // The PARAMETER refusal of `InvokeWithResponseStream`, recorded with its message alone
     // (corpus `simparity-wire-aws-v1`, fixture
     // `invoke-stream-tenant-id-length-bounds-on-isolated-function`, step `task#7`, where a

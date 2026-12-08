@@ -71,6 +71,49 @@ pub fn parse_capacity_provider_name(value: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The capacity provider a `CapacityProviderConfig` names.
+///
+/// `CapacityProviderConfig` carries exactly one
+/// `LambdaManagedInstancesCapacityProviderConfig`, whose required `CapacityProviderArn` is
+/// the reference, so this is the one place that reads it — out of a request's member here,
+/// and out of a stored configuration through [`super::configured_capacity_provider`].
+#[must_use]
+pub fn capacity_provider_reference(config: &super::CapacityProviderConfig) -> &str {
+    config
+        .lambda_managed_instances_capacity_provider_config
+        .capacity_provider_arn
+        .as_str()
+}
+
+/// Why a request that configures a function to run on `capacity_provider_config` cannot be
+/// served: the provider it names is not one this account holds. `None` when it names one, and
+/// for a request that configures no provider at all.
+///
+/// A `CapacityProviderArn` is a REFERENCE to a resource of this account — the model marks the
+/// member as one (`CapacityProviderArn`'s `arnReference` names
+/// `AWS::Lambda::CapacityProvider`) — so a function that names it runs on that provider's
+/// compute. A reference the account holds nothing under describes a placement that could
+/// never be made, so the write is refused with the provider's own not-found sentence
+/// ([`capacity_provider_not_found_message`], stating the reference the REQUEST carried) and
+/// nothing is stored. It is the one reading both write paths that accept the member — the
+/// create and the configuration update — share.
+///
+/// The provider is the one this account holds under the ARN the request named: the ARN this
+/// service minted for it ([`capacity_provider_arn`]) is compared with the reference, so a
+/// reference naming the right provider name in another Region, another account or another
+/// partition names no provider of this one.
+#[must_use]
+pub fn absent_capacity_provider_refusal(
+    store: &super::ComAmazonawsLambdaAwsgirapiserviceState,
+    capacity_provider_config: Option<&super::CapacityProviderConfig>,
+) -> Option<String> {
+    let reference = capacity_provider_reference(capacity_provider_config?);
+    let held = parse_capacity_provider_name(reference)
+        .and_then(|name| store.capacity_providers.get(&name))
+        .is_some_and(|record| record.arn == reference);
+    (!held).then(|| capacity_provider_not_found_message(reference))
+}
+
 /// The ARN an operation addressed at the provider `capacity_provider_name` names, which is
 /// the resource IAM's decision about that call is made on
 /// ([`crate::state::authorize_caller`]).

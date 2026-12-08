@@ -228,9 +228,9 @@ pub const ARN_NAMESPACE: &str = "lambda";
 /// function slice the tagging surface reaches them through.
 pub mod capacity_provider;
 pub use capacity_provider::{
-    capacity_provider_arn, capacity_provider_invocation_refusal, capacity_provider_name_message,
-    parse_capacity_provider_name, CapacityProviderInvocationRefusal,
-    CAPACITY_PROVIDER_RESOURCE_TYPE,
+    absent_capacity_provider_refusal, capacity_provider_arn, capacity_provider_invocation_refusal,
+    capacity_provider_name_message, capacity_provider_reference, parse_capacity_provider_name,
+    CapacityProviderInvocationRefusal, CAPACITY_PROVIDER_RESOURCE_TYPE,
 };
 
 /// The configuration a capacity provider RUNS UNDER — the values a request stated and
@@ -538,8 +538,9 @@ pub use invocation_client_context::{
 /// store that holds it, stay in this module.
 pub mod runtime_version;
 pub use runtime_version::{
-    incompatible_runtime_version_message, runtime_build, runtime_named_by_version_arn,
-    runtime_version_arn, runtime_version_digest,
+    incompatible_runtime_version_message, invalid_runtime_version_arn_message, runtime_build,
+    runtime_named_by_version_arn, runtime_version_arn, runtime_version_digest,
+    runtime_version_is_served,
 };
 
 /// WHERE a function's invocations are logged and IN WHICH FORM — the one reading of
@@ -3468,12 +3469,10 @@ pub fn layer_arn(region: &str, name: &str) -> String {
 /// is the reference, so this is the one place that reads it.
 #[must_use]
 pub fn configured_capacity_provider(config: &FunctionConfig) -> Option<&str> {
-    config.capacity_provider_config.as_ref().map(|capacity| {
-        capacity
-            .lambda_managed_instances_capacity_provider_config
-            .capacity_provider_arn
-            .as_str()
-    })
+    config
+        .capacity_provider_config
+        .as_ref()
+        .map(capacity_provider_reference)
 }
 
 /// Resolve a `CapacityProviderName` (in either of its documented forms) to one stored

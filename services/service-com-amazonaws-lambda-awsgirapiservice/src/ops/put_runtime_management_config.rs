@@ -13,7 +13,12 @@
 //! otherwise null is returned". So a `Manual` mode naming no runtime version, and any
 //! other mode naming one, each describe no single configuration and are refused with
 //! this operation's own `InvalidParameterValueException` ("One of the parameters in the
-//! request is not valid") before any record is written. A `Manual` mode naming a runtime
+//! request is not valid") before any record is written. A `RuntimeVersionArn` that names no
+//! runtime version this service SERVES is refused the same way, with the service's own
+//! sentence for a reference it cannot resolve
+//! ([`crate::state::runtime_version_is_served`]): a runtime version is a build Lambda
+//! publishes, so a pin is a reference to be resolved rather than text to keep. A `Manual`
+//! mode naming a runtime
 //! version of ANOTHER runtime than the function's own is refused the same way, and for the
 //! same reason: a runtime version is a build of one managed runtime, so a version the
 //! function's runtime is not a build of could not run it
@@ -297,6 +302,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+
+        // A runtime version is a BUILD Lambda itself publishes, so a `RuntimeVersionArn`
+        // is a reference to be RESOLVED rather than text to keep: one that names no
+        // runtime version this service serves — the account-scoped form the member's
+        // pattern also admits names a version of a customer-managed runtime, and a
+        // published reference of another Region names a version published there — is
+        // refused before anything is stored, rather than left on the function as a pin
+        // nothing can be deployed from (`crate::state::runtime_version_is_served`).
+        if let Some(offered) = input.runtime_version_arn.as_deref() {
+            if !crate::state::runtime_version_is_served(offered, &region) {
+                return Err(
+                    PutRuntimeManagementConfigErrorModeled::InvalidParameterValueException(
+                        InvalidParameterValueException {
+                            r#type: None,
+                            message: Some(
+                                crate::state::invalid_runtime_version_arn_message(offered),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
         }
 
         // A runtime version is a BUILD of ONE managed runtime, so a version of another

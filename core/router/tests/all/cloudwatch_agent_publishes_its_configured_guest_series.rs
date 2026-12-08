@@ -104,7 +104,7 @@ const COLLECTION_INTERVAL: u64 = 10;
 /// The period a `GetMetricStatistics` read below asks for: "must be … a multiple of 60"
 /// (`GetMetricStatisticsInput$Period`), which is the granularity a regular-resolution datapoint
 /// is stored at.
-const PERIOD_SECONDS: i64 = 60;
+pub(crate) const PERIOD_SECONDS: i64 = 60;
 
 /// How long a case is given for a condition another component's clock owes.
 ///
@@ -264,7 +264,7 @@ fn ssm_ok(
 }
 
 /// One CloudWatch operation over its JSON wire that must be served.
-fn cloudwatch_ok(
+pub(crate) fn cloudwatch_ok(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     case: &str,
@@ -598,7 +598,7 @@ impl Sender {
 }
 
 /// Now, as the epoch seconds a CloudWatch read windows by.
-fn now_secs() -> f64 {
+pub(crate) fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |since| since.as_secs_f64())

@@ -22,6 +22,29 @@
 
 use super::*;
 
+/// The error codes that say NO service answered the call: no emulated service is registered
+/// for the request, or more than one claims it, so the emulator's own router refused it before
+/// any service saw it (`UnknownService` / `AmbiguousService`,
+/// `vendor/smithy-server-runtime`'s own refusals).
+///
+/// Only the router's own two, deliberately: a code a service could itself answer a create with
+/// says nothing about who answered it, and reading one of those as "nobody answered" would
+/// drop an identifier that WAS in force. Neither of these is a modelled error of any service
+/// — which is what [`super::issued_under_its_identity`] reads them for: a create no service
+/// answered was issued to nobody.
+pub(super) const UNANSWERED_CALL_CODES: [&str; 2] = [NO_SERVICE_REGISTERED, MORE_THAN_ONE_SERVICE];
+
+/// The codes that router answers when it will not serve the request itself.
+const NO_SERVICE_REGISTERED: &str = "UnknownService";
+const MORE_THAN_ONE_SERVICE: &str = "AmbiguousService";
+
+/// The code for a call no service of this emulator took, which is what a dispatch that answers
+/// nothing is reported under.
+const UNDISPATCHED_CALL: &str = "InternalFailure";
+
+/// The code for a request this module could not even render, which is likewise no answer.
+const UNBUILT_REQUEST: &str = "SerializationException";
+
 /// Call one awsJson operation of another emulated service in-process and read its
 /// answer document. `Err(refusal)` is the service's own refusal: its code, and the message
 /// it worded.
@@ -108,7 +131,7 @@ async fn call_json_rpc_as(
         return Err(denied);
     }
     let body = serde_json::to_vec(request).map_err(|error| Refusal {
-        code: "SerializationException".to_string(),
+        code: UNBUILT_REQUEST.to_string(),
         message: error.to_string(),
     })?;
     let headers = vec![
@@ -119,7 +142,7 @@ async fn call_json_rpc_as(
         dispatch(ctx, signing_name, region, "POST", "/", headers, body, &[])
             .await
             .map_err(|message| Refusal {
-                code: "InternalFailure".to_string(),
+                code: UNDISPATCHED_CALL.to_string(),
                 message,
             })?;
     let document: Value = serde_json::from_slice(&payload).unwrap_or(Value::Null);
@@ -160,7 +183,7 @@ pub(crate) async fn call_query_compatible_json_rpc(
         return Err(denied);
     }
     let body = serde_json::to_vec(request).map_err(|error| Refusal {
-        code: "SerializationException".to_string(),
+        code: UNBUILT_REQUEST.to_string(),
         message: error.to_string(),
     })?;
     let headers = vec![
@@ -180,7 +203,7 @@ pub(crate) async fn call_query_compatible_json_rpc(
     )
     .await
     .map_err(|message| Refusal {
-        code: "InternalFailure".to_string(),
+        code: UNDISPATCHED_CALL.to_string(),
         message,
     })?;
     let document: Value = serde_json::from_slice(&payload).unwrap_or(Value::Null);
@@ -332,7 +355,7 @@ async fn query(
     )
     .await
     .map_err(|message| Refusal {
-        code: "InternalFailure".to_string(),
+        code: UNDISPATCHED_CALL.to_string(),
         message,
     })?;
     let document = String::from_utf8_lossy(&payload).into_owned();
@@ -474,7 +497,7 @@ async fn rest_json(
 ) -> Result<Value, Refusal> {
     let payload = match body {
         Some(document) => serde_json::to_vec(document).map_err(|error| Refusal {
-            code: "SerializationException".to_string(),
+            code: UNBUILT_REQUEST.to_string(),
             message: error.to_string(),
         })?,
         None => Vec::new(),
@@ -485,7 +508,7 @@ async fn rest_json(
         dispatch(ctx, signing_name, region, method, uri, headers, payload, &[])
             .await
             .map_err(|message| Refusal {
-                code: "InternalFailure".to_string(),
+                code: UNDISPATCHED_CALL.to_string(),
                 message,
             })?;
     let document: Value = serde_json::from_slice(&answer).unwrap_or(Value::Null);
@@ -517,7 +540,7 @@ pub(crate) async fn call_rest_payload(
         dispatch(ctx, signing_name, region, method, uri, headers, payload, &[])
             .await
             .map_err(|message| Refusal {
-                code: "InternalFailure".to_string(),
+                code: UNDISPATCHED_CALL.to_string(),
                 message,
             })?;
     let document: Value = serde_json::from_slice(&answer).unwrap_or(Value::Null);
@@ -557,7 +580,7 @@ pub(crate) async fn call_rest_payload_reporting(
         dispatch(ctx, signing_name, region, method, uri, sent, payload, answered)
             .await
             .map_err(|message| Refusal {
-                code: "InternalFailure".to_string(),
+                code: UNDISPATCHED_CALL.to_string(),
                 message,
             })?;
     if (200..300).contains(&status) {
@@ -648,7 +671,7 @@ pub(crate) async fn call_rest_xml_named(
     )
     .await
     .map_err(|message| Refusal {
-        code: "InternalFailure".to_string(),
+        code: UNDISPATCHED_CALL.to_string(),
         message,
     })?;
     let document = String::from_utf8_lossy(&answer).into_owned();

@@ -1330,8 +1330,13 @@ impl ResourceTransition {
         }
     }
 
-    /// The transition a resource failed: as [`Self::finished`], with no identifier —
-    /// nothing was created, so there is no physical id to report.
+    /// The transition a resource failed: as [`Self::finished`], with no identifier — the
+    /// event names the physical INSTANCE of the resource, and a create that failed made none.
+    ///
+    /// The RECORD is the other reading, and the other member: a resource CloudFormation issued
+    /// a create for goes on reporting the identifier it issued that create under
+    /// ([`super::physical_resource_id`]), which is the handle a client auditing the failed
+    /// deployment has.
     fn failed(resource: &StoredResource, status: &str, reason: String) -> Self {
         Self {
             physical_resource_id: None,
@@ -3888,7 +3893,10 @@ pub async fn reconcile(
                 outcome
                     .transitions
                     .push(ResourceTransition::failed(&resource, reporting.failed, reason));
-                forget_uncreated_identity(&mut resource, reporting);
+                // The create was ISSUED, so the identifier CloudFormation issued it under
+                // stays on the record; what the refusal takes away is one the create's own
+                // answer would have had to establish ([`forget_unassigned_identity`]).
+                forget_unassigned_identity(&mut resource, reporting, &refusal);
                 outcome.resources.push(resource);
                 continue;
             }
@@ -4129,65 +4137,6 @@ pub async fn reconcile(
     // ([`super::stabilising`]).
     outcome.stabilising.extend(deleted.removing);
     outcome
-}
-
-/// Report NO instance on the cleanup events of a replaced resource whose identifier the
-/// REPLACEMENT KEPT.
-///
-/// `StackEvent$PhysicalResourceId` is "the name or unique identifier associated with the
-/// physical instance of the resource", so an event names the instance it is ABOUT. A
-/// replacement is created under an identifier of its own, and the cleanup of the resource it
-/// replaced names that resource; where the two carry ONE identifier — a child resource whose
-/// name moved to another parent, a name that is unique only inside one
-/// ([`super::physical_name::scope_of`]) — that identifier now names the resource the stack
-/// RECORDS, so naming it on the old half's event would name another resource's instance.
-/// Such an event names an empty one, exactly as the event that opens a create does
-/// ([`ResourceTransition::creating`]): the member is reported, and what it reports is that
-/// the event names no instance of its own.
-///
-/// Applied to the transitions of the walk that takes down what this deployment REPLACED
-/// ([`Policies::Replaced`]) and to no other, so a removal of a resource the deployment no
-/// longer declares — which the stack records nothing else under — still names what it took
-/// down. `recorded` is what the stack records after the deployment's own changes, which is
-/// the set the identifier would otherwise be read against.
-fn name_no_instance_where_the_identifier_was_kept(
-    transitions: &mut [ResourceTransition],
-    recorded: &[StoredResource],
-) {
-    for transition in transitions {
-        let kept = recorded.iter().any(|resource| {
-            resource.logical_id == transition.logical_id
-                && resource.resource_type == transition.resource_type
-                && Some(&resource.physical_resource_id) == transition.physical_resource_id.as_ref()
-        });
-        if kept {
-            transition.physical_resource_id = Some(String::new());
-        }
-    }
-}
-
-/// Forget the identifier the naming rules computed for a resource whose FIRST create never
-/// produced a physical instance.
-///
-/// `StackResource$PhysicalResourceId` is "the name or unique identifier associated with the
-/// physical instance of the resource", and a create that did not happen — one the owning
-/// service refused, one CloudFormation itself refused before asking anybody — made no such
-/// instance: the computed value was only a STAND-IN a reference was resolved against until the
-/// create answered ([`super::template::return_values`]), and nothing ever answered. The
-/// resource is therefore reported with NO identifier — which is exactly what its failed EVENT
-/// already reports ([`ResourceTransition::failed`]) — rather than with one that resolves to
-/// nothing in the service that would own it. That is also what tells a refused create apart
-/// from a resource that WAS created and then taken down by the rollback, which goes on
-/// reporting the identifier its create really had.
-///
-/// Only a FIRST create, judged by the status the resource's failure is reported under: a
-/// refused REPLACEMENT leaves the resource the stack already has in place, under the identity
-/// it really carries, and that identity is not this deployment's to forget.
-fn forget_uncreated_identity(resource: &mut StoredResource, reporting: Reporting) {
-    if reporting.failed != super::resource_status::CREATE_FAILED {
-        return;
-    }
-    resource.physical_resource_id.clear();
 }
 
 /// Record what an owning service already created: the resource exists there with the
@@ -4924,5 +4873,12 @@ mod handler_error_class_tests;
 /// Its own file so this one stays inside the length the build holds every file to; what the
 /// walk is judged by, what it reports back and the entry points that drive it are here.
 mod teardown_walk;
+
+/// Which PHYSICAL IDENTIFIER a deployment leaves on the record of a resource it could not
+/// carry through, and which identifier its events name ([`reported_identity`]). Its own file
+/// for the reason the teardown walk's is: this one stays inside the length the build holds
+/// every file to.
+mod reported_identity;
+use reported_identity::*;
 use teardown_walk::{DELETE_ATTEMPTS, delete_pass, replacement_policies_as_declared};
 pub use teardown_walk::unwind;

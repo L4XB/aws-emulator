@@ -4004,12 +4004,17 @@ impl ComAmazonawsCloudformationCloudformationState {
     }
 }
 
-/// A resource's `PhysicalResourceId`, which a resource that was never CREATED does not
-/// have.
+/// A resource's `PhysicalResourceId`, which a resource no identifier was ever in force for
+/// does not have.
 ///
-/// A resource whose create the service that owns it refused carries no identifier at all,
-/// and `StackResource$PhysicalResourceId` is optional, so it is reported ABSENT — an id
-/// nothing minted is what a client must never be handed.
+/// `StackResource$PhysicalResourceId` is optional, and a resource CloudFormation never issued a
+/// create for — and one whose identifier only the create's own answer could have established,
+/// which was refused — carries no identifier at all
+/// ([`provisioning`](crate::state::provisioning)'s own reading of that), so it is reported
+/// ABSENT: an id nothing minted is what a client must never be handed. Everything the record
+/// DOES carry an identifier for reports it for the whole of the resource's lifecycle, whatever
+/// `ResourceStatus` it is in — a failed create and the deletion a rollback made included, which
+/// is the only handle a client auditing that rollback has on the resource.
 pub fn physical_resource_id(resource: &StoredResource) -> Option<String> {
     (!resource.physical_resource_id.is_empty()).then(|| resource.physical_resource_id.clone())
 }

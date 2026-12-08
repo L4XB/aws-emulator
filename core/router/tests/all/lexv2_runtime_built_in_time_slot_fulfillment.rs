@@ -8,7 +8,8 @@
 //!
 //! RULE: a slot of a built-in type that NORMALIZES its values holds the reading
 //! that type makes of what was said — `Value$interpretedValue` is "the value that
-//! Amazon Lex V2 determines for the slot", with the candidate readings in
+//! Amazon Lex V2 determines for the slot", carried where the words name ONE reading
+//! and absent where they name several, with the candidate readings in
 //! `Value$resolvedValues` ("a list of values that Amazon Lex V2 determines are
 //! possible resolutions for the user input. The first value matches the
 //! interpretedValue") and the words themselves in `originalValue` — and for
@@ -31,7 +32,9 @@
 //! four the type publishes, so the suite is not about one of them), how it was said
 //! (the range word alone, with the words a user carries around it, and in another
 //! case), a clock reading that names one time rather than a range — which still
-//! reaches the same fulfilment — and words that are no value of the type at all.
+//! reaches the same fulfilment — an hour whose clock face reads two ways, which fills
+//! the slot with the candidates and no value determined from them, and words that are
+//! no value of the type at all.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -110,11 +113,25 @@ def handler(event, context):
 /// One row: what was said for the slot, and the reading the type makes of it — the
 /// interpreted value and the resolutions — or `None` for words that are no value of
 /// the type.
+///
+/// [`NO_INTERPRETED_VALUE`] is the interpreted value of a reading Amazon Lex V2
+/// determined no ONE value for: the slot is filled, and the member is absent.
 struct Row {
     case: &'static str,
     said: &'static str,
     due: Option<(&'static str, &'static [&'static str])>,
 }
+
+/// What a row states for a filled slot whose value carries NO `interpretedValue`.
+///
+/// `Value$interpretedValue` is "the value that Amazon Lex V2 determines for the slot",
+/// so words that name SEVERAL readings of a normalizing built-in type have none — the
+/// candidates alone are what that service answers, and the member is left out though the
+/// model marks it `@required`. That reading is the runtime crate's own
+/// (`state::built_in_slot_types`, whose `built_in_time_words` suite is the table for it),
+/// which this suite defers to for what a reading IS; what it adds is that such a value
+/// still fills the slot and so still reaches the fulfilment hook.
+const NO_INTERPRETED_VALUE: &str = "";
 
 /// The whole emulator over ONE engine, as `core/router/src/lib.rs` assembles it.
 fn build_router() -> MultiServiceRouter {
@@ -404,9 +421,13 @@ async fn a_time_answer_the_type_can_read_reaches_the_fulfilment_hook_with_its_re
             due: Some(("15:30", &["15:30"])),
         },
         Row {
+            // Two readings of one clock face, which is a value Amazon Lex V2 determined
+            // none of: the candidates fill the slot with no `interpretedValue` beside
+            // them ([`NO_INTERPRETED_VALUE`]), and the fulfilment pass follows all the
+            // same.
             case: "an hour the clock face reads two ways",
             said: "7",
-            due: Some(("07:00", &["07:00", "19:00"])),
+            due: Some((NO_INTERPRETED_VALUE, &["07:00", "19:00"])),
         },
         Row {
             // No range the type publishes, and nothing on the clock either.
@@ -490,16 +511,19 @@ async fn a_time_answer_the_type_can_read_reaches_the_fulfilment_hook_with_its_re
             panic!("case {case:?}: the echoed slot must be the JSON the hook wrote ({error}): {echoed}")
         });
         let handed = &echoed["value"];
+        // The member is reported exactly where a value was determined: a reading the type
+        // settled on carries it, and one it determined none of carries none at all.
+        let due_interpreted = (interpreted != NO_INTERPRETED_VALUE).then_some(interpreted);
         assert_eq!(
             (
                 handed["interpretedValue"].as_str(),
                 handed["originalValue"].as_str(),
                 handed["resolvedValues"].clone(),
             ),
-            (Some(interpreted), Some(row.said), json!(resolved)),
-            "case {case:?}: the hook must be handed the reading {interpreted:?} beside the \
-             words the user said, with the resolutions {resolved:?} interpreted value first, \
-             got {echoed}"
+            (due_interpreted, Some(row.said), json!(resolved)),
+            "case {case:?}: the hook must be handed the reading {due_interpreted:?} beside \
+             the words the user said, with the resolutions {resolved:?} interpreted value \
+             first, got {echoed}"
         );
 
         // ROUND TRIP: the value is the conversation's, so the turn and a read of

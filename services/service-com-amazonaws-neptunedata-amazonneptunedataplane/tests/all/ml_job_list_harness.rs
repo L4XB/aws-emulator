@@ -188,6 +188,8 @@ pub fn record(
         created_at,
         status: status.to_string(),
         output_location: Some(format!("s3://neptune-ml/{id}/")),
+        // A freshly minted job has had no cancel accepted for it.
+        cancel: None,
     }
 }
 

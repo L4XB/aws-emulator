@@ -922,6 +922,7 @@ fn seed_completed_job(engine: &engine::InMemoryEngine, kind: &str, job_id: &str)
         created_at: SystemTime::now(),
         status: ML_JOB_STATUS_COMPLETED.to_string(),
         output_location: Some(format!("s3://neptune-ml/{job_id}/")),
+        cancel: None,
     };
     match kind {
         "training" => held.ml.model_training_jobs.insert(job_id.to_string(), record),
@@ -1343,6 +1344,7 @@ async fn an_endpoint_for_a_job_that_has_not_finished_is_refused() {
             created_at: SystemTime::now(),
             status: "InProgress".to_string(),
             output_location: None,
+            cancel: None,
         },
     );
 

@@ -16,6 +16,15 @@
 //! be created for a job this engine really holds, which is exactly the lookup the 404 above
 //! comes from.
 //!
+//! A per-id job endpoint resolves its id in the registry of the job KIND its route names:
+//! `GetMLDataProcessingJob` and `CancelMLDataProcessingJob` in
+//! [`MlRegistry::data_processing_jobs`], the model-training pair in
+//! [`MlRegistry::model_training_jobs`] and the model-transform pair in
+//! [`MlRegistry::model_transform_jobs`]. A GET reports the record that registry holds, and a
+//! cancel stops the job it holds: the record remembers WHEN the stop it started falls due
+//! ([`MlJobCancellation`]), so a job a cancel has just stopped is reported as stopping and
+//! becomes stopped when that span has passed, with nothing sleeping for it.
+//!
 //! A job LIST reports its own registry the same way: `ListMLDataProcessingJobs` answers
 //! from [`MlRegistry::data_processing_jobs`] and `ListMLModelTrainingJobs` from
 //! [`MlRegistry::model_training_jobs`], both through [`ml_job_ids`], so the page a client
@@ -114,6 +123,23 @@ pub const ML_ENDPOINT_STATUS_IN_SERVICE: &str = "InService";
 /// COMPLETED model-training job".
 pub const ML_JOB_STATUS_COMPLETED: &str = "Completed";
 
+/// The other statuses a Neptune ML job reports under `MlResourceDefinition$status`: the
+/// SageMaker job statuses a job passes through. A cancel moves a job it stops from whatever
+/// it was running as to [`ML_JOB_STATUS_STOPPING`] and then to [`ML_JOB_STATUS_STOPPED`];
+/// [`ML_JOB_STATUS_FAILED`] is the other way a job can have ended.
+pub const ML_JOB_STATUS_STOPPING: &str = "Stopping";
+pub const ML_JOB_STATUS_STOPPED: &str = "Stopped";
+pub const ML_JOB_STATUS_FAILED: &str = "Failed";
+
+/// How long a job a cancel stopped stays [`ML_JOB_STATUS_STOPPING`] before it is
+/// [`ML_JOB_STATUS_STOPPED`].
+///
+/// A job is not stopped the instant the cancel returns: this is the span the clock owes that
+/// transition, and the record stores the instant it falls due rather than anything sleeping
+/// for it. A caller reading the job straight after cancelling it therefore sees it stopping,
+/// as it would against Neptune.
+pub const ML_JOB_CANCELLATION: Duration = Duration::from_secs(3);
+
 /// `CreateMLEndpointInput$instanceType`'s documented default — the member's own
 /// documentation states "The default is `ml.m5.xlarge`".
 pub const DEFAULT_ML_INSTANCE_TYPE: &str = "ml.m5.xlarge";
@@ -199,25 +225,91 @@ pub struct MlJobRecord {
     pub status: String,
     /// Where the job wrote what it produced, when it has.
     pub output_location: Option<String>,
+    /// When a cancel of this job was accepted, and when the stop it started falls due.
+    /// `None` while no cancel has been accepted for this job.
+    pub cancel: Option<MlJobCancellation>,
+}
+
+/// The cancellation of one ML job: when the stop it started falls due.
+#[derive(Debug, Clone, Copy)]
+pub struct MlJobCancellation {
+    /// When the job becomes [`ML_JOB_STATUS_STOPPED`]; until then it is
+    /// [`ML_JOB_STATUS_STOPPING`].
+    pub stopped_at: SystemTime,
 }
 
 impl MlJobRecord {
     /// Whether the job has finished, which is what an endpoint for it requires.
+    ///
+    /// A job a cancel has stopped has produced no model whatever status it was running as, so
+    /// it is not one an endpoint can serve.
     pub fn is_completed(&self) -> bool {
-        self.status.eq_ignore_ascii_case(ML_JOB_STATUS_COMPLETED)
+        self.cancel.is_none() && self.status.eq_ignore_ascii_case(ML_JOB_STATUS_COMPLETED)
+    }
+
+    /// The job's status as of `now`: the status the job is running as until a cancel is
+    /// accepted for it, then stopping until the span that stop takes has passed, and stopped
+    /// afterwards.
+    pub fn status_at(&self, now: SystemTime) -> String {
+        match self.cancel {
+            Some(cancel) if now < cancel.stopped_at => ML_JOB_STATUS_STOPPING.to_string(),
+            Some(_) => ML_JOB_STATUS_STOPPED.to_string(),
+            None => self.status.clone(),
+        }
+    }
+
+    /// Whether the job has reached a status it will not leave, which is what makes a cancel
+    /// of it nothing to stop. A job being stopped is NOT terminal: the stop is still in
+    /// flight.
+    pub fn is_terminal(&self, now: SystemTime) -> bool {
+        let status = self.status_at(now);
+        [
+            ML_JOB_STATUS_COMPLETED,
+            ML_JOB_STATUS_FAILED,
+            ML_JOB_STATUS_STOPPED,
+        ]
+        .iter()
+        .any(|terminal| status.eq_ignore_ascii_case(terminal))
     }
 
     /// This job as an [`MlResourceDefinition`], the shape the ML reads report a resource
-    /// through.
-    pub fn definition(&self) -> MlResourceDefinition {
+    /// through, as of `now`.
+    pub fn definition(&self, now: SystemTime) -> MlResourceDefinition {
         MlResourceDefinition {
             name: Some(self.id.clone()),
             arn: Some(self.arn.clone()),
-            status: Some(self.status.clone()),
+            status: Some(self.status_at(now)),
             output_location: self.output_location.clone(),
+            // Nothing this engine runs for a job fails, so no record carries a failure
+            // reason; and this emulator collects no logs, so there is no log URL to report.
             failure_reason: None,
             cloudwatch_log_url: None,
         }
+    }
+
+    /// Accept a cancel of this job as of `now`, and report whether this call is what stopped
+    /// it.
+    ///
+    /// `false` means there was nothing left to stop: the job had already reached a terminal
+    /// status, or a cancel had already been accepted for it and the stop in flight stands —
+    /// which is what makes a second cancel of one id answer exactly like the first. The
+    /// record is KEPT either way, so a later read goes on reporting the id its submitter was
+    /// given.
+    ///
+    /// `clean` is the request's own flag: "all Neptune ML S3 artifacts should be deleted when
+    /// the job is stopped", so a stop that cleans leaves the job with no output location,
+    /// because what was there has been deleted.
+    pub fn request_cancel(&mut self, now: SystemTime, clean: bool) -> bool {
+        if self.cancel.is_some() || self.is_terminal(now) {
+            return false;
+        }
+        self.cancel = Some(MlJobCancellation {
+            stopped_at: now + ML_JOB_CANCELLATION,
+        });
+        if clean {
+            self.output_location = None;
+        }
+        true
     }
 }
 

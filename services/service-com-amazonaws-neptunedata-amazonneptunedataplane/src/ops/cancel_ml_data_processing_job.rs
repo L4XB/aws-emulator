@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelMLDataProcessingJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CancelMLDataProcessingJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CancelMLDataProcessingJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Stops the data-processing job the `id` label names, by looking that id up in the ML
+//! data-processing registry in [`crate::state`] — the one the operation that MINTS such a job
+//! writes. An id that registry does not hold is refused with the modelled
+//! `MLResourceNotFoundException` (HTTP 404) and nothing is written, so a refused cancel adds
+//! no job a later list or lookup can find. A job this engine holds is marked stopping and
+//! becomes stopped when the span that takes has passed; a second cancel of the same id
+//! leaves the stop already in flight alone, which is what makes this @idempotent operation
+//! answer the retry exactly like the first call.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +170,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CancelMLDataProcessingJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CancelMLDataProcessingJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CancelMLDataProcessingJob"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            record_access(ctx, "store-unavailable");
+            return Err(CancelMLDataProcessingJobErrorModeled::BadRequestException(
+                crate::state::store_unavailable_bad_request(),
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        // "If set to TRUE, this flag specifies that all Neptune ML S3 artifacts should be
+        // deleted when the job is stopped. The default is FALSE."
+        let clean = input.clean.unwrap_or(false);
+
+        let mut store = state.lock();
+        let Some(job) = store.ml.data_processing_jobs.get_mut(&input.id) else {
+            drop(store);
+            record_access(ctx, "unknown-job");
+            return Err(
+                CancelMLDataProcessingJobErrorModeled::MLResourceNotFoundException(
+                    crate::state::ml_resource_not_found(),
+                )
+                .into(),
+            );
+        };
+        // A job that has already ended has nothing left to stop, and a stop already accepted
+        // stands, so neither is restarted here.
+        let stopped = job.request_cancel(now, clean);
+        drop(store);
+
+        record_access(ctx, if stopped { "stopping" } else { "nothing-to-stop" });
+        // `status` is "the status of the cancellation request", which the ML endpoints state
+        // as the HTTP status line of the answer they served.
+        Ok(CancelMLDataProcessingJobOutput {
+            status: Some(crate::state::CANCELLATION_ACCEPTED.to_string()),
+        })
     }
+}
+
+/// Record one cancel: what was asked (the method and the URI), who asked (the access key the
+/// request presented), and how it ended — refusals included.
+///
+/// The job id is deliberately absent: it is this caller's own handle on its job, and a log is
+/// a file. No secret is recorded (the access key id is an identifier, never the signing key).
+fn record_access(ctx: &smithy_server_runtime::OperationContext<'_>, outcome: &'static str) {
+    let parts = ctx.parts();
+    ::tracing::info!(
+        operation = "CancelMLDataProcessingJob",
+        method = %parts.method,
+        uri = %parts.uri,
+        akid = ?::emulator_server::extract_akid(&parts.headers),
+        outcome,
+        "neptunedata cancel ML data-processing job"
+    );
 }

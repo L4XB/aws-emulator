@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetMLModelTransformJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetMLModelTransformJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetMLModelTransformJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the model-transform job the `id` label names, by looking that id up in the ML
+//! model-transform registry in [`crate::state`] — the one the operation that MINTS such a job
+//! writes. An id that registry does not hold is refused with the modelled
+//! `MLResourceNotFoundException` (HTTP 404) rather than answered, so a client can tell
+//! "this job does not exist" from a fault.
 //!
 //! ## Shape of an operation
 //!
@@ -174,18 +171,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetMLModelTransformJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetMLModelTransformJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetMLModelTransformJob"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetMLModelTransformJobErrorModeled::BadRequestException(
+                crate::state::store_unavailable_bad_request(),
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+
+        // A @readonly operation: the registry is looked up and never written. The status it
+        // reports does follow the clock — a job a cancel stopped becomes stopped a span
+        // later, whether or not anybody reads it — so it is computed from the instants the
+        // record stores rather than written here. `neptuneIamRoleArn` names the role Neptune
+        // reaches SageMaker and Amazon S3 through, which reporting a job this engine already
+        // holds reads nothing of those services for, so it decides nothing.
+        let store = state.lock();
+        let Some(job) = store.ml.model_transform_jobs.get(&input.id) else {
+            drop(store);
+            return Err(GetMLModelTransformJobErrorModeled::MLResourceNotFoundException(
+                crate::state::ml_resource_not_found(),
+            )
+            .into());
+        };
+        // The transform itself runs as a SageMaker job, which is the resource this record
+        // holds, so `remoteModelTransformJob` is the member it is reported under. The members
+        // naming the OTHER resources of the chain — the `baseProcessingJob` the transform ran
+        // over and the `models` configurations it produced — are absent because nothing in
+        // this engine links a transform job to them yet: the operation that would record
+        // those links when it starts a job is a stub with its own item, and reporting a
+        // resource no registry holds would be reporting something that does not exist.
+        let answer = GetMLModelTransformJobOutput {
+            status: Some(job.status_at(now)),
+            id: Some(job.id.clone()),
+            base_processing_job: None,
+            remote_model_transform_job: Some(job.definition(now)),
+            models: None,
+        };
+        drop(store);
+
+        Ok(answer)
     }
 }

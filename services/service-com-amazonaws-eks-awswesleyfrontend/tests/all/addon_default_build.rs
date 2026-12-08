@@ -7,10 +7,13 @@
 //!
 //! The RULE under test: **`AddonInfo$addonVersions` is the add-on's own published
 //! build table, one `AddonVersionInfo` per published build newest first, and
-//! `Compatibility$defaultVersion` marks the add-on's DEFAULT BUILD — the newest
-//! build the catalog publishes — on EVERY compatibility row that build carries,
-//! while every other build carries it on none. So a caller reads ONE default
-//! version per add-on out of the listing, and a listing filtered to a Kubernetes
+//! `Compatibility$defaultVersion` marks, per Kubernetes version, the build Amazon
+//! EKS installs on a cluster of that version when the caller names none — the
+//! add-on's current default build over every version it is published for, the
+//! ONLY build published for a version just one build is published for, and no
+//! build at all for a version several builds are published for that the current
+//! default is not among. So a caller reads at most ONE default build per
+//! Kubernetes version out of the listing, and a listing filtered to a Kubernetes
 //! version reports a build it keeps exactly as the unfiltered listing does: a
 //! filter selects builds, it does not rewrite them.**
 //!
@@ -33,9 +36,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::addon_versions::{
-    addons, calendar_cluster_versions, compatibilities_of, describe_addon_versions, flagged_builds,
-    string_member, supported_minors, versions_of, whole_catalog,
+    addons, calendar_cluster_versions, compatibilities_of, describe_addon_versions,
+    expected_default_build, flagged_builds, marked_default_builds, string_member, supported_minors,
+    versions_of, whole_catalog,
 };
+use crate::cluster_versions::version_key;
 use crate::wire::{call, emulator, encode_label};
 
 /// The region every request in this suite is signed for.
@@ -74,10 +79,13 @@ async fn published_calendar(router: &MultiServiceRouter) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the add-on's default build — the newest build the catalog publishes — is
-// flagged on every compatibility row it carries, and no row of any other build
-// is flagged, so a caller reads exactly one default version per add-on. This
-// holds for an add-on whose published line ended before the Kubernetes version
+// RULE: `Compatibility$defaultVersion` marks, per Kubernetes version, the build
+// Amazon EKS installs on a cluster of that version when the caller names none:
+// the add-on's current default build — the newest one it publishes — over every
+// version that build is published for, the ONLY build published for a version
+// just one build is published for, and no build at all for a version several
+// builds are published for that the current default is not among. This holds
+// for an add-on whose published line ended before the Kubernetes version
 // clusters are created at by default as much as for one still offered for it.
 // ---------------------------------------------------------------------------
 
@@ -93,7 +101,7 @@ async fn the_published_default_build_is_flagged_on_every_row_it_carries() {
 
     // Both classes must be exercised, or the case says nothing about either: the
     // add-ons still offered for the default Kubernetes version, and the ones
-    // whose published line ended before it — whose newest build is flagged all
+    // whose published line ended before it — whose newest build is marked all
     // the same.
     let mut offered_for_default = 0_usize;
     let mut ended_before_default = 0_usize;
@@ -105,37 +113,42 @@ async fn the_published_default_build_is_flagged_on_every_row_it_carries() {
             "case {addon_name}: a published add-on reports its builds, got {addon:?}"
         );
         let newest = string_member(&builds[0], "addonVersion");
-        assert_eq!(
-            flagged_builds(addon),
-            vec![newest.clone()],
-            "case {addon_name}: expected the newest published build {newest} flagged and no \
-             other, got {:?}",
-            addon["addonVersions"]
-        );
-        for (index, build) in builds.iter().enumerate() {
-            let version = string_member(build, "addonVersion");
-            let case = format!("{addon_name}/{version}");
+        let mut published_for: BTreeSet<String> = BTreeSet::new();
+        for build in &builds {
+            let case = format!("{addon_name}/{}", string_member(build, "addonVersion"));
             let rows = compatibilities_of(build);
             assert!(
                 !rows.is_empty(),
                 "case {case}: a published build names the versions it supports, got {build:?}"
             );
-            let expected = index == 0;
             for row in &rows {
                 let minor = string_member(row, "clusterVersion");
-                assert_eq!(
-                    row["defaultVersion"].as_bool(),
-                    Some(expected),
-                    "case {case} on {minor}: the flag belongs to the build, so every row of \
-                     the default build carries it and every row of another build does not, got \
-                     {row:?}"
+                assert!(
+                    row["defaultVersion"].as_bool().is_some(),
+                    "case {case} on {minor}: expected a defaultVersion flag, got {row:?}"
                 );
             }
-        }
-        let mut published_for: BTreeSet<String> = BTreeSet::new();
-        for build in &builds {
             published_for.extend(supported_minors(build));
         }
+        // The published answer, per Kubernetes version — one build or none, never
+        // two.
+        for minor in &published_for {
+            assert_eq!(
+                marked_default_builds(addon, minor),
+                expected_default_build(addon, minor),
+                "case {addon_name}/{minor}: expected the published default build for that \
+                 Kubernetes version, got {:?}",
+                addon["addonVersions"]
+            );
+        }
+        assert!(
+            published_for
+                .iter()
+                .any(|minor| marked_default_builds(addon, minor) == vec![newest.clone()]),
+            "case {addon_name}: expected the newest published build {newest} to be a default, \
+             got {:?}",
+            addon["addonVersions"]
+        );
         if published_for.contains(&default_version) {
             offered_for_default += 1;
         } else {
@@ -296,7 +309,6 @@ async fn an_addons_builds_are_its_own_published_table() {
 #[tokio::test]
 async fn a_cited_build_tables_builds_are_served_newest_first_over_their_own_run() {
     let router = emulator();
-    let calendar = published_calendar(&router).await;
     let catalog = addons(&whole_catalog(&router).await);
 
     for addon in &catalog {
@@ -329,17 +341,17 @@ async fn a_cited_build_tables_builds_are_served_newest_first_over_their_own_run(
             let version = string_member(&build, "addonVersion");
             let case = format!("{addon_name}/{version}");
             let supported = supported_minors(&build);
-            // One unbroken run of published calendar rows, newest first.
-            let expected: Vec<String> = calendar
-                .iter()
-                .skip_while(|minor| **minor != supported[0])
-                .take(supported.len())
-                .cloned()
+            // One unbroken run of Kubernetes minor versions, newest first. The
+            // run is the BUILD's own, so it may reach back past the oldest row
+            // the cluster-version calendar still carries.
+            let (major, newest_minor) = version_key(&supported[0]);
+            let expected: Vec<String> = (0..supported.len())
+                .map(|step| format!("{major}.{}", newest_minor - step as u32))
                 .collect();
             assert_eq!(
                 supported, expected,
-                "case {case}: expected one unbroken run of published rows newest first from {}, \
-                 got {supported:?}",
+                "case {case}: expected one unbroken run of Kubernetes versions newest first \
+                 from {}, got {supported:?}",
                 supported[0]
             );
         }

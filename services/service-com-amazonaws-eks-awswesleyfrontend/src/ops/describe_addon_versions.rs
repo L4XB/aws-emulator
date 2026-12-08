@@ -31,8 +31,9 @@
 //!   publishes its WHOLE compatibility set — the filter decides which builds the
 //!   answer carries, not what a carried build says about itself — and which
 //!   build a reported compatibility flags `defaultVersion` does not depend on
-//!   this filter either: it is the add-on's default build, the newest one
-//!   published, flagged on every row that build carries
+//!   this filter either: it is the build the add-on's listing publishes as that
+//!   Kubernetes version's default, the add-on's newest published build for every
+//!   version it supports
 //!   (`crate::state::AddonCatalogRecord::flagged_default_build`).
 //! * `types` / `publishers` / `owners` — keep the add-ons whose own `type`,
 //!   `publisher` or `owner` is one of the values given; several values in one

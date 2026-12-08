@@ -1360,7 +1360,11 @@ pub(super) const ADDON_BUILD_COMPUTE_AS_PUBLISHED: &[&str] = &[];
 /// `AddonInfo$addonVersions` is the add-on's published release HISTORY, and that
 /// history belongs to the ADD-ON: its project publishes builds on its own
 /// cadence, so the builds are reference data per add-on rather than a function of
-/// the Kubernetes version calendar. An add-on with a row here publishes exactly
+/// the Kubernetes version calendar. The two ends a row states are Kubernetes MINOR
+/// VERSIONS rather than rows of that calendar: the oldest build of an add-on Amazon
+/// EKS has published for years is published for Kubernetes versions older than the
+/// oldest row the cluster-version calendar still carries, and it keeps publishing
+/// them (see [`cited_build_compatibilities`]). An add-on with a row here publishes exactly
 /// these builds — one build may be the only one published across several
 /// Kubernetes versions, several builds of ONE release line may each be published
 /// for the same Kubernetes versions (which is what the `-eksbuild.N` suffix
@@ -1390,9 +1394,11 @@ pub(super) const ADDON_BUILD_COMPUTE_AS_PUBLISHED: &[&str] = &[];
 /// the operator supports; NetApp publishes its Trident operator's own `YY.MM`
 /// line, each build offered over the ten Kubernetes versions the operator
 /// supports, up to the newest version NetApp has published a build for; and the
-/// EFS CSI driver is published at the builds of its `1.5` line — offered over
-/// every Kubernetes version from the oldest this catalog carries through the
-/// newest that line was published for, on the EC2 instances of a node group
+/// EFS CSI driver is published at the builds of its `1.5` line — each offered
+/// from the Kubernetes version it was published alongside, the OLDEST of them
+/// from a version older than the oldest row the cluster-version calendar still
+/// carries, through the newest version that line was published for, on the EC2
+/// instances of a node group
 /// alone, since the driver gained support for the nodes EKS Auto Mode provisions
 /// in a later line — and then at the builds of its `2` and `3` lines, each
 /// offered over the Kubernetes versions still supported when it was published,
@@ -1430,7 +1436,7 @@ pub(super) const ADDON_PUBLISHED_BUILDS: &[(&str, &[AddonPublishedBuild])] = &[
     (
         "aws-efs-csi-driver",
         &[
-            ("v1.5.8-eksbuild.1", "1.23", "1.33", ADDON_COMPUTE_TYPES_EC2),
+            ("v1.5.8-eksbuild.1", "1.22", "1.33", ADDON_COMPUTE_TYPES_EC2),
             ("v1.5.9-eksbuild.1", "1.23", "1.33", ADDON_COMPUTE_TYPES_EC2),
             (
                 "v2.0.7-eksbuild.1",
@@ -1708,14 +1714,19 @@ impl AddonCatalogVersionRecord {
     /// compatibilities to learn which other cluster versions it may run on, or to
     /// plan a cluster upgrade, reads them from the listing it already has.
     ///
-    /// `is_default` is whether this build is the add-on's DEFAULT build — the
-    /// question the add-on as a whole decides, since it is about the other builds
-    /// of the same add-on (see
-    /// [`AddonCatalogRecord::to_addon_version_infos`]). It is reported on EVERY
-    /// compatibility row this build carries, because being the build Amazon EKS
-    /// publishes as the add-on's default is a property of the BUILD and not of
-    /// one of the Kubernetes versions it supports.
-    pub fn to_addon_version_info(&self, is_default: bool) -> AddonVersionInfo {
+    /// `defaults_for` answers, for one Kubernetes version this build publishes a
+    /// compatibility row for, whether this build is the DEFAULT build for that
+    /// version — the question the add-on as a whole decides, since it is about the
+    /// other builds of the same add-on (see
+    /// [`AddonCatalogRecord::to_addon_version_infos`]). It is asked per row
+    /// because `Compatibility$defaultVersion` sits inside the compatibility of ONE
+    /// cluster version: the add-on's current default build is the default for
+    /// every version it supports, while an older version that build is not
+    /// published for keeps the default its listing names for it.
+    pub fn to_addon_version_info(
+        &self,
+        defaults_for: impl Fn(&str) -> bool,
+    ) -> AddonVersionInfo {
         AddonVersionInfo {
             addon_version: Some(self.addon_version.clone()),
             architecture: Some(self.architecture.clone()),
@@ -1726,7 +1737,7 @@ impl AddonCatalogVersionRecord {
             compatibilities: Some(
                 self.compatibilities
                     .iter()
-                    .map(|entry| entry.to_compatibility(is_default))
+                    .map(|entry| entry.to_compatibility(defaults_for(&entry.cluster_version)))
                     .collect(),
             ),
             requires_configuration: self.requires_configuration(),
@@ -1852,21 +1863,67 @@ impl AddonCatalogRecord {
         self.default_build_for(now, DEFAULT_KUBERNETES_VERSION)
     }
 
-    /// The build this add-on's published listing FLAGS as its default version —
-    /// the NEWEST build Amazon EKS has published of it at `now`, or `None` for an
-    /// add-on with no published build yet.
+    /// The build this add-on's published listing marks as its CURRENT default
+    /// version — the NEWEST build Amazon EKS has published of it at `now`, or
+    /// `None` for an add-on with no published build yet.
     ///
-    /// `Compatibility$defaultVersion` names the add-on's default BUILD, so the
-    /// newest published build carries the flag on every compatibility row it
-    /// publishes and every older build carries it on none: a caller reading the
-    /// listing to find "the default version of this add-on" reads one version
-    /// string out of it, rather than one answer per Kubernetes version. This is
+    /// It carries `Compatibility$defaultVersion` on every compatibility row it
+    /// publishes: it is the build Amazon EKS installs on a cluster of any of the
+    /// Kubernetes versions it supports when the caller names no `addonVersion`.
+    /// An OLDER build carries the flag only on a Kubernetes version it is the ONLY
+    /// published build for ([`Self::only_published_build_for`]), so a caller reads
+    /// at most one default build per Kubernetes version. This is
     /// not the same question as which build an INSTALL on a cluster of a given
     /// Kubernetes version resolves to ([`Self::default_build_for`]): a cluster
     /// running a version the newest build dropped is installed with the newest
     /// build that still supports it, which is why the two are separate.
     pub fn flagged_default_build(&self, now: SystemTime) -> Option<&AddonCatalogVersionRecord> {
         self.published_versions(now).next()
+    }
+
+    /// The ONE published build of this add-on that supports `cluster_version` —
+    /// `None` when several do, and `None` when none does.
+    ///
+    /// A Kubernetes version only one published build supports has that build as
+    /// its default by construction: it is the only build a cluster of that version
+    /// can be installed with at all, so there is no other build the listing could
+    /// mark for it. Which is why the flag it carries does not depend on this
+    /// add-on's newer builds, published for newer versions.
+    pub fn only_published_build_for(
+        &self,
+        now: SystemTime,
+        cluster_version: &str,
+    ) -> Option<&AddonCatalogVersionRecord> {
+        let mut supporting = self
+            .published_versions(now)
+            .filter(|build| build.supports(cluster_version));
+        let only = supporting.next()?;
+        supporting.next().is_none().then_some(only)
+    }
+
+    /// Whether this add-on's listing marks `build` as the default version for the
+    /// Kubernetes version `cluster_version` — the question
+    /// `Compatibility$defaultVersion` answers on the row of that version.
+    ///
+    /// Two builds can be marked, and no others: the add-on's CURRENT default build
+    /// ([`Self::flagged_default_build`]) on every version it is published for, and
+    /// the ONLY published build for a version ([`Self::only_published_build_for`]),
+    /// which is the default for it because nothing else can be installed on such a
+    /// cluster. A version SEVERAL builds are published for, none of them the
+    /// current default, is marked on no build: its default stopped moving when
+    /// Amazon EKS stopped publishing builds for it, and the listing publishes no
+    /// other build as the answer for it.
+    fn marks_default_build(
+        &self,
+        now: SystemTime,
+        cluster_version: &str,
+        build: &AddonCatalogVersionRecord,
+    ) -> bool {
+        let marked_by = |marked: Option<&AddonCatalogVersionRecord>| {
+            marked.is_some_and(|marked| marked.addon_version == build.addon_version)
+        };
+        (build.supports(cluster_version) && marked_by(self.flagged_default_build(now)))
+            || marked_by(self.only_published_build_for(now, cluster_version))
     }
 
     /// The builds of this add-on a listing reports at `now`, newest first — the
@@ -1879,10 +1936,11 @@ impl AddonCatalogRecord {
     /// which builds the answer carries, not what a carried build says about
     /// itself.
     ///
-    /// Every compatibility row of the add-on's default build is marked
-    /// `defaultVersion`, and every row of every other build is not
-    /// ([`Self::flagged_default_build`]), so a caller reads one default version
-    /// per add-on. The flag is decided against every PUBLISHED build of the
+    /// A compatibility row is marked `defaultVersion` where this add-on's listing
+    /// marks that build as the default for the Kubernetes version the row names
+    /// ([`Self::marks_default_build`]), so at most one build is marked per
+    /// Kubernetes version. The flag is
+    /// decided against every PUBLISHED build of the
     /// add-on rather than against the ones this answer carries, so a listing
     /// filtered to one cluster version reports the same flags as the unfiltered
     /// listing does.
@@ -1891,15 +1949,10 @@ impl AddonCatalogRecord {
         now: SystemTime,
         cluster_version: Option<&str>,
     ) -> Vec<AddonVersionInfo> {
-        let flagged = self
-            .flagged_default_build(now)
-            .map(|build| build.addon_version.clone());
         self.published_versions(now)
             .filter(|build| cluster_version.is_none_or(|wanted| build.supports(wanted)))
             .map(|build| {
-                build.to_addon_version_info(
-                    flagged.as_deref() == Some(build.addon_version.as_str()),
-                )
+                build.to_addon_version_info(|row| self.marks_default_build(now, row, build))
             })
             .collect()
     }
@@ -2124,7 +2177,7 @@ impl AddonCatalogRecord {
                 "additionalProperties": false,
             });
             declare_required(&mut document, &version.required_configuration);
-            return document;
+            return in_published_member_order(&document);
         }
         let root = schema_definition_title(&self.addon_name);
         let mut declared = ::serde_json::json!({
@@ -2137,11 +2190,11 @@ impl AddonCatalogRecord {
         });
         declare_required(&mut declared, &version.required_configuration);
         definitions.insert(root.clone(), declared);
-        ::serde_json::json!({
+        in_published_member_order(&::serde_json::json!({
             "$schema": self.schema_dialect,
             "$ref": format!("{JSON_SCHEMA_DEFINITION_PREFIX}{root}"),
             "definitions": ::serde_json::Value::Object(definitions),
-        })
+        }))
     }
 
     /// The keys the document this add-on publishes for ONE BUILD declares at its
@@ -2741,6 +2794,35 @@ fn declare_required(document: &mut ::serde_json::Value, required: &[String]) {
     }
 }
 
+/// `document` with the members of every object in it in ASCENDING NAME ORDER,
+/// which is the order the published configuration documents read in.
+///
+/// A published document is a STRING member of the answer
+/// (`DescribeAddonConfiguration$configurationSchema`), so the order its members
+/// are written in is part of what the service publishes rather than a detail of
+/// this serialiser: the recorded corpus shows the document Amazon EKS publishes
+/// for the EFS CSI driver opening `$schema`, `additionalProperties`,
+/// `description`, `properties` — its keywords in name order, at the root and
+/// inside every object it declares. Applying that order HERE, once, is what keeps
+/// every published document in it: the order a keyword happens to be built in
+/// above decides nothing about what a client reads.
+fn in_published_member_order(document: &::serde_json::Value) -> ::serde_json::Value {
+    match document {
+        ::serde_json::Value::Object(members) => ::serde_json::Value::Object(
+            members
+                .iter()
+                .collect::<BTreeMap<&String, &::serde_json::Value>>()
+                .into_iter()
+                .map(|(name, value)| (name.clone(), in_published_member_order(value)))
+                .collect(),
+        ),
+        ::serde_json::Value::Array(entries) => {
+            ::serde_json::Value::Array(entries.iter().map(in_published_member_order).collect())
+        }
+        scalar => scalar.clone(),
+    }
+}
+
 /// One configuration key an add-on declares in DIFFERENT PLACES in the documents
 /// of its own release lines: the key, where the add-on's older builds declare it,
 /// and where its builds from one release on declare it instead.
@@ -3155,7 +3237,7 @@ fn build_compatibilities(first: usize, row: usize) -> Vec<AddonCompatibilityReco
 }
 
 /// The Kubernetes versions a CITED published build supports, NEWEST FIRST: every
-/// calendar row from the oldest version the catalog publishes that build for
+/// Kubernetes minor version from the oldest the catalog publishes that build for
 /// through the newest one ([`ADDON_PUBLISHED_BUILDS`]).
 ///
 /// `AddonVersionInfo$compatibilities` is what the BUILD supports, and a published
@@ -3166,15 +3248,46 @@ fn build_compatibilities(first: usize, row: usize) -> Vec<AddonCompatibilityReco
 /// build cited for a run of versions keeps the whole run, while a build DERIVED
 /// along an add-on's release line gets the window its own publication day states
 /// ([`build_compatibilities`]).
-fn cited_build_compatibilities(oldest: usize, newest: usize) -> Vec<AddonCompatibilityRecord> {
-    VERSION_CALENDAR[oldest..=newest]
-        .iter()
+///
+/// The run is laid out from the two Kubernetes MINOR VERSIONS the row states, not
+/// read off the cluster-version calendar: the oldest build of an add-on Amazon EKS
+/// has published for years was published for the versions that were current then,
+/// which reach back past the oldest row that calendar still carries.
+fn cited_build_compatibilities(
+    addon_name: &str,
+    oldest: &str,
+    newest: &str,
+) -> Vec<AddonCompatibilityRecord> {
+    let (major, oldest_minor) = kubernetes_minor(addon_name, oldest);
+    let (newest_major, newest_minor) = kubernetes_minor(addon_name, newest);
+    assert!(
+        major == newest_major && oldest_minor <= newest_minor,
+        "the add-on catalog publishes {addon_name} for Kubernetes {oldest} through \
+         {newest}, which is not a run of Kubernetes minor versions"
+    );
+    (oldest_minor..=newest_minor)
         .rev()
-        .map(|(cluster_version, _, _, _)| AddonCompatibilityRecord {
-            cluster_version: (*cluster_version).to_string(),
+        .map(|minor| AddonCompatibilityRecord {
+            cluster_version: format!("{major}.{minor}"),
             platform_versions: vec![ADDON_ANY_PLATFORM_VERSION.to_string()],
         })
         .collect()
+}
+
+/// The `(major, minor)` numbers a Kubernetes minor version like `1.33` names.
+///
+/// A version not written that way is a typo in the add-on catalog, which is why it
+/// panics here — at seed time, with the add-on named — rather than publishing a
+/// compatibility run the catalog cannot lay out.
+fn kubernetes_minor(addon_name: &str, cluster_version: &str) -> (u32, u32) {
+    let mut parts = cluster_version.split('.').map(str::parse::<u32>);
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor)), None) => (major, minor),
+        _ => panic!(
+            "the add-on catalog publishes {addon_name} for Kubernetes {cluster_version}, \
+             which is not a <major>.<minor> Kubernetes version"
+        ),
+    }
 }
 
 /// The keys the document an add-on publishes declares at its root, each with the
@@ -3204,13 +3317,15 @@ fn published_configuration_properties(seed: &AddonCatalogSeed) -> Vec<(String, S
 }
 
 /// One build of one add-on as the seed reaches it: the version it is published
-/// as, the add-on's own release it is of, the calendar rows of the oldest and the
+/// as, the add-on's own release it is of, the OLDEST Kubernetes version its own
+/// published row cites (`None` for a build DERIVED along the add-on's release
+/// line, whose older end the support calendar states), the calendar row of the
 /// newest Kubernetes version it is published for, and the compute its own
 /// published row names (EMPTY for the add-on's own).
 type SeededBuild = (
     String,
     (u32, u32, u32),
-    usize,
+    Option<&'static str>,
     usize,
     &'static [&'static str],
 );
@@ -3256,34 +3371,19 @@ pub(super) fn seed_addon_catalog() -> Vec<AddonCatalogRecord> {
         .map(|seed| {
             let first = first_published_row(seed);
             // The add-on's own published builds, oldest first, as `(the version,
-            // the release it is of, the calendar rows its window runs between,
-            // the compute the build is published for)`.
+            // the release it is of, the oldest Kubernetes version its own row
+            // cites, the calendar row it was published alongside, the compute the
+            // build is published for)`.
             let line: Vec<SeededBuild> =
                 match published_build_table(seed.addon_name) {
                     Some(published) => published
                         .iter()
                         .map(|(addon_version, oldest, newest, compute_types)| {
-                            let oldest_row = calendar_row(seed.addon_name, oldest);
-                            let newest_row = calendar_row(seed.addon_name, newest);
-                            assert!(
-                                oldest_row >= first,
-                                "the add-on catalog publishes {} for Kubernetes \
-                                 {oldest}, which is older than the first version it \
-                                 offers the add-on on",
-                                seed.addon_name
-                            );
-                            assert!(
-                                newest_row >= oldest_row,
-                                "the add-on catalog publishes {} at {addon_version} for \
-                                 Kubernetes {oldest} through {newest}, which is not a run of \
-                                 calendar rows",
-                                seed.addon_name
-                            );
                             (
                                 (*addon_version).to_string(),
                                 published_build_release(seed.addon_name, addon_version),
-                                oldest_row,
-                                newest_row,
+                                Some(*oldest),
+                                calendar_row(seed.addon_name, newest),
                                 *compute_types,
                             )
                         })
@@ -3295,8 +3395,9 @@ pub(super) fn seed_addon_catalog() -> Vec<AddonCatalogRecord> {
                                 addon_build_release(seed, row - first),
                                 // A derived build's window is the one the support
                                 // calendar states for it ([`build_compatibilities`]),
-                                // which is why its ends are not carried per build.
-                                first,
+                                // which is why its older end is not carried per
+                                // build.
+                                None,
                                 row,
                                 // And a derived build is published for the compute
                                 // the add-on's own row names.
@@ -3305,11 +3406,10 @@ pub(super) fn seed_addon_catalog() -> Vec<AddonCatalogRecord> {
                         })
                         .collect(),
                 };
-            let cited = published_build_table(seed.addon_name).is_some();
             let mut versions: Vec<AddonCatalogVersionRecord> = line
                 .into_iter()
                 .map(
-                    |(addon_version, release, oldest_row, row, compute_types)| {
+                    |(addon_version, release, cited_oldest, row, compute_types)| {
                         AddonCatalogVersionRecord {
                             addon_version,
                             release,
@@ -3329,10 +3429,13 @@ pub(super) fn seed_addon_catalog() -> Vec<AddonCatalogRecord> {
                             .iter()
                             .map(|compute_type| (*compute_type).to_string())
                             .collect(),
-                            compatibilities: if cited {
-                                cited_build_compatibilities(oldest_row, row)
-                            } else {
-                                build_compatibilities(oldest_row, row)
+                            compatibilities: match cited_oldest {
+                                Some(oldest) => cited_build_compatibilities(
+                                    seed.addon_name,
+                                    oldest,
+                                    VERSION_CALENDAR[row].0,
+                                ),
+                                None => build_compatibilities(first, row),
                             },
                             required_configuration: seed
                                 .required_configuration

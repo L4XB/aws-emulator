@@ -35,7 +35,8 @@ use crate::addon_lifecycle::{
     create_addon, default_cluster_version, describe_addon, published_calendar_rows,
 };
 use crate::addon_versions::{
-    addons, compatibilities_of, describe_addon_versions, string_member, versions_of, whole_catalog,
+    addons, compatibilities_of, describe_addon_versions, expected_default_build,
+    marked_default_builds, string_member, versions_of, whole_catalog,
 };
 use crate::cluster_lifecycle::{create, minimal_request, REGION};
 use crate::cluster_versions::version_key;
@@ -222,14 +223,6 @@ fn supported_minors(build: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// Each compatibility's `defaultVersion` flag, in the order reported.
-fn default_flags(build: &serde_json::Value) -> Vec<bool> {
-    compatibilities_of(build)
-        .iter()
-        .map(|entry| entry["defaultVersion"].as_bool().unwrap_or(false))
-        .collect()
-}
-
 // ---------------------------------------------------------------------------
 // RULE: every build of an add-on reports the compute types THAT BUILD is
 // published for, which the catalog carries per add-on and, where an add-on's own
@@ -328,6 +321,13 @@ async fn every_published_build_reports_the_addons_own_compute_types() {
 async fn a_builds_compatibilities_are_one_entry_per_supported_minor_newest_first() {
     let router = emulator();
     let calendar = published_calendar_minors(&router).await;
+    // The newest Kubernetes version Amazon EKS has released, which is the ceiling
+    // every published build's window stops at.
+    let newest_released = calendar
+        .iter()
+        .map(|minor| version_key(minor))
+        .max()
+        .unwrap_or_else(|| panic!("setup: the calendar must publish a version, got {calendar:?}"));
     let support = published_support_window(&router).await;
     let catalog = addons(&whole_catalog(&router).await);
 
@@ -350,9 +350,13 @@ async fn a_builds_compatibilities_are_one_entry_per_supported_minor_newest_first
                  {reported:?}"
             );
             for minor in &reported {
+                // A build is published for Kubernetes versions Amazon EKS has
+                // RELEASED — never a later one. An older version than the oldest
+                // row the calendar still carries is one a build keeps publishing:
+                // a cluster still running it reads this listing to find its build.
                 assert!(
-                    calendar.contains(minor),
-                    "case {case}: a compatibility names a version the calendar publishes, got \
+                    version_key(minor) <= newest_released,
+                    "case {case}: a compatibility names a released Kubernetes version, got \
                      {minor:?} against {calendar:?}"
                 );
             }
@@ -371,11 +375,12 @@ async fn a_builds_compatibilities_are_one_entry_per_supported_minor_newest_first
                 reported.len(),
                 "case {case}: a Kubernetes version is named once, got {reported:?}"
             );
-            // The window itself: one unbroken run of published calendar rows,
+            // The window itself: one unbroken run of Kubernetes minor versions,
             // newest first, starting at the newest version the build is published
             // for and reaching back no further than the oldest version the add-on
             // is offered for at all. WHERE a run stops is the BUILD's own — a
             // build the catalog publishes one by one carries both ends of its run,
+            // and may reach back past the oldest row the calendar still carries,
             // while a build derived along the add-on's release line stops where
             // the support calendar stopped offering a version — so what every
             // build is held to here is the run itself.
@@ -384,16 +389,14 @@ async fn a_builds_compatibilities_are_one_entry_per_supported_minor_newest_first
                 .get(newest_supported)
                 .map(|row| row.released)
                 .unwrap_or_else(|| panic!("case {case}: the calendar publishes {newest_supported}"));
-            let expected: Vec<String> = calendar
-                .iter()
-                .skip_while(|minor| *minor != newest_supported)
-                .take(reported.len())
-                .cloned()
+            let (major, newest_minor) = version_key(newest_supported);
+            let expected: Vec<String> = (0..reported.len())
+                .map(|step| format!("{major}.{}", newest_minor - step as u32))
                 .collect();
             assert_eq!(
                 reported, expected,
-                "case {case}: expected one unbroken run of published rows newest first from \
-                 {newest_supported}, got {reported:?}"
+                "case {case}: expected one unbroken run of Kubernetes versions newest first \
+                 from {newest_supported}, got {reported:?}"
             );
             let floor = reported
                 .last()
@@ -425,11 +428,13 @@ async fn a_builds_compatibilities_are_one_entry_per_supported_minor_newest_first
 }
 
 // ---------------------------------------------------------------------------
-// RULE: `defaultVersion` marks the add-on's DEFAULT BUILD — the newest build the
-// catalog publishes — on EVERY compatibility row that build carries, and no row
-// of any other build, so a caller reads one default version per add-on; and an
-// install on a cluster of a version that build supports, naming no version, is
-// given that same build.
+// RULE: `defaultVersion` marks, per Kubernetes version, the build an install on a
+// cluster of that version is given when it names none: the add-on's current
+// default build — the newest one it publishes — over every version that build is
+// published for, the ONLY build published for a version just one build is
+// published for, and no build at all for a version several builds are published
+// for that the current default is not among. And an install on a cluster of a
+// version the newest build supports, naming no version, is given that same build.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -440,29 +445,29 @@ async fn the_default_build_is_the_newest_build_the_catalog_publishes() {
     for addon in &catalog {
         let addon_name = string_member(addon, "addonName");
         let builds = versions_of(addon);
-        // The builds are reported newest first, so the first one is the add-on's
-        // default build.
-        let default_build = builds
-            .first()
-            .map(|build| string_member(build, "addonVersion"))
-            .unwrap_or_else(|| panic!("case {addon_name}: a published add-on reports its builds"));
-        for build in &builds {
-            let version = string_member(build, "addonVersion");
-            let minors = supported_minors(build);
-            let flags = default_flags(build);
-            let expected: Vec<bool> = minors.iter().map(|_| version == default_build).collect();
+        assert!(
+            !builds.is_empty(),
+            "case {addon_name}: a published add-on reports its builds, got {addon:?}"
+        );
+        let published_for: BTreeSet<String> = builds.iter().flat_map(supported_minors).collect();
+        for cluster_version in &published_for {
             assert_eq!(
-                flags, expected,
-                "case {addon_name}/{version}: expected defaultVersion {expected:?} over \
-                 {minors:?} — the flag names the add-on's default build {default_build} — got \
-                 {flags:?}"
+                marked_default_builds(addon, cluster_version),
+                expected_default_build(addon, cluster_version),
+                "case {addon_name}/{cluster_version}: expected the published default build for \
+                 that Kubernetes version, got {:?}",
+                addon["addonVersions"]
             );
         }
     }
 
     // Read one version at a time, which is how a client resolves a build for its
-    // own cluster: the filtered listing marks the same build the whole catalog
-    // marks, and marks at most one.
+    // own cluster: the filtered listing marks exactly what the whole catalog marks
+    // for that version.
+    let published_of: BTreeMap<String, serde_json::Value> = catalog
+        .iter()
+        .map(|addon| (string_member(addon, "addonName"), addon.clone()))
+        .collect();
     let calendar = published_calendar_minors(&router).await;
     for minor in &calendar {
         let answer =
@@ -473,25 +478,18 @@ async fn the_default_build_is_the_newest_build_the_catalog_publishes() {
             "case kubernetesVersion {minor}: expected HTTP 200, got {answer:?}"
         );
         for addon in addons(&answer) {
-            let case = format!("{}/{minor}", string_member(&addon, "addonName"));
-            let builds = versions_of(&addon);
-            let defaults: Vec<String> = builds
-                .iter()
-                .filter(|build| default_flags(build).iter().any(|flag| *flag))
-                .map(|build| string_member(build, "addonVersion"))
-                .collect();
-            assert!(
-                defaults.len() <= 1,
-                "case {case}: the add-on's default build is flagged once, got {defaults:?}"
+            let addon_name = string_member(&addon, "addonName");
+            let case = format!("{addon_name}/{minor}");
+            let published = published_of.get(&addon_name).unwrap_or_else(|| {
+                panic!("case {case}: the whole catalog must publish {addon_name}")
+            });
+            assert_eq!(
+                marked_default_builds(&addon, minor),
+                expected_default_build(published, minor),
+                "case {case}: expected the published default build for that Kubernetes version, \
+                 got {:?}",
+                addon["addonVersions"]
             );
-            for flagged in &defaults {
-                assert_eq!(
-                    *flagged,
-                    string_member(&builds[0], "addonVersion"),
-                    "case {case}: the flag names the add-on's own default build, got \
-                     {defaults:?}"
-                );
-            }
         }
     }
 

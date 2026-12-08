@@ -129,11 +129,12 @@ async fn published_history(router: &MultiServiceRouter) -> BTreeMap<String, Publ
 
 // ---------------------------------------------------------------------------
 // RULE: a build names the Kubernetes versions Amazon EKS publishes THAT BUILD
-// for — an unbroken run of published calendar rows, newest first, none of them
+// for — an unbroken run of Kubernetes minor versions, newest first, none of them
 // released after the build itself, and the window of a newer build never reaches
 // further back than the window of an older one. A version whose own support has
 // since ended is still one a build is published for: a cluster still running it
-// reads this listing to find the build it may install.
+// reads this listing to find the build it may install — and so is one older than
+// the oldest row the cluster-version calendar still carries.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -143,13 +144,6 @@ async fn a_published_builds_versions_are_an_unbroken_run_of_the_published_calend
     let released: BTreeMap<&str, &CalendarRow> = calendar
         .iter()
         .map(|row| (row.cluster_version.as_str(), row))
-        .collect();
-    // Where each published version sits in the calendar, newest first, so a
-    // build's window can be held to a RUN of rows rather than to a set.
-    let calendar_position: BTreeMap<&str, usize> = calendar
-        .iter()
-        .enumerate()
-        .map(|(position, row)| (row.cluster_version.as_str(), position))
         .collect();
     let history = published_history(&router).await;
     assert!(
@@ -172,29 +166,28 @@ async fn a_published_builds_versions_are_an_unbroken_run_of_the_published_calend
                 .get(newest.as_str())
                 .map(|row| row.released)
                 .unwrap_or_else(|| panic!("case {case}: the calendar publishes {newest}"));
-            let first_position = *calendar_position
-                .get(newest.as_str())
-                .unwrap_or_else(|| panic!("case {case}: the calendar publishes {newest}"));
+            let (major, newest_minor) = version_key(newest);
             for (step, minor) in supported.iter().enumerate() {
-                let row = released
-                    .get(minor.as_str())
-                    .unwrap_or_else(|| panic!("case {case}: the calendar publishes {minor}"));
                 // A version released after the build was published is not one it
-                // was published for.
-                assert!(
-                    row.released <= published_at,
-                    "case {case}: a build published alongside {newest} must not name {minor}, \
-                     released later, got {supported:?}"
-                );
-                // And the versions it names are the calendar's own consecutive
-                // rows, newest first: a build is published for a RUN of versions,
-                // so a client reading one build learns the whole span it covers
-                // with no row missing out of the middle of it.
+                // was published for. A version older than the oldest row the
+                // calendar still carries has no release day to compare: the build
+                // publishes it all the same.
+                if let Some(row) = released.get(minor.as_str()) {
+                    assert!(
+                        row.released <= published_at,
+                        "case {case}: a build published alongside {newest} must not name \
+                         {minor}, released later, got {supported:?}"
+                    );
+                }
+                // And the versions it names are consecutive Kubernetes minor
+                // versions, newest first: a build is published for a RUN of
+                // versions, so a client reading one build learns the whole span it
+                // covers with no version missing out of the middle of it.
                 assert_eq!(
-                    calendar_position.get(minor.as_str()),
-                    Some(&(first_position + step)),
-                    "case {case}: the versions a build names are consecutive published rows \
-                     newest first, got {supported:?}"
+                    version_key(minor),
+                    (major, newest_minor - step as u32),
+                    "case {case}: the versions a build names are consecutive Kubernetes \
+                     versions newest first, got {supported:?}"
                 );
             }
             // The window moves FORWARD along the calendar with the add-on's own

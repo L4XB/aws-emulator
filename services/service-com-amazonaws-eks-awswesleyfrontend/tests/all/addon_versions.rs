@@ -120,8 +120,10 @@ pub(crate) fn supported_minors(build: &serde_json::Value) -> Vec<String> {
 }
 
 /// Whether one reported build carries the `defaultVersion` flag on any of its
-/// compatibility rows — the flag names the add-on's DEFAULT BUILD, so a build
-/// carries it on every row it publishes or on none.
+/// compatibility rows — the flag marks, per Kubernetes version, the build an
+/// install on a cluster of that version is given, so the add-on's newest
+/// published build carries it on every row it publishes and an older build only
+/// on a version that newest build is not published for.
 pub(crate) fn is_flagged_default(build: &serde_json::Value) -> bool {
     compatibilities_of(build)
         .iter()
@@ -136,6 +138,59 @@ pub(crate) fn flagged_builds(addon: &serde_json::Value) -> Vec<String> {
         .filter(|build| is_flagged_default(build))
         .map(|build| string_member(build, "addonVersion"))
         .collect()
+}
+
+/// The builds of one reported add-on that mark `cluster_version` as the default
+/// version for it — the `defaultVersion` flag on the compatibility row of that
+/// Kubernetes version, which is where it is published.
+///
+/// Here rather than in each suite so the suites that read the flag all read it
+/// per Kubernetes version, which is the question it answers.
+pub(crate) fn marked_default_builds(
+    addon: &serde_json::Value,
+    cluster_version: &str,
+) -> Vec<String> {
+    versions_of(addon)
+        .iter()
+        .filter(|build| {
+            compatibilities_of(build).iter().any(|row| {
+                row["clusterVersion"] == serde_json::json!(cluster_version)
+                    && row["defaultVersion"].as_bool() == Some(true)
+            })
+        })
+        .map(|build| string_member(build, "addonVersion"))
+        .collect()
+}
+
+/// The build an add-on's published listing must mark as the default for
+/// `cluster_version`, read off the builds the WHOLE catalog reports for that
+/// add-on: its current default build (the newest build it publishes) where that
+/// build is published for the version, otherwise the ONLY build it publishes for
+/// the version — the only build such a cluster can be installed with — and
+/// otherwise NONE, because a version several builds are published for, none of
+/// them the current default, has no published answer.
+///
+/// `pub(crate)` so every suite that holds the flag to that rule states it once.
+pub(crate) fn expected_default_build(
+    addon: &serde_json::Value,
+    cluster_version: &str,
+) -> Vec<String> {
+    let builds = versions_of(addon);
+    let published_for: Vec<String> = builds
+        .iter()
+        .filter(|build| supported_minors(build).iter().any(|row| row == cluster_version))
+        .map(|build| string_member(build, "addonVersion"))
+        .collect();
+    let current_default = builds
+        .first()
+        .map(|build| string_member(build, "addonVersion"));
+    match current_default {
+        Some(newest) if published_for.contains(&newest) => vec![newest],
+        _ => match published_for.as_slice() {
+            [only] => vec![only.clone()],
+            _ => Vec::new(),
+        },
+    }
 }
 
 /// An add-on version `"v1.19.0-eksbuild.2"` as the tuple `(1, 19, 0, 2)`, so two
@@ -274,6 +329,16 @@ async fn the_published_catalog_is_reported_from_state() {
     );
 
     let published_versions = calendar_cluster_versions(&router, true).await;
+    // The oldest Kubernetes version the calendar still carries: a published build
+    // may name versions BELOW it (the ones it was published for, before the
+    // calendar's window moved on) but none above the calendar's newest row.
+    let oldest_published = published_versions
+        .iter()
+        .map(|minor| crate::cluster_versions::version_key(minor))
+        .min()
+        .unwrap_or_else(|| {
+            panic!("setup: the calendar must publish a version, got {published_versions:?}")
+        });
     // Whether the catalog publishes a build that cannot be installed without
     // configuration values, and one whose configuration is optional: the flag is a
     // property of the add-on, so a catalog that publishes only one of the two does
@@ -405,10 +470,16 @@ async fn the_published_catalog_is_reported_from_state() {
             );
             for compatibility in &compatibilities {
                 let cluster_version = string_member(compatibility, "clusterVersion");
+                // A build is published for Kubernetes versions Amazon EKS has
+                // RELEASED. The oldest builds of an add-on published for years
+                // name versions older than the oldest row the calendar still
+                // carries, which is what a cluster still running one installs.
                 assert!(
-                    published_versions.contains(&cluster_version),
-                    "case {build_case}: a build is published for a Kubernetes version the \
-                     calendar publishes, got {cluster_version:?} against {published_versions:?}"
+                    published_versions.contains(&cluster_version)
+                        || crate::cluster_versions::version_key(&cluster_version)
+                            < oldest_published,
+                    "case {build_case}: a build is published for a released Kubernetes \
+                     version, got {cluster_version:?} against {published_versions:?}"
                 );
                 assert_eq!(
                     compatibility["platformVersions"],
@@ -426,32 +497,21 @@ async fn the_published_catalog_is_reported_from_state() {
             }
         }
 
-        for (cluster_version, defaulted) in &defaults {
+        // The published answer, per Kubernetes version: the add-on's current
+        // default build over every version it is published for, the ONLY published
+        // build for a version just that build is published for, and no build at
+        // all for a version several builds are published for that the current
+        // default is not among.
+        let published_for: BTreeSet<String> = builds.iter().flat_map(supported_minors).collect();
+        for cluster_version in &published_for {
             assert_eq!(
-                defaulted.len(),
-                1,
-                "case {case}/{cluster_version}: expected exactly one default build for a \
-                 Kubernetes version, got {defaulted:?}"
+                marked_default_builds(addon, cluster_version),
+                expected_default_build(addon, cluster_version),
+                "case {case}/{cluster_version}: expected the published default build for that \
+                 Kubernetes version, got {:?}",
+                defaults.get(cluster_version)
             );
         }
-        // The add-on's DEFAULT BUILD — the newest build the catalog publishes — is
-        // flagged on every Kubernetes version it supports, and no other build is
-        // flagged on any version, so a caller reads one default version per add-on.
-        let flagged_versions: BTreeSet<String> = defaults.keys().cloned().collect();
-        let newest_supports: BTreeSet<String> = versions_of(addon)
-            .first()
-            .map(|build| {
-                compatibilities_of(build)
-                    .iter()
-                    .map(|compatibility| string_member(compatibility, "clusterVersion"))
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert_eq!(
-            flagged_versions, newest_supports,
-            "case {case}: expected the add-on's newest published build flagged over the versions \
-             it supports, got {flagged_versions:?} against {newest_supports:?}"
-        );
     }
 
     // The catalog has a publication ORDER, which is the order the listing reports
@@ -683,9 +743,9 @@ async fn filters_narrow_the_listing() {
             answer.body
         );
         for addon in &narrowed {
-            let case = format!("{}/{cluster_version}", string_member(addon, "addonName"));
+            let addon_name = string_member(addon, "addonName");
+            let case = format!("{addon_name}/{cluster_version}");
             let builds = versions_of(addon);
-            let mut defaults: Vec<String> = Vec::new();
             for build in &builds {
                 let reported: Vec<String> = compatibilities_of(build)
                     .iter()
@@ -696,26 +756,24 @@ async fn filters_narrow_the_listing() {
                     "case {case}: a build a listing filtered to one Kubernetes version keeps \
                      supports that version, got {reported:?}"
                 );
-                if compatibilities_of(build)
-                    .iter()
-                    .any(|compatibility| compatibility["defaultVersion"].as_bool() == Some(true))
-                {
-                    defaults.push(string_member(build, "addonVersion"));
-                }
             }
-            assert!(
-                defaults.len() <= 1,
-                "case {case}: the add-on's default build is flagged once, got {defaults:?}"
+            // The published answer for THIS Kubernetes version, which the filter
+            // does not move: a build may carry the flag on another of its own rows
+            // — a version it is the only published build for — which is not this
+            // version's answer.
+            let published = catalog
+                .iter()
+                .find(|published| string_member(published, "addonName") == addon_name)
+                .unwrap_or_else(|| {
+                    panic!("case {case}: the whole catalog must publish {addon_name}")
+                });
+            assert_eq!(
+                marked_default_builds(addon, cluster_version),
+                expected_default_build(published, cluster_version),
+                "case {case}: expected the published default build for that Kubernetes version, \
+                 got {:?}",
+                addon["addonVersions"]
             );
-            for flagged in &defaults {
-                assert_eq!(
-                    *flagged,
-                    string_member(&builds[0], "addonVersion"),
-                    "case {case}: the flag names the add-on's own default build, which in a \
-                     listing filtered to a version that build supports is the newest build \
-                     reported, got {defaults:?}"
-                );
-            }
         }
     }
 

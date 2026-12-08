@@ -94,3 +94,44 @@ No cluster carried a stub_path or an owned_by, so none of the five is already fi
 6. Cause 4: replay the same fixture's step task#2 — the same add-on at a DIFFERENT addonVersion. The emulator returns the same schema as step task#1 instead of that version's document; the cluster also covers 'eks-eks-catalog-read-only-discovery#task#3'.
 7. Cause 5: replay fixture 'eks-mbes-traj-create-addon-request-mistakes', step task#7 — GET /addons/supported-versions for that step's add-on, and compare $.addons[0].addonVersions[1] with the recorded entry.
 8. Each cause is closed when the replayed step passes against the recorded body; all five must pass before submitting.
+
+## Fix note
+
+Cause 5 is CLOSED and its replay unit (`eks-mbes-traj-create-addon-request-mistakes`)
+passes. Two things changed in the add-on catalog, both of them rules rather than rows:
+a CITED published build's `compatibilities` are now laid out from the two Kubernetes
+minor versions its own published row states instead of from the cluster-version
+calendar's rows, so the oldest build of an add-on published for years keeps naming the
+versions it was published for — including versions older than the oldest row that
+calendar still carries; and `Compatibility$defaultVersion` is decided per Kubernetes
+version: the add-on's current default build (the newest it publishes) over every
+version that build is published for, the ONLY build published for a version just one
+build is published for, and no build at all for a version several superseded builds are
+published for. Deriving the flag instead from "the newest published build that supports
+the version" was tried and REJECTED by the corpus: it marks a superseded build as the
+default for the versions no newer build was published for, and the replayed step
+diverges again at `$.addons[0].addonVersions[0]`.
+
+Causes 1, 2, 3 and 4 are NOT closed, and none of them is guessed at here:
+
+* Cause 1 needs the add-on NAMESPACE Amazon EKS publishes and each add-on's published
+  build table (its version strings and the Kubernetes versions each build was published
+  for). The replay withholds the recorded bodies, so neither can be cited; writing
+  plausible names, version strings or windows would fit the recorded instance instead of
+  implementing a rule. The mechanism a citation needs is in place
+  (`ADDON_PUBLISHED_BUILDS`, now able to cite a window older than the calendar's oldest
+  row).
+* Cause 2: every member of the recorded row that any report quotes already matches what
+  the listing serves for that Kubernetes version (the three support days, the platform
+  and patch versions, both status spellings, and the first scaling tier's three
+  capability numbers). What is left is withheld, and the recorded row set is one row
+  longer than a clock-honest listing serves now — the extra row is a version whose
+  published extended support has ended, which the listing a caller reads unasked does
+  not name.
+* Causes 3 and 4: the published document's MEMBER ORDER is fixed (every published
+  document is now serialised with its members in name order, which is the order the
+  recorded document reads in, at the root and inside every object it declares), but the
+  document's CONTENT for the two builds the recording names is withheld, as is the
+  second `podIdentityConfiguration` entry it carries. The one further change the
+  evidence suggested — dropping the `type` keyword from the nodes that declare keys —
+  was tried, left the key failing, and was reverted rather than kept as a guess.

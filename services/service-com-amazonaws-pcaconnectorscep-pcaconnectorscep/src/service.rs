@@ -63,10 +63,14 @@
 //!   device presents no AWS credential, so that plane declares no auth scheme and the
 //!   router serves the request however it arrived.
 //!
-//! What is served on it — the private CA's own certificate for `GetCACert`, and an error
-//! for every SCEP operation this emulator does not implement — is documented in [`scep`].
+//! What is served on it — the private CA's own certificate for `GetCACert`, the capabilities
+//! this plane implements for `GetCACaps`, the enrolment a challenge password authenticates for
+//! `PKIOperation`, and an error for every SCEP operation this emulator does not implement — is
+//! documented in [`scep`].
 //! Every call this service makes into Amazon Web Services Private CA, on that plane and on
-//! the control plane alike, goes through [`private_ca`], and every question about a VPC
+//! the control plane alike, goes through [`private_ca`] — except the enrolment itself, which
+//! that service performs with the CA's own key pair through its state ([`scep`]) —
+//! and every question about a VPC
 //! endpoint a connector names goes to Amazon EC2 through [`vpc_endpoint`]; whether the caller
 //! may have the connector's own certificate issued from that CA is read where the permissions
 //! are held, through [`provisioning_authorization`]; how it words a

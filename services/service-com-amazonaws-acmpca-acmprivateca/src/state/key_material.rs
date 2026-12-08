@@ -10,8 +10,10 @@
 //!
 //! The key never leaves this process: the public half goes out inside the structures the
 //! service hands back (`GetCertificateAuthorityCsr`, `GetCertificate`), and the private half
-//! is only ever read here, to make a signature. Nothing writes it to a response, a log or a
-//! file — [`CaKeyPair`]'s own `Debug` keeps it out of a formatted record as well.
+//! is only ever read here, to make a signature or to open a content-encryption key a sender
+//! transported to the CA's public half ([`CaKeyPair::key_transport_plaintext`]). Nothing
+//! writes it to a response, a log or a file — [`CaKeyPair`]'s own `Debug` keeps it out of a
+//! formatted record as well.
 //!
 //! The algorithms are the `KeyAlgorithm` members the in-process cryptography provider can
 //! mint and sign with: the RSA and the NIST-curve ones. For a member it cannot
@@ -24,7 +26,7 @@
 
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der, PublicKeyX509Der};
 use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::rsa::KeySize;
+use aws_lc_rs::rsa::{KeySize, Pkcs1PrivateDecryptingKey, PrivateDecryptingKey};
 use aws_lc_rs::signature::{
     EcdsaKeyPair, EcdsaSigningAlgorithm, KeyPair as _, RsaEncoding, RsaKeyPair,
     ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P384_SHA384_ASN1_SIGNING,
@@ -83,6 +85,30 @@ impl CaKeyPair {
             ),
             _ => None,
         }
+    }
+
+    /// The plaintext of `ciphertext`, which a sender encrypted to this key's PUBLIC half
+    /// under the PKCS#1 v1.5 key-transport scheme (RFC 8017 section 7.2) — the scheme a
+    /// message addressed to a holder of this key names as `rsaEncryption` when it transports
+    /// a content-encryption key to it (RFC 5652 section 6.2.1).
+    ///
+    /// `None` for a key of any other family, which transports no key at all, and for a
+    /// ciphertext this key does not decrypt. The private key is read here and nowhere else,
+    /// exactly as it is for a signature: what leaves this method is the plaintext the sender
+    /// chose, never any part of the key.
+    pub fn key_transport_plaintext(&self, ciphertext: &[u8]) -> Option<Vec<u8>> {
+        if algorithm_family(&self.key_algorithm)? != "RSA" {
+            return None;
+        }
+        let key = Pkcs1PrivateDecryptingKey::new(
+            PrivateDecryptingKey::from_pkcs8(&self.private_key_der).ok()?,
+        )
+        .ok()?;
+        // A key-transport plaintext is never longer than the modulus it travelled in.
+        let mut plaintext = vec![0u8; key.key_size_bytes()];
+        let read = key.decrypt(ciphertext, &mut plaintext).ok()?.len();
+        plaintext.truncate(read);
+        Some(plaintext)
     }
 
     /// An RSA signature over `message` under `padding`.

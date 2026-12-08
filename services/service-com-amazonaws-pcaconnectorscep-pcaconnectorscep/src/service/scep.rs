@@ -26,12 +26,18 @@
 //!   Private CA itself, through its own `GetCertificateAuthorityCertificate`, at the instant
 //!   the request is served — so a CA whose certificate changed, or which no longer exists,
 //!   is not answered out of a copy this service took earlier.
+//! * `GET <Endpoint>?operation=GetCACaps` — the capabilities this plane implements, which is
+//!   how a client learns how to send its next message ([`capabilities`]).
+//! * `POST <Endpoint>?operation=PKIOperation` (and the GET form carrying the message in its
+//!   `message` parameter) — the ENROLMENT a challenge password authenticates: the device's
+//!   certification request is read out of the message, the challenge password in it is
+//!   checked against the passwords stored for the addressed connector, the private CA the
+//!   connector links issues the certificate, and the answer is the `CertRep` that CA signs
+//!   ([`enrolment`], [`pki_message`], [`cert_rep`]).
 //!
-//! Any other `operation` is answered [`BAD_REQUEST_STATUS`]: this plane implements none of
-//! SCEP's optional capabilities and issues no certificate through `PKIOperation`, and an
-//! error is what a SCEP client reads as "this CA does not support that" — a `200` there
-//! would stand for an enrolment nothing performed. Each is its own gap, to be implemented
-//! against its own recorded behaviour.
+//! Any other `operation` is answered [`BAD_REQUEST_STATUS`]: it names one of SCEP's optional
+//! capabilities, and this plane advertises — and implements — none of those ([`capabilities`]).
+//! An error is what a SCEP client reads as "this CA does not support that".
 //!
 //! An address that names no connector of this service is `404`, and a connector that is not
 //! `ACTIVE` does not serve its data plane yet, so it is [`NOT_SERVING_STATUS`]: the address
@@ -62,7 +68,15 @@
 //!
 //! Serving writes NOTHING beyond the transitions the clock already owed
 //! (`ComAmazonawsPcaconnectorscepPcaconnectorscepState::settle`): fetching a CA certificate
-//! moves no status, consumes no quota and bumps no counter.
+//! moves no status, consumes no quota and bumps no counter, and an enrolment consumes no
+//! challenge password — the one thing it writes is the certificate the private CA issues,
+//! which is the point of the request and is recorded by that service under the CA that signed
+//! it.
+
+mod capabilities;
+mod cert_rep;
+mod enrolment;
+mod pki_message;
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -85,6 +99,12 @@ const TEXT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 /// names on this wire are spelled exactly as RFC 8894 spells them, so they are compared
 /// exactly.
 const GET_CA_CERT: &str = "GetCACert";
+
+/// The `operation` naming the request for the capabilities this plane implements.
+const GET_CA_CAPS: &str = "GetCACaps";
+
+/// The `operation` naming an enrolment: the one interaction a challenge password is used in.
+const PKI_OPERATION: &str = "PKIOperation";
 
 /// The query parameter that names which SCEP operation a request performs.
 const OPERATION_PARAMETER: &str = "operation";
@@ -218,12 +238,26 @@ impl<Eng: Send + Sync + 'static> ScepDataPlane<Eng> {
                 self.get_ca_cert(ctx, &addressed.region, &certificate_authority_arn)
                     .await
             }
-            // Every other SCEP operation — `GetCACaps`, `PKIOperation` and anything else a
-            // client names — is one this plane does not implement. A SCEP client reads the
-            // error as the capability being absent, and nothing here issues a certificate.
+            // What this plane implements, which is what it advertises: a client reads the
+            // capability list and then enrols.
+            Some(GET_CA_CAPS) => capabilities::get_ca_caps(),
+            Some(PKI_OPERATION) => {
+                enrolment::pki_operation(
+                    &*self.engine,
+                    ctx,
+                    req,
+                    &addressed,
+                    &certificate_authority_arn,
+                )
+                .await
+            }
+            // Every other SCEP operation — `GetNextCACert`, `GetCRL` and anything else a
+            // client names — is one of the capabilities this plane advertises none of. A
+            // SCEP client reads the error as the capability being absent.
             _ => refused(
                 BAD_REQUEST_STATUS,
-                "This SCEP endpoint serves only the GetCACert operation.",
+                "This SCEP endpoint serves only the GetCACert, GetCACaps and PKIOperation \
+                 operations.",
             ),
         }
     }

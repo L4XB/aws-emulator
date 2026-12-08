@@ -622,12 +622,17 @@ async fn a_published_scep_host_is_answered_by_this_service_even_when_it_cannot_s
             502,
         ),
         (
+            // `GetNextCACert` is one of the capabilities this plane advertises none of
+            // (`connector_scep_enrolment`), so a client naming it is answered the error it
+            // reads as the capability being absent.
             "an operation this plane does not serve",
-            format!("{active_host}?operation=GetCACaps"),
+            format!("{active_host}?operation=GetNextCACert"),
             400,
         ),
         (
-            "an enrolment nothing here performs",
+            // An enrolment is served (that suite), but bytes that are not a pkiMessage name
+            // no transaction to answer in the protocol.
+            "an enrolment carrying no pkiMessage at all",
             format!("{active_host}?operation=PKIOperation"),
             400,
         ),

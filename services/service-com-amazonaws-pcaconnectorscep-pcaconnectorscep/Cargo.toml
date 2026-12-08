@@ -39,11 +39,33 @@ service-common = { path = "../common" }
 # SCEP `GetCACert` can answer the DER certificate inside it. A maintained PEM reader
 # rather than a hand-rolled one: this decodes a body the emulator holds for a caller.
 pem = "3"
+# Reads and writes the Cryptographic Message Syntax messages the SCEP data plane's
+# `PKIOperation` is spoken in (RFC 5652: the signed pkiMessage and the enveloped
+# pkcsPKIEnvelope inside it) — a maintained CMS implementation rather than a hand-rolled
+# ASN.1 reader, because this decodes a body an untrusted device sends.
+cms = { version = "0.2", features = ["std"] }
+# Reads the PKCS#10 certification request a device encloses in that message, and writes the
+# certificates the answer carries. The same reader Amazon Web Services Private CA itself
+# uses for those structures.
+x509-cert = "0.2"
+# The cryptography the enrolment itself needs, from the same in-process provider the private
+# CA signs with: the content-encryption key a device transports to the CA, the AES-CBC
+# content encryption of both halves of the exchange, and the randomness they are minted from.
+aws-lc-rs = "1.19"
+# Decodes the base64 a device sends a pkiMessage as on the GET form of `PKIOperation`
+# (RFC 8894 section 4.1).
+base64 = "0.22"
 # Amazon Web Services Private CA client the connector's SCEP data plane reads its CA
 # certificate through (`GetCertificateAuthorityCertificate`), called over the in-process
 # callback into this same emulator — no network client feature is enabled, so the
 # transport is the emulator's own.
 aws-sdk-acmpca = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The private CA that performs a SCEP enrolment: the connector asks it for the certificate a
+# device's certification request asks for, for the content-encryption key the device
+# transported to the CA's public half, and for the signature the answer carries — each
+# through that service's own state, because the CA's key pair is its own
+# (`state::managed_issuance`, `state::managed_enrolment`).
+service-com-amazonaws-acmpca-acmprivateca = { workspace = true }
 # Amazon EC2 client the `VpcEndpointId` a create names is resolved through
 # (`DescribeVpcEndpoints`), called over the in-process callback into this same emulator — no
 # network client feature is enabled, so the transport is the emulator's own.
@@ -63,9 +85,11 @@ automod = { workspace = true }
 # IAM client the provisioning-authorization suite drives IAM's own front door with
 # (`PutUserPolicy`, `SimulatePrincipalPolicy`), over the router's own in-process callback.
 aws-sdk-iam = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
-# The SCEP data-plane suite mounts Amazon Web Services Private CA beside this service on
+# The SCEP data-plane suites mount Amazon Web Services Private CA beside this service on
 # one engine — what the assembled emulator does — because a connector's `GetCACert`
-# answers the certificate that service holds for the CA the connector names.
+# answers the certificate that service holds for the CA the connector names and its
+# `PKIOperation` has that service issue the certificate a device enrols for. (The crate is a
+# dependency above as well, for the state those answers are computed from.)
 service-com-amazonaws-acmpca-acmprivateca = { workspace = true }
 # The provisioning-authorization suite mounts IAM beside this service on the same engine,
 # because the policies that hold a connector back are the ones IAM holds for the calling
@@ -77,7 +101,8 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # creates its endpoints through EC2's own front door.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # Reads the subject and serial number out of the DER certificate the SCEP plane answers,
-# so the suite compares it with the one the private CA holds.
+# so the suite compares it with the one the private CA holds. (The crate is a dependency
+# above as well, for the structures `PKIOperation` is spoken in.)
 x509-cert = "0.2"
 
 [build-dependencies]

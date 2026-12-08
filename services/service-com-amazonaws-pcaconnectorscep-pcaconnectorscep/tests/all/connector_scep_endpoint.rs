@@ -563,12 +563,18 @@ async fn the_scep_plane_refuses_what_it_cannot_serve() {
     // private CA is no longer there has no certificate to present.
     let rows: &[(&str, String, u16)] = &[
         (
+            // `GetNextCACert` is one of the capabilities this plane advertises none of
+            // (`connector_scep_enrolment::get_ca_caps_advertises_the_capabilities_this_plane_implements`),
+            // so a client naming it is answered the error it reads as the capability being
+            // absent.
             "an operation this plane does not serve",
-            format!("{active_endpoint}?operation=GetCACaps"),
+            format!("{active_endpoint}?operation=GetNextCACert"),
             400,
         ),
         (
-            "an enrolment nothing here performs",
+            // An enrolment is served (that suite), but bytes that are not a pkiMessage name
+            // no transaction to answer in the protocol.
+            "an enrolment carrying no pkiMessage at all",
             format!("{active_endpoint}?operation=PKIOperation"),
             400,
         ),

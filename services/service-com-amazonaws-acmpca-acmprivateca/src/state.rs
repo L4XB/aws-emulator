@@ -17,7 +17,9 @@
 //! has issued ([`audit_reports`]), the CloudWatch series a CA publishes about the
 //! certificates it issues ([`issuance_metrics`]), the replicas a multi-Region CA has in
 //! other Regions ([`multi_region`]) and the Amazon Web Services resources a
-//! service-affiliated CA is associated with ([`service_affiliation`]).
+//! service-affiliated CA is associated with ([`service_affiliation`]), the issuance a
+//! certificate manager asks the CA for ([`managed_issuance`]) and what the CA does for a
+//! registration authority enrolling a device on its behalf ([`managed_enrolment`]).
 
 mod audit_reports;
 pub mod authorization;
@@ -29,6 +31,7 @@ mod imported_certificate;
 mod issuance_metrics;
 mod issued_extensions;
 mod key_material;
+mod managed_enrolment;
 mod managed_issuance;
 mod multi_region;
 mod service_affiliation;
@@ -42,6 +45,7 @@ pub use imported_certificate::*;
 pub use issuance_metrics::*;
 pub use issued_extensions::*;
 pub use key_material::*;
+pub use managed_enrolment::*;
 pub use managed_issuance::*;
 pub use multi_region::*;
 pub use service_affiliation::*;

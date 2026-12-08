@@ -902,10 +902,16 @@ pub fn ttl_seconds(ttl: &crate::ops::types::TtlDuration) -> Option<f64> {
 /// `DeletionMode`, `ExpirationTimeResponse`) arrive as plain strings, and a value
 /// outside the enum changes what the operation would do — so it is refused with the
 /// modelled `ValidationError` rather than read as "not the value I compare against".
-pub fn undeclared_value<'a>(values: &'a [String], declared: &[&str]) -> Option<&'a str> {
+///
+/// `values` is whatever the member carries, read as values: the strings of a LIST-typed
+/// member, or the single value — if any — of a scalar one, since an `Option<&str>` is
+/// itself a sequence of at most one value.
+pub fn undeclared_value<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+    declared: &[&str],
+) -> Option<&'a str> {
     values
-        .iter()
-        .map(String::as_str)
+        .into_iter()
         .find(|value| !declared.contains(value))
 }
 
@@ -919,10 +925,30 @@ pub fn undeclared_value<'a>(values: &'a [String], declared: &[&str]) -> Option<&
 /// validator refuses it first; this is the handlers' own guard, stated once so no two of
 /// them word it differently.
 pub fn undeclared_target_store(target_stores: Option<&Vec<String>>) -> Option<String> {
-    let unknown = undeclared_value(target_stores?, crate::ops::types::TARGET_STORE_VALUES)?;
+    let unknown = undeclared_value(
+        target_stores?.iter().map(String::as_str),
+        crate::ops::types::TARGET_STORE_VALUES,
+    )?;
     Some(format!(
         "TargetStores: '{unknown}' is not a TargetStore; expected one of {}",
         crate::ops::types::TARGET_STORE_VALUES.join(", ")
+    ))
+}
+
+/// The refusal message for a `DeletionMode` the model's `DeletionMode` enum does not
+/// declare, or `None` when the value it carries is declared (an absent member always is).
+///
+/// A deletion reads the member one way — "is this a `HardDelete`?" — so an undeclared
+/// value would be read as "not a HardDelete" and silently soft-delete a record the caller
+/// asked to have removed. The boundary validator refuses it first; this is the handler's
+/// own guard, stated here over the crate's one lookup ([`undeclared_value`]) beside
+/// [`undeclared_target_store`] and [`expiration_time_enabled`], so no two of them word it
+/// differently.
+pub fn undeclared_deletion_mode(deletion_mode: Option<&str>) -> Option<String> {
+    let unknown = undeclared_value(deletion_mode, crate::ops::types::DELETION_MODE_VALUES)?;
+    Some(format!(
+        "DeletionMode: '{unknown}' is not a DeletionMode; expected one of {}",
+        crate::ops::types::DELETION_MODE_VALUES.join(", ")
     ))
 }
 

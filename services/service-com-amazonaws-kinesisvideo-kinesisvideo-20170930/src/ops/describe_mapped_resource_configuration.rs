@@ -179,7 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // has a minimum length of 0); anything else must decode.
         let resume_after = match input.next_token.as_deref() {
             None | Some("") => None,
-            Some(token) => Some(decode_token(token).ok_or_else(|| {
+            Some(token) => Some(PAGE_TOKENS.decode(token).ok_or_else(|| {
                 DescribeMappedResourceConfigurationError::from(
                     DescribeMappedResourceConfigurationErrorModeled::InvalidArgumentException(
                         InvalidArgumentException {
@@ -221,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let next_token = matching.peek().and_then(|_| {
             page.last()
                 .and_then(|last| last.arn.as_deref())
-                .map(encode_token)
+                .map(|arn| PAGE_TOKENS.encode(arn))
         });
 
         Ok(Report::of(DescribeMappedResourceConfigurationOutput {
@@ -239,27 +239,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// operation="DescribeMappedResourceConfiguration")`.
 const MAX_PAGE_SIZE: usize = 1;
 
-/// The marker every `NextToken` this listing mints carries, before the resume key.
-/// It is what makes a token verifiable: a string that merely happens to be base64 is
-/// not a resume point.
-const PAGE_TOKEN_PREFIX: &str = "kinesisvideo/mappedresources/v1/";
-
-/// Encode the last-returned mapped-resource ARN as an opaque `NextToken`.
-///
-/// Base64 because `NextToken`'s modeled `@pattern` is `^[a-zA-Z0-9+/=]*$` — exactly
-/// the standard base64 alphabet — so an encoded ARN of any shape satisfies it. The
-/// codec is `aws_smithy_types::base64`, already in this crate's dependency tree and
-/// what the sibling listings mint their tokens with.
-fn encode_token(arn: &str) -> String {
-    ::aws_smithy_types::base64::encode(format!("{PAGE_TOKEN_PREFIX}{arn}"))
-}
-
-/// The ARN an opaque `NextToken` carries, or `None` when it is not one this listing
-/// issued.
-fn decode_token(token: &str) -> Option<String> {
-    let decoded = String::from_utf8(::aws_smithy_types::base64::decode(token).ok()?).ok()?;
-    decoded.strip_prefix(PAGE_TOKEN_PREFIX).map(str::to_string)
-}
+/// This listing's `NextToken` codec: its tokens carry the last returned mapped-resource
+/// ARN as the resume key, under a marker of this listing's own, so a token minted by a
+/// sibling listing is not a resume point here. See [`crate::state::PageTokenCodec`] for
+/// the codec itself, which every paginated listing of this service shares.
+const PAGE_TOKENS: crate::state::PageTokenCodec =
+    crate::state::PageTokenCodec::with_marker("kinesisvideo/mappedresources/v1/");
 
 /// State the failure to resolve a `StreamName`/`StreamARN` pair as this service's
 /// own modeled error: a pair that does not name exactly one identifier is a bad

@@ -17,8 +17,12 @@ pub mod announced_channel_endpoint;
 pub mod data_endpoint;
 /// What answers at an announced data endpoint, and over which transport.
 pub mod data_plane_serving;
+/// The opaque `NextToken` codec every paginated listing of this service mints and reads
+/// its page tokens through — see the module's own header.
+pub mod page_token;
 
 pub use announced_channel_endpoint::announced_channel_endpoint_authority;
+pub use page_token::PageTokenCodec;
 pub use data_endpoint::{
     data_plane_of, endpoint_serves_stream, ensure_data_endpoint, published_endpoint,
     published_endpoint_stream, published_plane, serve_on_data_plane, service_host, DataPlane,

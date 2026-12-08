@@ -952,6 +952,345 @@ async fn list_streams_states_its_verdict_on_a_next_token() {
     }
 }
 
+/// The hub device the edge configurations of
+/// [`every_paginated_listing_mints_and_reads_tokens_under_its_own_marker`] name, in the
+/// one form `HubDeviceArn`'s modeled `@pattern`
+/// `^arn:[a-z\d-]+:iot:[a-z0-9-]+:[0-9]+:thing/[a-zA-Z0-9_.-]+$` accepts — so the
+/// boundary validator is the oracle for the pattern rather than this file.
+const PAGE_TOKEN_HUB_DEVICE_ARN: &str = "arn:aws:iot:us-east-1:000000000000:thing/pt-hub";
+
+/// The secret those same edge configurations record from, in the one form
+/// `MediaUriSecretArn`'s modeled Secrets Manager pattern accepts.
+const PAGE_TOKEN_MEDIA_URI_SECRET_ARN: &str =
+    "arn:aws:secretsmanager:us-east-1:000000000000:secret:page-token";
+
+/// `request` with its `NextToken` set to `token`.
+fn with_next_token(request: &serde_json::Value, token: &str) -> serde_json::Value {
+    let mut request = request.clone();
+    request
+        .as_object_mut()
+        .expect("the request is an object")
+        .insert("NextToken".to_string(), serde_json::json!(token));
+    request
+}
+
+/// The `key_member` of every item of the page `list_member` carries, in the order the
+/// listing returned them. An absent or null list is an empty page.
+fn page_keys(body: &serde_json::Value, list_member: &str, key_member: &str) -> Vec<String> {
+    body.get(list_member)
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get(key_member).and_then(serde_json::Value::as_str))
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `Message` of a failure body, which is part of the refusal a caller reads.
+fn message(body: &serde_json::Value) -> String {
+    body.get("Message")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// One page of `path` bounded to a single item, as (the token it minted, the keys it
+/// carried).
+async fn mint_page_token(
+    router: &MultiServiceRouter,
+    case: &str,
+    path: &str,
+    request: &serde_json::Value,
+    list_member: &str,
+    key_member: &str,
+) -> (String, Vec<String>) {
+    let mut bounded = request.clone();
+    bounded
+        .as_object_mut()
+        .expect("the request is an object")
+        .insert("MaxResults".to_string(), serde_json::json!(1));
+    let (status, body) = call(router, path, bounded).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the first page gave {status} with {body:?}"
+    );
+    let keys = page_keys(&body, list_member, key_member);
+    assert_eq!(
+        keys.len(),
+        1,
+        "case {case:?}: a page bounded to one item carries one, got {body:?}"
+    );
+    let token = body
+        .get("NextToken")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: a truncated page carries a NextToken, got {body:?}")
+        })
+        .to_string();
+    (token, keys)
+}
+
+/// One paginated listing of this service, as the page-token case below drives it.
+struct Listing {
+    /// How a failure names this listing.
+    case: &'static str,
+    /// The request path the listing is called at.
+    path: &'static str,
+    /// The request as sent, carrying no token.
+    request: serde_json::Value,
+    /// The output member the page arrives in.
+    list_member: &'static str,
+    /// The item member carrying an item's resume key.
+    key_member: &'static str,
+    /// Every resume key the listing reports from the beginning, in order.
+    keys: Vec<&'static str>,
+    /// The token this listing minted, where it can truncate a page at all.
+    minted: Option<String>,
+}
+
+/// RULE: every paginated listing of this service mints its `NextToken` as the base64 of a
+/// marker of its OWN followed by the key of the last item the page carried, and reads a
+/// token back only under that same marker — so a token resumes the listing that minted it
+/// and is refused, as an invalid argument, by every other listing; the modeled empty token
+/// is "from the beginning" everywhere.
+///
+/// The rows are the four listings this service paginates (the streams, the signaling
+/// channels, the edge-agent configurations and a stream's mapped resources), each fed
+/// every OTHER listing's freshly minted token. The stream listing and the edge-agent
+/// listing resume on the SAME key here, so what separates their tokens is the marker
+/// rather than the resume key.
+#[tokio::test]
+async fn every_paginated_listing_mints_and_reads_tokens_under_its_own_marker() {
+    let router = harness();
+
+    // Two streams that retain data, so each can carry an edge configuration, and two
+    // signaling channels: every listing that can truncate then has a second page.
+    for name in ["pt-alpha", "pt-bravo"] {
+        let (status, body) = call(
+            &router,
+            "/createStream",
+            serde_json::json!({ "StreamName": name, "DataRetentionInHours": 24 }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {name:?}: CreateStream gave {status} with {body:?}"
+        );
+    }
+    for name in ["pt-channel-alpha", "pt-channel-bravo"] {
+        let (status, body) = call(
+            &router,
+            "/createSignalingChannel",
+            serde_json::json!({ "ChannelName": name }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {name:?}: CreateSignalingChannel gave {status} with {body:?}"
+        );
+    }
+    // An edge-configuration submission is served on an ACTIVE stream only, so each
+    // stream is waited on by CONDITION rather than by a stretch of the clock.
+    for name in ["pt-alpha", "pt-bravo"] {
+        crate::stream_configuration::poll_until_active(&router, name).await;
+        let (status, body) = call(
+            &router,
+            "/startEdgeConfigurationUpdate",
+            serde_json::json!({
+                "StreamName": name,
+                "EdgeConfig": {
+                    "HubDeviceArn": PAGE_TOKEN_HUB_DEVICE_ARN,
+                    "RecorderConfig": {
+                        "MediaSourceConfig": {
+                            "MediaUriSecretArn": PAGE_TOKEN_MEDIA_URI_SECRET_ARN,
+                            "MediaUriType": "RTSP_URI"
+                        }
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {name:?}: StartEdgeConfigurationUpdate gave {status} with {body:?}"
+        );
+    }
+
+    let streams_request = serde_json::json!({});
+    let channels_request = serde_json::json!({});
+    let edge_request = serde_json::json!({ "HubDeviceArn": PAGE_TOKEN_HUB_DEVICE_ARN });
+    // A stream carries at most one mapped resource and the modeled list holds at most one
+    // item, so this listing is never truncated and mints no token of its own: what it has
+    // to get right is reading one back.
+    let mapped_request = serde_json::json!({ "StreamName": "pt-alpha" });
+
+    let (streams_token, streams_first) = mint_page_token(
+        &router,
+        "the stream listing",
+        "/listStreams",
+        &streams_request,
+        "StreamInfoList",
+        "StreamName",
+    )
+    .await;
+    let (channels_token, channels_first) = mint_page_token(
+        &router,
+        "the signaling-channel listing",
+        "/listSignalingChannels",
+        &channels_request,
+        "ChannelInfoList",
+        "ChannelName",
+    )
+    .await;
+    let (edge_token, edge_first) = mint_page_token(
+        &router,
+        "the edge-agent listing",
+        "/listEdgeAgentConfigurations",
+        &edge_request,
+        "EdgeConfigs",
+        "StreamName",
+    )
+    .await;
+
+    // The stream listing and the edge-agent listing both stopped after `pt-alpha`, so
+    // their tokens carry the same resume key: telling those two tokens apart is what the
+    // marker, and only the marker, is there for.
+    assert_eq!(
+        (streams_first.as_slice(), edge_first.as_slice()),
+        (
+            ["pt-alpha".to_string()].as_slice(),
+            ["pt-alpha".to_string()].as_slice()
+        ),
+        "the two listings must stop on the same resume key for this case to mean \
+         anything, got {streams_first:?} and {edge_first:?}"
+    );
+    assert_ne!(
+        streams_token, edge_token,
+        "two listings resuming on one key must still mint different tokens, got \
+         {streams_token:?} for both"
+    );
+    assert_eq!(
+        channels_first,
+        vec!["pt-channel-alpha".to_string()],
+        "the signaling-channel listing stops on its own first key, got {channels_first:?}"
+    );
+
+    let listings: Vec<Listing> = vec![
+        Listing {
+            case: "the stream listing",
+            path: "/listStreams",
+            request: streams_request,
+            list_member: "StreamInfoList",
+            key_member: "StreamName",
+            keys: vec!["pt-alpha", "pt-bravo"],
+            minted: Some(streams_token),
+        },
+        Listing {
+            case: "the signaling-channel listing",
+            path: "/listSignalingChannels",
+            request: channels_request,
+            list_member: "ChannelInfoList",
+            key_member: "ChannelName",
+            keys: vec!["pt-channel-alpha", "pt-channel-bravo"],
+            minted: Some(channels_token),
+        },
+        Listing {
+            case: "the edge-agent listing",
+            path: "/listEdgeAgentConfigurations",
+            request: edge_request,
+            list_member: "EdgeConfigs",
+            key_member: "StreamName",
+            keys: vec!["pt-alpha", "pt-bravo"],
+            minted: Some(edge_token),
+        },
+        Listing {
+            case: "the mapped-resource listing",
+            path: "/describeMappedResourceConfiguration",
+            request: mapped_request,
+            list_member: "MappedResourceConfigurationList",
+            key_member: "ARN",
+            keys: vec![],
+            minted: None,
+        },
+    ];
+
+    for listing in &listings {
+        let Listing {
+            case,
+            path,
+            request,
+            list_member,
+            key_member,
+            keys,
+            minted,
+        } = listing;
+        // The modeled empty token is the start of the chain, on every listing.
+        let (status, body) = call(&router, path, with_next_token(request, "")).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}, the modeled empty token: got {status} with {body:?}"
+        );
+        assert_eq!(
+            page_keys(&body, list_member, key_member),
+            *keys,
+            "case {case:?}, the modeled empty token: expected the listing from the \
+             beginning, got {body:?}"
+        );
+
+        // A token this listing minted resumes it after the page that minted it.
+        if let Some(token) = minted {
+            let (status, body) = call(&router, path, with_next_token(request, token)).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}, its own token: got {status} with {body:?}"
+            );
+            assert_eq!(
+                page_keys(&body, list_member, key_member),
+                keys[1..].to_vec(),
+                "case {case:?}, its own token: expected the keys after the first page, \
+                 got {body:?}"
+            );
+            assert!(
+                body.get("NextToken")
+                    .is_some_and(serde_json::Value::is_null),
+                "case {case:?}, its own token: the drained listing carries no further \
+                 token, got {body:?}"
+            );
+        }
+
+        // A token another listing minted is no resume point here, whatever key it
+        // carries: it is refused as an invalid argument.
+        for other in &listings {
+            let other_case = other.case;
+            if other_case == *case {
+                continue;
+            }
+            let Some(other_token) = other.minted.as_deref() else {
+                continue;
+            };
+            let (status, body) = call(&router, path, with_next_token(request, other_token)).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?} fed {other_case:?}'s token: expected HTTP 400, got {status} \
+                 with {body:?}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "InvalidArgumentException",
+                "case {case:?} fed {other_case:?}'s token: got {body:?}"
+            );
+            assert_eq!(
+                message(&body),
+                "The NextToken provided is not valid.",
+                "case {case:?} fed {other_case:?}'s token: got {body:?}"
+            );
+        }
+    }
+}
+
 /// `CurrentVersion` is an optimistic-concurrency check: a version that is not the
 /// stored one refuses the delete and leaves the stream untouched; the stored one (or
 /// no version at all) marks it for deletion.

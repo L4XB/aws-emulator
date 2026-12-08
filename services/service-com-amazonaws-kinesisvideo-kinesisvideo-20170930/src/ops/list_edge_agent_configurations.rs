@@ -173,7 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // has a minimum length of 0); anything else must decode.
         let resume_after = match input.next_token.as_deref() {
             None | Some("") => None,
-            Some(token) => Some(decode_token(token).ok_or_else(|| {
+            Some(token) => Some(PAGE_TOKENS.decode(token).ok_or_else(|| {
                 ListEdgeAgentConfigurationsError::from(
                     ListEdgeAgentConfigurationsErrorModeled::InvalidArgumentException(
                         InvalidArgumentException {
@@ -220,7 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let next_token = matching.next().and_then(|_| {
             page.last()
                 .and_then(|last| last.stream_name.as_deref())
-                .map(encode_token)
+                .map(|name| PAGE_TOKENS.encode(name))
         });
 
         Ok(Report::of(ListEdgeAgentConfigurationsOutput {
@@ -265,23 +265,9 @@ fn edge_agent_configuration(
 /// 1..10.
 const DEFAULT_PAGE_SIZE: i32 = 5;
 
-/// The marker every `NextToken` this listing mints carries, before the resume key.
-/// It is what makes a token verifiable: a string that merely happens to be base64 is
-/// not a resume point.
-const PAGE_TOKEN_PREFIX: &str = "kinesisvideo/edge-agent-configurations/v1/";
-
-/// Encode the last-returned stream name as an opaque `NextToken`.
-///
-/// Base64 because `NextToken`'s modeled `@pattern` is `^[a-zA-Z0-9+/=]*$` — exactly
-/// the standard base64 alphabet — so an encoded name of any shape satisfies it. The
-/// codec is `aws_smithy_types::base64`, as on this service's other listings.
-fn encode_token(stream_name: &str) -> String {
-    ::aws_smithy_types::base64::encode(format!("{PAGE_TOKEN_PREFIX}{stream_name}"))
-}
-
-/// The stream name an opaque `NextToken` carries, or `None` when it is not one this
-/// listing issued.
-fn decode_token(token: &str) -> Option<String> {
-    let decoded = String::from_utf8(::aws_smithy_types::base64::decode(token).ok()?).ok()?;
-    decoded.strip_prefix(PAGE_TOKEN_PREFIX).map(str::to_string)
-}
+/// This listing's `NextToken` codec: its tokens carry the last returned `StreamName` as
+/// the resume key, under a marker of this listing's own, so a token minted by a sibling
+/// listing is not a resume point here. See [`crate::state::PageTokenCodec`] for the codec
+/// itself, which every paginated listing of this service shares.
+const PAGE_TOKENS: crate::state::PageTokenCodec =
+    crate::state::PageTokenCodec::with_marker("kinesisvideo/edge-agent-configurations/v1/");

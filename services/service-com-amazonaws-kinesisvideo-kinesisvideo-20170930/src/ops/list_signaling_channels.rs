@@ -172,7 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // has a minimum length of 0); anything else must decode.
         let resume_after = match input.next_token.as_deref() {
             None | Some("") => None,
-            Some(token) => Some(decode_token(token).ok_or_else(|| {
+            Some(token) => Some(PAGE_TOKENS.decode(token).ok_or_else(|| {
                 ListSignalingChannelsError::from(
                     ListSignalingChannelsErrorModeled::InvalidArgumentException(
                         InvalidArgumentException {
@@ -239,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let next_token = matching.next().and_then(|_| {
             page.last()
                 .and_then(|last| last.channel_name.as_deref())
-                .map(encode_token)
+                .map(|name| PAGE_TOKENS.encode(name))
         });
 
         Ok(Report::of(ListSignalingChannelsOutput {
@@ -259,23 +259,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// the two listings that share this shape document different ones.
 const DEFAULT_PAGE_SIZE: i32 = 500;
 
-/// The marker every `NextToken` this listing mints carries, before the resume key.
-/// It is what makes a token verifiable: a string that merely happens to be base64 is
-/// not a resume point. Distinct from the stream listing's marker, so a token minted by
-/// one listing is not a resume point for the other.
-const PAGE_TOKEN_PREFIX: &str = "kinesisvideo/signalingchannels/v1/";
-
-/// Encode the last-returned channel name as an opaque `NextToken`.
-///
-/// Base64 because `NextToken`'s modeled `@pattern` is `^[a-zA-Z0-9+/=]*$` — exactly
-/// the standard base64 alphabet — so an encoded name of any shape satisfies it.
-fn encode_token(channel_name: &str) -> String {
-    ::aws_smithy_types::base64::encode(format!("{PAGE_TOKEN_PREFIX}{channel_name}"))
-}
-
-/// The channel name an opaque `NextToken` carries, or `None` when it is not one this
-/// listing issued.
-fn decode_token(token: &str) -> Option<String> {
-    let decoded = String::from_utf8(::aws_smithy_types::base64::decode(token).ok()?).ok()?;
-    decoded.strip_prefix(PAGE_TOKEN_PREFIX).map(str::to_string)
-}
+/// This listing's `NextToken` codec: its tokens carry the last returned `ChannelName` as
+/// the resume key, under a marker of this listing's own — distinct from the stream
+/// listing's, so a token minted by one listing is not a resume point for the other. See
+/// [`crate::state::PageTokenCodec`] for the codec itself, which every paginated listing of
+/// this service shares.
+const PAGE_TOKENS: crate::state::PageTokenCodec =
+    crate::state::PageTokenCodec::with_marker("kinesisvideo/signalingchannels/v1/");

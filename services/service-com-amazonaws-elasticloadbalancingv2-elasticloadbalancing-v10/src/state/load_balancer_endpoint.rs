@@ -29,10 +29,16 @@
 //!
 //! A PORT therefore travels in the value, because the address has to be dialable as it
 //! stands: the core assigns the port of every socket it opens, so an address of one of them
-//! without its port names nothing. The same `host:port` is what this emulator SERVES the load
-//! balancer at (the record's `served_authority`) — what its nodes announce and what its own
-//! access-log records name it by — so the address a client is handed and the address a node
-//! announces are ONE value rather than two.
+//! without its port names nothing. The HOST is the spelling the CALLER THAT WAS HANDED IT can
+//! open a connection to ([`LoadBalancerEndpoint::published_address`], the workspace's one
+//! reading of that question): the address the core says the socket is dialable at where the
+//! bind names one, and the address that caller REACHED THIS EMULATOR AT where the bind took
+//! every address of the machine and names none — the loopback address the core reads such a
+//! bind as is the CALLER'S OWN loopback for a caller that reached this emulator anywhere else.
+//! What this emulator SERVES the load balancer at stays the socket's own `host:port` (the
+//! record's `served_authority`) — what its nodes announce and what its own access-log records
+//! name it by — and the published value is a spelling of that one address rather than a second
+//! one.
 //!
 //! A load balancer of an engine that vends no listener at all has no socket to publish, and
 //! then the NAME this service would have minted is published instead
@@ -140,8 +146,10 @@ pub struct LoadBalancerEndpoint {
     /// reason: the record of the published name is opened on the very plane the socket's own
     /// address was.
     plane: ::std::sync::Arc<dyn ::service_common::dialable_data_planes::DialablePlane>,
-    /// The listener itself. Never read: it is held because dropping it closes the port.
-    _listener: ::emulator_server::ResourceListener,
+    /// The listener itself: what the published address is READ off
+    /// ([`LoadBalancerEndpoint::published_address`]), and what keeps the port open — dropping
+    /// it closes the port and severs every connection in flight on it.
+    listener: ::emulator_server::ResourceListener,
     /// The record that says this emulator SERVES the socket's own `host:port`, for a client of
     /// its own ([`::service_common::dialable_data_planes`]). Never read: it is held because
     /// dropping it withdraws the address, exactly as dropping the listener closes the port.
@@ -169,14 +177,28 @@ impl LoadBalancerEndpoint {
         &self.authority
     }
 
-    /// What the load balancer PUBLISHES as its `DNSName`: the `host:port` of this socket,
-    /// which is the address the client that was handed it opens a connection to.
+    /// What the load balancer PUBLISHES as its `DNSName` to the caller whose request `parts`
+    /// created it: the `host:port` of this socket, in the spelling THAT CALLER can open a
+    /// connection to.
     ///
-    /// The same value as [`Self::authority`], read under the name the control plane publishes
-    /// it as, because the address a client is handed and the address this emulator serves the
-    /// load balancer at are ONE value here (see the module docs).
-    pub fn published_address(&self) -> &str {
-        &self.authority
+    /// The workspace's one reading of that question
+    /// ([`::service_common::data_plane_addressing::published_listener_authority`]). A socket
+    /// bound on ONE address accepts a connection at that address alone, so the core's own
+    /// reading of it ([`Self::authority`]) is published whatever address the caller reached
+    /// this emulator at; a bind that took EVERY address of this machine accepts a connection
+    /// at each of them and names none, and the one of them to hand out is then the address the
+    /// caller REACHED this emulator at, with this socket's own port — because a published
+    /// value is dialled as it stands, and the loopback address the core reads such a bind as
+    /// is the CALLER'S OWN loopback for a caller that reached this emulator anywhere else,
+    /// reaching nothing of it.
+    ///
+    /// The port is this socket's either way: the load balancer answers on a socket of its own
+    /// and never on the port the control plane was reached at.
+    pub fn published_address(&self, parts: &::http::request::Parts) -> String {
+        ::service_common::data_plane_addressing::published_listener_authority(
+            &self.listener,
+            parts,
+        )
     }
 
     /// Bind this socket to the load balancer it was opened for, once the create that opened
@@ -316,7 +338,7 @@ pub async fn open_load_balancer_endpoint<Eng: Send + Sync + 'static>(
         load_balancer,
         planes,
         plane,
-        _listener: listener,
+        listener,
         _dialable: dialable,
         _published: None,
     })

@@ -224,6 +224,24 @@ pub(crate) async fn call_in_region(
     region: &str,
     pairs: &[(String, String)],
 ) -> Reply {
+    call_reaching(router, region, &[], pairs).await
+}
+
+/// Send one awsQuery request signed for `region` that carries `headers` beside the two every
+/// request of this crate carries.
+///
+/// The ADDRESS a provisioning request reached this emulator at travels in those headers — the
+/// `Host` a client wrote, or the `X-Forwarded-Host` a front end states it dialled — and that
+/// address is what a service publishing an endpoint of its own publishes to that caller
+/// (`service_common::data_plane_addressing::published_listener_authority`). So a suite that
+/// asserts on a published value drives the create through this rather than building a second
+/// request of its own: ONE builder for the crate, as [`call_in_region`]'s own doc states.
+pub(crate) async fn call_reaching(
+    router: &MultiServiceRouter,
+    region: &str,
+    headers: &[(&str, &str)],
+    pairs: &[(String, String)],
+) -> Reply {
     let body = pairs
         .iter()
         .map(|(key, value)| format!("{}={}", encode(key), encode(value)))
@@ -237,7 +255,7 @@ pub(crate) async fn call_in_region(
     // reaches these same operations is pinned in
     // `core/router/tests/all/elb_classic_and_v2_signing_name_routing.rs`, which needs
     // both services mounted.
-    let request = http::Request::builder()
+    let mut request = http::Request::builder()
         .method("POST")
         .uri(format!("https://elasticloadbalancingv2.{region}.amazonaws.com/"))
         .header("content-type", "application/x-www-form-urlencoded")
@@ -246,7 +264,11 @@ pub(crate) async fn call_in_region(
             format!(
                 "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/elasticloadbalancingv2/aws4_request, SignedHeaders=host, Signature=0000"
             ),
-        )
+        );
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request
         .body(bytes::Bytes::from(body))
         .expect("a well-formed request");
     let response = router.dispatch(request).await;

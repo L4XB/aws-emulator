@@ -7,6 +7,19 @@ Issue-Commit: f6459f5fe7027695cd3e3389313ae7ef00b4c65e
 
 # codedeploy__ec2__ecs__elbv2__iam: the blue/green ALB publishes DNSName as an unserved "<name>-<id>.<region>.elb.localhost:<port>" authority, so the ECS all-at-once cutover is unreachable on the wire
 
+> _Resolution: `CreateLoadBalancer` now publishes `DNSName` as the `host:port` of the core
+> listener this emulator serves that load balancer on, in the spelling the caller that was handed
+> it can dial (`services/service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10/src/state/load_balancer_endpoint.rs`,
+> over `services/common/src/data_plane_addressing.rs`'s `published_listener_authority`), so the
+> value is accepted and dialled instead of refused. The published address serving a
+> `CODE_DEPLOY` ECS service's task set end to end is pinned by
+> `services/service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10/tests/all/published_address_against_the_reached_address.rs`,
+> `core/router/tests/all/alb_serves_the_ecs_task_sets_body.rs` and
+> `core/router/tests/all/started_alb_serves_its_code_deploy_task_sets_body.rs`. The check this
+> issue was filed from now fails later, inside the same poll, on the cause filed separately as
+> `issues/things-that-do-not-work/20261206T232043Z-codedeploy-ec2-ecs-elbv2-iam-the-ecs-blue.md`,
+> which is where that remaining failure is tracked._
+
 > _Note: this issue was identified against the code base at commit `f6459f5fe7027695cd3e3389313ae7ef00b4c65e`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

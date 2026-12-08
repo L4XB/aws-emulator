@@ -644,11 +644,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &format!("loadbalancer/{type_code}/{}/{id}", candidate.name),
         );
         // The ADDRESS this load balancer publishes as its `DNSName`: the `host:port` of the
-        // socket this create opened for it, which is the one address of this process that
-        // names THIS load balancer and that the client handed it can address — a client out of
-        // this process reaches an emulator only at a host naming the interface it is bound on
-        // ([`crate::state::load_balancer_endpoint`]). The NAME Elastic Load Balancing would
-        // give a load balancer of this family and scheme
+        // socket this create opened for it, in the spelling the CALLER THAT WAS HANDED IT can
+        // open a connection to — a client out of this process reaches an emulator only at a
+        // host naming the interface it is bound on, and where that bind took every address of
+        // the machine the one to hand out is the address this very request reached this
+        // emulator at ([`crate::state::LoadBalancerEndpoint::published_address`]). The NAME
+        // Elastic Load Balancing would give a load balancer of this family and scheme
         // ([`crate::state::load_balancer_dns_name`]) is published only by a load balancer
         // this emulator could open no socket for: there is then no dialable address of any
         // kind to hand out, and a value of the modelled shape at least says WHICH load
@@ -662,7 +663,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &zone,
         );
         candidate.dns_name = match &endpoint {
-            Some(endpoint) => endpoint.published_address().to_string(),
+            Some(endpoint) => endpoint.published_address(ctx.parts()),
             None => published,
         };
         // The address this emulator SERVES it at, which is the address that name resolves to:

@@ -36,7 +36,13 @@
 //! the target group's health check names a path the container serves — the case AWS's
 //! target-group health-check documentation has the load balancer FAIL OPEN for — whether the
 //! load balancer and the tasks sit in one security group or in the pair a deployment arranges,
-//! and whether the launch's image pull is made as a task execution role.
+//! whether the target groups' own `Port` is the port the container listens on or another port the
+//! binding's `containerPort` overrides, and whether the launch's image pull is made as a task
+//! execution role.
+//!
+//! One test drives the caller the rule is FOR: a client that arranges the topology, makes NO
+//! further control-plane call, and only dials the address the control plane published — every
+//! move the baseline needs being owed by the clock rather than by a later call.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -164,6 +170,13 @@ struct Row {
     /// Whether the cutover suite deploys this row (CodeDeploy deploys a `CODE_DEPLOY` service).
     cutover: bool,
     port: i64,
+    /// The `Port` the row's target groups are CREATED with, where that is not the port its
+    /// container listens on: `TargetGroup$Port` is "the port on which the targets are
+    /// listening" and `RegisterTargets$Targets` states what overrides it ("you can override
+    /// the port for a target when you register it"), which is what an Amazon ECS binding
+    /// naming a `containerPort` does. `None` for a row whose groups carry the container's own
+    /// port.
+    group_port: Option<i64>,
     desired: i64,
     origin_body: &'static str,
     replacement_body: &'static str,
@@ -175,9 +188,15 @@ impl Row {
     fn creates_its_task_set(&self) -> bool {
         self.controller == "EXTERNAL"
     }
+
+    /// The `Port` this row's target groups are created with: the one it names, else the port
+    /// its container listens on.
+    fn group_port(&self) -> i64 {
+        self.group_port.unwrap_or(self.port)
+    }
 }
 
-const ROWS: [Row; 7] = [
+const ROWS: [Row; 8] = [
     Row {
         case: "one task on the server's own port, through the service's own task set",
         service_name: "ownset",
@@ -197,6 +216,7 @@ const ROWS: [Row; 7] = [
         cutover: true,
         port: 80,
         desired: 1,
+        group_port: None,
         origin_body: "origin-revision",
         replacement_body: "replacement-revision",
     },
@@ -219,6 +239,7 @@ const ROWS: [Row; 7] = [
         cutover: false,
         port: 8080,
         desired: 2,
+        group_port: None,
         origin_body: "blue-fleet-document",
         replacement_body: "green-fleet-document",
     },
@@ -241,6 +262,7 @@ const ROWS: [Row; 7] = [
         cutover: false,
         port: 80,
         desired: 1,
+        group_port: None,
         origin_body: "paired-origin-document",
         replacement_body: "paired-replacement-document",
     },
@@ -263,6 +285,7 @@ const ROWS: [Row; 7] = [
         cutover: false,
         port: 80,
         desired: 1,
+        group_port: None,
         origin_body: "fail-open-document",
         replacement_body: "fail-open-replacement",
     },
@@ -287,6 +310,7 @@ const ROWS: [Row; 7] = [
         // nothing of.
         port: 80,
         desired: 2,
+        group_port: None,
         origin_body: "image-origin-document",
         replacement_body: "image-replacement-document",
     },
@@ -309,6 +333,7 @@ const ROWS: [Row; 7] = [
         cutover: false,
         port: 80,
         desired: 1,
+        group_port: None,
         origin_body: "two-group-document",
         replacement_body: "two-group-replacement",
     },
@@ -331,8 +356,34 @@ const ROWS: [Row; 7] = [
         cutover: false,
         port: 80,
         desired: 1,
+        group_port: None,
         origin_body: "execution-role-document",
         replacement_body: "execution-role-replacement",
+    },
+    Row {
+        case: "target groups whose own Port is not the container port the binding names",
+        service_name: "groupport",
+        application: "taskset-body-groupport-app",
+        group: "taskset-body-groupport-dg",
+        blue_group: "tsb-groupport-blue",
+        green_group: "tsb-groupport-green",
+        load_balancer: "tsb-groupport-alb",
+        controller: "CODE_DEPLOY",
+        extra_task_set: true,
+        health_check_path: "/",
+        server: Server::SmallServer,
+        scheme: None,
+        routed: true,
+        separate_groups: true,
+        execution_role: false,
+        cutover: true,
+        port: 80,
+        // The groups are created on another port altogether, which the binding's own
+        // `containerPort` overrides for every target Amazon ECS registers in them.
+        group_port: Some(8080),
+        desired: 1,
+        origin_body: "group-port-document",
+        replacement_body: "group-port-replacement",
     },
 ];
 
@@ -760,7 +811,7 @@ async fn target_group(
         &[
             ("Name", name),
             ("Protocol", "HTTP"),
-            ("Port", &row.port.to_string()),
+            ("Port", &row.group_port().to_string()),
             ("TargetType", "ip"),
             ("VpcId", network.vpc.as_str()),
             ("HealthCheckProtocol", "HTTP"),
@@ -988,6 +1039,34 @@ async fn the_listener_answers_with_the_task_sets_own_served_body() {
     }
 }
 
+/// RULE: the address the control plane published serves the task set's body to a client that
+/// makes NO further control-plane call — every move the baseline needs (the task's placement,
+/// its image fetch, its container's server and the registration that placement owes the target
+/// group) is owed by the CLOCK, so a caller that arranges the topology and then only dials
+/// `DNSName` reaches the task behind the production target group.
+#[tokio::test]
+async fn the_published_address_serves_without_a_further_control_plane_call() {
+    for row in ROWS.iter().filter(|row| row.cutover) {
+        let router = emulator();
+        let network = seed_network(&router, row.routed).await;
+        let (state, _origin_revision) = install_row(&router, &network, row).await;
+        let case = row.case;
+        // Nothing of the control plane is called from here on: the only requests are the
+        // client's own, to the address it was handed.
+        let answered = poll_until(case, "the published address to serve the origin body", || async {
+            let (status, body) = client_get(&router, &state.deployed.dns_name, "/").await;
+            (status == 200 && body.trim() == row.origin_body).then_some((status, body))
+        })
+        .await;
+        assert_eq!(
+            (answered.0, answered.1.trim()),
+            (200, row.origin_body),
+            "case {case:?}: the published address answers with the task set's own document \
+             with no control-plane call behind it"
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_all_at_once_cutover_moves_the_listener_onto_the_replacement_task_sets_body() {
     // Only a service whose deployment controller is CodeDeploy's can be deployed by CodeDeploy
@@ -1137,11 +1216,36 @@ struct RowState {
     replacement_revision: String,
 }
 
-/// Stand up one row: its cluster, its two revisions, its pair of target groups, its load
-/// balancer and listener, and the service whose task set serves the origin body — then wait
-/// until that task set really runs the tasks it wants.
+/// Stand up one row ([`install_row`]) and then wait until its origin task set really runs the
+/// tasks it wants, which is the baseline every assertion below stands on.
 async fn seed_row(router: &MultiServiceRouter, network: &Network, row: &Row) -> RowState {
-    let case = row.case;
+    let (state, origin_revision) = install_row(router, network, row).await;
+    // The tasks the origin task set wants, running: a task that has not started serves
+    // nothing, so nothing below is asserted before they do.
+    poll_until(row.case, "the origin task set to run its tasks", || async {
+        task_sets(router, row)
+            .await
+            .into_values()
+            .find(|held| held.revision == origin_revision && held.running == row.desired)
+    })
+    .await;
+    state
+}
+
+/// Stand up one row: its cluster, its two revisions, its pair of target groups, its load
+/// balancer and listener, and the service whose task set serves the origin body — answering
+/// what it stood up and the origin revision's own ARN.
+///
+/// It makes the calls a CLIENT makes to arrange the topology and NOT ONE MORE: every move the
+/// baseline then needs — the task's placement, its image fetch, its container's server and the
+/// registration its placement owes the target group — is owed by the CLOCK rather than by a
+/// later call, so a caller that arranges this and then only dials the published address is the
+/// caller [`the_published_address_serves_without_a_further_control_plane_call`] drives.
+async fn install_row(
+    router: &MultiServiceRouter,
+    network: &Network,
+    row: &Row,
+) -> (RowState, String) {
     ecs_ok(router, "CreateCluster", json!({ "clusterName": CLUSTER })).await;
     // The role a row's image pull is made as, where the row names one.
     let role_arn = match row.execution_role {
@@ -1199,18 +1303,12 @@ async fn seed_row(router: &MultiServiceRouter, network: &Network, row: &Row) -> 
         )
         .await;
     }
-    // The tasks the origin task set wants, running: a task that has not started serves
-    // nothing, so nothing below is asserted before they do.
-    poll_until(case, "the origin task set to run its tasks", || async {
-        task_sets(router, row)
-            .await
-            .into_values()
-            .find(|held| held.revision == origin_revision && held.running == row.desired)
-    })
-    .await;
-    RowState {
-        deployed,
-        green,
-        replacement_revision,
-    }
+    (
+        RowState {
+            deployed,
+            green,
+            replacement_revision,
+        },
+        origin_revision,
+    )
 }

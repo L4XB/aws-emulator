@@ -177,9 +177,9 @@ impl Blank {
                 entries,
                 initializing: ::std::cell::RefCell::new(Some((capture, bounds))),
                 // Taken on the environment's OWN thread, which is the one every invocation
-                // served in it runs on: what it has faulted in beyond this is what the
-                // environment holds of the host.
-                faulted_at_build: faulted_bytes(),
+                // served in it runs on: what it has faulted in beyond this, and what this
+                // process has grown by since, are what the environment holds of the host.
+                held_since_build: Held::new(),
             }),
             Initialized::Answered(completion) => {
                 // Nothing of a failed initialization is kept: the interpreter is finalized

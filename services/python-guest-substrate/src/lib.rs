@@ -18,6 +18,12 @@
 //! reachable from guest code, and each containment patch is READ BACK after it is installed
 //! ([`installed_refusal`]): a patch that was applied and did not take is a hole no later
 //! reading would report, so it is an error at standup and the caller refuses the run.
+//!
+//! The readings a memory bound is judged on are two, and this crate publishes both because they
+//! answer different questions: the pages ONE RUN's thread has touched ([`faulted_bytes`]), which
+//! is the only figure attributable to a single run, and what THIS PROCESS is holding
+//! ([`process_held_bytes`]), which no run of it can exceed and which falls with memory a run gave
+//! back. A bound on what a guest holds is judged on both.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -276,6 +282,47 @@ fn refusing_runtime_function(
 
 /// The size of a page of this process's memory, which a faulted-page count is scaled by.
 const PAGE_BYTES: u64 = 4_096;
+
+/// The allocator every allocation of this process goes through, which is what makes the reading
+/// below possible: it counts the bytes the system allocator hands out and takes back, so memory a
+/// thread gave back is not counted as held.
+///
+/// Declared HERE, in the crate the Python substrate of every guest this emulator runs lives in,
+/// because that reading is half of what a guest's memory bound is judged on
+/// ([`process_held_bytes`]) and a process has exactly one allocator. It bounds nothing: every
+/// allocation is served by the system allocator exactly as before, and what one run may hold is
+/// each service's own bound, judged per run.
+#[global_allocator]
+static ALLOCATOR: &::stats_alloc::StatsAlloc<::std::alloc::System> =
+    &::stats_alloc::INSTRUMENTED_SYSTEM;
+
+/// How many bytes of memory THIS PROCESS is HOLDING right now: what its allocator has handed out
+/// and not taken back ([`ALLOCATOR`]).
+///
+/// It is the reading a faulted-page count cannot give. A count of faults only RISES, so a page a
+/// thread touched, gave back and touched again is counted twice by it and not at all here — which
+/// is what tells a thread holding its memory from one that has streamed the same bytes through a
+/// buffer. So what a run is really holding is bounded by BOTH: by the pages its own thread
+/// faulted, which is the reading attributable to that one run, and by what this whole process is
+/// holding, which no run of it can exceed.
+///
+/// A reading of the PROCESS, so it is taken from any thread and costs no call of the host: a watch
+/// outside a run can take it, and so can a bound read at every traced event.
+#[must_use]
+pub fn process_held_bytes() -> u64 {
+    let counted = ALLOCATOR.stats();
+    let handed_out = u64::try_from(counted.bytes_allocated).unwrap_or(u64::MAX);
+    let taken_back = u64::try_from(counted.bytes_deallocated).unwrap_or(0);
+    // A REALLOCATION moves bytes from one block to another, so what it changes is the difference
+    // between the two: the figure is signed, and it is the only one of the three that can fall.
+    let moved = i64::try_from(counted.bytes_reallocated).unwrap_or(0);
+    let held = handed_out.saturating_sub(taken_back);
+    if moved >= 0 {
+        held.saturating_add(u64::try_from(moved).unwrap_or(0))
+    } else {
+        held.saturating_sub(moved.unsigned_abs())
+    }
+}
 
 /// How many bytes of memory THIS THREAD has faulted in, as the host reports it.
 ///

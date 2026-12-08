@@ -130,7 +130,7 @@ use super::super::durable_steps::DurableStepJournal;
 use super::aws_api::{AwsAccess, CallerIdentity, Refusal, MAX_CALLS_PER_RUN};
 use super::outcome::{captured, Capture};
 use super::package::PackageModule;
-use super::run_memory::{faulted_bytes, Held};
+use super::run_memory::Held;
 
 /// The name of the module the host functions live on, as the runtime source imports it.
 const HOST_MODULE: &str = "_lambda_host";
@@ -555,9 +555,10 @@ pub(super) struct Prepared {
     /// later invocation brings its own, because nothing of the environment it is served in is
     /// its doing.
     initializing: ::std::cell::RefCell<Option<Spending>>,
-    /// What this thread had faulted in when the environment was BUILT, which is what the
-    /// environment's own growth is measured against ([`Self::grown_bytes`]).
-    faulted_at_build: u64,
+    /// What this thread had faulted in, and what this process was holding, when the environment
+    /// was BUILT — which is what the environment's own growth is measured against
+    /// ([`Self::grown_bytes`]).
+    held_since_build: Held,
 }
 
 /// What one invocation writes its log into and what it spends, which [`Session`] binds onto
@@ -667,9 +668,9 @@ impl Prepared {
                 entries,
                 initializing: ::std::cell::RefCell::new(Some((capture, bounds))),
                 // Taken on the environment's OWN thread, which is the one every invocation
-                // served in it runs on: what it has faulted in beyond this is what the
-                // environment holds of the host.
-                faulted_at_build: faulted_bytes(),
+                // served in it runs on: what it has faulted in beyond this, and what this
+                // process has grown by since, are what the environment holds of the host.
+                held_since_build: Held::new(),
             }),
             Initialized::Answered(completion) => {
                 // Nothing of a failed initialization is kept: the interpreter is finalized
@@ -780,19 +781,21 @@ impl Prepared {
 
     /// How much memory this environment has added to its thread since it was BUILT.
     ///
-    /// The same reading the per-run ceiling is measured with ([`Bounds::step`]), taken on the
-    /// environment's own thread: the pages this thread has faulted in, which is what the
-    /// interpreter standing in it has taken of the host. The count never falls, so what it
-    /// reports is an UPPER bound on what the environment is holding now — a page freed and
-    /// touched again is counted twice — which is the side to err on for a bound: an
-    /// environment is retired on this reading, so the reading may retire one that had given
-    /// memory back and never keeps one that has not.
+    /// The same reading the per-run ceiling is measured with ([`Bounds::step`], [`Held`]), taken
+    /// on the environment's own thread: the pages this thread has faulted in since the build,
+    /// bounded by what this whole process has grown by over the same stretch. Neither reading
+    /// alone is what the environment holds — a fault count never falls, so it counts a page
+    /// freed and touched again twice, and what the process holds is every run's together — so
+    /// the smaller of them is read, exactly as a run's own ceiling is.
     ///
     /// It is what bounds a STANDING environment ([`super::warm_pool`]), where a per-invocation
     /// delta says nothing: the share of the run envelope an invocation held goes back when the
-    /// invocation is answered, and this is what the environment still holds afterwards.
+    /// invocation is answered, and this is what the environment still holds afterwards. An
+    /// environment is RETIRED on this reading, so a reading that counted the memory an
+    /// invocation had already given back would retire the environments of every handler that
+    /// streams its work through a buffer.
     pub(super) fn grown_bytes(&self) -> u64 {
-        faulted_bytes().saturating_sub(self.faulted_at_build)
+        self.held_since_build.sample()
     }
 
     /// Bind one invocation onto this environment and run it.
@@ -883,7 +886,7 @@ impl Prepared {
             held,
             entries,
             initializing: _,
-            faulted_at_build: _,
+            held_since_build: _,
         } = self;
         // The entry points and the mappings this environment wrote every invocation's
         // variables through are the interpreter's objects, so they go before it is finalized.
@@ -3423,8 +3426,9 @@ impl Bounds {
         }
     }
 
-    /// Measure this run's memory from HERE: the faulted pages of this run's own thread as they
-    /// are now, which is what its ceiling judges the run's own growth against.
+    /// Measure this run's memory from HERE: the faulted pages of this run's own thread, and what
+    /// this process is holding, as they are now — which is what its ceiling judges the run's own
+    /// growth against ([`Held`]).
     ///
     /// Called by the HOST only ([`drive`]), once the interpreter is standing and before a
     /// line of the run's own code has been read, so what it measures is the memory the run
@@ -3502,14 +3506,15 @@ impl Bounds {
     /// interrupted; the caller's own wait and abandoned-run accounting
     /// ([`super::run_invocation`]) answer the caller whatever the run goes on doing.
     ///
-    /// MEMORY is not judged here, and cannot be: what a run holds is the faulted pages of its
-    /// OWN thread, a reading only that thread can take ([`Self::past_run_ceiling`], read at
-    /// every traced event). The reading a thread of the HOST can take is the whole process's
-    /// resident size, which is every run's, every standing environment's and the rest of this
-    /// emulator's together — it says nothing about what any one run allocated, so nothing here
-    /// is decided on it. What the runs in flight may hold BETWEEN them is bounded where they
-    /// are admitted ([`super::MAX_CONCURRENT_RUN_MEMORY_MB`]), and what the environments
-    /// standing idle may hold is bounded by the pool that keeps them ([`super::warm_pool`]).
+    /// MEMORY is not judged here, and cannot be: what one run holds is read against the faulted
+    /// pages of its OWN thread, a reading only that thread can take ([`Self::past_run_ceiling`],
+    /// read at every traced event). The reading a thread of the HOST can take on its own is the
+    /// whole process's resident size, which is every run's, every standing environment's and the
+    /// rest of this emulator's together — it BOUNDS what any one run can be holding and never
+    /// says which run holds it ([`Held`]), so no run is stopped here. What the runs in flight may
+    /// hold BETWEEN them is bounded where they are admitted
+    /// ([`super::MAX_CONCURRENT_RUN_MEMORY_MB`]), and what the environments standing idle may
+    /// hold is bounded by the pool that keeps them ([`super::warm_pool`]).
     ///
     /// The deadline judged is the one of the PHASE the run is in: a run still initializing
     /// its execution environment is judged against the span that initialization is allowed
@@ -3772,7 +3777,9 @@ impl Bounds {
         // The run's OWN memory is sampled at EVERY traced event, so there is no sampling
         // interval for an allocating guest to outrun: the faulted pages of this run's own
         // thread are a counter this process already keeps, and they are the only reading that
-        // belongs to this one run.
+        // belongs to this one run. What this PROCESS holds bounds that reading and is taken on
+        // its own interval ([`Held`]), because it is one reading for every run of this process
+        // rather than this run's.
         if self.past_run_ceiling() {
             return Some(self.breach(Stop::Memory));
         }
@@ -3811,9 +3818,11 @@ impl Bounds {
     }
 
     /// Whether the run has grown past its own ceiling, sampled from OUTSIDE the guest: the
-    /// interpreter exposes no allocation seam, so the bound is read from this thread's
-    /// faulted pages, against what this thread had faulted when the run's own code was
-    /// about to be read ([`Self::measure_memory_from_here`]).
+    /// interpreter exposes no allocation seam, so the bound is read from this thread's faulted
+    /// pages since the host marked the run's own start ([`Self::measure_memory_from_here`]),
+    /// bounded by what this whole process has grown by over the same stretch — the two readings
+    /// [`Held`] takes the smaller of, so a run is ended for the memory it HOLDS and never for
+    /// the memory it has moved through a buffer and given back.
     fn past_run_ceiling(&self) -> bool {
         self.held.sample() > self.memory_bytes
     }

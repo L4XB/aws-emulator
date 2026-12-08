@@ -26,7 +26,6 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use serde_json::{json, Value};
-use service_com_amazonaws_lambda_awsgirapiservice::state::ACTIVATION_DELAY;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::invoke_request_id::one_invocation_stream_at_a_time;
@@ -40,9 +39,15 @@ const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 /// The module and attribute every package below carries its handler as.
 const HANDLER: &str = "lambda_function.lambda_handler";
 
-/// How long past a due instant this suite waits before calling. The transition is owed by
-/// the CLOCK, so nothing here sleeps on the emulator's behalf.
-const SLACK: Duration = Duration::from_millis(150);
+/// How long a create is given to report the `Active` state its provisioning window owes, and how
+/// often that state is looked at. The transition is owed by the CLOCK, so nothing here sleeps on
+/// the emulator's behalf: the deadline is generous and the look is what ends the wait.
+const ACTIVE_DEADLINE: Duration = Duration::from_secs(60);
+/// See [`ACTIVE_DEADLINE`].
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// The `State` a function serves invocations in (`GetFunctionConfiguration$State`).
+const FUNCTION_ACTIVE: &str = "Active";
 
 /// The access-key id standing for the account's own published credential: neither the token
 /// service nor IAM holds a record of it, so it resolves to the account's ambient identity,
@@ -74,6 +79,15 @@ const INLINE_POLICY: &str = "inline";
 /// "Error responses": `AccessDenied`, HTTP 403).
 pub(crate) const ACCESS_DENIED: &str = "AccessDenied";
 pub(crate) const ACCESS_DENIED_STATUS: i64 = 403;
+
+/// The `MemorySize` and `Timeout` a function this harness creates carries when its caller
+/// states neither: the smallest memory the model allows
+/// (`smithy_query(query="shape", shape="MemorySize")`: `@range(min: 128, max: 32768)`) and a
+/// span well inside the model's `Timeout` range, which is all a handler making one SDK call
+/// needs.
+const DEFAULT_MEMORY_SIZE_MB: u32 = 128;
+/// See [`DEFAULT_MEMORY_SIZE_MB`].
+const DEFAULT_TIMEOUT_SECONDS: u32 = 10;
 
 /// Lambda, Amazon S3, IAM and the token service over ONE shared engine, as
 /// `core/router/src/lib.rs` mounts them: the handler's SDK call is dispatched back into this
@@ -305,6 +319,30 @@ impl Emulator {
     /// Create a function whose code is `source`, running as `role_arn`, and wait out the
     /// provisioning window.
     pub(crate) async fn function(&self, case: &str, name: &str, role_arn: &str, source: &str) {
+        self.configured_function(
+            case,
+            name,
+            role_arn,
+            source,
+            DEFAULT_MEMORY_SIZE_MB,
+            DEFAULT_TIMEOUT_SECONDS,
+        )
+        .await;
+    }
+
+    /// The same, with the `MemorySize` and the `Timeout` the caller states.
+    ///
+    /// `pub(crate)`: a suite whose handler MOVES bytes through the SDK is about the memory and
+    /// the span one run is given, so it states both rather than carrying a second creator.
+    pub(crate) async fn configured_function(
+        &self,
+        case: &str,
+        name: &str,
+        role_arn: &str,
+        source: &str,
+        memory_size: u32,
+        timeout: u32,
+    ) {
         let (status, _headers, created) = self
             .lambda(
                 "POST",
@@ -314,7 +352,8 @@ impl Emulator {
                     "Role": role_arn,
                     "Runtime": "python3.12",
                     "Handler": HANDLER,
-                    "Timeout": 10,
+                    "Timeout": timeout,
+                    "MemorySize": memory_size,
                     "Code": {
                         "ZipFile": base64::engine::general_purpose::STANDARD
                             .encode(package(source)),
@@ -327,7 +366,34 @@ impl Emulator {
             status, 201,
             "case {case:?}: expected HTTP 201 from CreateFunction, got {status} ({created})"
         );
-        tokio::time::sleep(ACTIVATION_DELAY + SLACK).await;
+        self.poll_until_active(case, name).await;
+    }
+
+    /// Look at `name`'s configuration until it reports the `Active` state the provisioning window
+    /// owes it, or fail once [`ACTIVE_DEADLINE`] has passed.
+    ///
+    /// Waits for the CONDITION rather than for a span, so a loaded or a fast host only changes how
+    /// often it looks.
+    async fn poll_until_active(&self, case: &str, name: &str) {
+        let deadline = ::std::time::Instant::now() + ACTIVE_DEADLINE;
+        loop {
+            let (status, _headers, read) = self
+                .lambda(
+                    "GET",
+                    &format!("{FUNCTIONS_URI}/{name}/configuration"),
+                    &[],
+                )
+                .await;
+            if read.get("State").and_then(Value::as_str) == Some(FUNCTION_ACTIVE) {
+                return;
+            }
+            assert!(
+                ::std::time::Instant::now() < deadline,
+                "case {case:?}: function {name:?} never reached {FUNCTION_ACTIVE} within \
+                 {ACTIVE_DEADLINE:?}, last read {status} ({read})"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
     }
 
     /// `Invoke` the function synchronously with `event`, answering the payload the run

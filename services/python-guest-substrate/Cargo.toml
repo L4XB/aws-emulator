@@ -29,9 +29,9 @@ publish = false
 # * `rustpython-ruff_*` are RustPython's own forks of the Python parser's AST crates, PINNED
 #   exactly: `rustpython-codegen` 0.6 is built against the 0.16.5 AST and 0.16.10 renamed
 #   fields it uses, so an unpinned resolution picks a newer 0.16.x and fails to compile.
-# * `nix` (`resource` only) reads this process's own resource usage, which is how a run is
-#   bounded in memory: RustPython exposes no allocator seam, so the reading is taken from
-#   outside the guest. It compiles no C.
+# * `nix` (`resource` only) reads this process's own resource usage, which is one half of how a
+#   run is bounded in memory: the interpreter publishes no accounting of its own, so the pages a
+#   run's thread has touched are read from outside the guest. It compiles no C.
 #
 # Advisories considered: RUSTSEC-2026-0394 (RustPython up to 0.5, fixed in the 0.6 line taken
 # here) and the `atty` advisory the 0.3/0.4 lines pull in (not reachable from 0.6).
@@ -75,6 +75,12 @@ nix = { version = "0.31", default-features = false, features = ["resource"] }
 # dropped and `prost-derive`'s iterator-adaptor edge settled on the `itertools` already in the
 # tree — and neither adds a crate, a source or a capability to the build.
 malachite-bigint = "=0.12.0"
+# The process ALLOCATOR WRAPPER, which is what makes the reading a guest's memory bound is judged
+# on possible: it counts the bytes the system allocator has handed out and taken back, so what a
+# guest HOLDS is a figure of this process's own rather than a count of the pages its thread has
+# touched (`process_held_bytes`). Pure Rust, compiles no C, and bounds nothing itself — what one
+# run may hold is each service's own per-run bound.
+stats_alloc = "0.1"
 
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so this crate's single test target is its

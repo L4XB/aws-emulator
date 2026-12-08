@@ -2131,8 +2131,9 @@ impl Bounds {
         }
     }
 
-    /// Measure this run's memory from HERE: what its thread has faulted in now is the
-    /// baseline every later reading of the run is taken against ([`Held`]).
+    /// Measure this run's memory from HERE: what its thread has faulted in now, and what this
+    /// process is holding now, are the baselines every later reading of the run is taken against
+    /// ([`Held`]).
     ///
     /// Called by the HOST only ([`evaluate`]), once the engine is standing and before a line
     /// of the run's own code has been read, so what it measures is the memory the run itself
@@ -2164,9 +2165,9 @@ impl Bounds {
     /// value itself ([`read_completion`]): a run the engine refused memory to had that whole
     /// ceiling allocated an instant earlier, while a run that merely raised something holds
     /// what it happened to hold. HALF of it is this emulator's own margin between the two —
-    /// the reading counts the pages the run's thread faulted in, which is what the engine's
-    /// allocations OCCUPY rather than the bytes it accounted for them, so the two figures do
-    /// not meet exactly.
+    /// the reading is taken from the pages the run's thread faulted in and what this process
+    /// holds ([`Held`]), which is what the engine's allocations OCCUPY rather than the bytes it
+    /// accounted for them, so the two figures do not meet exactly.
     fn held_most_of_its_ceiling(&self) -> bool {
         self.engine_memory_bytes > 0
             && self.max_memory_bytes().saturating_mul(2) >= self.engine_memory_bytes

@@ -39,9 +39,11 @@ use super::{
     NO_CAPACITY_PROVIDER_MESSAGE, REPOSITORY_TYPE_ECR, REPOSITORY_TYPE_S3,
     S3_OBJECT_STORAGE_MODE_REFERENCE, SNAP_START_APPLY_ON_NONE,
     SNAP_START_APPLY_ON_PUBLISHED_VERSIONS, SNAP_START_OPTIMIZATION_STATUS_OFF,
-    SNAP_START_OPTIMIZATION_STATUS_ON, STATE_ACTIVE, STATE_ACTIVE_NON_INVOCABLE, STATE_PENDING,
-    STATE_REASON_CODE_CREATING, STATE_REASON_CREATING, UPDATE_DELAY, VERSION_LATEST,
-    VERSION_LATEST_PUBLISHED,
+    SNAP_START_OPTIMIZATION_STATUS_ON, STATE_ACTIVE, STATE_ACTIVE_NON_INVOCABLE, STATE_DELETING,
+    STATE_PENDING, STATE_REASON_CODE_CREATING,
+    STATE_REASON_CODE_DRAINING_DURABLE_EXECUTIONS, STATE_REASON_CREATING,
+    STATE_REASON_DRAINING_DURABLE_EXECUTIONS, FUNCTION_TEARDOWN_DELAY, UPDATE_DELAY,
+    VERSION_LATEST, VERSION_LATEST_PUBLISHED,
 };
 
 /// The deployment a code update replaced, kept while that update is still being applied.
@@ -100,6 +102,13 @@ pub struct FunctionRecord {
     pub last_update_due: Option<SystemTime>,
     /// When the move to [`STATE_ACTIVE`] becomes due.
     pub active_due: SystemTime,
+    /// When this function's REMOVAL becomes due, once a delete of it has been ACCEPTED and
+    /// its teardown is still running; `None` for a function no delete has been accepted for,
+    /// which is every function whose delete finishes within the call that asks for it.
+    ///
+    /// Set by [`FunctionRecord::begin_teardown`] and applied by
+    /// [`crate::state::ComAmazonawsLambdaAwsgirapiserviceState::drop_torn_down_functions`].
+    pub teardown_due: Option<SystemTime>,
     /// The `NetworkInterfaceId` of each elastic network interface Lambda stands up in the
     /// account's EC2 inventory for this function's VPC attachment — "Lambda creates an
     /// elastic network interface for each subnet in your function's VPC configuration" — in
@@ -317,6 +326,63 @@ impl FunctionRecord {
         // here.
         self.durable_executions
             .retain(|_, execution| !execution.is_deleted(now));
+    }
+
+    /// Whether this function is configured for DURABLE EXECUTION, which is the configuration
+    /// whose teardown does not finish within the delete that asks for it.
+    ///
+    /// `DurableConfig` "Enables durable execution for the function" and states the key its
+    /// executions' payload data is encrypted under and how long their history is retained, so
+    /// such a function holds execution state of its own beside its configuration: the
+    /// executions it has started ([`Self::durable_executions`]) and what they wrote. A
+    /// published version freezes the configuration it was published from, so a version
+    /// configured for it is as much a durable function as the unpublished configuration is.
+    #[must_use]
+    pub fn is_configured_for_durable_execution(&self) -> bool {
+        self.config.durable_config.is_some()
+            || self
+                .versions
+                .values()
+                .any(|version| version.config.durable_config.is_some())
+    }
+
+    /// Accept a delete of this function whose TEARDOWN outlives the answer, and report the
+    /// instant the removal becomes due.
+    ///
+    /// What the call persists is the state a client polls for — [`STATE_DELETING`] with the
+    /// `StateReasonCode` the model declares for this phase
+    /// ([`STATE_REASON_CODE_DRAINING_DURABLE_EXECUTIONS`]) — and the instant the removal
+    /// becomes due ([`FUNCTION_TEARDOWN_DELAY`]). The removal itself is owed by the CLOCK and
+    /// applied by
+    /// [`crate::state::ComAmazonawsLambdaAwsgirapiserviceState::drop_torn_down_functions`];
+    /// nothing sleeps for it.
+    ///
+    /// A teardown already under way is NOT restarted: the instant already stored stands, so a
+    /// second delete of the same function reports the teardown it joined rather than holding
+    /// the function open.
+    pub fn begin_teardown(&mut self, now: SystemTime) -> SystemTime {
+        if let Some(due) = self.teardown_due {
+            return due;
+        }
+        self.state = STATE_DELETING.to_string();
+        self.state_reason = Some(STATE_REASON_DRAINING_DURABLE_EXECUTIONS.to_string());
+        self.state_reason_code = Some(STATE_REASON_CODE_DRAINING_DURABLE_EXECUTIONS.to_string());
+        let due = now + FUNCTION_TEARDOWN_DELAY;
+        self.teardown_due = Some(due);
+        due
+    }
+
+    /// Whether a delete of this function has been accepted and its teardown is still running.
+    #[must_use]
+    pub fn is_tearing_down(&self) -> bool {
+        self.teardown_due.is_some()
+    }
+
+    /// Whether the clock has already made this function's REMOVAL due; see
+    /// [`FunctionRecord::begin_teardown`].
+    #[must_use]
+    pub fn is_removed_by(&self, now: SystemTime) -> bool {
+        self.teardown_due.is_some_and(|due| now >= due)
     }
 
     /// Record that an update to this function's code or configuration was accepted at

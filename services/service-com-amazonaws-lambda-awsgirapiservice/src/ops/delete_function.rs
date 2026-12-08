@@ -5,6 +5,13 @@
 //! Removes a function, or just one published version of it, from [`crate::state`], so
 //! a later `GetFunction` answers 404 and `ListFunctions` no longer reports it.
 //!
+//! The output's `StatusCode` member carries `@httpResponseCode`, so the status this answer
+//! reports is the PATH the delete took: a delete whose work is finished when the call returns
+//! answers 204 No Content, and one whose teardown outlives the answer — a function configured
+//! for durable execution, whose executions have to be drained — is only ACCEPTED, with 202,
+//! and the function reports `Deleting` until its removal falls due
+//! ([`crate::state::FunctionRecord::begin_teardown`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -211,13 +218,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
+        let now = ::std::time::SystemTime::now();
 
         let (record, version) = crate::state::resolve_function(
             &mut store,
             &input.function_name,
             input.qualifier.as_deref(),
             &region,
-            ::std::time::SystemTime::now(),
+            now,
         )
         .map_err(|failure| match failure {
             crate::state::ResolveFailure::Malformed(message) => {
@@ -239,6 +247,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let qualified = input.qualifier.is_some()
             || crate::state::parse_function_reference(&input.function_name)
                 .is_some_and(|reference| reference.qualifier.is_some());
+
+        // Whether this delete's teardown OUTLIVES the answer, which is what the status reports:
+        // set by the one path below that only ACCEPTS the delete.
+        let mut accepted = false;
 
         // The interfaces the function's VPC attachment holds, taken out of the account's EC2
         // inventory once this service's own store has been written; empty for everything but
@@ -289,6 +301,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             record.versions.remove(&number);
             Vec::new()
+        } else if record.is_configured_for_durable_execution() {
+            // "Otherwise, all versions and aliases are deleted" — and for a function
+            // configured for durable execution that is not all this delete has to remove: it
+            // holds the executions it has started and the history they wrote, which are torn
+            // down after this call has answered. So the delete is only ACCEPTED: the function
+            // moves into `Deleting` with the `StateReasonCode` the model declares for exactly
+            // this phase, its removal becomes due a span later, and a client polls the
+            // function until it is gone ([`crate::state::FunctionRecord::begin_teardown`]).
+            record.begin_teardown(now);
+            accepted = true;
+            // The elastic network interfaces go back with the attachment the delete removed:
+            // they carry the traffic of a function no invocation reaches from this call on.
+            ::std::mem::take(&mut record.vpc_network_interface_ids)
         } else {
             // "Otherwise, all versions and aliases are deleted" — the whole record goes.
             // The elastic network interfaces Lambda stood up for the function's VPC
@@ -306,22 +331,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::release_function_interfaces(&*self.engine, &released);
 
         // `StatusCode` is this operation's `@httpResponseCode`, and a successful delete
-        // carries no body.
+        // carries no body whichever path it took.
         Ok(DeleteFunctionOutput {
-            status_code: DELETED_STATUS,
+            status_code: if accepted {
+                DELETE_ACCEPTED_STATUS
+            } else {
+                DELETE_COMPLETE_STATUS
+            },
         })
     }
 }
 
-/// The HTTP status a successful `DeleteFunction` answers with: 204 No Content, bound through
-/// the output's `StatusCode` `@httpResponseCode` member.
+/// The HTTP status a `DeleteFunction` whose work is COMPLETE answers with: 204 No Content,
+/// bound through the output's `StatusCode` `@httpResponseCode` member.
 ///
 /// Recorded behaviour: corpus `simparity-wire-aws-v1`, where the successful `DeleteFunction`
 /// of the fixtures `lambda-x2x-xlsx-layer-attach-mistakes-and-size-ceiling`,
 /// `lambda-function-url-config-lifecycle`, `update-event-invoke-config-event-age-range-edges`
 /// and `update-event-invoke-config-retry-attempts-range-edges` each answer 204 with no body.
 /// It is the status of a request whose work is DONE and that reports nothing back (RFC 9110
-/// section 15.3.5), which is what the delete leaves: every read of the function and of its
+/// section 15.3.5), which is what such a delete leaves: every read of the function and of its
 /// versions answers `ResourceNotFoundException` from this call on. The other deletes of this
 /// service answer the 204 their own `@http` traits state.
-const DELETED_STATUS: i32 = 204;
+const DELETE_COMPLETE_STATUS: i32 = 204;
+
+/// The HTTP status a `DeleteFunction` that was only ACCEPTED answers with: 202 Accepted, bound
+/// through the same member.
+///
+/// The member carries `@httpResponseCode` rather than a constant `@http` code, so the success
+/// status is deliberately variable, and 202 is the status of a request that "has been accepted
+/// for processing, but the processing has not been completed" (RFC 9110 section 15.3.3) —
+/// which is what a delete whose teardown outlives the answer leaves: the function is
+/// `Deleting` until its removal falls due, so a client polls instead of proceeding as though
+/// the function were already gone. Recorded behaviour: corpus `simparity-wire-aws-v1`, where
+/// the `DeleteFunction` of the fixture
+/// `lambda-update-function-configuration-durable-execution-timeout-bounds` — a function whose
+/// configuration carries durable-execution settings — answers 202 with no body.
+const DELETE_ACCEPTED_STATUS: i32 = 202;

@@ -857,7 +857,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Read-only while every refusal below is decided: the record is stored under the
         // guard taken again after the interfaces are placed.
-        let store = state.lock();
+        let mut store = state.lock();
+
+        // A function whose teardown the clock has already finished no longer holds its name,
+        // so the name is free for this create: the removal was owed at the same instant even
+        // if nobody had called (`crate::state::FunctionRecord::begin_teardown`).
+        store.drop_torn_down_functions(now);
 
         if store.functions.contains_key(&reference.name) {
             return Err(CreateFunctionErrorModeled::ResourceConflictException(
@@ -1022,6 +1027,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.vpc_config.as_ref(),
         );
         let mut store = state.lock();
+        // The guard was released for the interface placement, so the names this store holds
+        // are read again against the clock before the conflict below is decided.
+        store.drop_torn_down_functions(now);
 
         let config = crate::state::FunctionConfig {
             name: reference.name.clone(),
@@ -1108,6 +1116,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Nothing is being updated on a function that is still being created.
             last_update_due: None,
             active_due: now + crate::state::ACTIVATION_DELAY,
+            // Nothing is being torn down on a function that is still being created.
+            teardown_due: None,
             // The interfaces the attachment above stood up, which this function holds until
             // the attachment is removed or the function is deleted.
             vpc_network_interface_ids: attachment.network_interface_ids,

@@ -672,6 +672,27 @@ pub const STATE_ACTIVE: &str = "Active";
 /// See [`FunctionRecord::reported_state`].
 pub const STATE_ACTIVE_NON_INVOCABLE: &str = "ActiveNonInvocable";
 
+/// The `State` a function reports while a delete of it has been ACCEPTED and its teardown is
+/// still under way, from that same `State` enum.
+///
+/// A function configured for durable execution is such a function: the executions it holds and
+/// the history they wrote are torn down after the delete has answered, so the delete is only
+/// accepted and the function reports this state until its removal falls due
+/// ([`FunctionRecord::begin_teardown`]).
+pub const STATE_DELETING: &str = "Deleting";
+
+/// The `StateReasonCode` a function carries beside [`STATE_DELETING`], from the model's
+/// `StateReasonCode` enum, which declares one value for exactly that phase: what the teardown
+/// is waiting on is the function's durable executions being drained.
+pub const STATE_REASON_CODE_DRAINING_DURABLE_EXECUTIONS: &str = "DrainingDurableExecutions";
+
+/// The `StateReason` that accompanies [`STATE_REASON_CODE_DRAINING_DURABLE_EXECUTIONS`].
+///
+/// Entirely FIXED text, in the same form as [`STATE_REASON_CREATING`]: it names the PHASE the
+/// function is in and carries nothing of the request.
+pub const STATE_REASON_DRAINING_DURABLE_EXECUTIONS: &str =
+    "The function's durable executions are being drained.";
+
 /// The `State` a published VERSION reports when the work that had to succeed before it could
 /// serve did not, from that same `State` enum: a SnapStart version whose snapshot could not be
 /// taken ([`VersionLifecycle`]).
@@ -737,6 +758,17 @@ pub const ACTIVATION_DELAY: Duration = Duration::from_millis(500);
 /// megabytes, so that next call is issued seconds rather than milliseconds after the
 /// update was accepted, and the span is sized for it.
 pub const UPDATE_DELAY: Duration = Duration::from_secs(3);
+
+/// How long after a `DeleteFunction` that was only ACCEPTED the function's REMOVAL becomes
+/// due: the span the teardown of a function configured for durable execution runs for.
+///
+/// An EMULATOR-CHOSEN span (how long draining a function's durable executions takes is not in
+/// the model), sized like [`UPDATE_DELAY`] and for the same reason: the [`STATE_DELETING`]
+/// state such a delete answers with is what a client polls for, and every observation of it
+/// costs that client a round trip, so a window shorter than one round trip is a state no
+/// client can ever act on. The instant the removal becomes due is stored on the record and
+/// nothing sleeps for it ([`FunctionRecord::begin_teardown`]).
+pub const FUNCTION_TEARDOWN_DELAY: Duration = Duration::from_secs(3);
 
 /// Lambda's sentence for a modification refused because an update of the function it
 /// names is still being applied — the window [`LAST_UPDATE_STATUS_IN_PROGRESS`] covers
@@ -2961,6 +2993,7 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
     /// asked for is removed once that removal is due
     /// ([`EventSourceMappingRecord::begin_delete`]).
     pub fn materialize_all(&mut self, now: SystemTime) {
+        self.drop_torn_down_functions(now);
         for function in self.functions.values_mut() {
             function.materialize(now);
         }
@@ -2978,6 +3011,20 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
         for mapping in self.event_source_mappings.values_mut() {
             mapping.materialize(now);
         }
+    }
+
+    /// Drop every function whose REMOVAL the clock has already made due, and NOTHING else.
+    ///
+    /// A delete this service only ACCEPTED leaves the function in [`STATE_DELETING`] with the
+    /// instant its removal becomes due stored on the record
+    /// ([`FunctionRecord::begin_teardown`]); the removal itself is owed by the CLOCK, so it
+    /// would have happened at the same instant even if nobody had called, and the record
+    /// cannot drop itself. Every reading of a function name runs it, so a function torn down
+    /// is gone from the listing, from a read of it and from the names a create may take, all
+    /// at the same instant ([`resolve_function`]).
+    pub fn drop_torn_down_functions(&mut self, now: SystemTime) {
+        self.functions
+            .retain(|_, function| !function.is_removed_by(now));
     }
 
     /// Whether this store ANSWERS at the authority `host` names: an address a function URL of
@@ -4304,6 +4351,11 @@ pub fn resolve_function<'a>(
     if let Some(message) = foreign_region_function_message(&reference, region) {
         return Err(ResolveFailure::NotFound(message));
     }
+
+    // A function whose teardown the clock has already finished is gone, so it is dropped
+    // before anything is looked up: the removal was owed at the same instant even if nobody
+    // had called ([`ComAmazonawsLambdaAwsgirapiserviceState::drop_torn_down_functions`]).
+    store.drop_torn_down_functions(now);
 
     // The resource one of these requests addresses is a function AT a version, so a pair
     // that resolves to nothing names the ARN it RESOLVED: the function the name addresses,

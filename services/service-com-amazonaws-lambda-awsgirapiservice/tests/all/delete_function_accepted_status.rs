@@ -7,9 +7,14 @@
 //!
 //! > `DeleteFunction` reports its status through the `StatusCode` member its output carries
 //! > `@httpResponseCode` on (`smithy_query(query="operation", operation="DeleteFunction")`),
-//! > and a successful delete answers `204 No Content` with no member of its own: the function,
-//! > or the one version a `Qualifier` named, is gone from this call on. The other deletes of
-//! > this service answer the 204 their own `@http` traits state too.
+//! > and a delete whose work is COMPLETE when the call returns answers `204 No Content` with no
+//! > member of its own: the function, or the one version a `Qualifier` named, is gone from this
+//! > call on. The other deletes of this service answer the 204 their own `@http` traits state
+//! > too.
+//!
+//! The other path the same member reports — a delete whose teardown outlives the answer, which
+//! is only ACCEPTED — is `delete_function_teardown_status.rs`'s own rule; every row below is a
+//! function whose delete finishes within the call.
 //!
 //! Recorded behaviour: corpus `simparity-wire-aws-v1`, where the successful `DeleteFunction`
 //! of the fixtures `lambda-x2x-xlsx-layer-attach-mistakes-and-size-ceiling`,

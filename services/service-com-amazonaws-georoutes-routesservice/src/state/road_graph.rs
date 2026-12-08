@@ -12,14 +12,16 @@
 //!   its endpoints, which no road of the network follows;
 //! * its DURATION is each stretch's length at the posted speed of the road THAT stretch
 //!   runs on, held down to the travel mode's own top speed wherever the mode cannot keep up
-//!   with the road, PLUS what the stretch gives up at the junctions it gives way at — one
-//!   per block of travel at most ([`GridRoad::crossings`]), which is most of what a short
-//!   journey on the local streets takes.
+//!   with the road, PLUS what the stretch gives up at the junctions it gives way at — the
+//!   junctions its own class meets, which the grid puts a whole class spacing apart
+//!   ([`GridRoad::crossings`]), so a street gives way every block and a through-road only
+//!   where the through-road grid crosses it.
 //!
 //! That is why the two hang together the way a road answer does: a leg long enough to be
 //! worth reaching the fast classes for travels most of its length near their posted speed,
 //! while a short leg spends a larger share of its length on the local roads it needs to
-//! reach them and so comes out slower. No single average speed is applied to anything.
+//! reach them — giving way every block on each of them — and so comes out slower. No single
+//! average speed is applied to anything.
 //!
 //! WHICH roads a leg takes is chosen here, by the request's own objective. A bounded set of
 //! candidate through-roads per orientation ([`MAX_CANDIDATES`]) — the road each end sits on,
@@ -106,16 +108,21 @@ impl GridRoad {
     /// How many junctions a run of this road from `from` to `to` GIVES WAY at.
     ///
     /// The grid puts a crossing road every [`ROAD_SPACING_DEG`] along the axis this road
-    /// runs on, so that many of them cross the run — but a run gives way at most once per
-    /// BLOCK it travels ([`BLOCK_LENGTH_M`]). Those degrees are a shorter distance on the
-    /// ground the further from the equator the run is, and a traveller keeps its priority
-    /// through the crossings that sit closer together than a block, so what a run gives up
-    /// follows from how far it travels rather than from which way it heads or how near the
-    /// poles it runs: one class of road carries travel at one pace everywhere.
+    /// runs on, but a road is not held up at every one of them: at a junction with a road of
+    /// a LOWER class it is the crossing road that gives way, so the junctions this run gives
+    /// way at are the ones its own class meets, [`junction_spacing_m`] apart. Those degrees
+    /// are a shorter distance on the ground the further from the equator the run is, and a
+    /// traveller keeps its priority through the crossings that sit closer together than its
+    /// own junctions, so what a run gives up follows from how far it travels rather than from
+    /// which way it heads or how near the poles it runs: one class of road carries travel at
+    /// one pace everywhere.
     fn crossings(self, from: Position, to: Position, length_m: f64) -> f64 {
         let axis = self.orientation.axis();
-        let crossed = (to[axis] - from[axis]).abs() / ROAD_SPACING_DEG;
-        crossed.min(length_m / BLOCK_LENGTH_M).max(0.0)
+        let every = spacing_of(self.class()).max(1) as f64;
+        let crossed = (to[axis] - from[axis]).abs() / (ROAD_SPACING_DEG * every);
+        crossed
+            .min(length_m / junction_spacing_m(self.class()))
+            .max(0.0)
     }
 
     /// What travelling this road from `from` to `to` takes, in seconds: the `length_m` of

@@ -197,17 +197,17 @@ const TRUNK_SPEED_KPH: f64 = 85.0;
 const STREET_SPEED_KPH: f64 = 50.0;
 const FOOTPATH_SPEED_KPH: f64 = 5.0;
 
-/// How far travel runs between the junctions it GIVES WAY at, in metres: the block of this
-/// network, measured on the ground.
+/// How far one BLOCK of this network runs, in metres: the grid's own spacing, measured on
+/// the ground.
 ///
 /// The grid locates its carriageways in degrees ([`ROAD_SPACING_DEG`]), and a degree of
 /// longitude is a shorter distance than a degree of latitude everywhere but the equator, so
 /// the lines of the grid that run north-south close up as a journey moves away from it —
-/// down to a few metres apart near the poles. The junctions a traveller has to give way at
-/// are a BLOCK apart on the ground instead: a run keeps its priority through crossings that
-/// sit closer together than that, so one class of road carries travel at one pace whichever
-/// way a run heads and wherever on the globe it runs (`GridRoad::crossings` in
-/// [`road_graph`]).
+/// down to a few metres apart near the poles. A block is a BLOCK on the ground instead: a
+/// run keeps its priority through crossings that sit closer together than the junctions of
+/// its own road hold it up at ([`junction_spacing_m`]), so one class of road carries travel
+/// at one pace whichever way a run heads and wherever on the globe it runs
+/// (`GridRoad::crossings` in [`road_graph`]).
 const BLOCK_LENGTH_M: f64 = ROAD_SPACING_DEG * METRES_PER_DEGREE_LAT;
 
 /// Seconds a traveller loses at ONE at-grade junction of a road of each class — the second
@@ -220,7 +220,9 @@ const BLOCK_LENGTH_M: f64 = ROAD_SPACING_DEG * METRES_PER_DEGREE_LAT;
 /// A motorway's crossings are grade-separated, so nothing is given up at one and a motorway
 /// run is travelled at its posted speed.
 const MOTORWAY_JUNCTION_DELAY_S: f64 = 0.0;
-/// A trunk road is the priority road at its crossings, so it gives up a little at each.
+/// A trunk road is the priority road at its crossings, so it gives up a little at each of
+/// the ones it does give way at — the junctions of the numbered grid, a whole
+/// [`TRUNK_EVERY`] roads apart ([`junction_spacing_m`]).
 const TRUNK_JUNCTION_DELAY_S: f64 = 1.5;
 /// A local street gives way at every block, which is what makes travel across a town slower
 /// than any street is posted at — the delay, not the limit, is most of what a short journey
@@ -1510,10 +1512,10 @@ fn push_vertex(path: &mut Vec<PathVertex>, vertex: PathVertex) {
 /// seconds.
 ///
 /// A road does not carry travel at its posted speed from end to end: other roads of the
-/// network cross it, and a vehicle gives way at those of them it is not grade-separated
-/// from — at most one per [`BLOCK_LENGTH_M`] of travel. So the pace a journey makes is a
-/// property of the CLASS of road it runs on and not of its speed limit alone — see
-/// [`MOTORWAY_JUNCTION_DELAY_S`], [`TRUNK_JUNCTION_DELAY_S`] and
+/// network cross it, and a vehicle gives way at those of them it neither is grade-separated
+/// from nor has priority over — at most one per [`junction_spacing_m`] of travel. So the
+/// pace a journey makes is a property of the CLASS of road it runs on and not of its speed
+/// limit alone — see [`MOTORWAY_JUNCTION_DELAY_S`], [`TRUNK_JUNCTION_DELAY_S`] and
 /// [`STREET_JUNCTION_DELAY_S`].
 ///
 /// A journey ON FOOT gives up nothing at any of them: a walker crosses a road of this
@@ -1531,6 +1533,24 @@ fn junction_delay_of(class: RoadClass, mode: TravelMode) -> f64 {
         // vehicle of this network may use one.
         RoadClass::Footpath => 0.0,
     }
+}
+
+/// How far a run along a road of `class` travels between the junctions it GIVES WAY at, in
+/// metres.
+///
+/// A junction of two roads of different class holds up only ONE of them: the lower class
+/// gives way to the road that crosses it, which is what makes the numbered classes
+/// through-roads rather than streets with a higher limit. So what holds a run up are the
+/// junctions with the roads of its OWN class and the classes above it, and the grid puts
+/// those [`spacing_of`] roads apart — every block for a local street, which every other
+/// street crosses on the level, and a whole spacing of the numbered grid for a road of it.
+///
+/// That is what keeps a class's pace its own: a trunk road carries travel near its posted
+/// speed because it gives way a few kilometres apart, a street travels well below its limit
+/// because it gives way every block, and a journey's implied speed therefore follows which
+/// classes it travelled rather than how dense the streets it crossed are.
+fn junction_spacing_m(class: RoadClass) -> f64 {
+    spacing_of(class).max(1) as f64 * BLOCK_LENGTH_M
 }
 
 /// Posted speed of a road class, in km/h.

@@ -1055,8 +1055,18 @@ async fn a_route_between_coincident_positions_costs_nothing() {
     }
 }
 
-/// A longer separation costs more: distance and duration rise with the geodesic between
-/// the two positions, so they are computed from the geometry rather than fixed.
+/// A longer separation covers more ground: distance rises with the geodesic between the two
+/// positions, so it is computed from the geometry rather than fixed.
+///
+/// The TIME it takes rises with it only among journeys the same classes of road pace. The
+/// network's numbered through-roads are joined and left where they meet one another
+/// (`shortest_journey_that_joins_a_through_road_m` in [`crate::road_graph_metrics`]), so a
+/// journey too short to reach one of those access points is confined to the local streets
+/// and gives way every block, while a longer one travels the through-roads near their posted
+/// speed: the longer journey is quicker PER METRE, which is what a road hierarchy means and
+/// what makes a duration more than a multiple of a distance. So this pins both halves — a
+/// strictly rising duration inside one regime, and a strictly rising implied speed across
+/// the regimes.
 #[tokio::test]
 async fn the_cost_of_a_route_rises_with_the_distance_between_its_positions() {
     let router = routes_service();
@@ -1066,8 +1076,12 @@ async fn the_cost_of_a_route_rises_with_the_distance_between_its_positions() {
         ("3 km east", [-123.059, 49.28]),
         ("8 km east", [-123.0, 49.28]),
     ];
+    // The shortest journey of this network that can join a through-road at all: a journey
+    // under it is paced by the streets, one over it by the classes it reaches.
+    let joins_a_through_road_from_m =
+        crate::road_graph_metrics::shortest_journey_that_joins_a_through_road_m(origin[1]);
 
-    let mut last: Option<(String, i64, i64)> = None;
+    let mut last: Option<(String, i64, i64, bool)> = None;
     for (case, destination) in destinations {
         let (status, answer, _) = post(
             &router,
@@ -1078,17 +1092,34 @@ async fn the_cost_of_a_route_rises_with_the_distance_between_its_positions() {
         assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
         let summary = &answer["Routes"][0]["Summary"];
         let (distance, duration) = (int(summary, "Distance", case), int(summary, "Duration", case));
-        if let Some((previous_case, previous_distance, previous_duration)) = &last {
+        assert!(
+            duration > 0,
+            "case {case:?}: travelling {distance} m takes time, got {duration}"
+        );
+        let on_through_roads = great_circle_m(origin, destination) >= joins_a_through_road_from_m;
+        if let Some((previous_case, previous_distance, previous_duration, previous_through_roads)) = &last {
             assert!(
                 distance > *previous_distance,
                 "case {case:?}: must be further than {previous_case:?}, got {distance} against {previous_distance}"
             );
-            assert!(
-                duration > *previous_duration,
-                "case {case:?}: must take longer than {previous_case:?}, got {duration} against {previous_duration}"
-            );
+            if on_through_roads == *previous_through_roads {
+                assert!(
+                    duration > *previous_duration,
+                    "case {case:?}: the same classes of road pace it as {previous_case:?}, so going \
+                     further must take longer, got {duration} against {previous_duration}"
+                );
+            } else {
+                let implied = distance as f64 / duration as f64;
+                let previous_implied = *previous_distance as f64 / *previous_duration as f64;
+                assert!(
+                    implied > previous_implied,
+                    "case {case:?}: it reaches the through-roads and {previous_case:?} does not, so \
+                     it must be quicker per metre, got {distance} m in {duration} s, i.e. \
+                     {implied:.2} m/s against {previous_implied:.2} m/s"
+                );
+            }
         }
-        last = Some((case.to_string(), distance, duration));
+        last = Some((case.to_string(), distance, duration, on_through_roads));
     }
 }
 

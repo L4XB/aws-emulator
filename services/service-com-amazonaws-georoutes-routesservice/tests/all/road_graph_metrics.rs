@@ -14,9 +14,9 @@
 //!   — strictly longer than the straight line for any pair that is not axis-aligned;
 //! * a route's duration is the sum of its stretches at the pace of the road each one runs
 //!   on — its posted speed, held down to the travel mode's own top speed, less what is
-//!   given up at the junctions it gives way at, one per block of travel at most — so the
-//!   speed a journey implies is a pace of the network's roads, it is higher on the roads
-//!   that are posted higher and lose less at a crossing, and a journey long enough to be
+//!   given up at the junctions it gives way at, one per spacing of its own class at most —
+//!   so the speed a journey implies is a pace of the network's roads, it is higher on the
+//!   roads that are posted higher and give way more rarely, and a journey long enough to be
 //!   worth reaching the fast classes for implies more of a speed than a short one that
 //!   cannot.
 //!
@@ -150,8 +150,8 @@ pub(crate) fn runs_along_one_published_road(from: [f64; 2], to: [f64; 2]) -> boo
 /// Posted speeds of the classes of road the network carries, in km/h, as `src/state.rs`
 /// holds them (`MOTORWAY_SPEED_KPH`, `TRUNK_SPEED_KPH`, `STREET_SPEED_KPH`,
 /// `FOOTPATH_SPEED_KPH`).
-const MOTORWAY_SPEED_KPH: f64 = 110.0;
-const TRUNK_SPEED_KPH: f64 = 85.0;
+pub(crate) const MOTORWAY_SPEED_KPH: f64 = 110.0;
+pub(crate) const TRUNK_SPEED_KPH: f64 = 85.0;
 pub(crate) const STREET_SPEED_KPH: f64 = 50.0;
 const FOOTPATH_SPEED_KPH: f64 = 5.0;
 
@@ -217,9 +217,18 @@ pub(crate) const FOOTPATH_EVERY: i64 = 10;
 /// `STREET_JUNCTION_DELAY_S`): a motorway's crossings are grade-separated, a trunk road has
 /// priority at its own, and a local street gives way at every block. A pedestrian queues at
 /// none of them.
-const MOTORWAY_JUNCTION_DELAY_S: f64 = 0.0;
-const TRUNK_JUNCTION_DELAY_S: f64 = 1.5;
-const STREET_JUNCTION_DELAY_S: f64 = 6.0;
+pub(crate) const MOTORWAY_JUNCTION_DELAY_S: f64 = 0.0;
+pub(crate) const TRUNK_JUNCTION_DELAY_S: f64 = 1.5;
+pub(crate) const STREET_JUNCTION_DELAY_S: f64 = 6.0;
+
+/// How many grid roads apart the junctions a run of each class GIVES WAY at sit, as
+/// `src/state.rs` holds it (`junction_spacing_m`): the spacing of the road's OWN class,
+/// because at a junction with a road of a lower class it is the crossing road that gives
+/// way. A local street is crossed by another street every block, while the numbered classes
+/// meet one another a whole grid of their own apart.
+pub(crate) const STREET_JUNCTIONS_EVERY: i64 = 1;
+pub(crate) const TRUNK_JUNCTIONS_EVERY: i64 = TRUNK_EVERY;
+pub(crate) const MOTORWAY_JUNCTIONS_EVERY: i64 = 400;
 
 /// The top speed of `mode` itself, in km/h
 /// (`ComAmazonawsGeoroutesRoutesserviceState::travel_mode_speeds` in `src/state.rs`): a
@@ -237,13 +246,15 @@ fn top_speed_kph(mode: &str) -> f64 {
 }
 
 /// The pace, in metres per second, that travel of `mode` makes along a road posted at
-/// `posted_kph` whose junctions cost `delay_s` each: its free-flow speed less what it gives
-/// up at those junctions, which a run gives way at once per BLOCK of travel at most
-/// ([`BLOCK_M`]). It is a property of the road and of the traveller, so it is the same pace
-/// whichever way the run heads and wherever on the globe it runs.
-pub(crate) fn pace_mps(posted_kph: f64, delay_s: f64, mode: &str) -> f64 {
+/// `posted_kph` whose junctions cost `delay_s` each and sit `junctions_every` grid roads
+/// apart: its free-flow speed less what it gives up at those junctions, which a run gives
+/// way at once per that spacing of travel at most. It is a property of the road and of the
+/// traveller, so it is the same pace whichever way the run heads and wherever on the globe
+/// it runs.
+pub(crate) fn pace_mps(posted_kph: f64, delay_s: f64, junctions_every: i64, mode: &str) -> f64 {
     let free_flow = (posted_kph * KPH_TO_MPS).min(top_speed_kph(mode) * KPH_TO_MPS);
-    BLOCK_M / (BLOCK_M / free_flow + delay_s)
+    let between_junctions_m = junctions_every.max(1) as f64 * BLOCK_M;
+    between_junctions_m / (between_junctions_m / free_flow + delay_s)
 }
 
 /// Metres a traveller runs between the junctions it gives way at, as `src/state.rs` holds
@@ -280,7 +291,7 @@ fn speed_bounds_mps(mode: &str) -> (f64, f64) {
         return (top, top);
     }
     (
-        pace_mps(STREET_SPEED_KPH, STREET_JUNCTION_DELAY_S, mode),
+        pace_mps(STREET_SPEED_KPH, STREET_JUNCTION_DELAY_S, STREET_JUNCTIONS_EVERY, mode),
         (MOTORWAY_SPEED_KPH * KPH_TO_MPS).min(top),
     )
 }
@@ -416,18 +427,36 @@ async fn a_journey_worth_taking_the_fast_roads_implies_more_of_a_speed_than_a_lo
 async fn the_duration_of_a_run_is_its_length_at_the_pace_of_the_road_it_runs_on() {
     let router = routes_service();
     // name, the latitude the run follows, the speed the road is posted at, what one of its
-    // junctions costs.
-    let runs: [(&str, f64, f64, f64); 3] = [
-        ("along a motorway", on_a_road(49.4), MOTORWAY_SPEED_KPH, MOTORWAY_JUNCTION_DELAY_S),
-        ("along a trunk road", on_a_road(49.45), TRUNK_SPEED_KPH, TRUNK_JUNCTION_DELAY_S),
-        ("along a street", on_a_road(49.4505), STREET_SPEED_KPH, STREET_JUNCTION_DELAY_S),
+    // junctions costs, and how many grid roads apart those junctions sit.
+    let runs: [(&str, f64, f64, f64, i64); 3] = [
+        (
+            "along a motorway",
+            on_a_road(49.4),
+            MOTORWAY_SPEED_KPH,
+            MOTORWAY_JUNCTION_DELAY_S,
+            MOTORWAY_JUNCTIONS_EVERY,
+        ),
+        (
+            "along a trunk road",
+            on_a_road(49.45),
+            TRUNK_SPEED_KPH,
+            TRUNK_JUNCTION_DELAY_S,
+            TRUNK_JUNCTIONS_EVERY,
+        ),
+        (
+            "along a street",
+            on_a_road(49.4505),
+            STREET_SPEED_KPH,
+            STREET_JUNCTION_DELAY_S,
+            STREET_JUNCTIONS_EVERY,
+        ),
     ];
     // A longitude midway between two meridian roads, so the run's endpoints match onto the
     // parallel road they sit on rather than onto a meridian crossing it.
     let (west, east) = (between_roads(-123.097_23), between_roads(-123.067_23));
 
     let mut measured: Vec<(&str, i64, i64, f64)> = Vec::new();
-    for (case, latitude, posted_kph, delay_s) in runs {
+    for (case, latitude, posted_kph, delay_s, junctions_every) in runs {
         let cell = cell(
             &router,
             [west, latitude],
@@ -439,7 +468,7 @@ async fn the_duration_of_a_run_is_its_length_at_the_pace_of_the_road_it_runs_on(
         .await;
         let (distance, duration) = (int(&cell, "Distance", case), int(&cell, "Duration", case));
         let implied = distance as f64 / duration as f64;
-        let pace = pace_mps(posted_kph, delay_s, "Car");
+        let pace = pace_mps(posted_kph, delay_s, junctions_every, "Car");
         assert!(
             (implied - pace).abs() <= 1.0,
             "case {case:?}: a run along this road is travelled at the {pace:.2} m/s it carries \
@@ -469,7 +498,7 @@ async fn the_duration_of_a_run_is_its_length_at_the_pace_of_the_road_it_runs_on(
 
     // The travel mode holds the speed down where the mode is the slower of the two: on foot
     // the same run takes the footpath pace whatever the road is posted at.
-    for (case, latitude, _, _) in runs {
+    for (case, latitude, _, _, _) in runs {
         let case = &format!("{case} on foot");
         let cell = cell(
             &router,
@@ -540,6 +569,14 @@ pub(crate) const TRUNK_EVERY: i64 = 100;
 /// Metres per degree of latitude, as `src/state.rs` holds it (`METRES_PER_DEGREE_LAT`).
 pub(crate) const METRES_PER_DEGREE_LAT: f64 = 110_574.0;
 
+/// The pace travel of `mode` makes along the network's numbered through-road grid, in metres
+/// per second: the class that paces a journey long enough to join it, held down to the
+/// mode's own top speed where the mode is the slower of the two. A mode the through-roads
+/// outrun is paced by itself and travels no faster however far it goes.
+pub(crate) fn through_road_pace_mps(mode: &str) -> f64 {
+    pace_mps(TRUNK_SPEED_KPH, TRUNK_JUNCTION_DELAY_S, TRUNK_JUNCTIONS_EVERY, mode)
+}
+
 /// The shortest journey near `latitude` that can join the numbered network at all: the
 /// closer together of the two orientations' access points, because a journey shorter than
 /// that has no way onto a through-road at either of its ends whichever way it runs. The
@@ -556,7 +593,7 @@ pub(crate) fn shortest_journey_that_joins_a_through_road_m(latitude: f64) -> f64
 /// at [`STREET_SPEED_KPH`] and giving way at a junction every block. Nothing confined to the
 /// streets covers ground faster than this.
 pub(crate) fn street_pace_mps(mode: &str) -> f64 {
-    pace_mps(STREET_SPEED_KPH, STREET_JUNCTION_DELAY_S, mode)
+    pace_mps(STREET_SPEED_KPH, STREET_JUNCTION_DELAY_S, STREET_JUNCTIONS_EVERY, mode)
 }
 
 /// Whether `position` sits on LOCAL STREETS in both axes rather than on one of the numbered
@@ -647,7 +684,7 @@ async fn a_journey_travels_the_through_roads_only_once_it_is_long_enough_to_join
 }
 
 /// The single connection OptimizeWaypoints answers a one-stop journey with.
-async fn sole_connection(
+pub(crate) async fn sole_connection(
     router: &smithy_server_runtime::MultiServiceRouter,
     origin: [f64; 2],
     destination: [f64; 2],
@@ -1234,7 +1271,7 @@ async fn isoline_reach_m(
 }
 
 /// The single cell of a 1x1 matrix for `origin` -> `destination`, which must be routed.
-async fn cell(
+pub(crate) async fn cell(
     router: &smithy_server_runtime::MultiServiceRouter,
     origin: [f64; 2],
     destination: [f64; 2],

@@ -45,6 +45,9 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 sha2 = { workspace = true }
 hex = { workspace = true }
+# Declares one module per `tests/all/<name>.rs`, so this crate's one integration-test
+# target picks up a suite from the file alone.
+automod = { workspace = true }
 
 [lints]
 workspace = true

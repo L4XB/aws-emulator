@@ -32,8 +32,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // `all/road_graph_metrics.rs` keeps of `src/state.rs`, read from there rather than kept a
 // second time here.
 use crate::road_graph_metrics::{
-    on_a_carriageway_line, road_index, road_line, CARRIAGEWAY_BOW_M, FOOTPATH_EVERY, POLYLINE_PRECISION,
-    ROAD_SPACING_DEG, TRUNK_EVERY,
+    on_a_carriageway_line, road_index, road_line, through_road_pace_mps, CARRIAGEWAY_BOW_M, FOOTPATH_EVERY,
+    POLYLINE_PRECISION, ROAD_SPACING_DEG, TRUNK_EVERY,
 };
 use crate::routing::{great_circle_m, int, position, post, routes_service, ROUTES};
 
@@ -323,9 +323,12 @@ async fn a_vertex_of_an_isoline_is_reachable_within_its_threshold_and_a_point_pa
     }
 }
 
-/// A time-based isoline reaches as far as the travel mode travels in the time, so the faster
-/// the mode the farther the area reaches; a distance-based isoline is bounded by distance
-/// alone, so it does not grow with the mode's speed.
+/// A time-based isoline reaches as far as the traveller travels in the time, and what paces
+/// a traveller is the slower of its own top speed and the pace of the roads it reaches: a
+/// mode the network's through-roads outrun reaches strictly farther than a slower one, while
+/// two modes that both keep up with every road the area reaches reach the same distance,
+/// because then the ROAD is what paces both. A distance-based isoline is bounded by distance
+/// alone, so it does not grow with the mode's speed at all.
 #[tokio::test]
 async fn a_faster_travel_mode_reaches_farther_in_the_same_time_but_not_in_the_same_distance() {
     let router = routes_service();
@@ -333,16 +336,30 @@ async fn a_faster_travel_mode_reaches_farther_in_the_same_time_but_not_in_the_sa
     // them at (`ComAmazonawsGeoroutesRoutesserviceState::travel_mode_speeds`).
     const SLOWEST_FIRST: [&str; 4] = ["Pedestrian", "Scooter", "Truck", "Car"];
 
-    // A time threshold: each mode must reach strictly farther than the one before it.
+    // A time threshold. The boundary is searched to a hundredth of the threshold, so two
+    // reaches that are the same place differ by no more than that fraction of the reach.
+    let resolution = 0.02;
     let mut previous: Option<(&str, f64)> = None;
     for travel_mode in SLOWEST_FIRST {
         let reach = reach_of(&router, Kind::Time, 1_800, travel_mode).await;
         if let Some((slower, slower_reach)) = previous {
-            assert!(
-                reach > slower_reach,
-                "case {travel_mode:?}: a faster mode reaches farther in the same time than \
-                 {slower:?}, got {reach:.0} m against {slower_reach:.0} m"
-            );
+            let pace = through_road_pace_mps(travel_mode);
+            let slower_pace = through_road_pace_mps(slower);
+            if slower_pace < pace {
+                assert!(
+                    reach > slower_reach,
+                    "case {travel_mode:?}: the through-roads carry it at {pace:.2} m/s and \
+                     {slower:?} at {slower_pace:.2} m/s, so it reaches farther in the same time, \
+                     got {reach:.0} m against {slower_reach:.0} m"
+                );
+            } else {
+                assert!(
+                    (reach - slower_reach).abs() <= resolution * reach.max(slower_reach),
+                    "case {travel_mode:?}: both it and {slower:?} keep up with every road the area \
+                     reaches ({pace:.2} m/s), so the road paces both and the areas are the same, \
+                     got {reach:.0} m against {slower_reach:.0} m"
+                );
+            }
         }
         previous = Some((travel_mode, reach));
     }

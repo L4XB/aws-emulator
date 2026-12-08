@@ -13,13 +13,14 @@
 //! * a type whose values have a NORMALIZED form — a time, a number — converts
 //!   what was said into that form, and the candidate readings of what was said
 //!   are `resolvedValues`, "a list of values that Amazon Lex V2 determines are
-//!   possible resolutions for the user input". `Value$interpretedValue` is "the
-//!   value that Amazon Lex V2 DETERMINES for the slot", so it carries the one
-//!   reading where the words name one and nothing at all where they name several:
-//!   there is then no value it settled on, only the candidates it answers with
-//!   (recorded behaviour; the member is modelled `@required`, and Amazon Lex V2
-//!   leaves it out). Words that are no value of that type are no value at all, so
-//!   the slot stays unfilled and the dialog goes on asking;
+//!   possible resolutions for the user input. The first value matches the
+//!   `interpretedValue`". `Value$interpretedValue` is "the value that Amazon Lex
+//!   V2 DETERMINES for the slot" and is modelled `@required`, so a reading always
+//!   carries one: the single reading where the words name one, and the FIRST of
+//!   the candidates where they name several — which is the one that member's own
+//!   documentation pairs with the head of that list. Words that are no value of
+//!   that type are no value at all, so the slot stays unfilled and the dialog goes
+//!   on asking;
 //! * a type whose values ARE the words — a name, a city, free-form input — leaves
 //!   them standing, which is [`interpret`] answering `None` for it: there is
 //!   nothing to convert, so the words the user said are the value.
@@ -51,9 +52,9 @@ const MAX_SAID_CHARS: usize = 64;
 /// determined, where it determined one, and the readings it was determined from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Interpretation {
-    /// `Value$interpretedValue`, which is `resolved`'s only entry — `None` where
-    /// the words name SEVERAL readings, since Amazon Lex V2 has then determined
-    /// no one value for the slot.
+    /// `Value$interpretedValue`, which is `resolved`'s FIRST entry: "the first
+    /// value matches the `interpretedValue`" (`Value$resolvedValues`), and the
+    /// member is modelled `@required`, so every reading carries one.
     pub interpreted: Option<String>,
     /// `Value$resolvedValues`: every reading the words can name.
     pub resolved: Vec<String>,
@@ -70,16 +71,17 @@ impl Interpretation {
         }
     }
 
-    /// SEVERAL readings, which is a value Amazon Lex V2 has determined none of:
-    /// the candidates are what it answers for the slot, and there is no one value
-    /// it settled on to report beside them. One reading is the single value it
-    /// did determine ([`Self::single`]).
+    /// SEVERAL readings, the first of which is the value Amazon Lex V2 determined:
+    /// "the first value matches the `interpretedValue`", so the candidates are
+    /// answered in the order the type ranks them and the head of that list is the
+    /// value reported beside them. One reading is the same rule with a list of one
+    /// ([`Self::single`]).
     fn ranked(values: Vec<String>) -> Option<Self> {
         match values.as_slice() {
             [] => None,
             [only] => Some(Self::single(only.clone())),
-            _ => Some(Self {
-                interpreted: None,
+            [first, ..] => Some(Self {
+                interpreted: Some(first.clone()),
                 resolved: values,
             }),
         }
@@ -487,12 +489,9 @@ mod tests {
                 panic!("case {case:?}: {said:?} must read as {due:?}, got nothing")
             });
             let resolved: Vec<&str> = got.resolved.iter().map(String::as_str).collect();
-            // The value Amazon Lex V2 determined is the ONE reading where the
-            // words name one, and nothing where they name several.
-            let interpreted = match due {
-                [only] => Some(*only),
-                _ => None,
-            };
+            // The value Amazon Lex V2 determined is the FIRST of the readings:
+            // "the first value matches the interpretedValue".
+            let interpreted = due.first().copied();
             assert_eq!(
                 (got.interpreted.as_deref(), resolved.as_slice()),
                 (interpreted, due),

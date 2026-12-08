@@ -1017,11 +1017,9 @@ fn capture_into(slots: &mut HashMap<String, Slot>, slot: &ModelSlot, words: &str
 /// Are these two readings the SAME value of a slot, so that a multi-valued slot
 /// holds one of them rather than both?
 ///
-/// The value Amazon Lex V2 determined is what says so where it determined one;
-/// where it determined none — a reading the words leave ambiguous, which carries
-/// its candidates alone ([`crate::state::built_in_slot_types`]) — the candidates
-/// are what the slot heard, so two readings with the same candidates are the one
-/// value.
+/// The value Amazon Lex V2 determined is what says so where both readings carry
+/// one; otherwise the candidates are what the slot heard, so two readings with the
+/// same candidates are the one value.
 fn same_value(held: &Value, heard: &Value) -> bool {
     match (&held.interpreted_value, &heard.interpreted_value) {
         (Some(held), Some(heard)) => held == heard,

@@ -7,12 +7,12 @@
 //! vocabulary for it at all, so a type whose values have a normalized form
 //! reports the candidate readings of what was said in `Value$resolvedValues` ("a
 //! list of values that Amazon Lex V2 determines are possible resolutions for the
-//! user input") and, in `Value$interpretedValue` ("the value that Amazon Lex V2
-//! determines for the slot"), the one reading it DETERMINED — nothing where the
-//! words name several — and words that are no value of that type fill nothing, so
-//! the dialog goes on asking. A type whose values ARE the words leaves them
-//! standing. Whatever filled it, a slot Amazon Lex V2 filled carries
-//! `resolvedValues` — never an absent list.
+//! user input. The first value matches the `interpretedValue`") and, in
+//! `Value$interpretedValue` ("the value that Amazon Lex V2 determines for the
+//! slot", modelled `@required`), the FIRST of those readings — and words that are
+//! no value of that type fill nothing, so the dialog goes on asking. A type whose
+//! values ARE the words leaves them standing. Whatever filled it, a slot Amazon
+//! Lex V2 filled carries `resolvedValues` — never an absent list.
 //!
 //! The rows span what the rule generalises over: which built-in type the slot
 //! names (one that normalizes a time, one that normalizes a number, one whose
@@ -50,21 +50,13 @@ const AMAZON_NUMBER: &str = "AMAZON.Number";
 /// See [`AMAZON_TIME`]. A type whose values are the characters the user said.
 const AMAZON_ALPHA_NUMERIC: &str = "AMAZON.AlphaNumeric";
 
-/// What [`slot_value`] reports for the interpreted value of a slot value Amazon
-/// Lex V2 determined NO single value for: `Value$interpretedValue` is absent from
-/// such a value — a reading the words leave ambiguous carries its candidate
-/// resolutions alone — and an absent member is no text at all. Whether the member
-/// is there at all is [`reports_interpreted_value`], which is what a row asserting
-/// this pins.
-pub(crate) const NO_INTERPRETED_VALUE: &str = "";
-
 /// Does the slot's value carry `interpretedValue` AT ALL in the reported dialog
 /// state?
 ///
-/// The member is absent from a value Amazon Lex V2 determined none for, and the
-/// member targets a `NonEmptyString`, so an empty one is no value of it either:
-/// a row that expects [`NO_INTERPRETED_VALUE`] is asserting the member's absence
-/// rather than its emptiness, which this answers.
+/// The member is modelled `@required` and the member targets a `NonEmptyString`,
+/// so every value the runtime determines reports it — the single reading of what
+/// was said, or the first of the candidate resolutions — which is what a row here
+/// pins beside the text of it.
 pub(crate) fn reports_interpreted_value(state: &Value) -> bool {
     state
         .pointer(&format!("/intent/slots/{SLOT}/value/interpretedValue"))
@@ -237,12 +229,11 @@ async fn a_built_in_slot_type_interprets_what_was_said() {
         },
         Row {
             // An hour with no meridiem is one the clock face reads two ways, so
-            // Amazon Lex V2 determined neither: the candidates are what it
-            // answers with.
+            // both readings stand and the first of them is the value reported.
             case: "an hour the clock face reads two ways",
             slot_type: AMAZON_TIME,
             said: "7",
-            due: Some((NO_INTERPRETED_VALUE, &["07:00", "19:00"])),
+            due: Some(("07:00", &["07:00", "19:00"])),
         },
         Row {
             case: "a reading only the afternoon has",
@@ -347,13 +338,11 @@ async fn a_built_in_slot_type_interprets_what_was_said() {
             "case {case:?}: expected the normalized reading beside the words the user \
              said, got {got:?}"
         );
-        // A value Amazon Lex V2 determined none for carries no `interpretedValue`
-        // member at all, which is what the empty expectation above stands for.
-        assert_eq!(
+        // The member is `@required`, so every filled slot reports it, ambiguous
+        // readings included: it is the head of the resolutions.
+        assert!(
             reports_interpreted_value(state),
-            interpreted != NO_INTERPRETED_VALUE,
-            "case {case:?}: the member is reported exactly where a value was \
-             determined, got {answered}"
+            "case {case:?}: a filled slot reports the value determined for it, got {answered}"
         );
         let got_resolved_refs: Vec<&str> = got_resolved.iter().map(String::as_str).collect();
         assert_eq!(

@@ -9,12 +9,14 @@
 //! by the user, or you can have Amazon Lex V2 choose the first value in the
 //! `resolvedValues` list"
 //! (`smithy_query(query="doc", shape="Value", member="interpretedValue")`), and
-//! the model marks it `@required`. RECORDED behaviour: where Amazon Lex V2
-//! determined NO single value — a built-in reading the words leave ambiguous, for
-//! which it answers the candidate readings in `resolvedValues` alone — the member
-//! is absent from the value it reports. The macro refuses a `@required` member
-//! declared `Option<T>`, so a shape that can report that value at all is written
-//! out here.
+//! the model marks it `@required`. A value this service DETERMINES always carries
+//! it — the single reading of what was said, or the first of the candidates it
+//! answers in `resolvedValues` (`crate::state::built_in_slot_types`) — but a value
+//! a CALLER writes into a session (`PutSession`, a dialog code hook's reply) may
+//! arrive without it, and such a value is read and held as it stands rather than
+//! refused on a member nothing downstream of it needs. The macro refuses a
+//! `@required` member declared `Option<T>`, so a shape that can hold that value at
+//! all is written out here.
 //!
 //! Everything else mirrors what `#[smithy_macros::smithy(shape = "…#Value")]`
 //! emits: one member schema per modelled member (index = position in the model's
@@ -56,9 +58,9 @@ static M_NON_EMPTY_TRAITS: std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
 #[derive(Debug, Clone, Default)]
 pub struct Value {
     pub original_value: Option<String>,
-    /// The value Amazon Lex V2 DETERMINED for the slot, where it determined one:
-    /// `None` is a reading it could not settle on a single value for, which is
-    /// how it reports such a value (see this module's own documentation).
+    /// The value Amazon Lex V2 DETERMINED for the slot: the single reading of what
+    /// was said, or the first of the candidates in `resolved_values`. `None` is a
+    /// value a CALLER wrote without it (see this module's own documentation).
     pub interpreted_value: Option<String>,
     pub resolved_values: Option<Vec<String>>,
 }

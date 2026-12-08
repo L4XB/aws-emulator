@@ -117,10 +117,9 @@ pub struct Slot {
 }
 
 // `Value` is declared in `super::value_types`, written out rather than expanded
-// from the model: Amazon Lex V2 reports a slot value with NO `interpretedValue`
-// where it determined no single value for the slot, and the macro refuses a
-// `@required` member declared `Option<T>`. See that module for the whole of the
-// difference.
+// from the model: a slot value a CALLER writes into a session may arrive without
+// the `@required` `interpretedValue`, and the macro refuses a `@required` member
+// declared `Option<T>`. See that module for the whole of the difference.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lexruntimev2#SessionState")]
 #[derive(Debug, Clone, Default)]

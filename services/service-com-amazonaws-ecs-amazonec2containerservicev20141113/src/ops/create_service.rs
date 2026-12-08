@@ -1298,6 +1298,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let created_at = crate::state::now();
+        // The placement the service states, in the spelling it REPORTS it in: a `binpack`
+        // entry's `field` names one of the two resources that strategy packs on, so what is
+        // stored for it is that resource's own name
+        // ([`crate::state::canonical_placement_strategies`]) and every other entry is stored
+        // exactly as it was given.
+        let placement_constraints = input.placement_constraints.clone().unwrap_or_default();
+        let placement_strategy = crate::state::canonical_placement_strategies(
+            input.placement_strategy.as_deref().unwrap_or_default(),
+        );
+        // "For create service requests, when no value is specified for
+        // AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED" — the
+        // create's own default, resolved ONCE here
+        // ([`crate::state::created_az_rebalancing`]) so the record carries the service's
+        // effective value from the moment it exists: every call that reports the service
+        // renders that value, and an update that names none keeps it.
+        let availability_zone_rebalancing = crate::state::created_az_rebalancing(
+            input.availability_zone_rebalancing.as_deref(),
+            &placement_constraints,
+            &placement_strategy,
+        );
         let deployment_id = guard.next_deployment_id();
         // The service revision this deployment rolls out is minted with the deployment.
         let service_revision_arn =
@@ -1337,15 +1357,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 scheduler_owned,
             ),
             deployment_controller: controller,
-            placement_constraints: input.placement_constraints.clone().unwrap_or_default(),
-            // The strategy is stored in the spelling the service REPORTS it in: a `binpack`
-            // entry's `field` names one of the two resources that strategy packs on, so what
-            // is stored for it is that resource's own name
-            // ([`crate::state::canonical_placement_strategies`]) and every other entry is
-            // stored exactly as it was given.
-            placement_strategy: crate::state::canonical_placement_strategies(
-                input.placement_strategy.as_deref().unwrap_or_default(),
-            ),
+            placement_constraints,
+            placement_strategy,
             // The members Amazon ECS materialises into the network configuration it
             // STORES (`assignPublicIp`) are rendered once, here, so every read reports
             // the same configuration.
@@ -1371,15 +1384,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_else(|| crate::state::PROPAGATE_TAGS_NONE.to_string()),
             enable_ecs_managed_tags: input.enable_ecs_managed_tags,
             enable_execute_command: input.enable_execute_command,
-            // "For create service requests, when no value is specified for
-            // AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED" — the
-            // value such a service is REPORTED with, wherever its tasks are placed
-            // ([`crate::state::default_az_rebalancing`], read where the record is
-            // projected). The record keeps only what a REQUEST named, so a create that
-            // named none leaves a service that "never had an AvailabilityZoneRebalancing
-            // value set" — the case an update that names none resolves
-            // ([`crate::state::az_rebalancing_after_update`]).
-            availability_zone_rebalancing: input.availability_zone_rebalancing.clone(),
+            // The effective value this create settled, as stored.
+            availability_zone_rebalancing,
             tags: input.tags.clone().unwrap_or_default(),
             // "The principal that created the service": the authenticated caller, the
             // identity every request to this emulator signs as.

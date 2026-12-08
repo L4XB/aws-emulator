@@ -12,20 +12,20 @@
 //! > to the existing service's AvailabilityZoneRebalancing value. If the service never had an
 //! > AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
 //!
-//! So the value a REQUEST set is what an update that names none keeps, whichever request set
-//! it, while a service no request ever named the member for — the one the create answered with
-//! its own default — is the service that "never had an AvailabilityZoneRebalancing value set",
-//! and such an update resolves it to `DISABLED`. The resolution is a WRITE: the value it
-//! settles is the one every later read of that service reports, and a second update that names
-//! none changes nothing further.
+//! So the value a service CARRIES is what an update that names none keeps, whether the
+//! create's own request named it or the create resolved its documented default — every
+//! service this API creates is given a value by its create, so there is always an existing
+//! value to default to. The closing sentence is about a service that never had one at all,
+//! which no request can produce here. An update that names a value sets it, whatever the
+//! service carried, and a second update that names none changes nothing further.
 //!
 //! The rows span what the rule generalises over: which call names the member (neither, the
 //! create only, the update only, both), each value of the enum
 //! (`smithy_query(query="shape", shape="AvailabilityZoneRebalancing")` = [ENABLED, DISABLED])
 //! on each of those calls, and the member the update carries instead when it names no
 //! rebalancing (an unrelated scaling member, and an update that carries nothing but the
-//! service it addresses) — because what decides the resolution is whether the member was ever
-//! SET, not what else the update asks for.
+//! service it addresses) — because what an update that names none leaves is the service's own
+//! value, whatever else the update asks for.
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front door
 //! a client uses, so a value not computed from the stored record cannot pass.
@@ -65,12 +65,12 @@ struct Row {
 
 const ROWS: &[Row] = &[
     Row {
-        case: "neither call names the member: the create default, resolved off by the update",
+        case: "neither call names the member: the create default, which the update keeps",
         created_with: None,
         updated_with: None,
         update_also: None,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "neither call names the member, the update carrying a desired count",
@@ -78,7 +78,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: Some("desiredCount"),
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "the create SETS the create default, so the update keeps it",
@@ -97,7 +97,7 @@ const ROWS: &[Row] = &[
         expect_updated: DISABLED,
     },
     Row {
-        case: "the UPDATE sets it on, over a service that was never given a value",
+        case: "the UPDATE sets it on, over a service the create defaulted",
         created_with: None,
         updated_with: Some(ENABLED),
         update_also: None,
@@ -139,11 +139,11 @@ fn reported(document: &Value, case: &str) -> String {
     string(document, "availabilityZoneRebalancing", case)
 }
 
-/// RULE: an update that names no `availabilityZoneRebalancing` keeps the value a request SET
-/// and resolves a service that never had one set to `DISABLED`; the value it settles is what
-/// every later read reports.
+/// RULE: an update that names no `availabilityZoneRebalancing` keeps the value the service
+/// carries — the one a request set, or the one its create defaulted — and the value it leaves
+/// is what every later read reports.
 #[tokio::test]
-async fn an_update_that_names_no_rebalancing_resolves_a_service_that_never_had_one() {
+async fn an_update_that_names_no_rebalancing_keeps_the_value_the_service_carries() {
     let router = service();
     create_cluster(&router, CLUSTER, "setup").await;
     register_definition(&router, FAMILY, "setup").await;
@@ -194,8 +194,8 @@ async fn an_update_that_names_no_rebalancing_resolves_a_service_that_never_had_o
             row.expect_updated
         );
 
-        // The resolution is a WRITE: the read after it reports what the update settled, and a
-        // second update that names none settles nothing further.
+        // What the update left is what the record holds: the read after it reports that
+        // value, and a second update that names none changes nothing further.
         let after = reported(&describe(&router, &service_name, case).await, case);
         assert_eq!(
             after, row.expect_updated,

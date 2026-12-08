@@ -9,9 +9,8 @@
 //! value of a service whose own request stated it. What a request SET is what every later
 //! read reports and what an update that names none keeps ("For update service requests, when
 //! no value is specified ... Amazon ECS defaults to the existing service's
-//! AvailabilityZoneRebalancing value"); a service no request ever named the member for is the
-//! one that "never had an AvailabilityZoneRebalancing value set", which such an update
-//! resolves to `DISABLED`, as the same member's closing sentence states.
+//! AvailabilityZoneRebalancing value") — and the create's own default is part of the existing
+//! service's value, so an update that names none keeps that too.
 //!
 //! The rows differ along WHERE the service is placed, which is exactly what the create
 //! default does NOT depend on: a launch type the create names (the one Amazon ECS places
@@ -195,10 +194,9 @@ async fn create_and_assert(
     );
 
     // "For update service requests, when no value is specified ... Amazon ECS defaults
-    // to the existing service's AvailabilityZoneRebalancing value. If the service never had
-    // an AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED": an
-    // unrelated update keeps a value a request set, and resolves a service that was never
-    // given one.
+    // to the existing service's AvailabilityZoneRebalancing value": an unrelated update
+    // keeps whatever value the service carries, whether its own request named it or its
+    // create defaulted it.
     let updated = ok(
         router,
         "UpdateService",
@@ -296,15 +294,15 @@ async fn a_create_that_names_no_rebalancing_enables_it_wherever_the_service_is_p
 
     for (index, row) in rows.iter().enumerate() {
         // A create that names NO value: the member's documented create default, whatever
-        // this row's placement is — and an update that names none then resolves the service
-        // that was never given a value to the off position.
+        // this row's placement is — and an update that names none keeps that value, which is
+        // the existing service's.
         create_and_assert(
             &router,
             row,
             &format!("rebalance{index}"),
             None,
             ENABLED,
-            DISABLED,
+            ENABLED,
         )
         .await;
         // And a create that NAMES the other value of the enum keeps that one, so the row

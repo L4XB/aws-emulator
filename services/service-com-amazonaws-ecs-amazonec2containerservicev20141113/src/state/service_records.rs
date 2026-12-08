@@ -81,7 +81,8 @@ pub struct ServiceRecord {
     pub propagate_tags: String,
     pub enable_ecs_managed_tags: bool,
     pub enable_execute_command: bool,
-    /// `Service$availabilityZoneRebalancing`, as the last request that stated it left it.
+    /// `Service$availabilityZoneRebalancing`: the service's EFFECTIVE value, the one every
+    /// call that reports the service renders and the one the next update defaults to.
     ///
     /// The member's doc: "For create service requests, when no value is specified for
     /// AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED. For update
@@ -89,15 +90,12 @@ pub struct ServiceRecord {
     /// service's AvailabilityZoneRebalancing value. If the service never had an
     /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
     ///
-    /// `None` is precisely the service that "never had an AvailabilityZoneRebalancing value
-    /// SET" — one no request has ever named the member for. The create's own default is the
-    /// value such a service is REPORTED with ([`default_az_rebalancing`], read where the
-    /// record is projected), which is what the first sentence states; the closing sentence
-    /// states what an update does with it, which is resolve it to
-    /// [`AZ_REBALANCING_DISABLED`] ([`az_rebalancing_after_update`]) — so the two sentences
-    /// are both about a record that carries no value of its own, and a value a request DID
-    /// name is carried as named by every call that reports the service.
-    pub availability_zone_rebalancing: Option<String>,
+    /// The create resolves its own default ONCE, where the record is written
+    /// ([`created_az_rebalancing`]), so the value is settled from the moment the service
+    /// exists: no view of it has to substitute a default, and an update that names none
+    /// keeps what the record holds ([`az_rebalancing_after_update`]). Only a service that
+    /// predates the member could ever have had no value set, and no request creates one.
+    pub availability_zone_rebalancing: String,
     pub tags: Vec<Tag>,
     /// `Service$createdBy`: "The principal that created the service" — the authenticated
     /// caller of the request that created it, resolved by [`caller_identity_arn`].

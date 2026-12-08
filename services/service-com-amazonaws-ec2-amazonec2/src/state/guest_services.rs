@@ -43,6 +43,7 @@
 //! [`super::guest_console::MAX_GUEST_FILE_BYTES`]).
 
 use ::std::collections::{BTreeMap, BTreeSet};
+use ::std::sync::atomic::{AtomicUsize, Ordering};
 use ::std::sync::{Arc, Mutex, PoisonError};
 
 use ::service_common::posix_shell_session::{
@@ -148,6 +149,19 @@ const UNIT_INACTIVE: i32 = 3;
 
 /// The status it answers a question about a unit that is not enabled with.
 const UNIT_NOT_ENABLED: i32 = 1;
+
+/// The verbs of that program that name NO unit at all: they are asked of the init system
+/// itself, which re-reads the unit files the machine holds.
+const DAEMON_RELOAD_VERB: &str = "daemon-reload";
+const DAEMON_REEXEC_VERB: &str = "daemon-reexec";
+
+/// How deep the program of one unit may go in starting FURTHER units of the same machine.
+///
+/// THE EMULATOR'S OWN BOUND: a unit file is caller-supplied text, so a unit whose command
+/// line starts another unit could be written to start itself — this is what keeps the work
+/// one invocation can make this process do independent of what the caller wrote. Far above
+/// the one level a deployment's own unit needs.
+const MAX_UNIT_START_DEPTH: usize = 4;
 
 /// One server one guest is listening with: which program serves it, on which port, out of
 /// which directory of the machine's own tree.
@@ -621,7 +635,7 @@ impl GuestServices {
                 )
             }
             // Reloading the init system's own configuration changes no service of this guest.
-            "daemon-reload" | "daemon-reexec" => Some(ProgramOutcome {
+            DAEMON_RELOAD_VERB | DAEMON_REEXEC_VERB => Some(ProgramOutcome {
                 status: SUCCESS,
                 output: Vec::new(),
             }),
@@ -1054,6 +1068,308 @@ pub fn installed_programs(
     ::service_common::posix_shell_session::layered(own, super::guest_power::power_programs(services))
 }
 
+/// The INIT SYSTEM of this machine over the WHOLE environment a program of its guest runs in:
+/// the units the machine's own UNIT FILES declare ([`super::guest_unit_files`]), each running
+/// the command line its file declares.
+///
+/// It is the OUTERMOST layer of that environment, and that is the whole point of it: the
+/// command a unit declares is run by whatever program the session has for it — the machine's
+/// own ([`installed_programs`]) and the ones the caller that reached into this guest installed
+/// beside them (an agent's interpreter, its AWS CLI, its resolver client) — so a unit is not
+/// held to the catalog of one layer. A verb naming a unit no unit file of the machine declares
+/// is left to the layer below, which is where the units this emulator SHIPS are answered: the
+/// packaged servers, the agents and the unit the image ships enabled
+/// ([`GuestServices::control`]).
+#[must_use]
+pub fn with_unit_files(
+    environment: Box<dyn EnvironmentPrograms>,
+    services: &GuestServices,
+) -> Box<dyn EnvironmentPrograms> {
+    Box::new(UnitFilePrograms {
+        inner: environment,
+        services: services.clone(),
+        unit_starts: AtomicUsize::new(0),
+    })
+}
+
+/// The init system [`with_unit_files`] puts in front of an environment.
+#[derive(Debug)]
+struct UnitFilePrograms {
+    /// The environment the unit's own command line is performed by, and every program this
+    /// one does not answer for is left to.
+    inner: Box<dyn EnvironmentPrograms>,
+    /// The services of this guest: what a unit this layer starts leaves running.
+    services: GuestServices,
+    /// How many unit STARTS are in flight on this machine right now, which is what bounds a
+    /// unit whose own command line starts further units ([`MAX_UNIT_START_DEPTH`]).
+    unit_starts: AtomicUsize,
+}
+
+impl EnvironmentPrograms for UnitFilePrograms {
+    fn run(
+        &self,
+        name: &str,
+        arguments: &[String],
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramOutcome> {
+        if let Some(outcome) = self.controlled(
+            name,
+            arguments,
+            SESSION_WORKING_DIRECTORY,
+            &BTreeMap::new(),
+            files,
+        ) {
+            return Some(outcome);
+        }
+        self.inner.run(name, arguments, files)
+    }
+
+    fn run_with_input(
+        &self,
+        name: &str,
+        arguments: &[String],
+        standard_input: Option<&str>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramOutcome> {
+        if let Some(outcome) = self.controlled(
+            name,
+            arguments,
+            SESSION_WORKING_DIRECTORY,
+            &BTreeMap::new(),
+            files,
+        ) {
+            return Some(outcome);
+        }
+        self.inner
+            .run_with_input(name, arguments, standard_input, files)
+    }
+
+    fn run_invocation(
+        &self,
+        invocation: &ProgramInvocation<'_>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramStreams> {
+        if let Some(outcome) = self.controlled(
+            invocation.name,
+            invocation.arguments,
+            invocation.working_directory,
+            invocation.environment,
+            files,
+        ) {
+            return Some(written(outcome));
+        }
+        self.inner.run_invocation(invocation, files)
+    }
+
+    /// The init system's control program returns once the job it was asked for is done, so
+    /// nothing of this layer runs on; every other program is the layer below's own answer.
+    fn runs_on(&self, name: &str, arguments: &[String]) -> bool {
+        self.inner.runs_on(name, arguments)
+    }
+
+    /// The same: the control program writes LINES, so only the layer below has a program whose
+    /// output is bytes.
+    fn writes_trailing_newline(&self, name: &str, arguments: &[String]) -> bool {
+        self.inner.writes_trailing_newline(name, arguments)
+    }
+}
+
+impl UnitFilePrograms {
+    /// What the init system's control program answers for an invocation naming a unit one of
+    /// this machine's own UNIT FILES declares — `None` for every other invocation, including
+    /// a verb on a unit no such file declares, which the layer below answers.
+    ///
+    /// What the machine holds for such a unit is the same record a packaged unit leaves: the
+    /// ports it is listening with ([`GuestRuntime::listening`]), the units that are running
+    /// without one ([`GuestRuntime::running`]) and the units the init system starts on every
+    /// boot ([`GuestRuntime::enabled`]).
+    fn controlled(
+        &self,
+        name: &str,
+        arguments: &[String],
+        working_directory: &str,
+        environment: &BTreeMap<String, String>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramOutcome> {
+        // A program named by its absolute path is the same program, as a shell resolving a
+        // name on `PATH` finds.
+        let program = name.rsplit('/').next().unwrap_or(name);
+        let (verb, unit, now) = if program == INIT_CONTROL {
+            let (verb, operands, now) = invocation(arguments);
+            (verb?, operands.first().copied()?, now)
+        } else if program == SERVICE_CONTROL {
+            // `service <unit> <verb>`: the operands are the other way round.
+            let (unit, operands, now) = invocation(arguments);
+            (operands.first().copied()?, unit?, now)
+        } else {
+            return None;
+        };
+        let declared = super::guest_unit_files::declared_unit(unit, &*files)?;
+        let changed = || ProgramOutcome {
+            status: SUCCESS,
+            output: Vec::new(),
+        };
+        let answered = |status: i32, line: &str| ProgramOutcome {
+            status,
+            output: vec![line.to_string()],
+        };
+        let start = |files: &mut dyn ProgramFiles| {
+            self.started_unit(&declared, working_directory, environment, files)
+        };
+        match verb {
+            "start" => Some(start(files)),
+            // A restart ends what the unit was running before it starts it again.
+            "restart" | "reload-or-restart" | "try-restart" => {
+                self.stopped_unit(&declared.name);
+                Some(start(files))
+            }
+            "stop" => {
+                self.stopped_unit(&declared.name);
+                Some(changed())
+            }
+            "enable" => {
+                self.held().enabled.insert(declared.name.clone());
+                if now {
+                    return Some(start(files));
+                }
+                Some(changed())
+            }
+            "disable" => {
+                self.held().enabled.remove(&declared.name);
+                if now {
+                    self.stopped_unit(&declared.name);
+                }
+                Some(changed())
+            }
+            "is-active" | "status" => {
+                let held = self.held();
+                let active =
+                    held.running.contains(&declared.name) || held.is_listening(&declared.name);
+                drop(held);
+                Some(if active {
+                    answered(SUCCESS, "active")
+                } else {
+                    answered(UNIT_INACTIVE, "inactive")
+                })
+            }
+            "is-enabled" => {
+                let enabled = self.held().enabled.contains(&declared.name);
+                Some(if enabled {
+                    answered(SUCCESS, "enabled")
+                } else {
+                    answered(UNIT_NOT_ENABLED, "disabled")
+                })
+            }
+            DAEMON_RELOAD_VERB | DAEMON_REEXEC_VERB => Some(changed()),
+            // Every other verb is one this guest's control program performs nothing of.
+            _ => None,
+        }
+    }
+
+    /// The services of this guest, which the verbs above change.
+    fn held(&self) -> ::std::sync::MutexGuard<'_, GuestRuntime> {
+        self.services.held()
+    }
+
+    /// End whatever the unit `name` was running: the servers it left listening stop with it,
+    /// and it is no longer a unit of this machine that is running.
+    fn stopped_unit(&self, name: &str) {
+        let mut held = self.held();
+        held.running.remove(name);
+        held.stop(name);
+    }
+
+    /// Start what `declared` declares, and answer what the control program reports for the
+    /// job.
+    ///
+    /// The command line is performed by the programs of the environment under this layer, over
+    /// the session's own tree, in the directory the unit names (else the one the session is
+    /// in) and with the variables the session holds — so a unit whose command is a server
+    /// leaves that server listening, recorded under the UNIT's name, which is what stops with
+    /// the unit and what the machine reports as listening on that port. A command nothing of
+    /// this guest has a program for, one that ended on a failure, and a unit whose file
+    /// declares no command at all are jobs that did not come up, which is what the control
+    /// program reports rather than a unit that is running.
+    ///
+    /// A unit whose service has FINISHED by the time its command returns is not running
+    /// afterwards ([`super::guest_unit_files::DeclaredUnit::remains_active`]); what its
+    /// command DID to the machine stands either way.
+    fn started_unit(
+        &self,
+        declared: &super::guest_unit_files::DeclaredUnit,
+        working_directory: &str,
+        environment: &BTreeMap<String, String>,
+        files: &mut dyn ProgramFiles,
+    ) -> ProgramOutcome {
+        let failed = ProgramOutcome {
+            status: UNIT_START_FAILED,
+            output: vec![format!(
+                "Job for {}{UNIT_SUFFIX} failed because the control process exited with \
+                 error code.",
+                declared.name
+            )],
+        };
+        let Some((program, arguments)) = declared.exec_start.split_first() else {
+            return failed;
+        };
+        if self.unit_starts.fetch_add(1, Ordering::Relaxed) >= MAX_UNIT_START_DEPTH {
+            self.unit_starts.fetch_sub(1, Ordering::Relaxed);
+            return failed;
+        }
+        let listening_before: Vec<i32> = self.held().listening.keys().copied().collect();
+        let ran = self.inner.run_invocation(
+            &ProgramInvocation {
+                name: program,
+                arguments,
+                standard_input: None,
+                working_directory: declared
+                    .working_directory
+                    .as_deref()
+                    .unwrap_or(working_directory),
+                environment,
+            },
+            files,
+        );
+        self.unit_starts.fetch_sub(1, Ordering::Relaxed);
+        let Some(streams) = ran else {
+            // The machine's init system WOULD have run this command, and nothing of this guest
+            // has a program for it: a unit a machine runs is there to do something, and what it
+            // would have left listening is therefore not known
+            // ([`GuestRuntime::unperformed_program`]) — which is what every reader of this
+            // guest's ports has to tell apart from a machine known to listen on none
+            // ([`ComAmazonawsEc2Amazonec2State::instance_guest_listening_is_known`]).
+            self.services.note_unresolved_commands(1);
+            return failed;
+        };
+        if streams.status != SUCCESS {
+            return failed;
+        }
+        let mut held = self.held();
+        let opened: Vec<i32> = held
+            .listening
+            .keys()
+            .copied()
+            .filter(|port| !listening_before.contains(port))
+            .collect();
+        for port in opened {
+            if let Some(server) = held.listening.get_mut(&port) {
+                server.program = declared.name.clone();
+            }
+        }
+        if declared.remains_active {
+            held.running.insert(declared.name.clone());
+        }
+        drop(held);
+        // What the unit's own program wrote is the SERVICE's output, which the init system
+        // keeps in its journal rather than writing on the output of the program that started
+        // it: `systemctl start` writes nothing for a job that came up.
+        ProgramOutcome {
+            status: SUCCESS,
+            output: Vec::new(),
+        }
+    }
+}
+
 /// Everything one guest has installed, as one environment.
 #[derive(Debug)]
 struct GuestEnvironment {
@@ -1194,15 +1510,23 @@ impl GuestEnvironment {
         }
         if name == INIT_CONTROL {
             let (verb, operands, now) = invocation(arguments);
+            let verb = verb?;
+            let Some(unit) = operands.first().copied() else {
+                // The verbs that name NO unit: they are asked of the init system itself,
+                // which re-reads the unit files the machine holds — the files every verb on a
+                // unit of its own is answered out of ([`UnitFilePrograms`]), so the reload
+                // changes nothing here and succeeds. Every other verb needs a unit to be
+                // performed on at all.
+                return matches!(verb, DAEMON_RELOAD_VERB | DAEMON_REEXEC_VERB).then(|| {
+                    written(ProgramOutcome {
+                        status: SUCCESS,
+                        output: Vec::new(),
+                    })
+                });
+            };
             return self
                 .services
-                .control(
-                    verb?,
-                    operands.first().copied()?,
-                    now,
-                    &self.agent_host,
-                    files,
-                )
+                .control(verb, unit, now, &self.agent_host, files)
                 .map(written);
         }
         if name == SERVICE_CONTROL {

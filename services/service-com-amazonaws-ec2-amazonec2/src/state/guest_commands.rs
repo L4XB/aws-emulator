@@ -594,10 +594,15 @@ impl ComAmazonawsEc2Amazonec2State {
                 own,
                 super::guest_network_paths::network_programs(&network),
             );
-            match supplied {
+            let whole = match supplied {
                 Some(supplied) => layered(own, supplied),
                 None => own,
-            }
+            };
+            // ... and, in front of all of them, this machine's own INIT SYSTEM: a unit of the
+            // machine runs the command line its unit file declares, performed by whichever of
+            // the programs above the session has for it
+            // ([`super::guest_services::with_unit_files`]).
+            super::guest_services::with_unit_files(whole, &services)
         });
         // The lines are ONE script, read by the grammar in one piece: that is what makes a
         // here-document opened on one line carry the lines under it, and what makes the

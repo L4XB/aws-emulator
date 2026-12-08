@@ -1051,33 +1051,40 @@ fn run_guest_program(
     // The initialisation of this boot has NOT finished while this program is being performed:
     // the user-data program IS a step of it, so what it is told about it is that it is still
     // running ([`super::guest_cloud_init`]).
-    .with_environment_programs(::service_common::posix_shell_session::layered(
-        super::guest_services::installed_programs(
-            machine,
-            services,
-            disks,
-            super::guest_cloud_init::BootStage {
-                booted_at,
-                finished: false,
-            },
-            network,
-        ),
-        // ... and the program it opens a CONNECTION to another address of the account with,
-        // asked after them so nothing here can shadow one of them
-        // ([`super::guest_network_paths::network_programs`]).
+    .with_environment_programs(super::guest_services::with_unit_files(
         ::service_common::posix_shell_session::layered(
-            super::guest_network_paths::network_programs(network),
-            // ... and the AWS CLI, which this machine's own program records what it computed
-            // with ([`super::guest_aws_cli`]) and moves objects with
-            // ([`super::guest_aws_cli::objects`]), asked last for the same reason.
-            match objects {
-                Some(access) => ::service_common::posix_shell_session::layered(
-                    super::guest_aws_cli::cli_programs(holds_credential, tag_writes),
-                    super::guest_aws_cli::objects::object_programs(access),
-                ),
-                None => super::guest_aws_cli::cli_programs(holds_credential, tag_writes),
-            },
+            super::guest_services::installed_programs(
+                machine,
+                services,
+                disks,
+                super::guest_cloud_init::BootStage {
+                    booted_at,
+                    finished: false,
+                },
+                network,
+            ),
+            // ... and the program it opens a CONNECTION to another address of the account with,
+            // asked after them so nothing here can shadow one of them
+            // ([`super::guest_network_paths::network_programs`]).
+            ::service_common::posix_shell_session::layered(
+                super::guest_network_paths::network_programs(network),
+                // ... and the AWS CLI, which this machine's own program records what it
+                // computed with ([`super::guest_aws_cli`]) and moves objects with
+                // ([`super::guest_aws_cli::objects`]), asked last for the same reason.
+                match objects {
+                    Some(access) => ::service_common::posix_shell_session::layered(
+                        super::guest_aws_cli::cli_programs(holds_credential, tag_writes),
+                        super::guest_aws_cli::objects::object_programs(access),
+                    ),
+                    None => super::guest_aws_cli::cli_programs(holds_credential, tag_writes),
+                },
+            ),
         ),
+        // ... and, in front of all of them, this machine's own INIT SYSTEM: a unit of the
+        // machine runs the command line its unit file declares, performed by whichever of the
+        // programs above the session has for it
+        // ([`super::guest_services::with_unit_files`]).
+        services,
     ));
     // The instant the boot happened is the console's, and it is also what the kernel counts
     // this boot's uptime from ([`GUEST_UPTIME_PATH`]), which the tree above publishes.
@@ -1164,6 +1171,14 @@ pub(super) fn guest_volume(
         ..VolumeLimits::default()
     });
     for directory in GUEST_DIRECTORIES {
+        volume.make_directories(directory);
+    }
+    // ... and the directories the init system LOADS UNIT FILES out of, which a machine running
+    // it has: a program that deploys a workload of its own writes that workload's unit file
+    // into one of them ([`super::guest_unit_files::UNIT_DIRECTORIES`], the one list of them in
+    // this crate, so what a program may write a unit file into is exactly what the init system
+    // reads one out of).
+    for directory in super::guest_unit_files::UNIT_DIRECTORIES {
         volume.make_directories(directory);
     }
     for (path, contents) in files {

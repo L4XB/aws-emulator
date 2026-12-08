@@ -3017,6 +3017,12 @@ pub use guest_mounts::*;
 pub mod guest_services;
 pub use guest_services::*;
 
+/// The UNIT FILES one instance's guest holds — the units its own program deployed, beside the
+/// ones a package shipped — and what the unit each of them declares runs. A SUBMODULE for the
+/// same reason [`image_usage_reports`] is one.
+pub mod guest_unit_files;
+pub use guest_unit_files::*;
+
 /// How one instance's GUEST powers its own machine down or restarts it, and the request its
 /// programs leave for the instance's own lifecycle to carry out. A SUBMODULE for the same
 /// reason [`image_usage_reports`] is one, and re-exported the way [`guest_services`] is.

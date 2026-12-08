@@ -317,7 +317,7 @@ const UNPUBLISHED_QUOTA_CODES: &[(&str, &str, &str)] = &[
     ),
     (
         "acm",
-        "L-12943EEB",
+        "L-08DCE28B",
         "an AWS code whose published per-operation rate this catalog carries no facts for",
     ),
 ];

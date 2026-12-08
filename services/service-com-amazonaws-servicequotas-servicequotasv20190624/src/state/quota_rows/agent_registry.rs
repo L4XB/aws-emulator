@@ -47,11 +47,12 @@ fn agent_registry_request_rate(api_name: &str, requests_per_second: f64) -> Quot
 /// SOURCE: the recorded default-quota listing of `agent-registry`. It is cited PER ROW,
 /// not as a fact of the class: a replay of that listing against this catalog reports no
 /// divergence on any of `L-7F384C37`, `L-4BB62FF5` or `L-0CAE3C7F`, and that evidence
-/// states this same rate for the record-listing row (`L-2ECDF0F2`) and for the two rows
-/// it states member for member (`L-ECDA7BFC`, `L-F9E1296A`), while the `GetRegistry` and
-/// `ListRegistries` rows below each carry a rate of their own — so the class has no one
-/// rate and a further row of it is not filled in from here. It is left unpublished until
-/// its own rate is stated.
+/// states this same rate for the record-listing row (`L-2ECDF0F2`) and for the rows it
+/// states member for member (`L-8164FDE4`, `L-ECDA7BFC`, `L-F9E1296A`), while the
+/// `GetRegistry` and `ListRegistries` rows below each carry a rate of their own — so the
+/// class has no one rate and a further row of it is filled in from here only where that
+/// evidence states the row's operation and adjustability but not its figure
+/// (`L-255B1802`), marked where it is built.
 const AGENT_REGISTRY_REQUEST_RATE: f64 = 10.0;
 
 /// AWS Agent Registry's published default-quota catalog.
@@ -99,6 +100,18 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
                     ("Type", "Resource"),
                 ],
             )),
+        // The DISCOVERABLE-RECORD search, which the recorded listing publishes as
+        // ADJUSTABLE against most of this catalog's rate rows. That listing states the
+        // operation its code publishes and that adjustability but not the row's own
+        // figure, so it carries the rate of its own CLASS
+        // ([`AGENT_REGISTRY_REQUEST_RATE`], the figure every sourced row of the class but
+        // the two registry reads below publishes) and that figure is replaced the moment
+        // the row's own is stated.
+        agent_registry_request_rate(
+            "SearchDiscoverableRegistryRecords",
+            AGENT_REGISTRY_REQUEST_RATE,
+        )
+        .code("L-255B1802"),
         agent_registry_request_rate("ListRegistryRecords", AGENT_REGISTRY_REQUEST_RATE)
             .code("L-2ECDF0F2")
             // One of the rate rows this registry publishes as NOT adjustable, as the
@@ -117,6 +130,11 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
             .fixed(),
         agent_registry_request_rate("InvokeRegistryMcp", AGENT_REGISTRY_REQUEST_RATE)
             .code("L-7F384C37"),
+        // The TAG-reading rate, published under the code the recorded listing states the
+        // operation, the rate and the adjustability of.
+        agent_registry_request_rate("ListTagsForResource", AGENT_REGISTRY_REQUEST_RATE)
+            .code("L-8164FDE4")
+            .fixed(),
         // The two rows below are published at the class's rate and, like the rows above
         // them, as NOT adjustable.
         agent_registry_request_rate("UpdateRegistryRecordStatus", AGENT_REGISTRY_REQUEST_RATE)

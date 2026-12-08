@@ -53,19 +53,27 @@ fn acm_api_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow {
 /// quota's PUBLISHED members, so one constructor fills them and two rows of the class
 /// cannot drift apart.
 ///
-/// `certificate_authority` is the CA kind AS PUBLISHED, letter for letter, because that
-/// qualifier is part of the row's own name rather than something derived here: the
-/// evidence behind this catalog states it capitalised on one row of the class and in
-/// lower case on another, so each row passes its own.
+/// `certificate_authority` is the CA kind as the row's own NAME publishes it, letter for
+/// letter, because that qualifier is part of the name rather than something derived here:
+/// the evidence behind this catalog states it capitalised on one row of the class and in
+/// lower case on another, so each row passes its own. The class's SENTENCE names the same
+/// CA kind CAPITALISED whichever case the name states it in: the recorded listing states
+/// the sentence of both cited rows with it capitalised (`Public CA`) while the name of one
+/// of the two publishes the kind in lower case, so the sentence's qualifier is the name's
+/// with its first letter raised ([`super::capitalised`]) rather than a second qualifier
+/// stated per row.
 ///
 /// SOURCE: the recorded default-quota listing of `acm`, which states this name form and
 /// this sentence for the `RevokeCertificate` row of the class (`L-4C8B8B5F`) member for
-/// member, beside its one-second window, its call count and its rate.
+/// member, beside its one-second window, its call count and its rate, and states the
+/// sentence of the `ChangeAccountKey` row (`L-67CE8F15`) with the CA kind capitalised
+/// while that row's own name states it in lower case.
 fn acm_ca_request_rate(
     api_name: &str,
     certificate_authority: &str,
     requests_per_second: f64,
 ) -> QuotaRow {
+    let in_sentence = capitalised(certificate_authority);
     quota(
         format!("Rate of {api_name} requests ({certificate_authority})"),
         requests_per_second,
@@ -74,7 +82,7 @@ fn acm_ca_request_rate(
     .metric(call_count_metric(ACM_USAGE_SERVICE, api_name))
     .describe(&format!(
         "The maximum number of {api_name} requests per second to an ACME endpoint \
-         ({certificate_authority})."
+         ({in_sentence})."
     ))
 }
 
@@ -84,10 +92,12 @@ fn acm_ca_request_rate(
 /// EVERY one of its ACME-endpoint rate rows the evidence behind this catalog cites
 /// (`L-DD60D132`, `L-8849A1A8`, `L-A7230D7D`, the domain-validation row `L-74BB4A99`,
 /// the endpoint-listing row `L-EF1F514F` and the CA-fronted rows `L-4C8B8B5F` and
-/// `L-67CE8F15`, whose rates that evidence states member for member) — so it is the rate
+/// `L-67CE8F15`, whose rates that evidence states member for member, and the
+/// account-reading row `L-12943EEB`, whose own rate it states too) — so it is the rate
 /// that sub-class is published at rather than one row's own limit, and the cited rows of
-/// it carry it alike. A rate row OUTSIDE that sub-class is not filled in from here: it
-/// stays unpublished until its own rate is stated.
+/// it carry it alike. A rate row OUTSIDE that sub-class carries it only where the
+/// evidence states the row's operation while stating no figure of its own for it, marked
+/// where it is built.
 const ACME_API_REQUEST_RATE: f64 = 50.0;
 
 /// AWS Certificate Manager's published default-quota catalog.
@@ -99,26 +109,31 @@ const ACME_API_REQUEST_RATE: f64 = 50.0;
 /// rate and what that rate is.
 ///
 /// Every row is published under the `L-` code AWS mints for it, in code order; the
-/// domain-validation rate (`L-74BB4A99`), the endpoint-listing rate (`L-EF1F514F`) and
-/// the two rates of operations an ACME endpoint serves for a certificate authority
-/// (`L-4C8B8B5F`, `L-67CE8F15`) are the rows that evidence states the operation, the
-/// one-second window, the call count and the rate of. The
-/// certificate-COUNT quotas this catalog used to publish under descriptive stand-in codes
-/// (`ACMCertificates`, `ImportedCertificates`) are reported by that recording as surplus
-/// entries and it states no AWS code for either quota, so those rows are dropped rather
-/// than paired with a code this catalog would be guessing at. The rest of the service's
-/// rate codes name no operation this catalog can cite — ACM publishes one rate quota per
-/// API operation and the code is the only thing that says which operation a row is for —
-/// so they stay in the default-quota-set gap rather than being bound to an operation
-/// guessed at here.
+/// account-reading rate (`L-12943EEB`), the domain-validation rate (`L-74BB4A99`), the
+/// endpoint-listing rate (`L-EF1F514F`) and the two rates of operations an ACME endpoint
+/// serves for a certificate authority (`L-4C8B8B5F`, `L-67CE8F15`) are the rows that
+/// evidence states the operation, the one-second window, the call count and the rate of.
+/// The certificate-COUNT quotas this catalog used to publish under descriptive stand-in
+/// codes (`ACMCertificates`, `ImportedCertificates`) are reported by that recording as
+/// surplus entries and it states no AWS code for either quota, so those rows are dropped
+/// rather than paired with a code this catalog would be guessing at. The rest of the
+/// service's rate codes name no operation this catalog can cite — ACM publishes one rate
+/// quota per API operation and the code is the only thing that says which operation a row
+/// is for — so they stay in the default-quota-set gap rather than being bound to an
+/// operation guessed at here.
 pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
     vec![
         // The ACME-endpoint operations' rates, each published under the code AWS mints
         // for that one operation.
         //
         // The two rows whose operation is served on behalf of a CERTIFICATE AUTHORITY
-        // name that CA in the row's own name and sentence, each as the evidence states
-        // it (capitalised on the first, in lower case on the second).
+        // name that CA in the row's own NAME as the evidence states that name —
+        // capitalised on the first, in lower case on the second — while the class's
+        // sentence names the same CA kind capitalised on both.
+        //
+        // The ACCOUNT-reading rate below is published under the code the evidence behind
+        // this catalog states the operation, the window, the call count and the rate of.
+        acm_api_request_rate("DescribeAcmeAccount", ACME_API_REQUEST_RATE).code("L-12943EEB"),
         acm_ca_request_rate("RevokeCertificate", "Public CA", ACME_API_REQUEST_RATE)
             .code("L-4C8B8B5F"),
         acm_api_request_rate("DescribeAcmeExternalAccountBinding", ACME_API_REQUEST_RATE)

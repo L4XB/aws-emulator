@@ -398,6 +398,21 @@ pub(crate) const fn call_count(usage_service: &'static str, api: &'static str) -
     }
 }
 
+/// `word` with its first character in upper case, the rest as written.
+///
+/// A service's published sentence sometimes states a word in a case of its own — a
+/// qualifier capitalised in the text that the quota's own name states in lower case — so a
+/// suite that derives such a sentence from the row's name raises that one letter. `pub(crate)`
+/// so the suites that re-derive a class's sentence share ONE copy of it and cannot drift
+/// apart.
+pub(crate) fn capitalised(word: &str) -> String {
+    let mut letters = word.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + letters.as_str(),
+        None => String::new(),
+    }
+}
+
 /// What a pinned row publishes for `Description`.
 ///
 /// `pub(crate)` with [`PublishedRow`] below so the catalog suites share ONE shape for a

@@ -144,9 +144,10 @@ const CLASSES: &[Class] = &[
         usage_service: "Certificate Manager",
     },
     // The same service's rate for an operation an ACME endpoint serves on behalf of a
-    // CERTIFICATE AUTHORITY: the authority is part of the row's name and of its sentence,
-    // so the class is the one AWS publishes per authority — capitalised on the rows of one
-    // and in lower case on the rows of the other, as AWS publishes each.
+    // CERTIFICATE AUTHORITY: the authority is part of the row's NAME — capitalised on the
+    // rows of one class and in lower case on the rows of the other, as AWS publishes each
+    // name — while the SENTENCE both classes are published with names that same authority
+    // capitalised.
     Class {
         service_code: "acm",
         name_prefix: "Rate of ",
@@ -166,9 +167,9 @@ const CLASSES: &[Class] = &[
         name_suffix: " requests (public CA)",
         name_plane: "",
         sentence: "The maximum number of {} requests per second to an ACME endpoint \
-                   (public CA).",
+                   (Public CA).",
         fixed_sentence: "The maximum number of {} requests per second to an ACME endpoint \
-                         (public CA).",
+                         (Public CA).",
         period: Some((1, "SECOND")),
         metered: true,
         usage_service: "Certificate Manager",
@@ -238,7 +239,10 @@ const CLASSES: &[Class] = &[
 /// each with the sentence the service publishes for that quota, a count's text being the
 /// quota's own rather than a class template's. AWS Private CA publishes the revoked
 /// certificates of one CA with complete
-/// CRLs enabled (`src/state/quota_rows/acm_pca.rs`) beside its per-operation rates. An
+/// CRLs enabled, the private CAs an account may hold and the private certificates each CA
+/// may issue (`src/state/quota_rows/acm_pca.rs`) beside its per-operation rates, and AWS
+/// Compute Optimizer Automation the automation events an account may have running at once
+/// (`src/state/quota_rows/aco_automation.rs`) beside its throttles. An
 /// EMPTY sentence is a row whose published text this catalog cites no
 /// source for, which publishes no `Description` member at all rather than wording authored
 /// here.
@@ -249,6 +253,23 @@ const COUNT_ROWS: &[(&str, &str, &str)] = &[
         "The maximum number of revoked, unexpired private certificates in an account in the \
          current Region. This quota applies only to certificates issued when the CA had \
          complete CRLs enabled.",
+    ),
+    (
+        "acm-pca",
+        "Number of private certificate authorities",
+        "The maximum number of private certificate authorities (CAs) that can be created in an \
+         account in the current Region.",
+    ),
+    (
+        "acm-pca",
+        "Number of private certificates for each CA",
+        "",
+    ),
+    (
+        "aco-automation",
+        "Concurrently executing automation events per account",
+        "Maximum number of automation events that can be InProgress or RollbackInProgress \
+         status per account in the current region.",
     ),
     (
         "cognito-identity",

@@ -44,7 +44,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use crate::quota_workflow::{call_count, client, default_quotas_by_code, emulator, Client, Metric};
+use crate::quota_workflow::{
+    call_count, capitalised, client, default_quotas_by_code, emulator, Client, Metric,
+};
 
 /// The six catalogs this suite covers.
 const SERVICE_CODES: &[&str] = &[
@@ -126,12 +128,13 @@ fn rows() -> Vec<Row> {
                 50.0,
             )
         },
-        // The same class with the CA qualifier as AWS publishes it on this row — in lower
-        // case, which is why the qualifier is the row's own rather than the class's.
+        // The same class with the CA qualifier as AWS publishes it on this row's NAME — in
+        // lower case, which is why the name's qualifier is the row's own rather than the
+        // class's, while the class's SENTENCE names that CA kind capitalised.
         Row {
             description: Some(
                 "The maximum number of ChangeAccountKey requests per second to an ACME \
-                 endpoint (public CA).",
+                 endpoint (Public CA).",
             ),
             period: PER_SECOND,
             metric: Some(call_count(ACM_USAGE_SERVICE, "ChangeAccountKey")),
@@ -155,18 +158,15 @@ fn rows() -> Vec<Row> {
             )
         },
         // acm-pca — the second row of this service's rate class AWS publishes as
-        // ADJUSTABLE, beside three fixed rows of it at three different limits. Its limit
-        // is cited from AWS's published request-rate table rather than from the recorded
-        // listing, which states the row's name, adjustability and sentence but not its
-        // figure — so the limit is left out of the pinning here.
+        // ADJUSTABLE, beside three fixed rows of it at three different limits, at the
+        // limit the recorded listing states for it.
         Row {
-            value_pinned: false,
             description: Some(
                 "The maximum number of GetCertificate requests that can be performed in an \
                  account in the current Region each second.",
             ),
             period: PER_SECOND,
-            ..row("acm-pca", "L-1725E639", "Rate of GetCertificate requests", 20.0)
+            ..row("acm-pca", "L-1725E639", "Rate of GetCertificate requests", 75.0)
         },
         Row {
             adjustable: false,
@@ -216,6 +216,18 @@ fn rows() -> Vec<Row> {
                 "L-DFF54388",
                 "Number of revoked private certificates for each CA with complete CRLs enabled",
                 1_000_000.0,
+            )
+        },
+        // The private certificates ONE CA may issue: a nine-figure COUNT rather than a
+        // rate, so no window — and the one pinned row whose own published sentence no
+        // source available here states, so it publishes NONE and this suite asserts that.
+        Row {
+            adjustable: false,
+            ..row(
+                "acm-pca",
+                "L-5D3ECC67",
+                "Number of private certificates for each CA",
+                100_000_000.0,
             )
         },
         // aco-automation — the throttle class, whose name precedes the operation it
@@ -348,22 +360,40 @@ fn rows() -> Vec<Row> {
                 3.0,
             )
         },
-        // amplify — the APP plane of the account, a row whose own published sentence no
-        // source available here states, so it publishes none.
-        row("amplify", "L-1BED97F3", "Apps", 25.0),
-        // A CONCURRENCY plane of the same catalog, likewise published with no sentence.
-        row("amplify", "L-2A8ABB91", "Concurrent jobs", 5.0),
-        // The SIZE rows of the same catalog: gigabytes and fixed, the two whose published
-        // sentence the evidence states described with it and the two it does not with
-        // none.
+        // amplify — the APP plane of the account, whose published sentence names the
+        // console the apps are created in rather than reading the plane off the row's name.
+        Row {
+            description: Some(
+                "The maximum number of apps that you can create in AWS Amplify Console in \
+                 this account in the current Region.",
+            ),
+            ..row("amplify", "L-1BED97F3", "Apps", 25.0)
+        },
+        // A CONCURRENCY plane of the same catalog, published with the counted-plane class's
+        // sentence around its own name read as the phrase it counts.
+        Row {
+            description: Some(
+                "The maximum number of concurrent jobs that you can create in this account \
+                 in the current Region.",
+            ),
+            ..row("amplify", "L-2A8ABB91", "Concurrent jobs", 5.0)
+        },
+        // The SIZE rows of the same catalog: gigabytes and fixed, each with the size
+        // class's sentence around the artifact it sizes — and, on the build artifact, the
+        // second sentence AWS publishes after it.
         Row {
             unit: "Gigabytes",
             adjustable: false,
+            description: Some(
+                "The maximum size (in GB) of an app build artifact. A build artifact is \
+                 deployed by AWS Amplify Console after a build.",
+            ),
             ..row("amplify", "L-895E890C", "Build artifact size", 5.0)
         },
         Row {
             unit: "Gigabytes",
             adjustable: false,
+            description: Some("The maximum size (in GB) of a cache artifact."),
             ..row("amplify", "L-EC4C0FC7", "Cache artifact size", 5.0)
         },
         Row {
@@ -372,10 +402,15 @@ fn rows() -> Vec<Row> {
             description: Some("The maximum size (in GB) of a manual deploy ZIP file."),
             ..row("amplify", "L-D95E5509", "Manual deploy ZIP file size", 5.0)
         },
-        // The request tokens ONE APP serves per second, a row of this catalog this change
-        // only described: six figures, and the sentence AWS publishes for the code.
+        // The request tokens ONE APP serves per second: six figures, and the two-sentence
+        // text AWS publishes for the code — the plane it counts, then what the tokens are
+        // spent on.
         Row {
-            description: Some("The maximum number of request tokens per second for an app."),
+            description: Some(
+                "The maximum number of request tokens per second for an app. Amplify \
+                 Hosting allocates tokens to requests based on the amount of resources \
+                 (processing time and data transfer) that they consume.",
+            ),
             ..row("amplify", "L-CE88B60E", "Request tokens per second", 20_000.0)
         },
     ]
@@ -385,7 +420,8 @@ fn rows() -> Vec<Row> {
 ///
 /// ACM publishes two name forms for the class — the operation alone, and the operation
 /// with the certificate authority whose ACME endpoint serves it — and words the sentence
-/// the same way in each.
+/// the same way in each. Where the name carries a CA qualifier, the sentence names that
+/// same CA kind CAPITALISED whichever case the name states it in.
 fn acm_rate_sentence(quota_name: &str) -> Option<String> {
     let rest = quota_name.strip_prefix("Rate of ")?;
     if let Some(api) = rest.strip_suffix(" API requests") {
@@ -395,9 +431,10 @@ fn acm_rate_sentence(quota_name: &str) -> Option<String> {
     }
     let (api, qualifier) = rest.split_once(" requests (")?;
     let certificate_authority = qualifier.strip_suffix(')')?;
+    let in_sentence = capitalised(certificate_authority);
     Some(format!(
         "The maximum number of {api} requests per second to an ACME endpoint \
-         ({certificate_authority})."
+         ({in_sentence})."
     ))
 }
 

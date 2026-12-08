@@ -301,6 +301,21 @@ fn maximum_number_phrase(counted: &str) -> String {
     format!("The maximum number of {counted}")
 }
 
+/// `word` with its first character in upper case, the rest as written.
+///
+/// A service's published text sometimes states a word in a case of its own — a qualifier
+/// capitalised in a sentence that the quota's own name states in lower case, a location
+/// part capitalised in a metric series — so the catalogs that word such a text derive it
+/// from the string they already carry rather than keeping a second spelling of it. This is
+/// the ONE construction of that derivation for the whole catalog.
+fn capitalised(word: &str) -> String {
+    let mut letters = word.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + letters.as_str(),
+        None => String::new(),
+    }
+}
+
 /// One Application Auto Scaling SCALABLE-TARGET quota: the scalable targets an account
 /// may register for the resources of ONE scalable service.
 ///

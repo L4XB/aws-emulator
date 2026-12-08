@@ -13,9 +13,9 @@ use super::*;
 /// account in the current Region."). The sentence is fixed text around the row's own
 /// `QuotaName`, so every row of the class is described through this one function and two
 /// rows of it cannot drift apart. A row whose published name does NOT read as such a
-/// phrase — the hourly app-creation rate and the cache-artifact size below — carries the
-/// sentence that listing states for its own code instead (see
-/// [`super::maximum_number_phrase`]).
+/// phrase — the app planes of the account and the size rows below — carries the sentence
+/// that listing states for its own code instead ([`amplify_console_app_description`],
+/// [`amplify_size_description`]).
 fn amplify_app_plane_description(quota_name: &str) -> String {
     format!(
         "{} that you can create in this account in the current Region.",
@@ -23,18 +23,39 @@ fn amplify_app_plane_description(quota_name: &str) -> String {
     )
 }
 
+/// The `Description` AWS Amplify publishes for the APPS of an account, which its
+/// sentences name the console they are created in: `The maximum number of apps that you
+/// can create in AWS Amplify Console<window> in this account in the current Region.`
+///
+/// SOURCE: the recorded default-quota listing of `amplify`, which states this sentence
+/// for the APP plane of the account (`L-1BED97F3`, with no window: the apps it may hold
+/// at once) and for the hourly app-creation rate (`L-2FC3A2FA`, over ` per hour`). The
+/// two differ only in the window, so both are described through this one function and
+/// they cannot drift apart.
+///
+/// `window` is the phrase the row counts over, EMPTY for the plane that counts over none.
+fn amplify_console_app_description(window: &str) -> String {
+    format!(
+        "The maximum number of apps that you can create in AWS Amplify Console{window} in \
+         this account in the current Region."
+    )
+}
+
 /// The `Description` AWS Amplify publishes for a SIZE plane: how large, in gigabytes,
 /// the artifact or archive the row counts may be.
 ///
 /// SOURCE: the recorded default-quota listing of `amplify`, which states this sentence
-/// for the environment cache artifact (`L-A0FC4951`) and for the manual deploy ZIP
-/// (`L-D95E5509`) alike, each around the thing that row sizes. It is fixed text around
-/// that subject, so every size row of this catalog is described through this one function
-/// and two rows of the class cannot drift apart.
+/// for the environment cache artifact (`L-A0FC4951`), for the app cache artifact
+/// (`L-EC4C0FC7`), for the build artifact (`L-895E890C`, which closes with a second
+/// sentence of its own) and for the manual deploy ZIP (`L-D95E5509`) alike, each around
+/// the thing that row sizes. It is fixed text around that subject, so every size row of
+/// this catalog is described through this one function and two rows of the class cannot
+/// drift apart.
 ///
-/// `subject` is the phrase the row sizes AS PUBLISHED — the two rows above state the
-/// article they are published with (`the environment cache artifact`, `a manual deploy
-/// ZIP file`) — so it is passed per row rather than derived from the row's name here.
+/// `subject` is the phrase the row sizes AS PUBLISHED — the rows above state the article
+/// they are published with (`the environment cache artifact`, `a manual deploy ZIP file`,
+/// `a cache artifact`, `an app build artifact`) — so it is passed per row rather than
+/// derived from the row's name here.
 fn amplify_size_description(subject: &str) -> String {
     format!("The maximum size (in GB) of {subject}.")
 }
@@ -76,47 +97,45 @@ fn amplify_app_plane(code: &str, quota_name: &str, value: f64) -> QuotaRow {
 /// `L-EC4C0FC7`), the request tokens an app serves per second (`L-CE88B60E`, a quota
 /// counted on the APP — so every record of it reports the `RESOURCE` scope and the app's
 /// resource type) and the size of a manually deployed ZIP (`L-D95E5509`, published in
-/// gigabytes). Where that evidence states a row's name and limit while stating no
-/// sentence of its own for it, the row carries no `Description` rather than wording of
-/// this catalog's own.
+/// gigabytes). Each carries the sentence that evidence states for its own code, worded
+/// through the class it belongs to so two rows of a class cannot drift apart.
 pub(in crate::state) fn amplify_quotas() -> Vec<QuotaRow> {
     vec![
         // The APP plane of the account, RE-KEYED onto AWS's own code: the evidence behind
-        // this catalog states the code AWS publishes the plane under, its default and
-        // that AWS publishes it as adjustable. That evidence does NOT state the plane's
-        // own sentence, and shows the counted-plane class's wording around this row's
-        // name is not what it carries, so the row publishes none.
-        quota("Apps", 25.0).code("L-1BED97F3"),
-        // The jobs one account may run at once: a CONCURRENCY plane rather than a
-        // plane of resources created in the account, so the counted-plane class's
-        // "that you can create" sentence is not this row's text and the evidence states
-        // none of its own — the row publishes none.
-        quota("Concurrent jobs", 5.0).code("L-2A8ABB91"),
-        // How fast apps may be created, which AWS publishes as not adjustable. Its name
-        // states the hour it is counted over rather than a plane the class sentence
-        // reads off its name, so it carries the sentence the recorded listing states for
-        // its own code, which names the console the apps are created in.
+        // this catalog states the code AWS publishes the plane under, its default, that
+        // AWS publishes it as adjustable and its own sentence, which names the console the
+        // apps are created in rather than reading the plane off the row's name.
+        quota("Apps", 25.0)
+            .code("L-1BED97F3")
+            .describe(&amplify_console_app_description("")),
+        // The jobs one account may run at once: a CONCURRENCY plane, and one the recorded
+        // listing states the counted-plane class's sentence for around its own name read
+        // as the phrase it counts.
+        amplify_app_plane("L-2A8ABB91", "Concurrent jobs", 5.0),
+        // How fast apps may be created, which AWS publishes as not adjustable: the app
+        // plane of the account counted over an HOUR, so it carries that plane's sentence
+        // over its own window.
         quota("Maximum app creations per hour", 25.0)
             .code("L-2FC3A2FA")
             .fixed()
-            .describe(
-                "The maximum number of apps that you can create in AWS Amplify Console per \
-                 hour in this account in the current Region.",
-            ),
+            .describe(&amplify_console_app_description(" per hour")),
         amplify_app_plane("L-4113FC04", "Webhooks per app", 50.0),
         // The SUBDOMAIN plane of a domain: the same counted-plane class as the per-app
         // planes, so it carries that class's sentence around its own name, and AWS
         // publishes it as NOT adjustable.
         amplify_app_plane("L-85685B2E", "Subdomains per domain", 50.0).fixed(),
         // The build artifact one job may produce, published in GIGABYTES and as not
-        // adjustable: a size, like the two rows the size class's sentence is cited from —
-        // but the evidence behind this catalog states this row's name, unit and limit
-        // while showing that class's wording around its own name is not the sentence it
-        // carries, so the row publishes none rather than wording of this catalog's own.
+        // adjustable: a size, so it carries the size class's sentence around the artifact
+        // it sizes, closed with the second sentence the recorded listing states for this
+        // code — which names what becomes of a build artifact.
         quota("Build artifact size", 5.0)
             .code("L-895E890C")
             .unit("Gigabytes")
-            .fixed(),
+            .fixed()
+            .describe(&format!(
+                "{} A build artifact is deployed by AWS Amplify Console after a build.",
+                amplify_size_description("an app build artifact")
+            )),
         // The build cache one environment may hold, published in GIGABYTES and as not
         // adjustable: a size, so it carries the size class's sentence around the artifact
         // it sizes, as the recorded listing states it for this code.
@@ -134,13 +153,18 @@ pub(in crate::state) fn amplify_quotas() -> Vec<QuotaRow> {
         // The request tokens ONE APP serves per second: a quota counted on the app, so
         // every record of it reports the `RESOURCE` scope and the app's resource type,
         // and an increase may be asked for either account-wide or for one app. Its
-        // published sentence states the plane it counts and the app it is counted on, as
-        // the evidence behind this catalog states it for this code.
+        // published sentence states the plane it counts and the app it is counted on, and
+        // then what Amplify Hosting spends those tokens on, as the evidence behind this
+        // catalog states it for this code.
         quota("Request tokens per second", 20_000.0)
             .code("L-CE88B60E")
             .adjustable_at(LEVEL_ALL, "AWS::Amplify::App")
             .counted_per_resource()
-            .describe("The maximum number of request tokens per second for an app."),
+            .describe(
+                "The maximum number of request tokens per second for an app. Amplify \
+                 Hosting allocates tokens to requests based on the amount of resources \
+                 (processing time and data transfer) that they consume.",
+            ),
         // The manual-deploy archive, published in GIGABYTES like the cache artifact and,
         // like it, as NOT adjustable: a size, so it carries the size class's sentence
         // around the archive it sizes, as the evidence states it for this code.
@@ -150,12 +174,12 @@ pub(in crate::state) fn amplify_quotas() -> Vec<QuotaRow> {
             .fixed()
             .describe(&amplify_size_description("a manual deploy ZIP file")),
         // The build cache one app may hold, beside the ENVIRONMENT cache above: the same
-        // size class in gigabytes and not adjustable, and like the build artifact a row
-        // whose own published sentence that evidence does not state — so it publishes
-        // none.
+        // size class in gigabytes and not adjustable, carrying that class's sentence
+        // around the artifact it sizes as the recorded listing states it for this code.
         quota("Cache artifact size", 5.0)
             .code("L-EC4C0FC7")
             .unit("Gigabytes")
-            .fixed(),
+            .fixed()
+            .describe(&amplify_size_description("a cache artifact")),
     ]
 }

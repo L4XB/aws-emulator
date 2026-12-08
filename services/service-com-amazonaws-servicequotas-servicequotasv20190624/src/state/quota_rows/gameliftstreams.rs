@@ -31,11 +31,7 @@ fn gpu_usage_series(stream_class: &str, location: &str) -> String {
             if index == 0 {
                 return part.to_uppercase();
             }
-            let mut characters = part.chars();
-            match characters.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
-                None => String::new(),
-            }
+            capitalised(part)
         })
         .collect();
     format!("{stream_class}GPU-{}", parts.join("-"))

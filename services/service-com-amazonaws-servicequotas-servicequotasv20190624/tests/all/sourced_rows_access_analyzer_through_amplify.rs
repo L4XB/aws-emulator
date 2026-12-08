@@ -353,9 +353,14 @@ fn rows() -> Vec<Row> {
             ..row("amplify", "L-85685B2E", "Subdomains per domain", 50.0)
         },
         // The request tokens ONE APP serves per second: published as a quota OF the app,
-        // so its records name that plane and the resource type it applies to.
+        // so its records name that plane and the resource type it applies to, with the
+        // two-sentence text AWS publishes for the code.
         Row {
-            description: Some("The maximum number of request tokens per second for an app."),
+            description: Some(
+                "The maximum number of request tokens per second for an app. Amplify \
+                 Hosting allocates tokens to requests based on the amount of resources \
+                 (processing time and data transfer) that they consume.",
+            ),
             resource_plane: Some(("AWS::Amplify::App", LEVEL_ALL)),
             ..row("amplify", "L-CE88B60E", "Request tokens per second", 20_000.0)
         },
@@ -375,10 +380,28 @@ fn rows() -> Vec<Row> {
             ),
             ..row("amplify", "L-A6716586", "Branches per app", 50.0)
         },
-        // The jobs an account may run at once: a plane whose own published sentence the
-        // evidence behind this catalog does not state, so the row publishes NONE — the
-        // other side of the `Description` rule, asserted on a row that carries no text.
-        row("amplify", "L-2A8ABB91", "Concurrent jobs", 5.0),
+        // The jobs an account may run at once, published with the counted-plane class's
+        // sentence around its own name read as the phrase it counts.
+        Row {
+            description: Some(
+                "The maximum number of concurrent jobs that you can create in this account \
+                 in the current Region.",
+            ),
+            ..row("amplify", "L-2A8ABB91", "Concurrent jobs", 5.0)
+        },
+        // The private certificates ONE AWS Private CA may issue: a nine-figure count whose
+        // name, limit and adjustability the recorded listing states while stating no
+        // sentence of its own for it — so the row publishes NONE, the other side of the
+        // `Description` rule, asserted on a row that carries no text.
+        Row {
+            adjustable: false,
+            ..row(
+                "acm-pca",
+                "L-5D3ECC67",
+                "Number of private certificates for each CA",
+                100_000_000.0,
+            )
+        },
     ]
 }
 

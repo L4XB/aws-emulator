@@ -327,6 +327,12 @@ pub use load_balancer_endpoint::{
     LoadBalancerEndpoint,
 };
 
+/// The DNS NAMES a load balancer publishes — its own and the per-Availability-Zone name beside
+/// it — and the node addresses each one resolves to.
+pub mod published_names;
+
+pub use published_names::register_published_names;
+
 /// Whether an IAM ROLE another service was handed may perform the actions a target-group
 /// REGISTRATION performs here.
 pub mod role_target_group_access;

@@ -123,12 +123,18 @@ pub fn reply(
     let mut code = RESPONSE_NO_ERROR;
     for question in &asked.questions {
         reply.questions.push(question.clone());
-        let (records, answered) = answered(inside, served, question);
-        if answered != RESPONSE_NO_ERROR {
-            code = answered;
+        let answered = answered(inside, served, question);
+        if answered.code != RESPONSE_NO_ERROR {
+            code = answered.code;
         }
-        for record in records {
+        for record in answered.records {
             reply.answers.push(record);
+        }
+        // The AUTHORITY a zone of this emulator states for a name it holds nothing under,
+        // carried through as the server that established the absence stated it, so a client can
+        // cache it (RFC 2308 §3).
+        for record in answered.authority {
+            reply.name_servers.push(record);
         }
     }
     let mut bytes = reply.build_bytes_vec().ok()?;
@@ -178,15 +184,27 @@ pub async fn carry_connection<S>(
     }
 }
 
-/// What ONE question comes to: the records of the answer section, and the response code the
-/// client is answered with.
+/// What ONE question comes to: the records of the answer section, the records of the AUTHORITY
+/// section, and the response code the client is answered with.
+struct Answered {
+    /// The answer section.
+    records: Vec<ResourceRecord<'static>>,
+    /// The authority section: the `SOA` of the zone that established the name does not exist,
+    /// for a negative answer a zone of this emulator stated, and empty otherwise.
+    authority: Vec<ResourceRecord<'static>>,
+    /// The response code.
+    code: u8,
+}
+
+/// What ONE question comes to ([`Answered`]).
 ///
 /// The name is resolved ONCE, by the reading every lookup of this environment is answered out
 /// of ([`super::guest_resolver::resolution_of`], asked with the same sources a lookup of the
 /// run is asked with). What that reading holds decides everything:
 ///
 /// * no address at all: the name does not exist as far as this resolver can establish, which
-///   is `NXDOMAIN`;
+///   is `NXDOMAIN` — carrying, where a zone of this emulator ESTABLISHED that absence, that
+///   zone's own `SOA` in the authority section ([`authority_of`]);
 /// * addresses: the alias chain the lookup passed through, as the `CNAME` records it is, and
 ///   then the addresses of the family the question asked about. A question about another type
 ///   of a name that DOES resolve is answered with no record of it and no error, which is what a
@@ -195,11 +213,19 @@ fn answered(
     inside: Option<&VpcAttachment>,
     served: Option<&AuthoritativeDnsPlane>,
     question: &Question<'_>,
-) -> (Vec<ResourceRecord<'static>>, u8) {
+) -> Answered {
     let asked = question.qname.to_string();
     let resolved = super::guest_resolver::resolution_of(inside, served, &asked);
     if resolved.addresses.is_empty() {
-        return (Vec::new(), RESPONSE_NAME_ERROR);
+        return Answered {
+            records: Vec::new(),
+            // A name a zone of this emulator ESTABLISHES the absence of is answered with that
+            // zone's own `SOA`, which is the record a resolver reads the negative-caching TTL
+            // off (`service_common::published_resource_names`, the register of the names
+            // services publish for their own resources).
+            authority: authority_of(served, &asked),
+            code: RESPONSE_NAME_ERROR,
+        };
     }
     let mut records: Vec<ResourceRecord<'static>> = Vec::new();
     // The chain is reported the way a server reports one: each name the lookup passed through
@@ -230,7 +256,32 @@ fn answered(
             records.push(record);
         }
     }
-    (records, RESPONSE_NO_ERROR)
+    Answered {
+        records,
+        authority: Vec::new(),
+        code: RESPONSE_NO_ERROR,
+    }
+}
+
+/// The AUTHORITY section a negative answer for `asked` carries: the `SOA` of the zone that
+/// states the name does not exist, where a service of this emulator publishes names in such a
+/// zone ([`AuthoritativeDnsPlane::published_name_authority`]), and empty otherwise — a name this
+/// resolver simply could not establish anything about has no authority to cite.
+fn authority_of(
+    served: Option<&AuthoritativeDnsPlane>,
+    asked: &str,
+) -> Vec<ResourceRecord<'static>> {
+    let Some(authority) = served.and_then(|served| served.published_name_authority(asked)) else {
+        return Vec::new();
+    };
+    resource_record(
+        &authority.zone,
+        "SOA",
+        authority.ttl,
+        &authority.start_of_authority,
+    )
+    .into_iter()
+    .collect()
 }
 
 /// Whether a question of type `qtype` is asking about records of type `kind`: that type itself,

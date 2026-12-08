@@ -25,6 +25,12 @@
 //!   that published those names records itself in
 //!   (`service_common::authoritative_dns`), so a name a client was handed to follow a
 //!   delegation to resolves to a server that really answers for the zone;
+//! * the NAMES a service of this emulator published for one of its own resources — a load
+//!   balancer's own DNS name and the per-Availability-Zone name beside it — read out of the
+//!   register that service records itself in
+//!   (`service_common::published_resource_names`, reached through the same handle), so a name a
+//!   control plane handed a client resolves to the addresses that service's own records hold
+//!   for it;
 //! * the public names whose existence the DNS standards themselves FIX rather than a zone
 //!   owner, answered out of the one reading of them this tree holds
 //!   (`service_common::public_dns_standard`) — so the name service of this environment, the DNS
@@ -197,7 +203,9 @@ fn itself(named: String, address: IpAddr) -> Resolution {
 /// server answered nothing at all for is left to the name servers a public hosted zone of this
 /// account is delegated to, which resolve to the address this emulator answers that zone's DNS
 /// at (`service_common::authoritative_dns`, the record of the service that published the name),
-/// and then to the names a DNS standard fixes an address for, out of the one reading of them
+/// then to the names a SERVICE published for its own resources
+/// (`service_common::published_resource_names`, the record of the service that owns them), and
+/// then to the names a DNS standard fixes an address for, out of the one reading of them
 /// this tree holds (`service_common::public_dns_standard`): a function attached to a VPC is
 /// answered those by that VPC's own resolver, which reads the same table.
 fn answered_name(
@@ -218,6 +226,15 @@ fn answered_name(
         return super::vpc_network::AnsweredName {
             chain: Vec::new(),
             addresses: published,
+        };
+    }
+    let resources = served
+        .map(|served| served.published_resource_addresses(name))
+        .unwrap_or_default();
+    if !resources.is_empty() {
+        return super::vpc_network::AnsweredName {
+            chain: Vec::new(),
+            addresses: resources,
         };
     }
     super::vpc_network::AnsweredName {

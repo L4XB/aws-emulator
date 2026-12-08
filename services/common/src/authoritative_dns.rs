@@ -16,6 +16,11 @@
 //! * WHAT that server answers one DNS message with, which is the zone's own record sets read at
 //!   the instant the query is carried.
 //!
+//! Beside those it carries the register of the names a SERVICE published for its own resources
+//! ([`crate::published_resource_names`], read through [`AuthoritativeDnsPlane::published_resource_addresses`]):
+//! this handle is what every carrier of a lookup already holds, and a name a control plane handed
+//! a client is resolved out of the owning service's own store exactly as a zone's record sets are.
+//!
 //! This register is how a component that carries such a query asks for them: the owning service
 //! records its authoritative plane when it is mounted on the engine, and whatever carries a
 //! query — the datagram a running function sends, the query a command run on an instance makes
@@ -131,14 +136,21 @@ impl std::fmt::Debug for RegisteredPlane {
 /// Clone-cheap (an `Arc` inside) and `'static`, so a seam that outlives the request that built it
 /// — a running function's own — can hold one.
 #[derive(Clone)]
-pub struct AuthoritativeDnsPlane(::engine::ServiceState<RegisteredPlane>);
+pub struct AuthoritativeDnsPlane {
+    /// The plane the service that owns hosted zones recorded, for the two readings above.
+    zones: ::engine::ServiceState<RegisteredPlane>,
+    /// The names services published for their own resources, on the SAME engine
+    /// ([`crate::published_resource_names`]).
+    published: crate::published_resource_names::PublishedResourceNameRegister,
+}
 
 /// Written by hand rather than derived, for the reason [`RegisteredPlane`]'s own is.
 impl std::fmt::Debug for AuthoritativeDnsPlane {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("AuthoritativeDnsPlane")
-            .field("registered", &self.0.lock().plane.is_some())
+            .field("registered", &self.zones.lock().plane.is_some())
+            .field("published", &self.published)
             .finish()
     }
 }
@@ -148,16 +160,53 @@ impl AuthoritativeDnsPlane {
     /// engine that vends none.
     #[must_use]
     pub fn of<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<Self> {
-        (engine as &dyn ::std::any::Any)
-            .downcast_ref::<::engine::InMemoryEngine>()
-            .map(|engine| Self(engine.state::<RegisteredPlane>()))
+        let shared = (engine as &dyn ::std::any::Any)
+            .downcast_ref::<::engine::InMemoryEngine>()?;
+        Some(Self {
+            zones: shared.state::<RegisteredPlane>(),
+            published: crate::published_resource_names::PublishedResourceNameRegister::of(
+                shared,
+            )?,
+        })
     }
 
     /// Record `plane` as this engine's authoritative DNS, replacing whatever was recorded: the
     /// service that owns hosted zones calls this when it is mounted, and mounting it again
     /// records the same reading over the same stores.
     pub fn registering(&self, plane: Arc<dyn AuthoritativeDns>) {
-        self.0.lock().plane = Some(plane);
+        self.zones.lock().plane = Some(plane);
+    }
+
+    /// The addresses a name a SERVICE published for one of its own resources resolves to, and
+    /// EMPTY for a name no service of this engine published
+    /// ([`crate::published_resource_names`], which decides nothing itself).
+    ///
+    /// Read through this handle because this is the one the carriers of a lookup already hold:
+    /// a resolver that answers a name out of this emulator's own DNS asks the same seam for a
+    /// zone's record sets and for a name a control plane published.
+    #[must_use]
+    pub fn published_resource_addresses(&self, name: &str) -> Vec<IpAddr> {
+        self.published.addresses_of(name)
+    }
+
+    /// The AUTHORITY that establishes that `name` does not exist: the `SOA` the zone a service
+    /// publishes names in states for a name it publishes nothing under
+    /// ([`crate::published_resource_names::ZoneAuthority`]), which a negative answer carries in
+    /// its authority section (RFC 2308 §3).
+    ///
+    /// `None` for a name that resolves and for one no service of this engine covers: neither is
+    /// a name any zone here establishes the absence of.
+    #[must_use]
+    pub fn published_name_authority(
+        &self,
+        name: &str,
+    ) -> Option<crate::published_resource_names::ZoneAuthority> {
+        match self.published.answer(name)? {
+            crate::published_resource_names::PublishedNameAnswer::Nonexistent(authority) => {
+                Some(authority)
+            }
+            crate::published_resource_names::PublishedNameAnswer::Addresses(_addresses) => None,
+        }
     }
 
     /// [`AuthoritativeDns::name_server_addresses`] of the registered plane, and EMPTY where none
@@ -167,7 +216,7 @@ impl AuthoritativeDnsPlane {
     /// record's guard already released.
     #[must_use]
     pub fn name_server_addresses(&self, name: &str) -> Vec<IpAddr> {
-        let Some(plane) = self.0.lock().plane.clone() else {
+        let Some(plane) = self.zones.lock().plane.clone() else {
             return Vec::new();
         };
         plane.name_server_addresses(name)
@@ -180,7 +229,7 @@ impl AuthoritativeDnsPlane {
     /// [`Self::name_server_addresses`]'s is.
     #[must_use]
     pub fn answers_at(&self, server: IpAddr, port: u16) -> bool {
-        let Some(plane) = self.0.lock().plane.clone() else {
+        let Some(plane) = self.zones.lock().plane.clone() else {
             return false;
         };
         plane.answers_at(server, port)
@@ -199,7 +248,7 @@ impl AuthoritativeDnsPlane {
         query: &[u8],
         from: &Querier,
     ) -> Option<Vec<u8>> {
-        let plane = self.0.lock().plane.clone()?;
+        let plane = self.zones.lock().plane.clone()?;
         plane.reply(server, port, query, from)
     }
 

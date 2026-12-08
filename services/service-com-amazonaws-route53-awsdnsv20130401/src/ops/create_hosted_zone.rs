@@ -179,13 +179,16 @@ const NS_RECORD_TTL: i64 = 172_800;
 /// The TTL, in seconds, of the SOA record Route 53 creates at a new zone's apex.
 ///
 /// Same Developer Guide page: the SOA record Route 53 creates has a TTL of 900
-/// seconds (fifteen minutes).
-const SOA_RECORD_TTL: i64 = 900;
+/// seconds (fifteen minutes). Read through the tree's one reading of that record's
+/// TTL and fields (`service_common::dns_record_wire`), so every `SOA` this emulator
+/// states carries the same ones.
+const SOA_RECORD_TTL: i64 = ::service_common::dns_record_wire::ZONE_SOA_TTL;
 
 /// The SOA record's RDATA after its primary name server: the hostmaster mailbox
 /// and the serial, refresh, retry, expire and minimum fields Route 53 writes into
-/// a new zone's SOA record (same Developer Guide page).
-const SOA_RDATA_TAIL: &str = "awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400";
+/// a new zone's SOA record (same Developer Guide page), read through the same one
+/// reading [`SOA_RECORD_TTL`] is.
+const SOA_RDATA_TAIL: &str = ::service_common::dns_record_wire::ZONE_SOA_RDATA_TAIL;
 
 /// The FIXED text of the `InvalidDomainName` (HTTP 400) refusal a hosted zone
 /// name the service reserves is answered with, appended to the requested name.

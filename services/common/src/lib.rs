@@ -579,6 +579,11 @@ pub mod vpc_private_dns;
 /// subnet — recorded by the service that owns those resources and read by whatever RESOLVES a
 /// query asked inside that VPC, so the answer comes off that service's own live records.
 pub mod vpc_resource_names;
+/// The NAMES a service publishes for its own resources for a client ANYWHERE to reach them by —
+/// a load balancer's own DNS name and the per-Availability-Zone name beside it — recorded by the
+/// service that owns those resources and read by whatever RESOLVES a name, so the addresses come
+/// off that service's own live records rather than a copy of them.
+pub mod published_resource_names;
 /// What a VPC ENDPOINT POLICY decides about an AWS API call made from inside a VPC — the one
 /// reading of that document, for every component that runs caller-supplied code in a machine of
 /// the account's own network, so a control the account wrote is enforced on the traffic rather

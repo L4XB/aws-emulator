@@ -55,6 +55,19 @@ pub const RESPONSE_NOT_IMPLEMENTED: u8 = 4;
 /// See [`RESPONSE_NO_ERROR`].
 pub const RESPONSE_REFUSED: u8 = 5;
 
+/// The TTL, in seconds, of the `SOA` record of a zone Amazon Web Services operates, and the
+/// RDATA of such a record AFTER its primary name server: the hostmaster mailbox and the serial,
+/// refresh, retry, expire and minimum fields those zones carry ("NS and SOA Records that
+/// Route 53 Creates for a Hosted Zone", which states both the TTL and the fields).
+///
+/// One reading for every zone of this emulator that states an authority — the hosted zones the
+/// DNS service creates, and the zone a service's own published resource names sit in
+/// ([`crate::published_resource_names::ZoneAuthority`]) — so two `SOA` records of this emulator
+/// cannot carry different fields.
+pub const ZONE_SOA_TTL: i64 = 900;
+/// See [`ZONE_SOA_TTL`].
+pub const ZONE_SOA_RDATA_TAIL: &str = "awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400";
+
 /// Write `code` into the RESPONSE CODE field of the already-built message `bytes`, and answer
 /// whether there was a header to write it into.
 ///

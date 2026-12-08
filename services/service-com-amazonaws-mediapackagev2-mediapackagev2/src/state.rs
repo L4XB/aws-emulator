@@ -202,14 +202,20 @@ pub const DEFAULT_STREAM_NAME_OUTPUT_MODE: &str = "INDEX";
 pub const DEFAULT_TS_USE_AUDIO_RENDITION_GROUP: bool = true;
 
 /// Whether MediaPackage passes DVB subtitles through for an endpoint created without a
-/// segment configuration.
+/// segment configuration — the value the recorded service REPORTS for such an endpoint,
+/// like [`DEFAULT_TS_USE_AUDIO_RENDITION_GROUP`] and
+/// [`DEFAULT_INCLUDE_IFRAME_ONLY_STREAMS`].
 ///
-/// The model states this member's default in prose, the same evidence class every other
-/// documented default here is read off: "By default, MediaPackage excludes all digital
-/// video broadcasting (DVB) subtitles from the output. When selected, MediaPackage passes
-/// through DVB subtitles into the output." The excluded state is the default and the
-/// passthrough is what a caller selects, so an omitted toggle is reported off.
-pub const DEFAULT_TS_INCLUDE_DVB_SUBTITLES: bool = false;
+/// The member carries no `@default` trait, so what the service applies is settled by what
+/// it answers: every recorded origin-endpoint create, read and update response reports
+/// this toggle ON for an endpoint whose request named no value for it. The member's own
+/// prose ("By default, MediaPackage excludes all digital video broadcasting (DVB)
+/// subtitles from the output. When selected, MediaPackage passes through DVB subtitles
+/// into the output.") describes what the packager does with the subtitle tracks of the
+/// output rather than the value a response reports for a request that named none, and an
+/// observed response outranks it. A request that NAMES the member is reported as named
+/// either way ([`materialized_segment`]).
+pub const DEFAULT_TS_INCLUDE_DVB_SUBTITLES: bool = true;
 
 /// Whether the stream set of an endpoint created without a segment configuration carries
 /// the extra I-frame-only stream — recorded behaviour, the member's documentation naming
@@ -2094,10 +2100,11 @@ pub struct SegmentContext<'a> {
 /// so the service applies its own segmentation settings to whatever the caller omitted
 /// and reports the result: the duration and the base name from
 /// [`DEFAULT_SEGMENT_DURATION_SECONDS`] and [`DEFAULT_SEGMENT_NAME`], the audio rendition
-/// group on and the DVB subtitle passthrough and the extra I-frame-only stream off — each
-/// from the member's own documented default where the model states one
-/// ([`DEFAULT_TS_INCLUDE_DVB_SUBTITLES`]) and from the recorded service where it does not
-/// ([`DEFAULT_TS_USE_AUDIO_RENDITION_GROUP`], [`DEFAULT_INCLUDE_IFRAME_ONLY_STREAMS`]) — and
+/// group and the DVB subtitle passthrough on and the extra I-frame-only stream off — the
+/// three toggles the model gives no `@default` trait, so each is the value the recorded
+/// service reports for an endpoint whose request named none
+/// ([`DEFAULT_TS_USE_AUDIO_RENDITION_GROUP`], [`DEFAULT_TS_INCLUDE_DVB_SUBTITLES`],
+/// [`DEFAULT_INCLUDE_IFRAME_ONLY_STREAMS`]) — and
 /// [`DEFAULT_OUTPUT_TIMESTAMP_MODE`] on an endpoint whose channel may carry an
 /// output-timestamp mode.
 ///

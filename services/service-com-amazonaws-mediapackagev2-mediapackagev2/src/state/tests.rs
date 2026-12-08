@@ -473,12 +473,12 @@ fn an_etag_separates_fields() {
 
 #[test]
 fn materialization_fills_only_what_the_caller_left_out() {
-    // The DVB toggle is submitted SELECTED, the opposite of the value the service applies
-    // to a request that leaves it out, so a submitted toggle that survived and a default
-    // that was filled in cannot look alike here.
+    // The DVB toggle is submitted UNSELECTED, the opposite of the value the service
+    // applies to a request that leaves it out, so a submitted toggle that survived and a
+    // default that was filled in cannot look alike here.
     let submitted = Segment {
         segment_duration_seconds: Some(12),
-        ts_include_dvb_subtitles: Some(true),
+        ts_include_dvb_subtitles: Some(false),
         ..Segment::default()
     };
     // On a channel whose output locking mode carries no output-timestamp mode, so the
@@ -499,9 +499,9 @@ fn materialization_fills_only_what_the_caller_left_out() {
     );
     assert_eq!(
         materialized.ts_include_dvb_subtitles,
-        Some(true),
-        "a submitted toggle must survive materialization, even when it selects the state \
-         the service's own default leaves off"
+        Some(false),
+        "a submitted toggle must survive materialization, even when it names the state the \
+         service's own value is the opposite of"
     );
     assert_eq!(
         materialized.segment_name.as_deref(),

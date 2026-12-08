@@ -11,11 +11,11 @@
 //! ISO-8859-1 only when encoded", RFC 2616, *Message Headers*):
 //!
 //! > A correctly signed request is served whatever its signed header values carry and however
-//! > its body was framed. Only the SPACES around and inside a value are folded; every other
-//! > byte of it — a horizontal tab, a byte outside ASCII — is signed exactly where the request
-//! > put it, under either reading of such a byte (the byte itself, or the character it spells);
-//! > and the values the signature is compared against are the ones the request SENT, not the
-//! > ones a rewritten copy of it carries.
+//! > its body was framed. Only the WHITE SPACE around and inside a value is folded — an
+//! > interior run of spaces or tabs becoming one space; every other byte of it, a byte
+//! > outside ASCII included, is signed exactly as the request put it on the wire, and the
+//! > values the signature is compared against are the ones the request SENT, not the ones a
+//! > rewritten copy of it carries.
 //!
 //! Every assertion drives a real HTTP request through a router with request authentication ON
 //! — as the emulator runs it by default — and every request under test carries a signature
@@ -73,16 +73,19 @@ const STREAMING_UNSIGNED_PAYLOAD: &str = "STREAMING-UNSIGNED-PAYLOAD-TRAILER";
 /// signer rather than a second copy of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reading {
-    /// SigV4's own: trimmed, with interior runs of SPACE folded into one space, every other
-    /// byte as sent.
+    /// SigV4's own: trimmed, with interior runs of white space — the SPACE and the
+    /// horizontal tab a field value may carry — folded into one space, every other byte as
+    /// sent.
     Canonical,
-    /// The same, with the value's bytes read as the ISO-8859-1 characters they are and written
-    /// back as UTF-8 — what a sender holding its header values as text signs, since a
-    /// canonical request is hashed as UTF-8.
+    /// The same fold, with the value's bytes read as the ISO-8859-1 characters they are and
+    /// written back as UTF-8 — what a sender holding its header values as text signs, since
+    /// a canonical request is hashed as UTF-8. S3 hashes the bytes it RECEIVED, so this is
+    /// not this request's canonical form.
     CanonicalText,
-    /// Every run of WHITESPACE folded, tabs included: a fold SigV4 does not state, so a
-    /// signature taken this way is not this request's.
-    EveryWhitespace,
+    /// Trimmed, with interior runs of SPACE folded and every other white space byte left
+    /// where it stands: a fold SigV4 does not state, so a signature taken this way is not
+    /// this request's.
+    SpacesOnly,
 }
 
 /// `value` as `reading` states it.
@@ -90,16 +93,38 @@ fn read(value: &[u8], reading: Reading) -> Vec<u8> {
     match reading {
         Reading::Canonical => canonical(value),
         Reading::CanonicalText => as_text(&canonical(value)),
-        Reading::EveryWhitespace => String::from_utf8_lossy(value)
-            .split_whitespace()
-            .collect::<Vec<&str>>()
-            .join(" ")
-            .into_bytes(),
+        Reading::SpacesOnly => spaces_only(value),
     }
 }
 
-/// `value` trimmed, with its interior runs of SPACE folded into one space.
+/// `value` trimmed, with its interior runs of white space — spaces and tabs alike — folded
+/// into one space.
 fn canonical(value: &[u8]) -> Vec<u8> {
+    let mut folded: Vec<u8> = Vec::with_capacity(value.len());
+    for byte in trimmed(value).iter().copied() {
+        match byte.is_ascii_whitespace() {
+            true if folded.last() == Some(&b' ') => continue,
+            true => folded.push(b' '),
+            false => folded.push(byte),
+        }
+    }
+    folded
+}
+
+/// `value` trimmed, with its interior runs of SPACE alone folded into one space.
+fn spaces_only(value: &[u8]) -> Vec<u8> {
+    let mut folded: Vec<u8> = Vec::with_capacity(value.len());
+    for byte in trimmed(value).iter().copied() {
+        if byte == b' ' && folded.last() == Some(&b' ') {
+            continue;
+        }
+        folded.push(byte);
+    }
+    folded
+}
+
+/// `value` without its leading and trailing white space.
+fn trimmed(value: &[u8]) -> &[u8] {
     let start = value
         .iter()
         .position(|byte| !byte.is_ascii_whitespace())
@@ -108,14 +133,7 @@ fn canonical(value: &[u8]) -> Vec<u8> {
         .iter()
         .rposition(|byte| !byte.is_ascii_whitespace())
         .map_or(start, |last| last + 1);
-    let mut folded: Vec<u8> = Vec::with_capacity(end - start);
-    for byte in value[start..end].iter().copied() {
-        if byte == b' ' && folded.last() == Some(&b' ') {
-            continue;
-        }
-        folded.push(byte);
-    }
-    folded
+    &value[start..end]
 }
 
 /// `value`'s bytes as the UTF-8 spelling of the ISO-8859-1 characters they are.
@@ -136,8 +154,12 @@ fn as_text(value: &[u8]) -> Vec<u8> {
 /// One request this suite signs and sends.
 pub(crate) struct Signed<'a> {
     pub(crate) method: &'a str,
-    /// The path as sent, which for every key here is also its canonical form.
+    /// The path as sent, which for every key here is also its canonical form (a key's
+    /// percent-encoded bytes encode once to themselves).
     pub(crate) path: &'a str,
+    /// The query as sent, which for every address here is also its canonical form: one pair,
+    /// its name and its value percent-encoded. Empty for a request that carries none.
+    pub(crate) query: &'a str,
     /// The headers the signature covers beside `host`, `x-amz-date` and the payload digest,
     /// each with the bytes the request puts on the wire.
     pub(crate) signs: &'a [(&'a str, Vec<u8>)],
@@ -193,7 +215,9 @@ pub(crate) async fn send(emulator: &Emulator, signed: &Signed<'_>) -> Answer {
     canonical_request.extend_from_slice(signed.method.as_bytes());
     canonical_request.push(b'\n');
     canonical_request.extend_from_slice(signed.path.as_bytes());
-    canonical_request.extend_from_slice(b"\n\n");
+    canonical_request.push(b'\n');
+    canonical_request.extend_from_slice(signed.query.as_bytes());
+    canonical_request.push(b'\n');
     for line in &lines {
         canonical_request.extend_from_slice(line);
     }
@@ -228,11 +252,18 @@ pub(crate) async fn send(emulator: &Emulator, signed: &Signed<'_>) -> Answer {
     )];
     // Every covered header travels but `host`, which the dispatch carries itself.
     headers.extend(covered.into_iter().filter(|(name, _)| name != "host"));
+    let url = match signed.query.is_empty() {
+        true => format!("https://{REGIONAL_ENDPOINT_HOST}{}", signed.path),
+        false => format!(
+            "https://{REGIONAL_ENDPOINT_HOST}{}?{}",
+            signed.path, signed.query
+        ),
+    };
     emulator
         .fetch_bytes(
             REGIONAL_ENDPOINT_HOST,
             signed.method,
-            &format!("https://{REGIONAL_ENDPOINT_HOST}{}", signed.path),
+            &url,
             &headers,
             signed.body,
         )
@@ -242,33 +273,47 @@ pub(crate) async fn send(emulator: &Emulator, signed: &Signed<'_>) -> Answer {
 /// A `Content-Disposition` naming a file whose name is written in ISO-8859-1 — the bytes
 /// `résumé.txt` is spelled in by a client whose filesystem is in that encoding, which are no
 /// UTF-8 at all.
-const ISO_8859_1_DISPOSITION: &[u8] = b"attachment; filename=\"r\xe9sum\xe9.txt\"";
+///
+/// `pub(crate)`: the boundary of the same rule is pinned by
+/// [`super::tolerated_signed_header_values`], over this one value rather than a second copy
+/// of it.
+pub(crate) const ISO_8859_1_DISPOSITION: &[u8] = b"attachment; filename=\"r\xe9sum\xe9.txt\"";
 
 /// The bytes a user-metadata value carries in the rows that send one that is not text:
 /// `\xff\xfe` is a byte pair no UTF-8 string holds.
 const NON_TEXT_METADATA: &[u8] = b"\xff\xfe";
 
 /// One row of the table: the case, the headers the request signs and sends, how its signer
-/// read them, and the body it sends (framed, for the chunked row).
+/// read them, the body it sends (framed, for the chunked row) and the ADDRESS it is sent to
+/// — the key as it travels and the query the write signs beside it — or `None` for the plain
+/// key of that row's index and no query.
 type Row<'a> = (
     &'a str,
     Vec<(&'a str, Vec<u8>)>,
     Reading,
     Option<(&'a str, Vec<u8>)>,
+    Option<(&'a str, &'a str)>,
 );
 
+/// The query a READ of the row that signs one carries: `GetObject`'s own
+/// `response-content-type`, whose value's separator travels percent-encoded, so the canonical
+/// query of the read is not the one it was sent as character for character either.
+const READ_QUERY: &str = "response-content-type=text%2Fplain";
+
 /// RULE: a correctly signed request is served whatever bytes its signed header values carry
-/// and however its body was framed — only the spaces around and inside a value are folded,
-/// and the values compared against are the ones the request sent.
+/// and however its body was framed — only the white space around and inside a value is
+/// folded, and the values compared against are the ones the request sent.
 ///
-/// The rows differ along what the rule generalises over: the kind of byte the value carries
-/// (a horizontal tab, a tab among single spaces, a run of spaces the fold does change, bytes
-/// outside ASCII that spell text, bytes outside ASCII that spell nothing), the header it
-/// travels in (a modelled one and a user-metadata one), which reading of such a byte the
-/// sender signed (the byte, or the character it spells), and the transfer framing of the body
-/// (unframed, and `aws-chunked` — whose `content-length`, `content-encoding` and
-/// `x-amz-decoded-content-length` the request signs and a decoded copy of it no longer
-/// states).
+/// The rows differ along what the rule generalises over: the kind of white space the value
+/// carries (an interior tab, a tab among single spaces, a run of spaces, leading and trailing
+/// spaces), the kind of byte beside it (bytes outside ASCII that spell text, bytes outside
+/// ASCII that spell nothing), the header it travels in (a modelled one and a user-metadata
+/// one), the transfer framing of the body (unframed, and `aws-chunked` — whose
+/// `content-length`, `content-encoding` and `x-amz-decoded-content-length` the request signs
+/// and a decoded copy of it no longer states), and the ADDRESS the signature covers beside
+/// those values (a plain key, and a percent-encoded key with a signed query string — the
+/// other two lines of the canonical request, so a value read more than one way is not the
+/// only thing this verification has to rebuild as the sender did).
 #[tokio::test]
 async fn a_signed_request_is_verified_against_the_bytes_it_sent() {
     let bucket = "signed-header-bytes";
@@ -280,11 +325,13 @@ async fn a_signed_request_is_verified_against_the_bytes_it_sent() {
             vec![("x-amz-meta-note", b"left\tright".to_vec())],
             Reading::Canonical,
             None,
+            None,
         ),
         (
             "a tab among single spaces",
             vec![("x-amz-meta-note", b"left \t right".to_vec())],
             Reading::Canonical,
+            None,
             None,
         ),
         (
@@ -292,11 +339,13 @@ async fn a_signed_request_is_verified_against_the_bytes_it_sent() {
             vec![("x-amz-meta-note", b"left   right".to_vec())],
             Reading::Canonical,
             None,
+            None,
         ),
         (
             "leading and trailing spaces, which the trim removes",
             vec![("x-amz-meta-note", b"  left right  ".to_vec())],
             Reading::Canonical,
+            None,
             None,
         ),
         (
@@ -304,17 +353,13 @@ async fn a_signed_request_is_verified_against_the_bytes_it_sent() {
             vec![("content-disposition", ISO_8859_1_DISPOSITION.to_vec())],
             Reading::Canonical,
             None,
-        ),
-        (
-            "the same value, signed as the text its bytes spell",
-            vec![("content-disposition", ISO_8859_1_DISPOSITION.to_vec())],
-            Reading::CanonicalText,
             None,
         ),
         (
             "a user-metadata value of bytes that spell no text",
             vec![("x-amz-meta-note", NON_TEXT_METADATA.to_vec())],
             Reading::Canonical,
+            None,
             None,
         ),
         (
@@ -326,17 +371,38 @@ async fn a_signed_request_is_verified_against_the_bytes_it_sent() {
             ],
             Reading::Canonical,
             None,
+            None,
         ),
         (
             "an aws-chunked write whose framing headers it signs",
             vec![("content-disposition", ISO_8859_1_DISPOSITION.to_vec())],
             Reading::Canonical,
             Some(("the streamed bytes", chunk_framed(b"the streamed bytes"))),
+            None,
+        ),
+        (
+            // The same byte reading at an address whose other two canonical lines are not
+            // the trivial ones: a key carrying an encoded space, and the query pair
+            // `PutObject`'s own modelled URI states.
+            "such a value at a percent-encoded key with a signed query",
+            vec![("content-disposition", ISO_8859_1_DISPOSITION.to_vec())],
+            Reading::Canonical,
+            None,
+            Some(("sent%20space.txt", "x-id=PutObject")),
         ),
     ];
 
-    for (index, (case, signs, reading, framed)) in rows.into_iter().enumerate() {
-        let path = format!("/{bucket}/sent-{index}.txt");
+    for (index, (case, signs, reading, framed, addressed)) in rows.into_iter().enumerate() {
+        let default_key = format!("sent-{index}.txt");
+        // The address: the key as it travels and the query the write signs beside it. A read
+        // of such a key signs a query of its own ([`READ_QUERY`]), so the canonical query
+        // line is covered in both directions.
+        let (key, query) = addressed.unwrap_or((default_key.as_str(), ""));
+        let path = format!("/{bucket}/{key}");
+        let read_query = match addressed {
+            Some(_) => READ_QUERY,
+            None => "",
+        };
         let unframed = b"the signed bytes".to_vec();
         let (payload, sent_body, mut signs) = match &framed {
             Some((payload, body)) => (payload.as_bytes().to_vec(), body.clone(), signs),
@@ -361,6 +427,7 @@ async fn a_signed_request_is_verified_against_the_bytes_it_sent() {
             &Signed {
                 method: "PUT",
                 path: &path,
+                query,
                 signs: &signs,
                 body: &sent_body,
                 declares,
@@ -382,6 +449,7 @@ async fn a_signed_request_is_verified_against_the_bytes_it_sent() {
             &Signed {
                 method: "GET",
                 path: &path,
+                query: read_query,
                 signs: &[],
                 body: b"",
                 declares: None,

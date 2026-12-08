@@ -81,10 +81,12 @@ const KEY_DIGEST_MISMATCH_MESSAGE: &str =
 /// The sentence S3 answers a request that supplies its own key AND asks for an S3-managed
 /// algorithm: "the x-amz-server-side-encryption header is not supported with SSE-C"
 /// (`PutObjectRequest$SSECustomerAlgorithm`), so the two are alternatives and a request
-/// naming both names no one encryption the object could be stored under.
+/// naming both names no one encryption the object could be stored under. Fixed text, naming
+/// neither of the two headers it is about — what it states is that the key the request
+/// brought and the encryption it asked for cannot both apply to the object.
 const COMBINED_WITH_MANAGED_MESSAGE: &str =
-    "Requests specifying Server Side Encryption with Customer provided keys must not specify \
-     the x-amz-server-side-encryption header.";
+    "Server Side Encryption with Customer provided key is incompatible with the encryption \
+     method specified";
 
 /// The code that one carries: the digest a request computed for its own payload — here, for
 /// its key — is not the digest the service computes ("InvalidDigest — The Content-MD5 or

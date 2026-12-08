@@ -95,17 +95,18 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(sha2::Sha256::digest(bytes))
 }
 
-/// `value` with its leading and trailing whitespace removed and every inner run of SPACE
-/// reduced to a single space — the canonical form of a signed header's value. Every other byte
-/// stands as sent: a tab inside a value is signed where it is.
+/// `value` with its leading and trailing whitespace removed and every inner run of WHITE
+/// SPACE — spaces and tabs alike — reduced to a single space: the canonical form of a signed
+/// header's value. Every other byte stands as sent.
 fn folded(value: &str) -> String {
     let trimmed = value.trim();
     let mut canonical = String::with_capacity(trimmed.len());
     for character in trimmed.chars() {
-        if character == ' ' && canonical.ends_with(' ') {
-            continue;
+        match character.is_whitespace() {
+            true if canonical.ends_with(' ') => continue,
+            true => canonical.push(' '),
+            false => canonical.push(character),
         }
-        canonical.push(character);
     }
     canonical
 }
@@ -573,15 +574,14 @@ async fn a_body_that_differs_from_its_signed_digest_is_refused_for_the_digest() 
 }
 
 /// RULE 3: a signed header's value is signed in its canonical form — trimmed, with its
-/// interior runs of SPACE folded into one space and every OTHER byte as sent — so a signature
-/// over a value whose canonical form differs from it does not verify, one over that canonical
-/// form does, and a value whose canonical form IS the value as sent verifies either way. The
-/// value is stored as the request sent it.
+/// interior runs of white space folded into one space and every OTHER byte as sent — so a
+/// signature over a value whose canonical form differs from it does not verify, one over that
+/// canonical form does, and a value whose canonical form IS the value as sent verifies either
+/// way. The value is stored as the request sent it.
 ///
-/// The rows differ along the whitespace the value carries: a run of spaces (the one kind the
-/// fold changes), an interior tab, a tab among single spaces, and a value with no whitespace
-/// run at all — the last three all being their own canonical form, since the fold is of
-/// SPACE and not of whitespace at large.
+/// The rows differ along the white space the value carries: a run of spaces, an interior tab,
+/// a tab among single spaces (each of which the fold changes) and a value with no white-space
+/// run at all, which is its own canonical form.
 #[tokio::test]
 async fn a_signed_header_value_is_signed_in_its_canonical_form() {
     let bucket = "canonical-header-values";
@@ -590,8 +590,8 @@ async fn a_signed_header_value_is_signed_in_its_canonical_form() {
     // (case, the value as sent, whether its canonical form differs from it)
     let rows: [(&str, &str, bool); 4] = [
         ("a run of spaces", "left   right", true),
-        ("an interior tab", "left\tright", false),
-        ("a tab among spaces", "left \t right", false),
+        ("an interior tab", "left\tright", true),
+        ("a tab among spaces", "left \t right", true),
         ("a value with no whitespace run", "left right", false),
     ];
 

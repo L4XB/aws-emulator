@@ -222,6 +222,7 @@ async fn a_pair_whose_value_is_not_us_ascii_is_stored_and_reported_as_a_word() {
             &Signed {
                 method: "PUT",
                 path: &path,
+                query: "",
                 signs: &[(NOTE_HEADER, sent.clone())],
                 body: b"the written bytes",
                 declares: None,
@@ -242,6 +243,7 @@ async fn a_pair_whose_value_is_not_us_ascii_is_stored_and_reported_as_a_word() {
                 &Signed {
                     method: reader,
                     path: &path,
+                    query: "",
                     signs: &[],
                     body: b"",
                     declares: None,

@@ -25,34 +25,48 @@
 //!    arrived are not the bytes that were sent.
 //! 3. The canonical request a signature is taken over states each signed header's value
 //!    "trimmed of excess white space before and after, with sequential spaces converted into
-//!    a single space" (AWS General Reference, *Create a canonical request*), and every OTHER
-//!    byte of the value as the request sent it — a horizontal tab inside a value, a byte
-//!    outside ASCII — because the rule is about the spaces around and inside a value and not
-//!    an encoding of it. So a value carrying an interior run of SPACES is signed folded, a
-//!    signature computed over such a value as sent is not the one that verifies, and one
-//!    computed over its folded form is — which is the opposite of what a signer that folds
-//!    nothing computes in both directions. The same reading is what covers a value the
-//!    routing copy of a request cannot carry at all, since that copy holds its headers as
-//!    text and a value outside UTF-8 is not text ([`super::sent_header_bytes`] records the
-//!    bytes such a header arrived with). This service verifies both classes of request itself
+//!    a single space" (AWS General Reference, *Create a canonical request*) — every interior
+//!    run of the white space a field value may carry, SPACE and the horizontal tab, folded
+//!    into one space — and every OTHER byte of the value as the request SENT it, a byte
+//!    outside ASCII included, because the rule is about the white space around and inside a
+//!    value and not an encoding of it. So a value carrying an interior run of white space is
+//!    signed folded, a signature computed over such a value unfolded is not the one that
+//!    verifies, and neither is one computed over the value's bytes re-encoded as the text
+//!    they spell. That byte reading is what covers a value the routing copy of a request
+//!    cannot carry at all, since that copy holds its headers as text and a value outside
+//!    UTF-8 is not text ([`super::sent_header_bytes`] records the bytes such a header
+//!    arrived with). This service verifies both classes of request itself
 //!    ([`Verdict::VerifiedHere`] admits them, [`UNCANONICAL_SIGNATURE`] refuses a signature
-//!    taken over a value SigV4 states folded), so the canonicalisation and the bytes the
-//!    request sent decide the answer rather than the reading of the layer underneath.
+//!    taken over any other reading of a signed value), so the canonicalisation and the bytes
+//!    the request sent decide the answer rather than the reading of the layer underneath.
 //!
 //! # What this surface declines to judge
 //!
 //! Each of the three is answered only for a request whose signature this surface could
 //! RECOMPUTE: one naming a credential whose secret this process holds
 //! ([`resolvable_secret`], the same reading the other presentation this service
-//! authenticates is judged by — [`super::legacy_query_credential`]), whose own recomputed
-//! signature is the one the request carries. That is narrower than the rules themselves, and
-//! deliberately: a signature this surface cannot reproduce is one it cannot establish is the
-//! sender's, so a refusal taken on it would refuse a request for headers or a body that no
-//! verified presentation stands behind; and with request authentication OFF no pair is
-//! published at all, so the predicate is false for every request and this one surface never
-//! demands a signature the rest of the emulator does not verify. Everything it declines keeps
-//! exactly the answer the signature boundary already gives it: that layer's own verdict with
-//! authentication on, and the serving of the request with it off.
+//! authenticates is judged by — [`super::legacy_query_credential`]). That is narrower than
+//! the rules themselves, and deliberately: a signature this surface cannot reproduce is one
+//! it cannot establish is the sender's, so a refusal taken on it would refuse a request for
+//! headers or a body that no verified presentation stands behind; and with request
+//! authentication OFF no pair is published at all, so the predicate is false for every
+//! request and this one surface never demands a signature the rest of the emulator does not
+//! verify.
+//!
+//! The first two are answered only where that recomputed signature IS the one the request
+//! carries, because each of them is about what a verified request asked for. The third is the
+//! signature itself, so it is answered for the one class of request whose canonical form two
+//! readers can build differently (a signed value with white space the fold changes or a byte
+//! outside ASCII, [`Signing::values_are_read_one_way`]): for such a request this surface is
+//! the authority, and the canonical request S3 builds decides it either way — the signature
+//! over it is the request's own ([`Verdict::VerifiedHere`]), and any other signature is of
+//! some other string ([`UNCANONICAL_SIGNATURE`]). A request signed outside the window it may
+//! be served at, and one whose payload the layer underneath verifies chunk by chunk, are
+//! left to that layer even then, so neither is re-worded as a signature mismatch.
+//!
+//! Everything it declines keeps exactly the answer the signature boundary already gives it:
+//! that layer's own verdict with authentication on, and the serving of the request with it
+//! off.
 
 use ::std::time::SystemTime;
 
@@ -129,9 +143,10 @@ const PAYLOAD_HASH_MISMATCH: VerificationRefusal = VerificationRefusal {
     document: RefusalDocument::ContentDigests,
 };
 
-/// The signature was computed over a signed header's value AS SENT rather than over the
-/// canonical form of it, so it is not the signature of this request. The same code, status
-/// and sentence every other signature mismatch carries, and the same diagnostics.
+/// The signature was computed over some other reading of a signed header's value than the
+/// canonical form of the bytes the request sent — the value unfolded, or its bytes
+/// re-encoded — so it is not the signature of this request. The same code, status and
+/// sentence every other signature mismatch carries, and the same diagnostics.
 const UNCANONICAL_SIGNATURE: VerificationRefusal = VerificationRefusal {
     code: "SignatureDoesNotMatch",
     status: crate::state::ACCESS_DENIED_STATUS,
@@ -169,19 +184,20 @@ pub(super) enum Verdict {
     /// canonicalisation was applied to.
     VerifiedHere,
     /// Nothing this surface judges: the request presents no SigV4 signature, names a
-    /// credential whose secret this process cannot read, or carries a signature this surface
-    /// did not reproduce — each of which keeps the answer the signature boundary gives it.
+    /// credential whose secret this process cannot read, or has every signed value read one
+    /// way (so every reader builds the same canonical request) — each of which keeps the
+    /// answer the signature boundary gives it.
     NotThisService,
 }
 
 /// What this surface decides about `req`, judged against the clock reading `now`.
 ///
 /// The order is the order the conditions stand in: the credential whose secret this surface
-/// can read at all, then the signature recomputed under it — because every judgement below
-/// is about a request whose signature is the one its sender computed — then the headers the
-/// signature does not cover, then the payload it declared, and last the canonicalisation,
-/// the one condition that is about this service's own reading of the request rather than
-/// about what the request asked for.
+/// can read at all, then whether the request is one whose canonical form two readers can
+/// build differently (the class this surface answers), then the signature recomputed over
+/// the canonical request S3 builds — because every judgement below is about a request whose
+/// signature is the one its sender computed over this request — then the headers the
+/// signature does not cover, and last the payload it declared.
 pub(super) fn verdict(req: &RtRequest, now: SystemTime) -> Verdict {
     // The CREDENTIAL first, as the question of whether this surface judges the request at
     // all: without the secret of the key it names, nothing below is this surface's to answer
@@ -200,30 +216,34 @@ pub(super) fn verdict(req: &RtRequest, now: SystemTime) -> Verdict {
     let Some(signed_at) = presented.signed_at() else {
         return Verdict::NotThisService;
     };
-    let carried = |canonical_request: Vec<u8>| {
+    let carried = |canonical_request: &[u8]| {
         let computed = signature_over(
             &secret,
             &scope,
             signed_at,
-            &signing.string_to_sign(&canonical_request),
+            &signing.string_to_sign(canonical_request),
         );
         computed.eq_ignore_ascii_case(signing.signature.trim())
     };
-    // The signature SigV4 fixes for this request, over each signed value's canonical form —
-    // read as the bytes the header carried, or as the text those bytes spell, which are two
-    // strings for a value carrying a byte outside ASCII and one string for every other value.
-    // A signature verifying under either reading is the signature its sender computed.
-    let verifies_canonically =
-        carried(signing.canonical_request()) || carried(signing.canonical_request_as_text());
+    // Whether this surface is the one that answers this request's SIGNATURE at all: a request
+    // whose every signed value is read one way is one every reader canonicalises alike, so
+    // the layer underneath answers it; one whose payload that layer verifies chunk by chunk
+    // keeps that layer's answer too ([`streams_signed_chunks`]), as does one signed at an
+    // instant it may not be served at, which that layer is also what checks — so a time
+    // refusal is not re-worded as a signature one.
+    let judged_here = !signing.values_are_read_one_way()
+        && !streams_signed_chunks(signing)
+        && presented.signed_inside_its_window(now);
+    // The signature SigV4 fixes for this request: taken over the canonical request S3 builds
+    // — each signed value in its canonical form, over the BYTES the header carried, which is
+    // the string the signature covers. It is the ONE string a signature of this request is
+    // taken over, so a request this surface judges either carries that signature or carries
+    // the signature of some other string: a value whose white space SigV4 folds left
+    // unfolded, a value's bytes re-encoded as the text they spell, or any other reading its
+    // signer took.
+    let verifies_canonically = carried(&signing.canonical_request());
     if !verifies_canonically {
-        // The one signature this surface refuses rather than declines: the request is signed
-        // over a value AS SENT that SigV4 states folded, so what verifies under the
-        // canonical reading cannot be this signature — proven by reproducing it over the
-        // unfolded value, in either reading of it.
-        let signed_as_sent = !signing.values_are_read_one_way()
-            && (carried(signing.canonical_request_as_sent())
-                || carried(signing.canonical_request_as_text_sent()));
-        return match signed_as_sent {
+        return match judged_here {
             true => Verdict::Refused(REFUSE_UNCANONICAL_SIGNATURE),
             false => Verdict::NotThisService,
         };
@@ -237,13 +257,8 @@ pub(super) fn verdict(req: &RtRequest, now: SystemTime) -> Verdict {
     // The request verifies under the canonical reading. Where a value is read more than one
     // way, the layer underneath takes one of those readings and would refuse the request for
     // the signature the other one carries, so this service is the one that has authenticated
-    // it — provided the instant it signed is one it may be served at, which that layer is
-    // also what checks, and provided the request is not one whose payload that layer verifies
-    // chunk by chunk ([`streams_signed_chunks`]).
-    match !signing.values_are_read_one_way()
-        && !streams_signed_chunks(signing)
-        && presented.signed_inside_its_window(now)
-    {
+    // it.
+    match judged_here {
         true => Verdict::VerifiedHere,
         false => Verdict::NotThisService,
     }

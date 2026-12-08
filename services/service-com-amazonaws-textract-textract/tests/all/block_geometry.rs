@@ -71,13 +71,37 @@ impl Rect {
 }
 
 /// The whole of what was submitted: every block of an answer, the `PAGE` included, lies
-/// inside the page the request carried.
-const WHOLE_SUBMITTED_PAGE: Rect = Rect {
+/// inside the page the request carried, and a raster that is all page reports it as the
+/// extent of that page.
+///
+/// `pub(crate)` with [`assert_same_extent`] below: the suites that assert WHERE a `PAGE` was
+/// detected (`crate::page_block_extent`, `crate::photographed_page_extent`,
+/// `crate::sheet_on_a_ground_of_many_tones`) compare against this one constant and through
+/// that one assertion rather than each restating them.
+pub(crate) const WHOLE_SUBMITTED_PAGE: Rect = Rect {
     left: 0.0,
     top: 0.0,
     width: 1.0,
     height: 1.0,
 };
+
+/// A reported extent is the extent `what` names, within `tol` of the raster's own pixels on
+/// each edge — twice that on a width or a height, which two edges bound.
+pub(crate) fn assert_same_extent(
+    case: &str,
+    what: &str,
+    reported: &Rect,
+    expected: &Rect,
+    tol: f64,
+) {
+    assert!(
+        (reported.left - expected.left).abs() <= tol
+            && (reported.top - expected.top).abs() <= tol
+            && (reported.width - expected.width).abs() <= 2.0 * tol
+            && (reported.height - expected.height).abs() <= 2.0 * tol,
+        "case {case:?}: the PAGE box is {what} {expected:?}, got {reported:?}"
+    );
+}
 
 fn number(value: &Value, member: &str) -> f64 {
     value.get(member).and_then(Value::as_f64).unwrap_or(f64::NAN)

@@ -33,7 +33,7 @@ use image::{GrayImage, ImageFormat, Luma};
 use serde_json::{json, Value};
 use service_com_amazonaws_textract_textract::state;
 
-use crate::block_geometry::{bbox_of, polygon_of, Rect};
+use crate::block_geometry::{assert_same_extent, bbox_of, polygon_of, Rect};
 use crate::block_outlines::assert_inscribed;
 use crate::document_extraction::{
     assert_block_graph, block_id, block_type, blocks_of, call, harness, of_type,
@@ -395,17 +395,6 @@ fn union_of(boxes: &[Rect]) -> Option<Rect> {
         });
     }
     held
-}
-
-fn assert_same_extent(case: &str, what: &str, reported: &Rect, expected: &Rect, tol: f64) {
-    assert!(
-        (reported.left - expected.left).abs() <= tol
-            && (reported.top - expected.top).abs() <= tol
-            && (reported.width - expected.width).abs() <= 2.0 * tol
-            && (reported.height - expected.height).abs() <= 2.0 * tol,
-        "case {case:?}: the PAGE block's BoundingBox must be {what} {expected:?}, got \
-         {reported:?}"
-    );
 }
 
 /// The points two lists hold are the same points, to the last place a `Polygon`'s own

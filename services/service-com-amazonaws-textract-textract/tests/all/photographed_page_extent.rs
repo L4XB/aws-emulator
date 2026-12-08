@@ -27,7 +27,7 @@
 use image::{GrayImage, ImageFormat, Luma};
 use serde_json::{json, Value};
 
-use crate::block_geometry::{bbox_of, Rect};
+use crate::block_geometry::{assert_same_extent, bbox_of, Rect, WHOLE_SUBMITTED_PAGE};
 use crate::document_extraction::{blocks_of, call, harness, of_type};
 use crate::raster_documents::{raster_document, render, Paper};
 
@@ -315,24 +315,6 @@ fn drawn_sheet(case: &Case) -> Rect {
     }
 }
 
-/// The whole of what was submitted.
-const WHOLE_RASTER: Rect = Rect {
-    left: 0.0,
-    top: 0.0,
-    width: 1.0,
-    height: 1.0,
-};
-
-fn assert_same_extent(case: &str, what: &str, reported: &Rect, expected: &Rect, tol: f64) {
-    assert!(
-        (reported.left - expected.left).abs() <= tol
-            && (reported.top - expected.top).abs() <= tol
-            && (reported.width - expected.width).abs() <= 2.0 * tol
-            && (reported.height - expected.height).abs() <= 2.0 * tol,
-        "case {case:?}: the PAGE box is {what} {expected:?}, got {reported:?}"
-    );
-}
-
 /// The one PAGE block of the answer this row's raster comes back with.
 async fn page_block_of(case: &Case) -> Value {
     let router = harness();
@@ -371,7 +353,7 @@ async fn a_page_block_reports_the_sheet_measured_on_a_raster_that_was_photograph
         let tol = case.tolerance / f64::from(RASTER.0.min(RASTER.1));
         let (what, expected) = match case.expect {
             Expect::Sheet => ("the sheet this row drew", drawn_sheet(&case)),
-            Expect::WholeRaster => ("the whole of what was submitted", WHOLE_RASTER),
+            Expect::WholeRaster => ("the whole of what was submitted", WHOLE_SUBMITTED_PAGE),
         };
         assert_same_extent(case.name, what, &page_box, &expected, tol);
         reported.push((case.name, case.expect, page_box));

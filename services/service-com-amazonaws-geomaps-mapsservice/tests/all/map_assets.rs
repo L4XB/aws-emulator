@@ -2191,7 +2191,7 @@ async fn the_sheet_holds_every_icon_the_index_points_at() {
             if !rest.starts_with("hgv-") {
                 assert_eq!(
                     (w, h),
-                    route_shield_box(name),
+                    route_shield_box(ColorSchemeKind::Light, name),
                     "case {name:?}: a route shield is reported at its own published plate, \
                      got {w}x{h}"
                 );
@@ -3224,6 +3224,112 @@ async fn a_published_footprint_reaches_past_the_plate_it_belongs_to() {
     }
 }
 
+/// One row of [`a_plate_is_reported_at_the_footprint_its_own_sheet_publishes`]:
+/// the plate, the box the light-scheme sheets publish for it, and the box the
+/// dark-scheme sheets publish.
+type PlatePerColourScheme = (&'static str, (u32, u32), (u32, u32));
+
+/// A plate is reported at the footprint the sheet it is served for publishes:
+/// the plates of a sheet are drawn art, so a plate the two colour schemes draw
+/// differently is reported at each scheme's own rectangle, and every other
+/// plate at the one figure both publish — never at the family's box because no
+/// figure of the plate's own has been read.
+///
+/// Rows: the plates of the second row's run whose published footprints this
+/// catalog reads, with the figure the light-scheme and the dark-scheme index
+/// report for each — the two plates the schemes draw differently, and eight
+/// they draw alike, spanning plates narrower, wider, shorter and taller than
+/// the family's box, including the widest and the tallest of the run. Source:
+/// the `sprites.json` index the Maps asset endpoint publishes for a sheet (the
+/// icon catalog `GetSprites`' own model documentation points at).
+#[tokio::test]
+async fn a_plate_is_reported_at_the_footprint_its_own_sheet_publishes() {
+    let emulator = Emulator::new();
+    let plates: [PlatePerColourScheme; 10] = [
+        ("shield-US-Hwy-1-2", (20, 20), (22, 22)),
+        ("shield-US-Hwy-3", (24, 20), (26, 22)),
+        ("shield-US-state", (25, 21), (25, 21)),
+        ("shield-UY", (18, 20), (18, 20)),
+        ("shield-ZM-roads", (23, 25), (23, 25)),
+        ("shield-autostrade-2-3", (25, 24), (25, 24)),
+        ("shield-autostrade-4-5", (39, 24), (39, 24)),
+        ("shield-blue-pentagon-long", (29, 30), (29, 30)),
+        ("shield-ch:national", (36, 20), (36, 20)),
+        ("shield-green-hexagon", (40, 22), (40, 22)),
+    ];
+
+    for style in MapStyleKind::ALL {
+        for scheme in ColorSchemeKind::ALL {
+            // Rows: both pixel ratios the modeled file-name pattern admits, so
+            // every figure scales with the sheet.
+            for (file, ratio) in [("sprites.json", 1_u32), ("sprites@2x.json", 2)] {
+                let index = sprite_index(&emulator, style, scheme, file).await;
+                for (name, light, dark) in plates {
+                    let (width, height) = match scheme {
+                        ColorSchemeKind::Light => light,
+                        ColorSchemeKind::Dark => dark,
+                    };
+                    let case = format!("{}/{}/{file}/{name}", style.as_wire(), scheme.as_wire());
+                    let entry = index
+                        .get(name)
+                        .unwrap_or_else(|| panic!("case {case:?}: the index must describe {name}"));
+                    let (_, _, actual_width, actual_height) = entry_rectangle(&case, name, entry);
+                    assert_eq!(
+                        (actual_width, actual_height),
+                        (width * ratio, height * ratio),
+                        "case {case:?}: expected the {}x{} plate this sheet publishes, got \
+                         {actual_width}x{actual_height}",
+                        width * ratio,
+                        height * ratio
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The footprints really are read PER SHEET and not from one table for the
+/// service: the two colour schemes of one style report their own rectangle for
+/// a plate they draw differently, and one rectangle for a plate they draw
+/// alike.
+///
+/// Columns: the plate, and whether the two schemes' published indexes report it
+/// at different rectangles. Source: the `sprites.json` index the Maps asset
+/// endpoint publishes for a sheet.
+#[tokio::test]
+async fn the_two_colour_schemes_report_the_plates_each_of_them_publishes() {
+    let emulator = Emulator::new();
+    let plates: [(&str, bool); 4] = [
+        ("shield-US-Hwy-1-2", true),
+        ("shield-US-Hwy-3", true),
+        ("shield-US-state", false),
+        ("shield-ZM-roads", false),
+    ];
+
+    for style in MapStyleKind::ALL {
+        let light = sprite_index(&emulator, style, ColorSchemeKind::Light, "sprites.json").await;
+        let dark = sprite_index(&emulator, style, ColorSchemeKind::Dark, "sprites.json").await;
+        for (name, differs) in plates {
+            let case = format!("{}/{name}", style.as_wire());
+            let mut boxes = [&light, &dark].into_iter().map(|index| {
+                let entry = index
+                    .get(name)
+                    .unwrap_or_else(|| panic!("case {case:?}: the index must describe {name}"));
+                let (_, _, width, height) = entry_rectangle(&case, name, entry);
+                (width, height)
+            });
+            let light_box = boxes.next().expect("the light sheet's plate");
+            let dark_box = boxes.next().expect("the dark sheet's plate");
+            assert_eq!(
+                light_box != dark_box,
+                differs,
+                "case {case:?}: the light sheet reports {light_box:?} and the dark one \
+                 {dark_box:?}, which must differ: {differs}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The asset objects themselves: what a payload's identity is
 // ---------------------------------------------------------------------------
@@ -3414,6 +3520,73 @@ async fn a_sheet_is_the_raster_its_index_addresses_at_the_requested_ratio() {
                 two.0,
                 two.1
             );
+        }
+    }
+}
+
+/// A published footprint moves every plate after it on the row, so each sheet
+/// reports the offsets ITS OWN plates add up to: the run that follows the
+/// Taiwanese plates on the second row is reported at the published `x` the
+/// footprints before it sum to, and the two colour schemes part company at the
+/// first plate they draw differently and stay apart along the rest of the row.
+///
+/// Rows: the published offsets of each scheme's own run, from the first plate
+/// the two schemes draw differently on — the offset the run OPENS at, which
+/// both schemes publish alike, is pinned by
+/// [`a_published_footprint_reaches_past_the_plate_it_belongs_to`] — spread
+/// across the plates whose footprints this catalog reads and the plates between
+/// them, so an offset is a figure the widths before it have to produce rather
+/// than a restatement of one plate. Source: the `sprites.json` index the Maps
+/// asset endpoint publishes for a sheet.
+#[tokio::test]
+async fn the_second_rows_offsets_follow_each_sheets_own_plates() {
+    let emulator = Emulator::new();
+    let light: [(&str, u32); 8] = [
+        ("shield-US-Hwy-3", 518),
+        ("shield-US-state", 542),
+        ("shield-UY", 567),
+        ("shield-VE:T", 585),
+        ("shield-ZM-roads", 608),
+        ("shield-autostrade-2-3", 631),
+        ("shield-ch:national", 791),
+        ("shield-cy:national", 827),
+    ];
+    let dark: [(&str, u32); 7] = [
+        ("shield-US-Hwy-3", 520),
+        ("shield-US-state", 546),
+        ("shield-UY", 571),
+        ("shield-VE:T", 589),
+        ("shield-ZM-roads", 612),
+        ("shield-autostrade-4-5", 660),
+        ("shield-blue-pentagon-long", 699),
+    ];
+
+    for style in MapStyleKind::ALL {
+        for scheme in ColorSchemeKind::ALL {
+            let offsets: &[(&str, u32)] = match scheme {
+                ColorSchemeKind::Light => &light[..],
+                ColorSchemeKind::Dark => &dark[..],
+            };
+            // Rows: both pixel ratios the modeled file-name pattern admits, so
+            // every offset scales with the sheet.
+            for (file, ratio) in [("sprites.json", 1_u32), ("sprites@2x.json", 2)] {
+                let index = sprite_index(&emulator, style, scheme, file).await;
+                let row_top = PUBLISHED_FIRST_ROW_HEIGHT * ratio;
+                for (name, offset) in offsets {
+                    let case = format!("{}/{}/{file}/{name}", style.as_wire(), scheme.as_wire());
+                    let entry = index
+                        .get(*name)
+                        .unwrap_or_else(|| panic!("case {case:?}: the index must describe {name}"));
+                    let (x, y, _, _) = entry_rectangle(&case, name, entry);
+                    assert_eq!(
+                        (x, y),
+                        (offset * ratio, row_top),
+                        "case {case:?}: expected the published offset {},{row_top} the plates \
+                         before it add up to, got {x},{y}",
+                        offset * ratio
+                    );
+                }
+            }
         }
     }
 }

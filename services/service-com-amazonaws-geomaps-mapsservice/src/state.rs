@@ -1128,7 +1128,7 @@ fn seed_sprite_sheet(
         ));
     }
     for name in shields {
-        let (width, height) = route_shield_box(name);
+        let (width, height) = route_shield_box(scheme, name);
         icons.push(IconSpec::new(
             name,
             width,
@@ -1362,67 +1362,96 @@ fn city_dot_box(name: &str) -> u32 {
 /// the family rather than being left to the fallback, which would report the
 /// family's box in both. One row still carries the family's constant in a
 /// dimension the published index gives a figure of its own
-/// (`shield-md:national`'s height), and `shield-ch:national` is listed nowhere
-/// here for want of its published width: this catalog carries the published
-/// figure it has read for each plate, and leaves the dimension it has not read
-/// — or the whole plate — at the family's until that figure is read too.
-const ROUTE_SHIELD_BOXES: &[(&str, u32, u32)] = &[
-    ("shield-AE", 21, 30),
-    ("shield-AE:E-route", 21, 30),
-    ("shield-AU:MR", 19, SHIELD_HEIGHT),
-    ("shield-AU:NH", 19, SHIELD_HEIGHT),
-    ("shield-AU:S", SHIELD_BASE_WIDTH, 19),
-    ("shield-AU:T", 21, 22),
-    ("shield-BAB", 36, SHIELD_HEIGHT),
-    ("shield-BR", 22, 27),
-    ("shield-CA-TransCanada", 24, 24),
-    ("shield-CA:transcanada", 24, 24),
-    ("shield-CN:expressway", 30, 28),
-    ("shield-CN:expressway-long", 43, 28),
-    ("shield-CR:CR", 23, 26),
-    ("shield-CR:national", 23, 26),
-    ("shield-DE:BAB", 36, SHIELD_HEIGHT),
-    ("shield-Emirates routes", 21, 30),
-    ("shield-HU:national", 21, SHIELD_HEIGHT),
-    ("shield-IN-National", 19, 30),
-    ("shield-IN-National-wide", 28, 30),
-    ("shield-IN-State", 19, 30),
-    ("shield-JP:JP", 24, 23),
-    ("shield-JP:national", 24, 23),
-    ("shield-JP:prefectural", 25, 22),
-    ("shield-KR:expressway", 24, 28),
-    ("shield-KR:expressway-long", 28, 28),
-    ("shield-KR:national", 25, 22),
-    ("shield-MX-Federal-1-2", 19, 28),
-    ("shield-MX-Federal-3-4", 34, 28),
-    ("shield-MY", 40, 27),
-    ("shield-NL-ring", 33, SHIELD_HEIGHT),
-    ("shield-NL:binnenstedelijke_ring", 32, 18),
-    ("shield-PH:E", 18, SHIELD_HEIGHT),
-    ("shield-PK:motorway", 40, 23),
-    ("shield-PK:national", 36, 24),
-    ("shield-Qatar motorways", 30, 34),
-    ("shield-SA:national", 29, 35),
-    ("shield-TR:motorway", 36, SHIELD_HEIGHT),
-    ("shield-TR:motorway-long", 53, SHIELD_HEIGHT),
-    ("shield-TW:expressway", 25, 23),
-    ("shield-TW:freeway", 23, 25),
-    ("shield-TW:provincial", 25, 23),
-    ("shield-VE:T", 23, 26),
-    ("shield-cy:national", 19, SHIELD_HEIGHT),
-    ("shield-md:national", 23, SHIELD_HEIGHT),
+/// (`shield-md:national`'s height): this catalog carries the published figure
+/// it has read for each plate, and leaves the dimension it has not read at the
+/// family's until that figure is read too.
+///
+/// The two colour schemes of this catalog do not draw every plate at one size:
+/// a sheet's plates are drawn art, and the published index of a dark-scheme
+/// sheet reports the United States highway plates two pixels wider and two
+/// pixels taller than a light-scheme sheet's index reports them, because the
+/// plate drawn for a dark sheet carries an outline the light one does not.
+/// Such a plate is therefore read PER SCHEME — one row per scheme, each
+/// carrying the scheme it was read for — while a plate both schemes publish
+/// alike is read once, for both.
+const ROUTE_SHIELD_BOXES: &[RouteShieldBox] = &[
+    (None, "shield-AE", 21, 30),
+    (None, "shield-AE:E-route", 21, 30),
+    (None, "shield-AU:MR", 19, SHIELD_HEIGHT),
+    (None, "shield-AU:NH", 19, SHIELD_HEIGHT),
+    (None, "shield-AU:S", SHIELD_BASE_WIDTH, 19),
+    (None, "shield-AU:T", 21, 22),
+    (None, "shield-BAB", 36, SHIELD_HEIGHT),
+    (None, "shield-BR", 22, 27),
+    (None, "shield-CA-TransCanada", 24, 24),
+    (None, "shield-CA:transcanada", 24, 24),
+    (None, "shield-CN:expressway", 30, 28),
+    (None, "shield-CN:expressway-long", 43, 28),
+    (None, "shield-CR:CR", 23, 26),
+    (None, "shield-CR:national", 23, 26),
+    (None, "shield-DE:BAB", 36, SHIELD_HEIGHT),
+    (None, "shield-Emirates routes", 21, 30),
+    (None, "shield-HU:national", 21, SHIELD_HEIGHT),
+    (None, "shield-IN-National", 19, 30),
+    (None, "shield-IN-National-wide", 28, 30),
+    (None, "shield-IN-State", 19, 30),
+    (None, "shield-JP:JP", 24, 23),
+    (None, "shield-JP:national", 24, 23),
+    (None, "shield-JP:prefectural", 25, 22),
+    (None, "shield-KR:expressway", 24, 28),
+    (None, "shield-KR:expressway-long", 28, 28),
+    (None, "shield-KR:national", 25, 22),
+    (None, "shield-MX-Federal-1-2", 19, 28),
+    (None, "shield-MX-Federal-3-4", 34, 28),
+    (None, "shield-MY", 40, 27),
+    (None, "shield-NL-ring", 33, SHIELD_HEIGHT),
+    (None, "shield-NL:binnenstedelijke_ring", 32, 18),
+    (None, "shield-PH:E", 18, SHIELD_HEIGHT),
+    (None, "shield-PK:motorway", 40, 23),
+    (None, "shield-PK:national", 36, 24),
+    (None, "shield-Qatar motorways", 30, 34),
+    (None, "shield-SA:national", 29, 35),
+    (None, "shield-TR:motorway", 36, SHIELD_HEIGHT),
+    (None, "shield-TR:motorway-long", 53, SHIELD_HEIGHT),
+    (None, "shield-TW:expressway", 25, 23),
+    (None, "shield-TW:freeway", 23, 25),
+    (None, "shield-TW:provincial", 25, 23),
+    (Some(ColorSchemeKind::Light), "shield-US-Hwy-1-2", 20, 20),
+    (Some(ColorSchemeKind::Dark), "shield-US-Hwy-1-2", 22, 22),
+    (Some(ColorSchemeKind::Light), "shield-US-Hwy-3", 24, 20),
+    (Some(ColorSchemeKind::Dark), "shield-US-Hwy-3", 26, 22),
+    (None, "shield-US-state", 25, 21),
+    (None, "shield-UY", 18, SHIELD_HEIGHT),
+    (None, "shield-VE:T", 23, 26),
+    (None, "shield-ZM-roads", 23, 25),
+    (None, "shield-autostrade-2-3", 25, 24),
+    (None, "shield-autostrade-4-5", 39, 24),
+    (None, "shield-blue-pentagon-long", 29, 30),
+    (None, "shield-ch:national", 36, SHIELD_HEIGHT),
+    (None, "shield-cy:national", 19, SHIELD_HEIGHT),
+    (None, "shield-green-hexagon", 40, 22),
+    (None, "shield-md:national", 23, SHIELD_HEIGHT),
 ];
 
-/// The box the route shield `name` occupies at `pixelRatio` 1: its own
-/// published footprint where [`ROUTE_SHIELD_BOXES`] gives it one, otherwise the
-/// width its name's digit capacity states at the family's [`SHIELD_HEIGHT`].
-pub fn route_shield_box(name: &str) -> (u32, u32) {
+/// One row of [`ROUTE_SHIELD_BOXES`]: the colour scheme whose index the figure
+/// was read from — `None` where both schemes publish the plate alike — the
+/// plate's published name, and its published width and height.
+type RouteShieldBox = (Option<ColorSchemeKind>, &'static str, u32, u32);
+
+/// The box the route shield `name` occupies at `pixelRatio` 1 on the sheet of
+/// colour scheme `scheme`: the footprint that sheet's index publishes for it
+/// where [`ROUTE_SHIELD_BOXES`] gives it one, otherwise the width its name's
+/// digit capacity states at the family's [`SHIELD_HEIGHT`].
+pub fn route_shield_box(scheme: ColorSchemeKind, name: &str) -> (u32, u32) {
     ROUTE_SHIELD_BOXES
         .iter()
-        .find(|(icon, _, _)| *icon == name)
-        .map_or((route_shield_width(name), SHIELD_HEIGHT), |(_, width, height)| {
-            (*width, *height)
+        .find(|(read_from, icon, _, _)| {
+            *icon == name && read_from.is_none_or(|read_from| read_from == scheme)
         })
+        .map_or_else(
+            || (route_shield_width(name), SHIELD_HEIGHT),
+            |(_, _, width, height)| (*width, *height),
+        )
 }
 
 /// How wide the box of a route shield `name` with no published footprint of its

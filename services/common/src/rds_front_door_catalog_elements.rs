@@ -41,6 +41,17 @@
 //!   service that took it measured when the copy was taken and keeps on its own record of it
 //!   — a number no response member carries, so it is read through [`DoorRecordState`].
 //!
+//! The cluster record carries one more name none of the three models declares a member for,
+//! `GlobalClusterResourceId`: the immutable resource id of the global database the cluster is a
+//! member of, beside the `GlobalClusterIdentifier` it names that global database by. The id
+//! lives on the global database's OWN record, which only the serving service holds, so it too
+//! is read through [`DoorRecordState`] ([`CLUSTER_GLOBAL_CLUSTER_RESOURCE_ID`]) — and that read
+//! is addressed by the identifier the cluster record writes TOGETHER with that cluster's own
+//! `DBClusterArn`, because the identifier is a name the caller chose and names a global database
+//! only within one account: the ARN names the account the record was served for, so the lookup
+//! resolves inside the owner's own records and nowhere else. Absent for a cluster that belongs
+//! to no global database.
+//!
 //! The same gap is open on the door's DB INSTANCE record, which the recorded wire renders
 //! `HttpEndpointEnabled` on — a name
 //! `smithy_query(query="shape",shape="DBInstance")` finds in none of the three models
@@ -116,9 +127,10 @@
 //! service that reaches its output as a `&dyn SerializableStruct` instead wraps it with
 //! [`CatalogElementsRef`].
 //!
-//! One element is not on the record the response carries — the full size of a snapshot's data,
-//! which the service measured when the copy was taken — so a service whose records carry it
-//! passes a reader of its own store beside the operation
+//! Two elements are not on the record the response carries — the full size of a snapshot's data,
+//! which the service measured when the copy was taken, and the resource id of the global
+//! database a cluster belongs to — so a service whose records carry them passes a reader of its
+//! own store beside the operation
 //! ([`CatalogElementsOperation::with_state`], [`DoorRecordState`]).
 //!
 //! # What is NOT published here
@@ -339,6 +351,28 @@ element_schema!(
     ShapeType::String,
     2
 );
+// The immutable resource id of the global database a cluster belongs to, as the door renders it
+// on that cluster's record.
+//
+// A cluster record names its global database by the caller's `GlobalClusterIdentifier` — the one
+// half a view's model declares a member for — which is a name a modify can MOVE, so it is not
+// what another resource keys the global database by. The resource id is the global database's
+// own immutable identity, the value its own record publishes for itself
+// (`GlobalCluster$GlobalClusterResourceId`), so the two together say which global database the
+// cluster is a member of and let a client correlate the member back to it.
+//
+// It is NOT on the cluster record: the record carries the identifier alone, and the id belongs to
+// the global database's record, which only the serving service holds — so it is read through
+// `DoorRecordState`, exactly as the measured size of a snapshot is. A cluster that belongs to no
+// global database names none and carries no id, and so does one whose named global database this
+// service keeps no record of: an id nothing minted is never invented.
+element_schema!(
+    CLUSTER_GLOBAL_CLUSTER_RESOURCE_ID,
+    "DBCluster",
+    "GlobalClusterResourceId",
+    ShapeType::String,
+    3
+);
 
 /// What the analytics element reports on a DB CLUSTER record: off, for every cluster of every
 /// engine this door serves.
@@ -399,9 +433,11 @@ impl RecordScope {
 /// What a record of this door reports that is kept by the SERVICE rather than written on the
 /// record.
 ///
-/// One element this door publishes is a number the response carries nowhere: the full size of
-/// the data a DB CLUSTER SNAPSHOT holds, which the service that took the snapshot measured
-/// when the copy was taken and keeps on its own record of it. The elements are published at
+/// Two elements this door publishes are values the response carries nowhere: the full size of
+/// the data a DB CLUSTER SNAPSHOT holds, which the service that took the snapshot measured when
+/// the copy was taken and keeps on its own record of it, and the immutable resource id of the
+/// global database a DB CLUSTER belongs to, which lives on that global database's own record.
+/// The elements are published at
 /// the serialize seam, which sees the response alone, so a service that answers with such a
 /// record hands this door one reader of its own store
 /// ([`CatalogElementsOperation::with_state`]); a service that hands it none publishes the
@@ -416,6 +452,24 @@ pub trait DoorRecordState: Send + Sync + 'static {
     /// every region a service keeps records in; an identifier alone is unique only within one
     /// of them.
     fn snapshot_full_size_in_bytes(&self, snapshot_arn: &str) -> Option<i64>;
+
+    /// `GlobalClusterResourceId` of the global database the cluster whose ARN is
+    /// `db_cluster_arn` belongs to, named by `global_cluster_identifier`: the immutable resource
+    /// id that global database publishes for itself, or `None` for an identifier this service
+    /// keeps no global database for and for one whose global database belongs to another
+    /// account than that cluster.
+    ///
+    /// A `GlobalClusterIdentifier` is a name the CALLER chose, and it identifies a global
+    /// database only within the account that owns it — so the key alone cannot be resolved
+    /// safely. The ARN of the cluster the record is OF names the account and the region that
+    /// record was served for, exactly as the snapshot ARN above does, so an implementation
+    /// resolves the name inside that owner's own records and answers nothing for a global
+    /// database of any other.
+    fn global_cluster_resource_id(
+        &self,
+        db_cluster_arn: &str,
+        global_cluster_identifier: &str,
+    ) -> Option<String>;
 }
 
 /// A record this front door publishes elements of its own on: one of its published catalogs,
@@ -472,12 +526,13 @@ impl DoorRecord {
     /// published scope of the Data API HTTP endpoint itself
     /// ([`INSTANCE_HTTP_ENDPOINT_ENABLED`]), which no member of the record narrows, so every
     /// instance of every engine carries it. A DB CLUSTER record is answered the same way for
-    /// its two capability flags, and from the cluster's OWN stream state for the third — which
-    /// only the record a cluster READ answers with carries (see this module's header). A DB
-    /// CLUSTER SNAPSHOT record is answered from the resource itself too: the size the service
-    /// that took the snapshot measured when the copy was taken ([`DoorRecordState`]), so a
-    /// snapshot this service keeps no record of carries that one element nowhere rather than a
-    /// size nothing measured.
+    /// its two capability flags, from the cluster's OWN stream state for the third — which
+    /// only the record a cluster READ answers with carries (see this module's header) — and
+    /// from the global database's own record for the fourth, which only a cluster that belongs
+    /// to one carries. A DB CLUSTER SNAPSHOT record is answered from the resource itself too:
+    /// the size the service that took the snapshot measured when the copy was taken
+    /// ([`DoorRecordState`]), so a snapshot this service keeps no record of carries that one
+    /// element nowhere rather than a size nothing measured.
     fn published_elements(
         self,
         identity: &RecordIdentity,
@@ -519,6 +574,27 @@ impl DoorRecord {
                 published.push(PublishedElement::Text(
                     &CLUSTER_ACTIVITY_STREAM_STATUS,
                     state,
+                ));
+            }
+            // The global database this cluster is a member of, by the identity that global
+            // database publishes for itself: read from the serving service's own record of it,
+            // addressed by the identifier the cluster record names it by INSIDE the account the
+            // cluster's own ARN names, so a caller-chosen name can only ever resolve against the
+            // owner's own records. A cluster that names no global database, one whose record
+            // carries no ARN to scope the lookup by, and one whose global database this service
+            // holds no record of carry no id at all.
+            if let Some(resource_id) = identity
+                .db_cluster_arn
+                .as_deref()
+                .zip(identity.global_cluster_identifier.as_deref())
+                .zip(state)
+                .and_then(|((cluster_arn, identifier), state)| {
+                    state.global_cluster_resource_id(cluster_arn, identifier)
+                })
+            {
+                published.push(PublishedElement::Text(
+                    &CLUSTER_GLOBAL_CLUSTER_RESOURCE_ID,
+                    resource_id,
                 ));
             }
             return published;
@@ -1018,6 +1094,13 @@ struct RecordIdentity {
     /// `DBClusterSnapshotArn`, which only a DB cluster snapshot carries: the snapshot whose
     /// measured size the door reads ([`DoorRecordState`]).
     db_cluster_snapshot_arn: Option<String>,
+    /// `GlobalClusterIdentifier`, which only a cluster that BELONGS to a global database
+    /// carries: the global database whose own resource id the door reads
+    /// ([`DoorRecordState`]).
+    global_cluster_identifier: Option<String>,
+    /// `DBClusterArn`, which every cluster record carries: the account and region the record
+    /// was served for, which is the scope the global database above is resolved inside.
+    db_cluster_arn: Option<String>,
     /// The names of the members the record itself wrote, out of the ones this module can
     /// publish ([`PUBLISHED_ELEMENTS`]) — what says an element is already the record's own.
     /// Only those names are kept: a record writes dozens of members and a handful of them are
@@ -1028,7 +1111,7 @@ struct RecordIdentity {
 /// Every element schema this module can write, which is the whole set the name guard has to
 /// recognise on a record — the guard reads the names off these schemas rather than restating
 /// them, so an element added above cannot escape it.
-const PUBLISHED_ELEMENTS: [&Schema; 17] = [
+const PUBLISHED_ELEMENTS: [&Schema; 18] = [
     &VERSION_MINOR,
     &VERSION_RDS_PROXY,
     &VERSION_CLUSTER,
@@ -1045,6 +1128,7 @@ const PUBLISHED_ELEMENTS: [&Schema; 17] = [
     &CLUSTER_DOCDB_ANALYTICS,
     &CLUSTER_CUSTOM_DATA_GROUP,
     &CLUSTER_ACTIVITY_STREAM_STATUS,
+    &CLUSTER_GLOBAL_CLUSTER_RESOURCE_ID,
     &SNAPSHOT_FULL_SIZE_IN_BYTES,
 ];
 
@@ -1061,6 +1145,10 @@ impl RecordIdentity {
             Some("DBClusterSnapshotArn") => {
                 self.db_cluster_snapshot_arn = Some(value.to_string());
             }
+            Some("GlobalClusterIdentifier") => {
+                self.global_cluster_identifier = Some(value.to_string());
+            }
+            Some("DBClusterArn") => self.db_cluster_arn = Some(value.to_string()),
             _ => {}
         }
         self.note_written(schema);
@@ -1229,6 +1317,17 @@ struct CatalogSerializer<'a, 'n, 's> {
     state: Option<&'s dyn DoorRecordState>,
 }
 
+impl CatalogSerializer<'_, '_, '_> {
+    /// Note that the member `schema` names was written by the record itself, while this level
+    /// IS a record's own — the read every scalar forwarder below takes, so an element of that
+    /// name is not published a second time beside it ([`RecordIdentity::note_written`]).
+    fn note_member(&mut self, schema: &Schema) {
+        if let Some(identity) = self.noting.as_deref_mut() {
+            identity.note_written(schema);
+        }
+    }
+}
+
 impl ShapeSerializer for CatalogSerializer<'_, '_, '_> {
     fn write_struct(
         &mut self,
@@ -1291,44 +1390,52 @@ impl ShapeSerializer for CatalogSerializer<'_, '_, '_> {
         })
     }
 
-    /// One of the two kinds of element this module publishes, so the member's NAME is noted:
+    /// One of the kinds of element this module publishes, so the member's NAME is noted:
     /// an element the record already carries is the view's own ([`RecordIdentity`]).
     fn write_boolean(&mut self, schema: &Schema, value: bool) -> Result<(), SerdeError> {
-        if let Some(identity) = self.noting.as_deref_mut() {
-            identity.note_written(schema);
-        }
+        self.note_member(schema);
         self.inner.write_boolean(schema, value)
     }
 
     fn write_byte(&mut self, schema: &Schema, value: i8) -> Result<(), SerdeError> {
+        self.note_member(schema);
         self.inner.write_byte(schema, value)
     }
 
     fn write_short(&mut self, schema: &Schema, value: i16) -> Result<(), SerdeError> {
+        self.note_member(schema);
         self.inner.write_short(schema, value)
     }
 
     fn write_integer(&mut self, schema: &Schema, value: i32) -> Result<(), SerdeError> {
+        self.note_member(schema);
         self.inner.write_integer(schema, value)
     }
 
+    /// A count of bytes is one of the kinds of element this module publishes
+    /// ([`PublishedElement::Size`]), so this forwarder notes the member's name too.
     fn write_long(&mut self, schema: &Schema, value: i64) -> Result<(), SerdeError> {
+        self.note_member(schema);
         self.inner.write_long(schema, value)
     }
 
     fn write_float(&mut self, schema: &Schema, value: f32) -> Result<(), SerdeError> {
+        self.note_member(schema);
         self.inner.write_float(schema, value)
     }
 
     fn write_double(&mut self, schema: &Schema, value: f64) -> Result<(), SerdeError> {
+        self.note_member(schema);
         self.inner.write_double(schema, value)
     }
 
     fn write_big_integer(&mut self, schema: &Schema, value: &BigInteger) -> Result<(), SerdeError> {
+        self.note_member(schema);
         self.inner.write_big_integer(schema, value)
     }
 
     fn write_big_decimal(&mut self, schema: &Schema, value: &BigDecimal) -> Result<(), SerdeError> {
+        self.note_member(schema);
         self.inner.write_big_decimal(schema, value)
     }
 
@@ -1344,23 +1451,24 @@ impl ShapeSerializer for CatalogSerializer<'_, '_, '_> {
     }
 
     fn write_blob(&mut self, schema: &Schema, value: &[u8]) -> Result<(), SerdeError> {
+        self.note_member(schema);
         self.inner.write_blob(schema, value)
     }
 
     fn write_timestamp(&mut self, schema: &Schema, value: &DateTime) -> Result<(), SerdeError> {
+        self.note_member(schema);
         self.inner.write_timestamp(schema, value)
     }
 
     fn write_document(&mut self, schema: &Schema, value: &Document) -> Result<(), SerdeError> {
+        self.note_member(schema);
         self.inner.write_document(schema, value)
     }
 
     /// The member's own NAME is noted here too: a member the record rendered as an explicit
     /// null is still the record's own, so an element of that name is not published beside it.
     fn write_null(&mut self, schema: &Schema) -> Result<(), SerdeError> {
-        if let Some(identity) = self.noting.as_deref_mut() {
-            identity.note_written(schema);
-        }
+        self.note_member(schema);
         self.inner.write_null(schema)
     }
 }
@@ -1462,9 +1570,117 @@ mod tests {
         instance_class_family, instance_class_has_local_nvme_storage, instance_class_purpose,
         is_deployed_as_a_cluster, minor_release, offers_change_data_capture_streams,
         offers_enhanced_binlog, offers_optimized_reads, offers_optimized_writes,
-        offers_rds_proxy, storage_is_managed_by_a_cluster, DoorRecord, PublishedElement,
-        RecordIdentity, RecordScope, ACTIVITY_STREAM_STOPPED,
+        offers_rds_proxy, storage_is_managed_by_a_cluster, DoorRecord, DoorRecordState,
+        PublishedElement, RecordIdentity, RecordScope, ACTIVITY_STREAM_STOPPED,
     };
+
+    /// One stand-in for a serving service's store, holding ONE global database owned by one
+    /// account: it answers that global database's resource id only for a cluster ARN of that
+    /// same account, which is the scoping an implementation of the trait owes.
+    struct OneAccountStore {
+        /// The account that owns the global database below.
+        account: &'static str,
+        /// The global database's identifier, as a cluster record names it.
+        identifier: &'static str,
+        /// The resource id that global database publishes for itself.
+        resource_id: &'static str,
+    }
+
+    impl DoorRecordState for OneAccountStore {
+        fn snapshot_full_size_in_bytes(&self, _snapshot_arn: &str) -> Option<i64> {
+            None
+        }
+
+        fn global_cluster_resource_id(
+            &self,
+            db_cluster_arn: &str,
+            global_cluster_identifier: &str,
+        ) -> Option<String> {
+            let account = db_cluster_arn.split(':').nth(4)?;
+            (account == self.account && global_cluster_identifier == self.identifier)
+                .then(|| self.resource_id.to_string())
+        }
+    }
+
+    /// The resource-id element a cluster record publishes for a record carrying
+    /// `global_cluster_identifier` and `db_cluster_arn`, read against [`OneAccountStore`].
+    fn published_global_cluster_id(
+        store: &OneAccountStore,
+        db_cluster_arn: Option<&str>,
+        global_cluster_identifier: Option<&str>,
+    ) -> Option<String> {
+        let identity = RecordIdentity {
+            db_cluster_arn: db_cluster_arn.map(str::to_string),
+            global_cluster_identifier: global_cluster_identifier.map(str::to_string),
+            ..RecordIdentity::default()
+        };
+        DoorRecord::DbCluster
+            .published_elements(&identity, RecordScope::Answer, Some(store))
+            .into_iter()
+            .find_map(|element| match element {
+                PublishedElement::Text(schema, value)
+                    if schema.member_name() == Some("GlobalClusterResourceId") =>
+                {
+                    Some(value)
+                }
+                _ => None,
+            })
+    }
+
+    /// RULE: the global database's resource id is published only for a record that names a
+    /// global database AND carries the ARN that scopes the lookup, and only where that scope
+    /// resolves — so a caller-chosen name cannot reach a global database of another account.
+    #[test]
+    fn the_global_database_element_is_published_only_within_the_records_own_scope() {
+        let store = OneAccountStore {
+            account: "000000000000",
+            identifier: "emu-global",
+            resource_id: "cluster-ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        };
+        // Rows differ along what the rule generalises over: the owner's own record, a record
+        // of another account naming the same global database, a record naming no global
+        // database, one naming a global database the store does not hold, and a record with no
+        // ARN to scope the lookup by.
+        for (case, arn, named, expected) in [
+            (
+                "a cluster of the account that owns the global database",
+                Some("arn:aws:rds:us-west-2:000000000000:cluster:emu-member"),
+                Some("emu-global"),
+                Some("cluster-ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+            ),
+            (
+                "a cluster of another account naming the same global database",
+                Some("arn:aws:rds:us-west-2:111111111111:cluster:emu-member"),
+                Some("emu-global"),
+                None,
+            ),
+            (
+                "a cluster that belongs to no global database",
+                Some("arn:aws:rds:us-west-2:000000000000:cluster:emu-member"),
+                None,
+                None,
+            ),
+            (
+                "a cluster naming a global database this store does not hold",
+                Some("arn:aws:rds:us-west-2:000000000000:cluster:emu-member"),
+                Some("emu-other"),
+                None,
+            ),
+            (
+                "a record carrying no ARN to scope the lookup by",
+                None,
+                Some("emu-global"),
+                None,
+            ),
+        ] {
+            let reported = published_global_cluster_id(&store, arn, named);
+            assert_eq!(
+                reported.as_deref(),
+                expected,
+                "case {case:?}: expected the resource id {expected:?}, got {reported:?}"
+            );
+        }
+    }
 
     /// The elements `record` publishes for a record that wrote `written` and reports
     /// `activity_stream_status`, each as (name, text) — the text being what the element's own

@@ -16,10 +16,18 @@
 //! One element that seam publishes is not on the record it is written beside:
 //! `FullSnapshotSizeInBytes` reports the full size of the data a DB CLUSTER SNAPSHOT holds,
 //! which this service measured when the copy was taken and keeps on its own snapshot record
-//! ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::cluster_snapshot_data_bytes`]). So this
-//! module also holds the one READER that seam asks for it through ([`DoorRecords`]): the
+//! ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::cluster_snapshot_data_bytes`]), and
+//! `GlobalClusterResourceId` reports the immutable resource id of the global database a DB
+//! CLUSTER belongs to, which lives on that global database's own record
+//! ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::global_cluster_resource_id`]). So this
+//! module also holds the one READER that seam asks for them through ([`DoorRecords`]): the
 //! serialize seam sees the response alone, and this is how it reaches the store the response
 //! was built from.
+//!
+//! Each read is addressed by what SCOPES it rather than by a name alone: the snapshot by its
+//! ARN, and the global database by the identifier the cluster record names it by beside the ARN
+//! of that cluster, which names the account the record was served for — so a caller-chosen
+//! global-database name resolves only inside its owner's own records.
 
 use std::sync::Arc;
 
@@ -54,5 +62,21 @@ impl<Eng: Send + Sync + 'static> DoorRecordState for DoorRecords<Eng> {
         crate::state::service_state(&*self.engine)?
             .lock()
             .cluster_snapshot_data_bytes(snapshot_arn)
+    }
+
+    fn global_cluster_resource_id(
+        &self,
+        db_cluster_arn: &str,
+        global_cluster_identifier: &str,
+    ) -> Option<String> {
+        // The id the create of that global database minted, read back from the global
+        // database's own record and only for a global database the account that owns the
+        // cluster being reported owns too. A store this engine does not hold, an identifier no
+        // global database of that account was created under, and a cluster ARN this service
+        // does not recognise answer nothing — which leaves the element absent rather than
+        // reporting an id nothing minted or one that belongs to another account.
+        crate::state::service_state(&*self.engine)?
+            .lock()
+            .global_cluster_resource_id(db_cluster_arn, global_cluster_identifier)
     }
 }

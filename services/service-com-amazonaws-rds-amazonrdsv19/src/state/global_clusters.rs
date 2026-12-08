@@ -319,4 +319,35 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     pub fn global_cluster_to_wire(&self, record: &GlobalClusterRecord) -> GlobalCluster {
         record.to_wire(self.global_cluster_writer_endpoint(record))
     }
+
+    /// The immutable resource id the global database `named` publishes for itself
+    /// ([`GlobalClusterRecord::resource_id`]), for a caller reading the record of the DB cluster
+    /// `owner_arn` names — `None` for an identifier this store keeps no global database for, for
+    /// an `owner_arn` that is not an ARN of this service, and for a global database the account
+    /// that cluster belongs to does not own.
+    ///
+    /// A `GlobalClusterIdentifier` is a name the CALLER chose and identifies a global database
+    /// only within one account, so it is resolved INSIDE the scope of the cluster whose record is
+    /// being answered: the cluster's ARN names the account that owns that cluster, the global
+    /// database's own ARN names the account that owns it, and the id is answered only where the
+    /// two are the same account. A name of another account's global database resolves to nothing
+    /// rather than to that account's id.
+    ///
+    /// Read back rather than minted here: the id is the one the create minted and nothing
+    /// changes it, so every answer that reports the global database — its own record, and the
+    /// record of each cluster that belongs to it — reports one value. It is what the front door
+    /// publishes as `GlobalClusterResourceId` on a DB CLUSTER record, a name no view of this
+    /// door models, so the element is written at the shared serialize seam, which addresses the
+    /// global database by the identifier and the owning cluster's ARN the record itself carries
+    /// (`::service_common::rds_front_door_catalog_elements::DoorRecordState`).
+    ///
+    /// A `GlobalClusterIdentifier` is resolved case-insensitively, the way every request that
+    /// names one is, so the key is folded before the lookup.
+    pub fn global_cluster_resource_id(&self, owner_arn: &str, named: &str) -> Option<String> {
+        let owner = parse_rds_resource_arn(owner_arn)?;
+        let record = self.global_clusters.get(&named.to_ascii_lowercase())?;
+        let global_arn = record.arn();
+        let global = parse_rds_resource_arn(&global_arn)?;
+        (global.account == owner.account).then(|| record.resource_id.clone())
+    }
 }

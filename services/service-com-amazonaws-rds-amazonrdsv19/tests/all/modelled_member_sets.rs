@@ -23,10 +23,12 @@
 //! instance, which no model of the door declares on the instance shape and the recorded wire
 //! renders on every instance envelope; on a cluster the analytics flag the recorded wire
 //! renders on every cluster envelope beside the activity-stream state it renders on the record
-//! a cluster READ reports and on no other answer; and on a snapshot the full size of the data
-//! it holds. Each is asserted here in both directions; what the instance's flag reports is
-//! pinned by `db_instance_data_api_endpoint_element.rs` and what the cluster's and the
-//! snapshot's report by `front_door_resource_record_elements.rs`.
+//! a cluster READ reports and on no other answer, and the resource id of the global database a
+//! cluster belongs to, which only a record of a MEMBER cluster carries; and on a snapshot the
+//! full size of the data it holds. Each is asserted here in both directions; what the instance's
+//! flag reports is pinned by `db_instance_data_api_endpoint_element.rs`, what the cluster's and
+//! the snapshot's report by `front_door_resource_record_elements.rs`, and what the
+//! global-database id reports by `cluster_global_database_resource_id_element.rs`.
 //!
 //! The table spans what that rule generalises over: the six shapes whose declared member
 //! set this service projects from its own state or from its reference catalogue
@@ -115,6 +117,12 @@ const FRONT_DOOR_CLUSTER_ELEMENTS: &[&str] = &["DocdbAnalyticsEnabled"];
 /// `ActivityStreamStatus` under its own internal name.
 const FRONT_DOOR_CLUSTER_READ_ELEMENTS: &[&str] = &["DBActivityStreamStatus"];
 
+/// The same, on the cluster record of a cluster that BELONGS to a global database and on no
+/// other: the immutable resource id that global database publishes for itself, which the door
+/// renders beside the modelled `GlobalClusterIdentifier` naming it. What it REPORTS is pinned
+/// by `cluster_global_database_resource_id_element.rs`.
+const FRONT_DOOR_CLUSTER_MEMBER_ELEMENTS: &[&str] = &["GlobalClusterResourceId"];
+
 /// The same, on a DB CLUSTER SNAPSHOT record: the full size of the data the snapshot holds.
 /// What it REPORTS is pinned by `front_door_resource_record_elements.rs`.
 const FRONT_DOOR_SNAPSHOT_ELEMENTS: &[&str] = &["FullSnapshotSizeInBytes"];
@@ -195,10 +203,10 @@ const ORDERABLE_OPTION: MemberSet = MemberSet {
 
 /// `DBCluster`: the cluster envelope every operation that answers with a cluster carries.
 ///
-/// The two names the door publishes on a cluster record rather than the model declaring them
+/// The three names the door publishes on a cluster record rather than the model declaring them
 /// are asserted separately, in both directions ([`FRONT_DOOR_CLUSTER_ELEMENTS`],
-/// [`FRONT_DOOR_CLUSTER_READ_ELEMENTS`]); the undeclared name below is one neither the model
-/// nor the door carries on this shape.
+/// [`FRONT_DOOR_CLUSTER_READ_ELEMENTS`], [`FRONT_DOOR_CLUSTER_MEMBER_ELEMENTS`]); the
+/// undeclared names below are ones neither the model nor the door carries on this shape.
 ///
 /// Source: `smithy_query(query="shape", shape="DBCluster")`.
 const DB_CLUSTER: MemberSet = MemberSet {
@@ -215,7 +223,11 @@ const DB_CLUSTER: MemberSet = MemberSet {
         "StorageEncryptionType",
         "CustomDataGroupPresent",
     ],
-    undeclared: &["GlobalClusterResourceId"],
+    // Names neither the model declares on this shape nor the door publishes on it: the
+    // capability flag an ENGINE VERSION declares, and the input a cluster's create takes for
+    // write forwarding, whose reported members are `GlobalWriteForwardingRequested` and
+    // `GlobalWriteForwardingStatus`.
+    undeclared: &["SupportsGlobalDatabases", "EnableGlobalWriteForwarding"],
 };
 
 /// `DBInstance`: the instance envelope every operation that answers with an instance
@@ -462,6 +474,14 @@ async fn a_cluster_an_instance_and_a_snapshot_name_only_the_members_the_model_de
         false,
         &created,
     );
+    // And this cluster belongs to no global database, so the element that names one is absent
+    // on every record of it.
+    assert_front_door_elements(
+        &format!("{case} (create)"),
+        FRONT_DOOR_CLUSTER_MEMBER_ELEMENTS,
+        false,
+        &created,
+    );
     let ready = cluster_once_available(&router, case, cluster).await;
     assert_member_set(&format!("{case} (describe)"), &DB_CLUSTER, &ready);
     assert_front_door_elements(
@@ -474,6 +494,12 @@ async fn a_cluster_an_instance_and_a_snapshot_name_only_the_members_the_model_de
         &format!("{case} (describe)"),
         FRONT_DOOR_CLUSTER_READ_ELEMENTS,
         true,
+        &ready,
+    );
+    assert_front_door_elements(
+        &format!("{case} (describe)"),
+        FRONT_DOOR_CLUSTER_MEMBER_ELEMENTS,
+        false,
         &ready,
     );
 

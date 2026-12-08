@@ -47,8 +47,9 @@
 use std::time::SystemTime;
 
 use super::{
-    amount, amount_minor, canonical_credit_id, ComAmazonawsBillingAwsbillingState, Credit,
-    CreditAmount, CREDIT_STATUS_DISABLED, MAX_CREDITS, MINOR_UNITS_PER_UNIT,
+    amount, amount_minor, canonical_credit_id, has_room_for_a_token_record,
+    remember_under_token, ComAmazonawsBillingAwsbillingState, Credit, CreditAmount,
+    CREDIT_STATUS_DISABLED, MAX_CREDITS, MINOR_UNITS_PER_UNIT,
 };
 
 /// The fewest minor units one portion of a split may be: "each portion must be
@@ -295,17 +296,11 @@ impl ComAmazonawsBillingAwsbillingState {
     /// refuse it. Read-only, so a handler can refuse BEFORE it splits a credit
     /// it could not then answer a retry for.
     ///
-    /// A token this store already remembers takes the slot it is already using,
-    /// and a request carrying no token is remembered under none, so neither
-    /// needs room.
+    /// The rule is the one every `clientToken` record store of this service
+    /// admits a record under ([`has_room_for_a_token_record`]), applied to this
+    /// store's own ceiling.
     pub fn has_room_for_a_credit_split(&self, client_token: Option<&str>) -> bool {
-        match client_token {
-            Some(token) => {
-                self.credit_splits.contains_key(token)
-                    || self.credit_splits.len() < MAX_CREDIT_SPLITS
-            }
-            None => true,
-        }
+        has_room_for_a_token_record(&self.credit_splits, client_token, MAX_CREDIT_SPLITS)
     }
 
     /// Remember `split` as what the request carrying `client_token` performed,
@@ -316,13 +311,12 @@ impl ComAmazonawsBillingAwsbillingState {
     /// [`Self::has_room_for_a_credit_split`] decides, so a caller that asked it
     /// first is never refused here.
     pub fn record_credit_split(&mut self, client_token: String, split: CreditSplit) -> bool {
-        if !self.credit_splits.contains_key(&client_token)
-            && self.credit_splits.len() >= MAX_CREDIT_SPLITS
-        {
-            return false;
-        }
-        self.credit_splits.insert(client_token, split);
-        true
+        remember_under_token(
+            &mut self.credit_splits,
+            client_token,
+            split,
+            MAX_CREDIT_SPLITS,
+        )
     }
 
     /// The credit at the top of the split family the credit `credit_id` names

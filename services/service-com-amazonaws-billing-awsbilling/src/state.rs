@@ -220,6 +220,12 @@ mod page_size;
 
 pub use page_size::*;
 
+/// The admission rule every `clientToken` record store of this service follows,
+/// and the write that keeps a record under one.
+mod token_records;
+
+pub use token_records::*;
+
 /// Moving a credit to another account of the consolidated billing family, which
 /// `TransferCredit` performs.
 mod credit_transfers;

@@ -22,8 +22,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    same_data_filter_expression, ComAmazonawsBillingAwsbillingState, Expression,
-    MAX_IDEMPOTENCY_TOKENS,
+    remember_under_token, same_data_filter_expression, ComAmazonawsBillingAwsbillingState,
+    Expression, MAX_IDEMPOTENCY_TOKENS,
 };
 
 /// What one completed `CreateBillingView` was asked for, remembered under the
@@ -110,17 +110,19 @@ impl ComAmazonawsBillingAwsbillingState {
     /// [`MAX_IDEMPOTENCY_TOKENS`] — the predicate
     /// [`ComAmazonawsBillingAwsbillingState::has_room_for_another_view`]
     /// decides, so a caller that asked it first is never refused here.
+    ///
+    /// The write itself is the one every `clientToken` record store of this
+    /// service keeps a record by ([`remember_under_token`]).
     pub fn record_billing_view_creation(
         &mut self,
         client_token: String,
         creation: BillingViewCreation,
     ) -> bool {
-        if !self.idempotency_tokens.contains_key(&client_token)
-            && self.idempotency_tokens.len() >= MAX_IDEMPOTENCY_TOKENS
-        {
-            return false;
-        }
-        self.idempotency_tokens.insert(client_token, creation);
-        true
+        remember_under_token(
+            &mut self.idempotency_tokens,
+            client_token,
+            creation,
+            MAX_IDEMPOTENCY_TOKENS,
+        )
     }
 }

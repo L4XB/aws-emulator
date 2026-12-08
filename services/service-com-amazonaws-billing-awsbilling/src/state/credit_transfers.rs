@@ -32,8 +32,9 @@
 //! recognised as the reuse the same doc refuses.
 
 use super::{
-    canonical_credit_id, credit_key_parts, is_sharing_key, ComAmazonawsBillingAwsbillingState,
-    Credit, MAX_CREDITS, CREDIT_PREFERENCE_OPTIONS_FEATURE,
+    canonical_credit_id, credit_key_parts, has_room_for_a_token_record, is_sharing_key,
+    remember_under_token, ComAmazonawsBillingAwsbillingState, Credit, MAX_CREDITS,
+    CREDIT_PREFERENCE_OPTIONS_FEATURE,
 };
 
 /// The `resourceType` the modeled error shapes name a credit by — the resource
@@ -98,17 +99,11 @@ impl ComAmazonawsBillingAwsbillingState {
     /// refuse it. Read-only, so a handler can refuse BEFORE it moves a credit it
     /// could not then answer a retry for.
     ///
-    /// A token this store already remembers takes the slot it is already using,
-    /// and a request carrying no token is remembered under none, so neither
-    /// needs room.
+    /// The rule is the one every `clientToken` record store of this service
+    /// admits a record under ([`has_room_for_a_token_record`]), applied to this
+    /// store's own ceiling.
     pub fn has_room_for_a_credit_transfer(&self, client_token: Option<&str>) -> bool {
-        match client_token {
-            Some(token) => {
-                self.credit_transfers.contains_key(token)
-                    || self.credit_transfers.len() < MAX_CREDIT_TRANSFERS
-            }
-            None => true,
-        }
+        has_room_for_a_token_record(&self.credit_transfers, client_token, MAX_CREDIT_TRANSFERS)
     }
 
     /// Remember `transfer` as what the request carrying `client_token`
@@ -123,13 +118,12 @@ impl ComAmazonawsBillingAwsbillingState {
         client_token: String,
         transfer: CreditTransfer,
     ) -> bool {
-        if !self.credit_transfers.contains_key(&client_token)
-            && self.credit_transfers.len() >= MAX_CREDIT_TRANSFERS
-        {
-            return false;
-        }
-        self.credit_transfers.insert(client_token, transfer);
-        true
+        remember_under_token(
+            &mut self.credit_transfers,
+            client_token,
+            transfer,
+            MAX_CREDIT_TRANSFERS,
+        )
     }
 
     /// Move the credit `credit_id` names to `destination_account_id`, and hand

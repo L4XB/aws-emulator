@@ -3065,6 +3065,13 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // an ingest configuration or a storage configuration, so a declaration stating
             // another name asks for a different resource.)
             | IVS_STAGE
+            // Either Amazon IVS CHAT resource is in that same position: `UpdateRoom` takes a
+            // room's `identifier` — the ARN that service minted — together with a new `name`,
+            // and `UpdateLoggingConfiguration` takes a configuration's `identifier` with a new
+            // `name` of its own, each resource being identified by that ARN rather than by
+            // what it is called — so renaming one is a modification of it, not a recreation.
+            | IVSCHAT_ROOM
+            | IVSCHAT_LOGGING_CONFIGURATION
             // An Amazon AppIntegrations DATA INTEGRATION is in that same position:
             // `UpdateDataIntegration` takes the `Identifier` of the integration — the id that
             // service minted, or the ARN built around it — together with a new `Name`, the
@@ -3556,6 +3563,11 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     IVS_STAGE,
     IVS_INGEST_CONFIGURATION,
     IVS_STORAGE_CONFIGURATION,
+    // The two Amazon IVS Chat types: each publishes the ARN that service minted for the
+    // resource and the identifier inside it, and a logging configuration the `State` that
+    // service reports it in beside them.
+    IVSCHAT_ROOM,
+    IVSCHAT_LOGGING_CONFIGURATION,
     // The three NAMED AWS Elemental MediaPackage v2 types: each publishes the ARN its own
     // hierarchy of names makes, beside the read-only values that service decides for the
     // resource. (The two POLICY types publish none and so are not here: the names the policy

@@ -713,6 +713,13 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         IVS_STAGE => IVS_STAGE_ATTRIBUTES,
         IVS_INGEST_CONFIGURATION => IVS_INGEST_CONFIGURATION_ATTRIBUTES,
         IVS_STORAGE_CONFIGURATION => IVS_STORAGE_CONFIGURATION_ATTRIBUTES,
+        // Either Amazon IVS Chat resource publishes the ARN that service minted and the
+        // identifier inside it, which are the return values these naming rules compute a
+        // stand-in for before the resource exists; a logging configuration's `State` stands
+        // beside them, being that service's own and reaching the resource off its report of
+        // the configuration rather than from here.
+        IVSCHAT_ROOM => IVSCHAT_ROOM_ATTRIBUTES,
+        IVSCHAT_LOGGING_CONFIGURATION => IVSCHAT_LOGGING_CONFIGURATION_ATTRIBUTES,
         // Each of the three NAMED AWS Elemental MediaPackage v2 types publishes the ARN these
         // naming rules compose from the hierarchy of names the declaration states, beside the
         // read-only values that service decides — the two instants it keeps for the resource
@@ -1827,6 +1834,15 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         || resource_type == IVS_STAGE
         || resource_type == IVS_INGEST_CONFIGURATION
         || resource_type == IVS_STORAGE_CONFIGURATION
+        // The two AMAZON IVS CHAT types are two more: neither create takes an ARN or an id for
+        // the resource — a template declares a room's message limits and review handler and a
+        // logging configuration's destination — and each create answers the ARN that service
+        // minted (a `RoomArn`, a `LoggingConfigurationArn`) with the id inside it. That ARN is
+        // what the type's `Ref` returns and the `identifier` every later call of that service
+        // on the resource takes, so no name CloudFormation decides is the identity and the one
+        // in force is what that service answered.
+        || resource_type == IVSCHAT_ROOM
+        || resource_type == IVSCHAT_LOGGING_CONFIGURATION
         // The two Amazon VPC LATTICE types are two more: `CreateServiceNetwork` takes the
         // network's name and answers the `sn-` id it drew with the ARN built around it, and
         // `CreateAccessLogSubscription` takes no identifier at all and answers the `als-` id

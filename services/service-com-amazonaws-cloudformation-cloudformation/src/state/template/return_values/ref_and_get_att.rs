@@ -23,6 +23,15 @@ use value_helpers::*;
 mod transit_gateway;
 /// The three Amazon VPC IPAM rows, carried in a file of their own for the same reason.
 mod ipam;
+/// The two Amazon IVS Chat rows — the chat room and the logging configuration — carried in a
+/// file of their own for the same reason.
+mod ivschat_resources;
+/// The five Amazon IVS real-time (stages) rows, carried in a file of their own for the same
+/// reason.
+mod ivs_realtime;
+/// The three NAMED AWS Elemental MediaPackage v2 rows, carried in a file of their own for the
+/// same reason.
+mod mediapackagev2_rows;
 /// The six Amazon GameLift Servers game-hosting ESTATE rows, carried in a file of their own
 /// for the same reason.
 mod gamelift_estate;
@@ -2855,97 +2864,35 @@ pub(crate) fn return_values(
             (resource_id, attributes)
         }
         // The Amazon IVS real-time (stages) control plane: the five resources the
-        // `AWS::IVS::*` real-time types declare. Each type's `Ref` returns the ARN that
-        // service minted (its primary identifier) and `Fn::GetAtt` reads that ARN as `Arn`.
-        // The ARNs are that service's own — none of its creates takes one, and each answers
-        // the ARN it drew — so the values here are STAND-INS of those forms, which
-        // `super::provisioning` re-points at what the create really answered
-        // ([`super::provisioner::Provisioner::IvsRealTimeResource`]). The read-only values
-        // the owning service decides — a public key's `Fingerprint`, a stage's
-        // `ActiveSessionId`, an ingest configuration's `ParticipantId`, `State` and
-        // `StreamKey` — are not computed here: each reaches the resource off that service's
-        // own report of it.
+        // `AWS::IVS::*` real-time types declare, whose rows live beside each other
+        // ([`ivs_realtime`]) rather than inline here.
         IVS_ENCODER_CONFIGURATION
         | IVS_PUBLIC_KEY
         | IVS_STAGE
         | IVS_INGEST_CONFIGURATION
         | IVS_STORAGE_CONFIGURATION => {
-            let (salt, path, service_assigned): (&str, &str, &[&str]) = match resource_type {
-                IVS_ENCODER_CONFIGURATION => (
-                    IVS_ENCODER_CONFIGURATION_ID_SALT,
-                    IVS_ENCODER_CONFIGURATION_PATH,
-                    &[],
-                ),
-                IVS_PUBLIC_KEY => (IVS_PUBLIC_KEY_ID_SALT, IVS_PUBLIC_KEY_PATH, &["Fingerprint"]),
-                IVS_STAGE => (IVS_STAGE_ID_SALT, IVS_STAGE_PATH, &["ActiveSessionId"]),
-                IVS_INGEST_CONFIGURATION => (
-                    IVS_INGEST_CONFIGURATION_ID_SALT,
-                    IVS_INGEST_CONFIGURATION_PATH,
-                    &["ParticipantId", "State", "StreamKey"],
-                ),
-                // The one remaining arm of the five this branch is reached for.
-                _ => (
-                    IVS_STORAGE_CONFIGURATION_ID_SALT,
-                    IVS_STORAGE_CONFIGURATION_PATH,
-                    &[],
-                ),
-            };
-            let resource_id =
-                derived_digits(salt, name, IVS_ID_CHARACTERS, Alphabet::Lower);
-            let arn = ::emulator_server::emulator_arn(
-                IVS_ARN_NAMESPACE,
-                region,
-                &format!("{path}/{resource_id}"),
-            );
-            attributes.insert("Arn".to_string(), arn.clone());
-            for attribute in service_assigned {
-                attributes.insert(
-                    (*attribute).to_string(),
-                    service_assigned_document(name, attribute),
-                );
-            }
-            (arn, attributes)
+            ivs_realtime::ivs_realtime_return_values(resource_type, region, name, attributes)
+        }
+        // The Amazon IVS CHAT control plane: the chat room and the logging configuration the
+        // two `AWS::IVSChat::*` types declare, whose rows live beside each other
+        // ([`ivschat_resources`]) rather than inline here.
+        IVSCHAT_ROOM | IVSCHAT_LOGGING_CONFIGURATION => {
+            ivschat_resources::ivschat_return_values(resource_type, region, name, attributes)
         }
         // AWS Elemental MediaPackage v2: the channel group, the channel and the origin endpoint
-        // the three NAMED `AWS::MediaPackageV2::*` types declare. Each type's `Ref` returns the
-        // resource's ARN (its primary identifier) and `Fn::GetAtt` reads that ARN as `Arn`.
-        //
-        // The ARN is COMPUTED rather than a stand-in: every ARN of that service is the
-        // hierarchy of names the declaration states, under this account and the stack's Region
-        // (`channelGroup/<group>/channel/<channel>/originEndpoint/<endpoint>`), so this is the
-        // ARN its own create answers with. The read-only values that service decides — the two
-        // instants it keeps for the resource, and a channel group's `EgressDomain` — are not
-        // computed here: each reaches the resource off that service's own answer
-        // ([`super::provisioner::Provisioner::MediaPackageV2Resource`]).
-        //
-        // (The two POLICY types have no arm: a policy is the document ON one of those
-        // resources, so its identity is the names its call addresses it by
-        // ([`composite_identity_properties`]) and it publishes no attribute.)
+        // the three NAMED `AWS::MediaPackageV2::*` types declare, whose rows live beside each
+        // other ([`mediapackagev2_rows`]) rather than inline here.
         MEDIAPACKAGEV2_CHANNEL_GROUP
         | MEDIAPACKAGEV2_CHANNEL
-        | MEDIAPACKAGEV2_ORIGIN_ENDPOINT => {
-            let arn = ::emulator_server::emulator_arn(
-                mediapackagev2::MEDIAPACKAGEV2_SIGNING_NAME,
-                region,
-                &mediapackagev2_arn_path(resource_type, properties, name, scope, budget),
-            );
-            attributes.insert("Arn".to_string(), arn.clone());
-            // The two instants that service keeps for every resource, and the egress domain it
-            // announces a channel group under: each is its own and reaches the resource off its
-            // answer rather than from here.
-            let service_assigned: &[&str] = if resource_type == MEDIAPACKAGEV2_CHANNEL_GROUP {
-                &["CreatedAt", "EgressDomain", "ModifiedAt"]
-            } else {
-                &["CreatedAt", "ModifiedAt"]
-            };
-            for attribute in service_assigned {
-                attributes.insert(
-                    (*attribute).to_string(),
-                    service_assigned_document(name, attribute),
-                );
-            }
-            (arn, attributes)
-        }
+        | MEDIAPACKAGEV2_ORIGIN_ENDPOINT => mediapackagev2_rows::mediapackagev2_return_values(
+            resource_type,
+            properties,
+            region,
+            name,
+            scope,
+            budget,
+            attributes,
+        ),
         // AWS Direct Connect's own control plane: the gateway an
         // `AWS::DirectConnect::DirectConnectGateway` declares and the group an
         // `AWS::DirectConnect::ResiliencyGroup` declares. Either type's `Ref` returns the

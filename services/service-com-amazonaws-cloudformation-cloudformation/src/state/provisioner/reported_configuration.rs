@@ -1070,6 +1070,18 @@ impl Provisioner {
                 ))
                 .await
             }
+            // That service's own read of the chat resource this physical id names — its
+            // `GetRoom` or `GetLoggingConfiguration`. Boxed, as the arms that reach a service
+            // through another of this emulator's own are.
+            Self::IvsChatResource(resource_kind) => {
+                Box::pin(describe_ivschat_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // That service's own read of the MediaPackage v2 resource the declaration
             // addresses — its `Get…` of the one kind the declaration is, by the hierarchy of
             // names every call about one takes. Boxed, as the arms that reach a service through

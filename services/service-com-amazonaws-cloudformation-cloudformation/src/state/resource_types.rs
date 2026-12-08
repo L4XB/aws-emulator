@@ -173,6 +173,7 @@ use super::template::{
     IOTSITEWISE_ASSET_MODEL,
     IVS_ENCODER_CONFIGURATION, IVS_INGEST_CONFIGURATION, IVS_PUBLIC_KEY, IVS_STAGE,
     IVS_STORAGE_CONFIGURATION,
+    IVSCHAT_LOGGING_CONFIGURATION, IVSCHAT_ROOM,
     KINESIS_CHANNEL, KINESIS_RESOURCE_POLICY, KINESIS_STREAM_CONSUMER,
     KINESISVIDEO_SIGNALING_CHANNEL, KINESISVIDEO_STREAM,
     LOCATION_API_KEY, LOCATION_GEOFENCE_COLLECTION, LOCATION_MAP, LOCATION_PLACE_INDEX,
@@ -1003,6 +1004,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     IVS_STAGE,
     IVS_INGEST_CONFIGURATION,
     IVS_STORAGE_CONFIGURATION,
+    // Amazon IVS Chat. The chat room and the logging configuration chat activity is written
+    // to are each created in the owning service (`super::provisioner`), which publishes its
+    // resource types under the `IVSChat` namespace its model's own
+    // `awsService.cloudFormationName` fixes.
+    IVSCHAT_ROOM,
+    IVSCHAT_LOGGING_CONFIGURATION,
     // Amazon Kendra
     "AWS::Kendra::DataSource",
     "AWS::Kendra::Faq",

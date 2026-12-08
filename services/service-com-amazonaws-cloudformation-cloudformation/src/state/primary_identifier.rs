@@ -250,6 +250,12 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         | IVS_STAGE
         | IVS_INGEST_CONFIGURATION
         | IVS_STORAGE_CONFIGURATION => "Arn",
+        // Either Amazon IVS Chat resource is identified by the ARN that service minted for it
+        // ("Ref returns the Arn") — the `identifier` every later call of that service on the
+        // resource takes. A resource's own `Name`, where its declaration states one, is only
+        // what the resource is called ("the value does not need to be unique"), and no call of
+        // that service addresses one by it.
+        IVSCHAT_ROOM | IVSCHAT_LOGGING_CONFIGURATION => "Arn",
         // The two Amazon VPC Lattice types, each identified by the ARN that service minted for
         // the resource ("Ref returns the ARN") — one of the two forms every call of that
         // service on the resource takes as its identifier. A network's own `Name` is only what

@@ -168,6 +168,24 @@ pub const IVS_MIN_VIDEO_RESOLUTION: i64 = 2;
 /// See [`IVS_MIN_VIDEO_BITRATE`].
 pub const IVS_MAX_VIDEO_RESOLUTION: i64 = 1_920;
 
+/// The bounds the `AWS::IVSChat::Room` schema admits its two message limits in.
+///
+/// Source: the `Minimum`/`Maximum` that type's entry in the "AWS resource and property types
+/// reference" publishes for each property, which are the bounds the owning service states on
+/// the members they are passed to — `CreateRoom$maximumMessageLength` ("Maximum number of
+/// characters in a single message", `@range 1..500`) and
+/// `CreateRoom$maximumMessageRatePerSecond` ("Maximum number of messages per second that can
+/// be sent to the room (by all clients)", `@range 1..100`), from
+/// `smithy_query(query="operation", operation="CreateRoom")` of the ivschat model — and which
+/// that type's registry schema carries as its `minimum`/`maximum`.
+pub const IVSCHAT_ROOM_MIN_MESSAGE_LENGTH: i64 = 1;
+/// See [`IVSCHAT_ROOM_MIN_MESSAGE_LENGTH`].
+pub const IVSCHAT_ROOM_MAX_MESSAGE_LENGTH: i64 = 500;
+/// See [`IVSCHAT_ROOM_MIN_MESSAGE_LENGTH`].
+pub const IVSCHAT_ROOM_MIN_MESSAGE_RATE_PER_SECOND: i64 = 1;
+/// See [`IVSCHAT_ROOM_MIN_MESSAGE_LENGTH`].
+pub const IVSCHAT_ROOM_MAX_MESSAGE_RATE_PER_SECOND: i64 = 100;
+
 /// The bounds the `AWS::S3Tables::Table` schema admits a `Compaction`'s `TargetFileSizeMB` in.
 ///
 /// Source: the `Minimum`/`Maximum` that type's entry in the "AWS resource and property types
@@ -258,6 +276,20 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["Video", "Width"],
         minimum: Some(IVS_MIN_VIDEO_RESOLUTION),
         maximum: Some(IVS_MAX_VIDEO_RESOLUTION),
+    },
+    // The two bounded properties of an `AWS::IVSChat::Room`: how long one message may be, and
+    // how many messages a second every client of the room may send between them.
+    RangedProperty {
+        resource_type: crate::state::template::IVSCHAT_ROOM,
+        property: &["MaximumMessageLength"],
+        minimum: Some(IVSCHAT_ROOM_MIN_MESSAGE_LENGTH),
+        maximum: Some(IVSCHAT_ROOM_MAX_MESSAGE_LENGTH),
+    },
+    RangedProperty {
+        resource_type: crate::state::template::IVSCHAT_ROOM,
+        property: &["MaximumMessageRatePerSecond"],
+        minimum: Some(IVSCHAT_ROOM_MIN_MESSAGE_RATE_PER_SECOND),
+        maximum: Some(IVSCHAT_ROOM_MAX_MESSAGE_RATE_PER_SECOND),
     },
     // The two bounded properties of an `AWS::Kinesis::Stream`: the window its records stay
     // readable for, and how many shards the stream is opened with.

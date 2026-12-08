@@ -1756,6 +1756,14 @@ pub(super) enum Provisioner {
     /// the resource takes. Each value names which of the five the declaration is, so the one
     /// set of arms serves them all ([`ivs_realtime`]).
     IvsRealTimeResource(ivs_realtime::Resource),
+    /// The two `AWS::IVSChat::*` resources the Amazon IVS Chat control plane makes: the chat
+    /// room `CreateRoom` makes and the logging configuration `CreateLoggingConfiguration`
+    /// records chat activity to, each changed by that service's own `Update…` and removed by
+    /// its own `Delete…`. Either carries the ARN that service MINTED, read off the create's
+    /// own answer, which is the identity a `Ref` resolves to and the `identifier` every later
+    /// call on the resource takes. Each value names which of the two the declaration is, so the
+    /// one set of arms serves both ([`ivschat_resources`]).
+    IvsChatResource(ivschat_resources::Resource),
     /// The five `AWS::MediaPackageV2::*` resources the AWS Elemental MediaPackage v2
     /// live-video control plane makes: the channel group `CreateChannelGroup` makes, the
     /// channel `CreateChannel` makes inside one group, the IAM policy `PutChannelPolicy`
@@ -3422,6 +3430,18 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Each delete addresses the chat resource by the ARN that service minted for it,
+            // which is this resource's physical id. Boxed, as the arms that reach a service
+            // through another of this emulator's own are.
+            Self::IvsChatResource(resource_kind) => {
+                Box::pin(delete_ivschat_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Each delete addresses the MediaPackage v2 resource by the HIERARCHY of names its
             // declaration carries, which is what every call of that service on one takes — a
             // policy included, since a policy is the document on a channel or on an endpoint
@@ -4084,6 +4104,10 @@ pub(in crate::state) mod ses_v2_resources;
 /// control plane. Visible to the rest of this service's state because this family's own
 /// resource-type names and the identity of the service they call live beside those arms.
 pub(in crate::state) mod ivs_realtime;
+/// The Amazon IVS CHAT arms: the two `AWS::IVSChat::*` resources of that control plane.
+/// Visible to the rest of this service's state because this family's own resource-type names
+/// and the identity of the service they call live beside those arms.
+pub(in crate::state) mod ivschat_resources;
 /// The AWS Elemental MediaPackage v2 arms: the five `AWS::MediaPackageV2::*` resources of
 /// that live-video control plane. Visible to the rest of this service's state because this
 /// family's own resource-type names, the properties that address one of its resources and the
@@ -4374,6 +4398,7 @@ use ses_email_identities::*;
 use ses_mail_manager::*;
 use ses_v2_resources::*;
 use ivs_realtime::*;
+use ivschat_resources::*;
 use mediapackagev2_resources::*;
 use xray_groups::*;
 use route53_policies::*;

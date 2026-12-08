@@ -763,6 +763,22 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `UpdateRoom` takes a room's `identifier` — the ARN that service minted — with a
+            // new name, message limits, review handler and logging configurations, and
+            // `UpdateLoggingConfiguration` takes a configuration's `identifier` with a new name
+            // and destination — so a changed declaration of either reaches the resource rather
+            // than replacing it. Boxed, as the arms that reach a service through another of
+            // this emulator's own are.
+            Self::IvsChatResource(resource_kind) => {
+                Box::pin(update_ivschat_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                ))
+                .await
+            }
             // `UpdateChannelGroup` changes a group's description, `UpdateChannel` a channel's
             // description and its CMAF-only configurations, and `UpdateOriginEndpoint` the
             // whole packaging configuration of an endpoint — and either POLICY is re-put by the

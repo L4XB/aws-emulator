@@ -3607,6 +3607,53 @@ pub(super) const IVS_INGEST_CONFIGURATION_ATTRIBUTES: &[&str] =
     &["Arn", "ParticipantId", "State", "StreamKey"];
 pub(super) const IVS_STORAGE_CONFIGURATION_ATTRIBUTES: &[&str] = &["Arn"];
 
+/// The two resource types the Amazon Interactive Video Service CHAT control plane publishes,
+/// which a template declares under the `IVSChat` namespace that model's own
+/// `awsService.cloudFormationName` fixes:
+///
+/// * a ROOM — the chat room `CreateRoom` makes, "a room that allows clients to connect and
+///   pass messages". "Ref returns the Room ARN", and `Fn::GetAtt` reads `Arn` and `Id`;
+/// * a LOGGING CONFIGURATION — the destination `CreateLoggingConfiguration` records chat
+///   activity to. "Ref returns the LoggingConfiguration ARN", and `Fn::GetAtt` reads `Arn`,
+///   `Id` and the `State` that service reports the configuration in.
+///
+/// Both identities are MINTED by the owning service — neither create takes an ARN or an id,
+/// and each answers the ARN it drew with the id inside it — so
+/// [`identity_is_service_assigned`] names both and the values these naming rules compute for
+/// one are only stand-ins until its create has answered.
+pub const IVSCHAT_ROOM: &str = "AWS::IVSChat::Room";
+pub const IVSCHAT_LOGGING_CONFIGURATION: &str = "AWS::IVSChat::LoggingConfiguration";
+
+/// That service's ARN namespace, which its model carries as `awsService.arnNamespace`
+/// (`ivschat`) and both resources' ARNs are named under.
+pub(super) const IVSCHAT_ARN_NAMESPACE: &str = "ivschat";
+
+/// The resource path each of those ARNs carries before the identifier that service minted.
+///
+/// Source: each resource's own ARN pattern in that model — `RoomArn`
+/// (`^arn:aws:ivschat:[a-z0-9-]+:[0-9]+:room/[a-zA-Z0-9-]+$`) and `LoggingConfigurationArn`
+/// (`^arn:aws:ivschat:[a-z0-9-]+:[0-9]+:logging-configuration/[a-zA-Z0-9-]+$`) — which fix
+/// the segment before the id.
+pub(super) const IVSCHAT_ROOM_PATH: &str = "room";
+pub(super) const IVSCHAT_LOGGING_CONFIGURATION_PATH: &str = "logging-configuration";
+
+/// How many characters the identifier inside one of those ARNs carries, and the salt that
+/// keeps the two labels of one resource distinct.
+///
+/// Both `RoomID` and `LoggingConfigurationID` are modelled `length(min: 12, max: 12)` over
+/// `^[a-zA-Z0-9]+$`, so a STAND-IN computed before the create has the same form the create's
+/// own answer will.
+pub(super) const IVSCHAT_ID_CHARACTERS: usize = 12;
+pub(super) const IVSCHAT_ROOM_ID_SALT: &str = "ivschat/room";
+pub(super) const IVSCHAT_LOGGING_CONFIGURATION_ID_SALT: &str = "ivschat/logging-configuration";
+
+/// Every `Fn::GetAtt` attribute either type publishes, in the sorted order a resource's own
+/// attribute map holds them in: the ARN that service minted and the identifier inside it,
+/// plus — for a LOGGING CONFIGURATION — the `State` that service reports the configuration
+/// in, which is its own and is not computed here.
+pub(super) const IVSCHAT_ROOM_ATTRIBUTES: &[&str] = &["Arn", "Id"];
+pub(super) const IVSCHAT_LOGGING_CONFIGURATION_ATTRIBUTES: &[&str] = &["Arn", "Id", "State"];
+
 /// The five resource types the AWS Elemental MediaPackage v2 live-video control plane
 /// publishes, which a template declares under the `MediaPackageV2` namespace that model's own
 /// `sdkId` fixes:

@@ -484,6 +484,9 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
                     .map(Provisioner::IvsRealTimeResource)
             })
             .or_else(|| {
+                ivschat_provisioner_for(resource_type).map(Provisioner::IvsChatResource)
+            })
+            .or_else(|| {
                 mediapackagev2_provisioner_for(resource_type)
                     .map(Provisioner::MediaPackageV2Resource)
             })

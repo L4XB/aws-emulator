@@ -61,6 +61,19 @@ pub const BATCH_STATUS_FAILED: &str = "FAILED";
 /// same enum.
 pub const BATCH_STATUS_PROCESSED: &str = "PROCESSED";
 
+/// The `BatchStatus` a batch carries from the moment a runs-delete is accepted until the
+/// clock has carried it out, from the same enum: the batch's runs are on their way out.
+pub const BATCH_STATUS_RUNS_DELETING: &str = "RUNS_DELETING";
+
+/// The `BatchStatus` the clock owes a `RUNS_DELETING` batch whose every run delete was
+/// taken, from the same enum: "RUNS_DELETED (runs deleted)".
+pub const BATCH_STATUS_RUNS_DELETED: &str = "RUNS_DELETED";
+
+/// The `BatchStatus` the clock owes a `RUNS_DELETING` batch some of whose run deletes were
+/// not taken, from the same enum: "RUNS_DELETE_FAILED (run deletion failed for some or all
+/// runs)".
+pub const BATCH_STATUS_RUNS_DELETE_FAILED: &str = "RUNS_DELETE_FAILED";
+
 /// The IN-FLIGHT `BatchStatus` sequence a batch walks after a start, in the order the clock
 /// advances it through them. The step after the last of these is owed by the batch's RUNS
 /// rather than by a span: a batch rests in [`BATCH_STATUS_PROCESSED`] once every run it
@@ -76,15 +89,14 @@ pub const BATCH_STATUS_SEQUENCE: &[&str] = &[
 ///
 /// Exactly the states `DeleteBatch` documents as terminal: "DeleteBatch requires the batch
 /// to be in a terminal state: PROCESSED, FAILED, CANCELLED, RUNS_DELETE_FAILED, or
-/// RUNS_DELETED." The two `RUNS_DELETE*` values belong to the runs-delete path
-/// (`DeleteRunBatch`), which is still a 501 in this crate, so no batch here reaches them
-/// yet.
+/// RUNS_DELETED." The two `RUNS_DELETE*` values are where the runs-delete path
+/// (`DeleteRunBatch`) leaves a batch once it has carried its run deletes out.
 pub const TERMINAL_BATCH_STATUSES: &[&str] = &[
     BATCH_STATUS_CANCELLED,
     BATCH_STATUS_FAILED,
     BATCH_STATUS_PROCESSED,
-    "RUNS_DELETED",
-    "RUNS_DELETE_FAILED",
+    BATCH_STATUS_RUNS_DELETED,
+    BATCH_STATUS_RUNS_DELETE_FAILED,
 ];
 
 /// The `BatchStatus` values `CancelRunBatch` admits.
@@ -103,8 +115,8 @@ pub const CANCELLABLE_BATCH_STATUSES: &[&str] = &[
 /// The `BatchStatus` values `DeleteRunBatch` admits.
 ///
 /// From that operation's own documentation: "Delete is only allowed on batches in PROCESSED
-/// or CANCELLED state." Stated here beside the other two state rules of this resource; the
-/// runs-delete path itself is still a 501 in this crate.
+/// or CANCELLED state." A batch in any other state is refused with
+/// [`batch_runs_not_deletable_message`].
 pub const RUNS_DELETABLE_BATCH_STATUSES: &[&str] =
     &[BATCH_STATUS_PROCESSED, BATCH_STATUS_CANCELLED];
 
@@ -123,6 +135,15 @@ pub const SUBMISSION_STATUS_CANCEL_SUCCESS: &str = "CANCEL_SUCCESS";
 /// The `SubmissionStatus` of a run the batch's cancel could not stop — one that had already
 /// stopped, or whose record a delete has taken away — from the same enum.
 pub const SUBMISSION_STATUS_CANCEL_FAILED: &str = "CANCEL_FAILED";
+
+/// The `SubmissionStatus` of a run whose delete the batch's runs-delete carried out, from
+/// the same enum.
+pub const SUBMISSION_STATUS_DELETE_SUCCESS: &str = "DELETE_SUCCESS";
+
+/// The `SubmissionStatus` of a run the batch's runs-delete could not take away — one no run
+/// was ever started for, one whose record is already gone, or one still in flight, which
+/// `DeleteRun` itself refuses — from the same enum.
+pub const SUBMISSION_STATUS_DELETE_FAILED: &str = "DELETE_FAILED";
 
 /// The `submissionFailureReason` category of a run the batch could not start because this
 /// emulator already holds [`MAX_RUNS`] runs: the submission met a quota, which is the
@@ -167,28 +188,36 @@ pub fn batch_not_found_message(batch_id: &str) -> String {
 /// settled — so what the cancel asks for is either not yet possible, in flight, or already
 /// true of it.
 ///
-/// The variable parts are the id the REQUEST carried and the status the batch holds; the
-/// fixed part states the rule that was not satisfied, which `CancelRunBatch` documents as
-/// "Cancel is only allowed on batches in PENDING, SUBMITTING, or INPROGRESS state".
+/// The sentence names the condition that was not met and nothing else: the subject is the
+/// `Batch` the modelled `BatchId` names, and the only variable parts are the id the REQUEST
+/// carried and the status the batch holds in this emulator's state. The set of states the
+/// operation admits is the rule, not part of the refusal, so it stays out of the sentence —
+/// a caller reads WHICH state blocked the cancel and classifies the refusal on that.
 pub fn batch_not_cancellable_message(batch_id: &str, status: &str) -> String {
-    format!(
-        "Run batch {batch_id} is in status {status}; cancel is only allowed on batches in \
-         PENDING, SUBMITTING, or INPROGRESS state"
-    )
+    format!("Batch {batch_id} cannot be cancelled as the status is {status}")
 }
 
 /// What `DeleteBatch` answers when the batch it names is still live: it is still being set
 /// up, still submitting runs, still running them or still winding down, so its record is not
 /// reclaimable yet.
 ///
-/// The variable parts are the same two, and the fixed part states the rule `DeleteBatch`
-/// documents: "DeleteBatch requires the batch to be in a terminal state: PROCESSED, FAILED,
-/// CANCELLED, RUNS_DELETE_FAILED, or RUNS_DELETED."
+/// Worded the same way as [`batch_not_cancellable_message`]: the variable parts are the id
+/// the REQUEST carried and the live status from state, and the list of terminal states the
+/// operation requires stays out of the sentence.
 pub fn batch_not_deletable_message(batch_id: &str, status: &str) -> String {
-    format!(
-        "Run batch {batch_id} is in status {status}; delete requires the batch to be in a \
-         terminal state: PROCESSED, FAILED, CANCELLED, RUNS_DELETE_FAILED, or RUNS_DELETED"
-    )
+    format!("Cannot delete batch {batch_id} while {status}")
+}
+
+/// What `DeleteRunBatch` answers when the batch it names is in no state that admits a delete
+/// of its RUNS: the runs are still in flight, or a cancel or delete is already in flight for
+/// the batch.
+///
+/// The same shape as the two guards above, about the other resource this operation acts on:
+/// the subject is the RUNS in the batch, the variable parts are the id the REQUEST carried
+/// and the batch status read from state, and the states the operation admits stay out of the
+/// sentence.
+pub fn batch_runs_not_deletable_message(batch_id: &str, status: &str) -> String {
+    format!("Runs in batch {batch_id} cannot be deleted while batch status is {status}")
 }
 
 /// Whether `status` is one a batch rests in once nothing further is owed to it, from
@@ -226,6 +255,9 @@ pub struct BatchRunEntry {
     /// start outcome rather than replacing it, so a cancelled batch still reports how many
     /// of its runs it had managed to start.
     pub cancel_status: Option<String>,
+    /// How the DELETE submission went, once a runs-delete reached this entry. Kept beside
+    /// the earlier outcomes for the same reason.
+    pub delete_status: Option<String>,
     pub submission_failure_reason: Option<String>,
     pub submission_failure_message: Option<String>,
 }
@@ -240,6 +272,7 @@ impl BatchRunEntry {
             run_arn: Some(run.arn.clone()),
             start_status: SUBMISSION_STATUS_SUCCESS.to_string(),
             cancel_status: None,
+            delete_status: None,
             submission_failure_reason: None,
             submission_failure_message: None,
         }
@@ -255,15 +288,20 @@ impl BatchRunEntry {
             run_arn: None,
             start_status: SUBMISSION_STATUS_FAILED.to_string(),
             cancel_status: None,
+            delete_status: None,
             submission_failure_reason: Some(reason.to_string()),
             submission_failure_message: Some(single_line(&message)),
         }
     }
 
-    /// The `SubmissionStatus` this entry reports: the cancel outcome once a cancel reached
-    /// it, else the start outcome.
+    /// The `SubmissionStatus` this entry reports: the LAST submission that reached it — the
+    /// delete outcome once a runs-delete reached it, else the cancel outcome, else the start
+    /// outcome.
     pub fn submission_status(&self) -> &str {
-        self.cancel_status.as_deref().unwrap_or(&self.start_status)
+        self.delete_status
+            .as_deref()
+            .or(self.cancel_status.as_deref())
+            .unwrap_or(&self.start_status)
     }
 
     /// Whether this entry's run was started.
@@ -339,6 +377,13 @@ impl RunBatch {
         self.is_terminal()
     }
 
+    /// Whether a delete of this batch's RUNS can be taken, from
+    /// [`RUNS_DELETABLE_BATCH_STATUSES`]: "Delete is only allowed on batches in PROCESSED or
+    /// CANCELLED state."
+    pub fn runs_deletable(&self) -> bool {
+        RUNS_DELETABLE_BATCH_STATUSES.contains(&self.status.as_str())
+    }
+
     /// Arm the clock for the next step of [`BATCH_STATUS_SEQUENCE`], one
     /// [`TRANSITION_DELAY`] after `from_ms`.
     pub fn arm(&mut self, from_ms: i64) {
@@ -349,9 +394,8 @@ impl RunBatch {
     ///
     /// Every count is read off the entries and the plan, so the summary is what the batch
     /// really did: the runs it started, the ones it could not start, the ones it has not
-    /// submitted yet, and the cancels its own cancel carried out. The DELETE counts belong to
-    /// the runs-delete path (`DeleteRunBatch`), which this crate does not serve yet, so
-    /// nothing has submitted a delete and neither count is reported.
+    /// submitted yet, and the cancels and run deletes its own cancel and runs-delete carried
+    /// out. A kind of submission nothing has made yet is reported by neither of its counts.
     pub fn submission_summary(&self) -> SubmissionSummary {
         let mut summary = SubmissionSummary {
             successful_start_submission_count: Some(0),
@@ -381,6 +425,28 @@ impl RunBatch {
             if let Some(cancelled) = cancelled {
                 *cancelled = Some(cancelled.unwrap_or(0).saturating_add(1));
             }
+            let deleted = match entry.delete_status.as_deref() {
+                Some(SUBMISSION_STATUS_DELETE_SUCCESS) => {
+                    Some(&mut summary.successful_delete_submission_count)
+                }
+                Some(SUBMISSION_STATUS_DELETE_FAILED) => {
+                    Some(&mut summary.failed_delete_submission_count)
+                }
+                _ => None,
+            };
+            if let Some(deleted) = deleted {
+                *deleted = Some(deleted.unwrap_or(0).saturating_add(1));
+            }
+        }
+        // Both DELETE counts are reported from the moment a runs-delete has reached this
+        // batch, the way the start and cancel counts are reported from the start: a count of
+        // zero is what the batch did, while no count at all says nothing has submitted a
+        // delete of its runs yet.
+        if self.entries.iter().any(|e| e.delete_status.is_some()) {
+            summary.successful_delete_submission_count =
+                Some(summary.successful_delete_submission_count.unwrap_or(0));
+            summary.failed_delete_submission_count =
+                Some(summary.failed_delete_submission_count.unwrap_or(0));
         }
         summary
     }
@@ -475,6 +541,7 @@ impl ComAmazonawsOmicsOmicsState {
                     run_arn: None,
                     start_status: SUBMISSION_STATUS_FAILED.to_string(),
                     cancel_status: Some(SUBMISSION_STATUS_CANCEL_SUCCESS.to_string()),
+                    delete_status: None,
                     submission_failure_reason: None,
                     submission_failure_message: None,
                 });
@@ -484,6 +551,53 @@ impl ComAmazonawsOmicsOmicsState {
         }
         self.run_batches.insert(key, batch);
         cancelled
+    }
+
+    /// Take a delete of the RUNS of the batch `id`, and answer whether it changed the record.
+    ///
+    /// Sits beside [`Self::cancel_run_batch`] for the same reason: an accepted runs-delete
+    /// reaches two stores at once. Every run the batch started is asked to go away — the same
+    /// delete `DeleteRun` applies to one run, so a run that operation would refuse is a
+    /// submission that FAILED rather than a record taken away behind its own guard — and the
+    /// batch moves to the transient [`BATCH_STATUS_RUNS_DELETING`], with the clock owing it
+    /// the end state its submissions established. The batch's own record stays: "This
+    /// operation is separate from DeleteBatch, which removes the batch metadata."
+    pub fn delete_run_batch(&mut self, id: &str, now_ms: i64) -> bool {
+        let Some(key) = numeric_id(id) else {
+            return false;
+        };
+        let Some(mut batch) = self.run_batches.remove(&key) else {
+            return false;
+        };
+        let accepted = batch.runs_deletable();
+        if accepted {
+            for entry in &mut batch.entries {
+                // An entry no run was ever started for has no run to delete, so no delete is
+                // submitted for it and it keeps the outcome it already carries.
+                let Some(run_key) = entry.run_id.as_deref().and_then(numeric_id) else {
+                    continue;
+                };
+                let deletable = self
+                    .runs
+                    .get(&run_key)
+                    .is_some_and(|run| is_deletable_run_status(&run.status));
+                // The same delete `DeleteRun` applies to one run: a run still in flight, or
+                // one whose record is already gone, is a submission that did not succeed.
+                let deleted = deletable && self.runs.remove(&run_key).is_some();
+                entry.delete_status = Some(
+                    if deleted {
+                        SUBMISSION_STATUS_DELETE_SUCCESS
+                    } else {
+                        SUBMISSION_STATUS_DELETE_FAILED
+                    }
+                    .to_string(),
+                );
+            }
+            batch.status = BATCH_STATUS_RUNS_DELETING.to_string();
+            batch.arm(now_ms);
+        }
+        self.run_batches.insert(key, batch);
+        accepted
     }
 
     /// The runs of `batch`, as `GetBatch` summarises them.
@@ -571,6 +685,21 @@ impl ComAmazonawsOmicsOmicsState {
                 }
                 BATCH_STATUS_STOPPING => {
                     batch.status = BATCH_STATUS_CANCELLED.to_string();
+                    batch.status_due_at_ms = None;
+                }
+                // The end state of a runs-delete is the one its submissions established:
+                // "RUNS_DELETE_FAILED (run deletion failed for some or all runs)", so a batch
+                // every one of whose run deletes was taken rests in `RUNS_DELETED`.
+                BATCH_STATUS_RUNS_DELETING => {
+                    let failed = batch.entries.iter().any(|entry| {
+                        entry.delete_status.as_deref() == Some(SUBMISSION_STATUS_DELETE_FAILED)
+                    });
+                    batch.status = if failed {
+                        BATCH_STATUS_RUNS_DELETE_FAILED
+                    } else {
+                        BATCH_STATUS_RUNS_DELETED
+                    }
+                    .to_string();
                     batch.status_due_at_ms = None;
                 }
                 // A batch in any other status owes the clock nothing.

@@ -191,6 +191,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // terminal.
         if !batch.cancellable() {
             let (id, status) = (batch.id.clone(), batch.status.clone());
+            // The refusal names the batch the way the REQUEST did, as
+            // `batch_not_found_message` does, so a caller reads back the id it sent.
+            let message = crate::state::batch_not_cancellable_message(&input.batch_id, &status);
             crate::state::audit(
                 Self::NAME,
                 ctx,
@@ -199,7 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(
                 CancelRunBatchErrorModeled::ValidationException(ValidationException {
-                    message: crate::state::batch_not_cancellable_message(&id, &status),
+                    message,
                 })
                 .into(),
             );

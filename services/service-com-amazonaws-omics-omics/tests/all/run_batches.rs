@@ -42,7 +42,7 @@ const BATCH_ARN_RESOURCE: &str = "runBatch";
 /// Source: `smithy_query(query="shape",shape="BatchStatus")` -> CREATING | PENDING |
 /// SUBMITTING | INPROGRESS | STOPPING | CANCELLED | FAILED | PROCESSED | RUNS_DELETING |
 /// RUNS_DELETE_FAILED | RUNS_DELETED.
-const BATCH_STATUSES: &[&str] = &[
+pub(crate) const BATCH_STATUSES: &[&str] = &[
     "CREATING",
     "PENDING",
     "SUBMITTING",
@@ -59,7 +59,7 @@ const BATCH_STATUSES: &[&str] = &[
 /// The `BatchStatus` values a batch rests in once nothing further is owed to it — the ones
 /// `DeleteBatch` documents as terminal: "DeleteBatch requires the batch to be in a terminal
 /// state: PROCESSED, FAILED, CANCELLED, RUNS_DELETE_FAILED, or RUNS_DELETED."
-const TERMINAL_BATCH_STATUSES: &[&str] = &[
+pub(crate) const TERMINAL_BATCH_STATUSES: &[&str] = &[
     "PROCESSED",
     "FAILED",
     "CANCELLED",
@@ -121,6 +121,17 @@ pub(crate) async fn cancel_batch(router: &MultiServiceRouter, id: &str) -> (u16,
 /// `DELETE /runBatch/{batchId}`.
 pub(crate) async fn delete_batch(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
     call(router, "DELETE", &format!("/runBatch/{id}"), None).await
+}
+
+/// `POST /runBatch/delete`.
+pub(crate) async fn delete_runs_in_batch(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
+    call(
+        router,
+        "POST",
+        "/runBatch/delete",
+        Some(&json!({ "batchId": id })),
+    )
+    .await
 }
 
 /// `inlineSettings` naming one run per id, with no per-run override.
@@ -202,7 +213,7 @@ async fn read_batch(router: &MultiServiceRouter, case: &str, id: &str) -> Value 
 }
 
 /// The `status` member of a batch response, asserted to be one the model admits.
-fn status_of(case: &str, body: &Value) -> String {
+pub(crate) fn status_of(case: &str, body: &Value) -> String {
     let status = body
         .get("status")
         .and_then(Value::as_str)
@@ -219,7 +230,11 @@ fn status_of(case: &str, body: &Value) -> String {
 ///
 /// Polling the CONDITION rather than sleeping a fixed span: the status is owed to the clock,
 /// so what is asserted is that it arrives, not when a single read happened to land.
-async fn await_batch_status(router: &MultiServiceRouter, id: &str, expected: &str) -> Value {
+pub(crate) async fn await_batch_status(
+    router: &MultiServiceRouter,
+    id: &str,
+    expected: &str,
+) -> Value {
     let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
     loop {
         let body = read_batch(router, expected, id).await;

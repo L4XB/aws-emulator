@@ -2819,6 +2819,10 @@ pub enum AuditOutcome {
     RunBatchCancelled,
     /// A stored run batch was removed from the store.
     RunBatchDeleted,
+    /// A stored run batch's RUNS were deleted: every run it started was asked to go away and
+    /// the clock owes the batch the end state those submissions established. The batch's own
+    /// record stays.
+    RunBatchRunsDeleted,
     /// A stored run was removed from the store.
     RunDeleted,
     /// A stored run was cancelled: it is winding down and the clock owes it the
@@ -2897,6 +2901,7 @@ impl AuditOutcome {
             Self::RunBatchStarted => "run-batch-started",
             Self::RunBatchCancelled => "run-batch-cancelled",
             Self::RunBatchDeleted => "run-batch-deleted",
+            Self::RunBatchRunsDeleted => "run-batch-runs-deleted",
             Self::RunDeleted => "run-deleted",
             Self::RunCancelled => "run-cancelled",
             Self::SequenceStoreCreated => "sequence-store-created",

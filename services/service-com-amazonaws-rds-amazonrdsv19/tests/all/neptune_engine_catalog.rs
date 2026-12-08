@@ -132,6 +132,10 @@ pub(crate) const STORAGE_TYPES: [&str; 2] = ["standard", "iopt1"];
 /// ("IPV4 | DUAL"), which is the order an option reports them in.
 const NETWORK_TYPES: [&str; 2] = ["IPV4", "DUAL"];
 
+/// The serverless CAPACITY class a cluster member of this engine can be ordered with, which
+/// has no family-and-size form and is not offered per Availability Zone.
+const SERVERLESS_CLASS: &str = "db.serverless";
+
 /// Read one engine-version entry's scalar members, with the `<ValidUpgradeTarget>`
 /// subtrees removed: a target carries its own `<Engine>` and `<EngineVersion>`, so the
 /// entry's own members can only be read off the entry with its targets stripped.
@@ -398,9 +402,17 @@ async fn the_graph_engine_is_orderable_for_every_version_it_publishes() {
                 "true",
                 "case {case:?}: every option is offered in a VPC, got {option}"
             );
-            assert!(
-                !texts(option, "AvailabilityZone").is_empty(),
-                "case {case:?}: an option names the zones it is offered in, got {option}"
+            // "A list of Availability Zones for a DB instance": a family-and-size class is
+            // offered per zone, while the SERVERLESS capacity class is not placed per zone at
+            // all — the cluster places the capacity a serverless member runs on — so an option
+            // of that class names no zone.
+            let class = text(option, "DBInstanceClass");
+            let zones = texts(option, "AvailabilityZone");
+            assert_eq!(
+                !zones.is_empty(),
+                class != SERVERLESS_CLASS,
+                "case {case:?}: an option of a family-and-size class names the zones it is \
+                 offered in and one of the serverless capacity class names none, got {option}"
             );
             let network_types = subtrees(option, "SupportedNetworkTypes");
             assert_eq!(

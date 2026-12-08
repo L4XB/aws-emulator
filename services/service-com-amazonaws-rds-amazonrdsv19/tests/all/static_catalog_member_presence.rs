@@ -13,9 +13,11 @@
 //!    engine publishes no form of it — the reading `SupportsStorageAutoscaling` already gets
 //!    on an engine whose cluster owns the storage. Two members of the shape are scoped that
 //!    way: a DB engine mode is named at a cluster's create and is "Valid for Cluster Type:
-//!    Aurora DB clusters only" (`CreateDBClusterMessage$EngineMode`), so only an Aurora
-//!    option reports `SupportedEngineModes`; and a DB cluster group takes one engine for
-//!    every member cluster, out of the two `CreateDBClusterGroup$Engine` admits
+//!    Aurora DB clusters only" (`CreateDBClusterMessage$EngineMode`), so an option reports
+//!    `SupportedEngineModes` for an Aurora engine of this control plane — and for an engine of
+//!    a SIBLING control plane whose own catalog publishes the capacity mode a cluster member
+//!    of it is ordered in, which the document engine's does; and a DB cluster group takes one
+//!    engine for every member cluster, out of the two `CreateDBClusterGroup$Engine` admits
 //!    (`aurora-mysql`, `aurora-postgresql`), so only an Aurora option reports
 //!    `SupportsDBClusterGroup`. The members that are facts about every orderable combination
 //!    are reported either way, which is what keeps this rule from reading as "report less".
@@ -56,17 +58,20 @@ const INSTANCE_DEFAULTS_ACTION: &str = "DescribeEngineDefaultParameters";
 // Rule 1: a capability member is reported where its engine publishes the facility
 // ---------------------------------------------------------------------------
 
-/// One row of the member-presence table: an engine, a class of it, and whether that engine
-/// publishes the two engine-scoped facilities.
+/// One row of the member-presence table: an engine, a class of it, and which of the two
+/// engine-scoped facilities that engine publishes.
 struct PresenceRow {
     case: &'static str,
     engine: &'static str,
     /// The class to narrow the report to, or `None` to read every class of the engine.
     class: Option<&'static str>,
-    /// Whether an option of this engine reports `SupportedEngineModes` and
-    /// `SupportsDBClusterGroup` at all: both facilities are published for the Aurora engines
-    /// and for no other engine this front door serves.
-    publishes_cluster_facilities: bool,
+    /// Whether an option of this engine reports `SupportedEngineModes` at all: the capacity
+    /// mode a cluster member is ordered in, published for the Aurora engines of this control
+    /// plane and by the own catalog of the document engine of a sibling one.
+    publishes_engine_modes: bool,
+    /// Whether an option of this engine reports `SupportsDBClusterGroup` at all: published
+    /// for the Aurora engines and for no other engine this front door serves.
+    publishes_db_cluster_group: bool,
 }
 
 /// The rows: both Aurora editions (the engines that publish a DB engine mode and a DB
@@ -78,49 +83,57 @@ const PRESENCE_ROWS: &[PresenceRow] = &[
         case: "Aurora MySQL on a family-and-size class",
         engine: "aurora-mysql",
         class: Some("db.r6g.large"),
-        publishes_cluster_facilities: true,
+        publishes_engine_modes: true,
+        publishes_db_cluster_group: true,
     },
     PresenceRow {
         case: "Aurora PostgreSQL on the serverless capacity class",
         engine: "aurora-postgresql",
         class: Some("db.serverless"),
-        publishes_cluster_facilities: true,
+        publishes_engine_modes: true,
+        publishes_db_cluster_group: true,
     },
     PresenceRow {
         case: "RDS for MySQL on a class with local NVMe storage",
         engine: "mysql",
         class: Some("db.c6gd.12xlarge"),
-        publishes_cluster_facilities: false,
+        publishes_engine_modes: false,
+        publishes_db_cluster_group: false,
     },
     PresenceRow {
         case: "RDS for PostgreSQL on a class without local NVMe storage",
         engine: "postgres",
         class: Some("db.m6i.large"),
-        publishes_cluster_facilities: false,
+        publishes_engine_modes: false,
+        publishes_db_cluster_group: false,
     },
     PresenceRow {
         case: "RDS for Oracle on a memory-optimized class",
         engine: "oracle-se2",
         class: Some("db.r5d.4xlarge"),
-        publishes_cluster_facilities: false,
+        publishes_engine_modes: false,
+        publishes_db_cluster_group: false,
     },
     PresenceRow {
         case: "RDS for MariaDB, over every class it is offered on",
         engine: "mariadb",
         class: None,
-        publishes_cluster_facilities: false,
+        publishes_engine_modes: false,
+        publishes_db_cluster_group: false,
     },
     PresenceRow {
         case: "the document engine of a sibling control plane",
         engine: "docdb",
         class: None,
-        publishes_cluster_facilities: false,
+        publishes_engine_modes: true,
+        publishes_db_cluster_group: false,
     },
     PresenceRow {
         case: "the graph engine of a sibling control plane",
         engine: "neptune",
         class: None,
-        publishes_cluster_facilities: false,
+        publishes_engine_modes: false,
+        publishes_db_cluster_group: false,
     },
 ];
 
@@ -140,9 +153,18 @@ const MEMBERS_OF_EVERY_OPTION: [&str; 10] = [
     "SupportsClusters",
 ];
 
-/// The two members whose presence is the ENGINE's: see this module's header for where each
-/// facility is published.
-const ENGINE_SCOPED_MEMBERS: [&str; 2] = ["SupportedEngineModes", "SupportsDBClusterGroup"];
+/// One engine-scoped member of the option shape: its name, and the row column that says
+/// whether the row's engine publishes the facility it names.
+type EngineScopedMember = (&'static str, fn(&PresenceRow) -> bool);
+
+/// The two members whose presence is the ENGINE's, each with the row column that says whether
+/// that engine publishes it: see this module's header for where each facility is published.
+const ENGINE_SCOPED_MEMBERS: [EngineScopedMember; 2] = [
+    ("SupportedEngineModes", |row| row.publishes_engine_modes),
+    ("SupportsDBClusterGroup", |row| {
+        row.publishes_db_cluster_group
+    }),
+];
 
 /// Every option the report answers for one engine, optionally narrowed to one class.
 async fn options(
@@ -187,15 +209,16 @@ async fn an_option_reports_an_engine_scoped_capability_only_where_its_engine_pub
                      every option reports it, got {option}"
                 );
             }
-            for member in ENGINE_SCOPED_MEMBERS {
+            for (member, publishes) in ENGINE_SCOPED_MEMBERS {
+                let expected = publishes(row);
                 let reported = subtrees(option, member);
                 assert_eq!(
                     !reported.is_empty(),
-                    row.publishes_cluster_facilities,
+                    expected,
                     "case {case:?}: {member} is reported where the engine publishes the \
                      facility it names and is absent where it publishes none, so it must be \
                      {} here, got {reported:?} in {option}",
-                    match row.publishes_cluster_facilities {
+                    match expected {
                         true => "reported",
                         false => "absent",
                     }

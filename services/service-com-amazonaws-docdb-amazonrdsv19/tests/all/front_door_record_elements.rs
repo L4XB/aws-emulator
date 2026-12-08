@@ -192,7 +192,7 @@ fn record_cases() -> Vec<RecordCase> {
                 ("AvailabilityZones.AvailabilityZone.2", "us-east-1b"),
                 ("NetworkType", "IPV4"),
             ],
-            instance_class: "db.r7g.large",
+            instance_class: "db.r8g.large",
             instance_params: vec![("CopyTagsToSnapshot", "true")],
         },
     ]

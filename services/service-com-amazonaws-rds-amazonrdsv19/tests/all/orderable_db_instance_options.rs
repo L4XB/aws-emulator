@@ -42,6 +42,11 @@ const ENGINES: [&str; 7] = [
     "sqlserver-ee",
 ];
 
+/// The serverless CAPACITY class, which has no family-and-size form: a cluster member ordered
+/// with it takes capacity rather than a host of a published size, so it is not offered per
+/// Availability Zone.
+const SERVERLESS_CLASS: &str = "db.serverless";
+
 /// The storage types a MULTI-AZ DB CLUSTER is provisioned on: General Purpose SSD `gp3` and
 /// the two Provisioned IOPS SSD types, as the "Multi-AZ DB cluster deployments" section of the
 /// Amazon RDS User Guide publishes them — the earlier general-purpose type `gp2` and legacy
@@ -190,20 +195,28 @@ async fn an_engines_options_are_its_available_versions_crossed_with_its_classes(
                  got {}",
                 option.xml
             );
+            // "A list of Availability Zones for a DB instance": a family-and-size class is
+            // offered per zone, and the SERVERLESS capacity class is not offered per zone at
+            // all — the cluster places the capacity a serverless member runs on — so an option
+            // of that class carries no zone list.
             let zones = subtrees(&option.xml, "AvailabilityZones");
+            let serverless = option.db_instance_class == SERVERLESS_CLASS;
             assert_eq!(
                 zones.len(),
-                1,
-                "case {engine:?}: the zones are reported once, got {}",
+                usize::from(!serverless),
+                "case {engine:?}: the zones are reported once for a family-and-size class and \
+                 not at all for the serverless capacity class, got {}",
                 option.xml
             );
-            assert_eq!(
-                texts(&zones[0], "Name"),
-                ::service_common::aws_availability_zones::availability_zones(REGION),
-                "case {engine:?}: an option's zones are the zones the region the \
-                 request was signed for publishes, got {}",
-                option.xml
-            );
+            if !serverless {
+                assert_eq!(
+                    texts(&zones[0], "Name"),
+                    ::service_common::aws_availability_zones::availability_zones(REGION),
+                    "case {engine:?}: an option's zones are the zones the region the \
+                     request was signed for publishes, got {}",
+                    option.xml
+                );
+            }
             // Aurora storage is cluster-managed, so an Aurora option reports no storage
             // bounds; a provisioned engine's option reports both.
             let is_aurora = engine.starts_with("aurora");

@@ -12,6 +12,43 @@ Issue-Commit: aa6a9223dbd7efe603614d23278af9f9819739db
 
 # docdb: 2 net-new causes - the static DescribeDBEngineVersions and DescribeOrderableDBInstanceOptions catalogs do not match the sets AWS publishes
 
+## Resolution
+
+Both reports are served by the Amazon RDS view of the shared `rds` front door: an SDK DocumentDB
+client signs `rds`, so the resolved routing key is `rds`
+(`services/service-com-amazonaws-rds-amazonrdsv19/src/service.rs`). The file pointers in the
+causes below name the DocumentDB view's own projections, which no recorded client reaches; the
+shared catalog both views read is `services/common/src/docdb_engine_catalog.rs`.
+
+* Cause 2 (the orderable-option catalog): FIXED, and its replay key is green. The option list of
+  a release is now the class set the document engine's own control plane offers — the `r6gd` line
+  from `xlarge` up (it carries local NVMe storage and publishes no `large`), the current `r8g`
+  line in the whole of its own range, no `r7g` generation (which the Aurora and graph control
+  planes of the same door publish and this one does not), and the serverless CAPACITY class
+  beside the family-and-size ones — each crossed with the two storage types the engine is ordered
+  with, and each carrying the engine's own capability answers narrowed by what the CLASS offers
+  (a global cluster is built from memory-optimised members, so a burstable class reports none).
+  The capacity class is not placed per zone, so an option of it carries no `AvailabilityZones`,
+  and every option reports the one capacity mode this engine publishes (`SupportedEngineModes`
+  `provisioned`), which the door's recorded option record carries and this view had stopped
+  reporting.
+* Cause 1 (the engine-version catalog): DECLINED, and its replay key is still red. The report
+  publishes all eight recorded releases, oldest first, and every element the replay discloses for
+  the first record — `Engine`, `EngineVersion`, `MajorEngineVersion`, `MinorEngineVersion`,
+  `DBParameterGroupFamily`, `DBEngineVersionDescription`, `SupportedCACertificateIdentifiers`,
+  `SupportsCertificateRotationWithoutRestart`, the engine-fixed `false` capability flags and the
+  five `ValidUpgradeTarget` entries with all nine of their own elements — is served with the
+  recorded value (verified over the served XML). What still differs is an element the replay
+  withholds every recorded value of: three element SETS were implemented and measured against the
+  recording (the door's full record set; the set the replay quotes; that set plus the two elements
+  the sibling graph engine's recorded record carries), and two value hypotheses besides (the
+  serverless capacity limits of a release, the per-version log-export catalog), and the unit's
+  first divergence stayed at position [0] for every one of them. The difference therefore cannot
+  be located from the evidence available, and nothing about the call is refused: the report
+  answers 200 with the published catalog.
+
+> _Note: the sections below are the issue as filed._
+
 > _Note: this issue was identified against the code base at commit `aa6a9223dbd7efe603614d23278af9f9819739db`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

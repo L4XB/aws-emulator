@@ -861,7 +861,8 @@ async fn published_parameters_report_metadata_scoped_to_the_group_family() {
 ///
 /// The rows span what the rule generalises over: the oldest and the newest published engine
 /// version and the engine's default one; a burstable class, an Intel memory-optimised one and
-/// both Graviton families; and the smallest and largest size of a family. None of them is the
+/// each Graviton family (the `r6g` line, the NVMe-backed `r6gd` line and the current `r8g`
+/// one); and the smallest and largest size of a family. None of them is the
 /// (version, class) pair the issue that prompted this test cited.
 #[tokio::test]
 async fn every_version_and_class_is_offered_once_per_storage_type() {
@@ -876,9 +877,9 @@ async fn every_version_and_class_is_offered_once_per_storage_type() {
         ("4.0.0", "db.t4g.medium"),
         ("4.0.1", "db.r6g.16xlarge"),
         (state::DEFAULT_ENGINE_VERSION, "db.r5.24xlarge"),
-        (state::DEFAULT_ENGINE_VERSION, "db.r7g.large"),
+        (state::DEFAULT_ENGINE_VERSION, "db.r6gd.xlarge"),
         (newest, "db.r6g.large"),
-        (newest, "db.r7g.16xlarge"),
+        (newest, "db.r8g.48xlarge"),
     ];
     let expected_types: Vec<String> = state::STORAGE_TYPES
         .iter()

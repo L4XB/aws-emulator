@@ -39,6 +39,11 @@ use crate::orderable_db_instance_options::options;
 /// this front door serves.
 const ENGINE: &str = "neptune";
 
+/// The serverless CAPACITY class, which has no family-and-size form: a cluster member ordered
+/// with it takes capacity rather than a host of a published size, so it is not offered per
+/// Availability Zone.
+const SERVERLESS_CLASS: &str = "db.serverless";
+
 /// One DB instance class row: (case, the class).
 ///
 /// The rows span what the rule generalises over: the burstable classes and the serverless
@@ -49,7 +54,7 @@ const ENGINE: &str = "neptune";
 const PUBLISHED_CLASSES: &[(&str, &str)] = &[
     ("the burstable class", "db.t3.medium"),
     ("the Graviton burstable class", "db.t4g.medium"),
-    ("the serverless capacity class", "db.serverless"),
+    ("the serverless capacity class", SERVERLESS_CLASS),
     ("the smallest memory-optimised class", "db.r5.large"),
     ("the class the issue cited", "db.r5.12xlarge"),
     ("the largest size of the r5 line", "db.r5.24xlarge"),
@@ -154,10 +159,19 @@ async fn every_class_the_graph_engine_publishes_is_orderable_for_every_published
                 "case {case:?}: expected this engine's own licence model, got {}",
                 option.xml
             );
+            // "A list of Availability Zones for a DB instance": a family-and-size class is
+            // offered per zone, while the SERVERLESS capacity class is not placed per zone at
+            // all — the cluster places the capacity a serverless member runs on — so an option
+            // of that class names no zone.
+            let expected_zones = match option.db_instance_class.as_str() {
+                SERVERLESS_CLASS => Vec::new(),
+                _ => zones.clone(),
+            };
             assert_eq!(
                 texts(&option.xml, "Name"),
-                zones,
-                "case {case:?}: an option is offered in the Region's own zones, got {}",
+                expected_zones,
+                "case {case:?}: a family-and-size class is offered in the Region's own zones \
+                 and the serverless capacity class in none, got {}",
                 option.xml
             );
             // The capability member a class could otherwise be read as changing: the member

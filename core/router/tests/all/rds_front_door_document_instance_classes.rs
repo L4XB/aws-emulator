@@ -18,8 +18,9 @@
 //! control plane publishes the table (the document engine), the door's own cluster engine,
 //! and the graph engine of the third control plane — each asserted on a class the other two
 //! do not publish, including `db.r5.24xlarge` (a memory-optimised class the document engine
-//! is offered in and the door's own Aurora list stops short of) and `db.serverless` (a
-//! capacity class the document engine publishes no serverless capacity for).
+//! is offered in and the door's own Aurora list stops short of) and `db.r7g.large` (a
+//! Graviton class the door's own list and the graph engine's publish and the document
+//! engine's table does not).
 //!
 //! Assembling the router costs stack (see `boot_serve.rs`), so it is built — and the requests
 //! driven — on an explicitly sized thread.
@@ -41,9 +42,10 @@ const REGION: &str = "us-west-2";
 /// `Engine` member publishes it ("Valid values: docdb").
 const DOCUMENT_ENGINE: &str = "docdb";
 
-/// The serverless capacity class, which a cluster member of an engine whose control plane
-/// offers serverless capacity is ordered with — and which the document engine's own table
-/// names nowhere.
+/// The serverless capacity class, which a cluster member of any cluster engine of this door is
+/// ordered with — the document engine's included, whose control plane publishes serverless
+/// platform versions of its own. It is not a `db.<family>.<size>` class, so the table below
+/// does not name it.
 const SERVERLESS_CLASS: &str = "db.serverless";
 
 /// The classes the document engine's own instance-class table publishes, which is the one
@@ -52,9 +54,10 @@ const SERVERLESS_CLASS: &str = "db.serverless";
 /// Source: the "Amazon DocumentDB instance classes" section of the Amazon DocumentDB
 /// Developer Guide, which the emulator holds in
 /// `service_common::docdb_engine_catalog::INSTANCE_FAMILIES` — the two burstable `medium`
-/// classes, the memory-optimised `r5` line up to `24xlarge` and the Graviton `r6g`, `r6gd`
-/// and `r7g` lines up to `16xlarge`. They are written out here rather than read back from that
-/// table, so a change to it has to be made here too.
+/// classes, the memory-optimised `r5` line up to `24xlarge`, the Graviton `r6g` line up to
+/// `16xlarge`, the NVMe-backed `r6gd` line from `xlarge` up to `16xlarge` and the current
+/// `r8g` line in the whole of its own range. They are written out here rather than read back
+/// from that table, so a change to it has to be made here too.
 const DOCUMENT_CLASSES: &[&str] = &[
     "db.t3.medium",
     "db.t4g.medium",
@@ -73,20 +76,22 @@ const DOCUMENT_CLASSES: &[&str] = &[
     "db.r6g.8xlarge",
     "db.r6g.12xlarge",
     "db.r6g.16xlarge",
-    "db.r6gd.large",
     "db.r6gd.xlarge",
     "db.r6gd.2xlarge",
     "db.r6gd.4xlarge",
     "db.r6gd.8xlarge",
     "db.r6gd.12xlarge",
     "db.r6gd.16xlarge",
-    "db.r7g.large",
-    "db.r7g.xlarge",
-    "db.r7g.2xlarge",
-    "db.r7g.4xlarge",
-    "db.r7g.8xlarge",
-    "db.r7g.12xlarge",
-    "db.r7g.16xlarge",
+    "db.r8g.large",
+    "db.r8g.xlarge",
+    "db.r8g.2xlarge",
+    "db.r8g.4xlarge",
+    "db.r8g.8xlarge",
+    "db.r8g.12xlarge",
+    "db.r8g.16xlarge",
+    "db.r8g.24xlarge",
+    "db.r8g.48xlarge",
+    SERVERLESS_CLASS,
 ];
 
 /// The storage types an option of that engine is offered with, in the order its own
@@ -111,8 +116,9 @@ struct Row {
 }
 
 /// The engines under test. `db.r6i.*` is in the door's own Aurora list and in the graph
-/// engine's; `db.r7g.*` is in the document engine's table and the graph engine's; the
-/// NVMe-backed `db.r6gd.*` classes are the document engine's and neither of the other two's.
+/// engine's; `db.r7g.*` is in the door's own list and the graph engine's and in neither the
+/// document engine's; the NVMe-backed `db.r6gd.*` classes and the current `db.r8g.*` ones are
+/// the document engine's and neither of the other two's.
 const ROWS: &[Row] = &[
     Row {
         engine: DOCUMENT_ENGINE,
@@ -123,6 +129,11 @@ const ROWS: &[Row] = &[
         engine: DOCUMENT_ENGINE,
         offered: "db.r6gd.12xlarge",
         not_offered: "db.r6gd.32xlarge",
+    },
+    Row {
+        engine: DOCUMENT_ENGINE,
+        offered: "db.r8g.48xlarge",
+        not_offered: "db.r7g.large",
     },
     Row {
         engine: "aurora-postgresql",
@@ -282,8 +293,10 @@ fn the_document_engines_own_instance_classes_are_published_by_every_view() {
                     "case {key:?}: a class is offered once per published storage type, got \
                      {reported_types:?}"
                 );
-                // The serverless capacity class is not one of this engine's: its control
-                // plane offers no serverless capacity for a cluster member.
+                // The serverless capacity class IS one of this engine's: its control plane
+                // publishes serverless platform versions of its own, and the option of that
+                // class is offered per storage type like every other — with NO zone list,
+                // because the capacity it is ordered with is not placed per zone.
                 let serverless = call(
                     &router,
                     &runtime,
@@ -291,13 +304,21 @@ fn the_document_engines_own_instance_classes_are_published_by_every_view() {
                     "DescribeOrderableDBInstanceOptions",
                     &[
                         ("Engine", DOCUMENT_ENGINE),
+                        ("EngineVersion", version),
                         ("DBInstanceClass", SERVERLESS_CLASS),
                     ],
                 );
+                let named = texts(&serverless, "DBInstanceClass");
+                assert_eq!(
+                    named,
+                    vec![SERVERLESS_CLASS.to_string(); storage_types.len()],
+                    "case {key:?}: the engine publishes the serverless capacity class once per \
+                     storage type, got {serverless}"
+                );
                 assert!(
-                    texts(&serverless, "DBInstanceClass").is_empty(),
-                    "case {key:?}: the engine publishes no serverless capacity class, got \
-                     {serverless}"
+                    texts(&serverless, "Name").is_empty(),
+                    "case {key:?}: an option of the serverless capacity class names no \
+                     Availability Zone, got {serverless}"
                 );
             }
 

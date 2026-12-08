@@ -199,6 +199,24 @@ pub const fn published_row(version: &str) -> &'static EngineVersion {
     panic!("every version a table of this catalog names is one the catalog publishes")
 }
 
+/// The sizes [`INSTANCE_FAMILIES`] publishes the instance family `family` in, in a CONST
+/// context, so a table of another view of this front door can read this engine's own column
+/// for a family rather than restating its sizes and drifting from it.
+///
+/// A family this engine does not publish is a typo in that table rather than a value a caller
+/// can send, so it fails the compile instead of resolving to no size.
+pub const fn published_family_sizes(family: &str) -> &'static [&'static str] {
+    let mut index = 0;
+    while index < INSTANCE_FAMILIES.len() {
+        let (name, sizes) = INSTANCE_FAMILIES[index];
+        if const_str_eq(name, family) {
+            return sizes;
+        }
+        index += 1;
+    }
+    panic!("every family a table of this catalog names is one the catalog publishes")
+}
+
 /// Whether two string literals are equal, in a const context (`str::eq` is not const).
 const fn const_str_eq(left: &str, right: &str) -> bool {
     let (left, right) = (left.as_bytes(), right.as_bytes());
@@ -453,15 +471,43 @@ const R5_SIZES: &[&str] = &[
     "large", "xlarge", "2xlarge", "4xlarge", "8xlarge", "12xlarge", "16xlarge", "24xlarge",
 ];
 
-/// The sizes the Graviton memory-optimised families (`r6g`, `r6gd`, `r7g`) are published in
-/// for this engine: those lines stop at `16xlarge`.
+/// The sizes the Graviton memory-optimised family `r6g` is published in for this engine:
+/// that line stops at `16xlarge`.
 const GRAVITON_SIZES: &[&str] = &[
     "large", "xlarge", "2xlarge", "4xlarge", "8xlarge", "12xlarge", "16xlarge",
+];
+
+/// The sizes the NVMe-backed Graviton family `r6gd` is published in for this engine: the
+/// line carries local NVMe SSD storage, and the smallest size it is offered in is `xlarge`
+/// rather than the `large` its non-NVMe sibling opens at, so a class a client orders from
+/// this family starts one size up.
+const NVME_GRAVITON_SIZES: &[&str] = &[
+    "xlarge", "2xlarge", "4xlarge", "8xlarge", "12xlarge", "16xlarge",
+];
+
+/// The sizes the current Graviton memory-optimised family `r8g` is published in for this
+/// engine: that line runs from `large` to the `48xlarge` the earlier Graviton lines stop far
+/// short of, and publishes no burstable-sized `medium`.
+const CURRENT_GRAVITON_SIZES: &[&str] = &[
+    "large",
+    "xlarge",
+    "2xlarge",
+    "4xlarge",
+    "8xlarge",
+    "12xlarge",
+    "16xlarge",
+    "24xlarge",
+    "48xlarge",
 ];
 
 /// The one size a burstable family is published in for this engine: a cluster member is
 /// offered on `db.t3.medium` and `db.t4g.medium` and on no smaller burstable size.
 const BURSTABLE_SIZES: &[&str] = &["medium"];
+
+/// The instance families of this engine whose capacity is BURSTABLE, each published in the
+/// one size above: the `t` lines of [`INSTANCE_FAMILIES`]. Named here because a capability
+/// this engine publishes per class turns on it ([`class_offers_performance_insights`]).
+const BURSTABLE_FAMILIES: &[&str] = &["t3", "t4g"];
 
 /// The instance families a cluster member of this engine can be ordered in, and the sizes
 /// each family is published in.
@@ -471,9 +517,10 @@ const BURSTABLE_SIZES: &[&str] = &["medium"];
 /// family-by-size matrix a `DBInstanceClass` (`db.<family>.<size>`,
 /// `CreateDBInstanceMessage$DBInstanceClass`: "for example, `db.r5.large`") is named from, so
 /// the classes this engine offers are each family crossed with its own sizes rather than a
-/// hand-listed set of names. The NVMe-backed Graviton family `r6gd` is one of the
-/// memory-optimised families that guide publishes for this engine beside `r6g` and `r7g`, so
-/// a cluster member can be ordered in it.
+/// hand-listed set of names. The Graviton lines that guide publishes for this engine are the
+/// `r6g` line, the NVMe-backed `r6gd` line beside it and the current `r8g` line; the `r7g`
+/// generation, which the Aurora and graph control planes of the same front door do publish,
+/// is not one of them, so no class of it is offered for a cluster member of this engine.
 ///
 /// It lives HERE, with the rest of this engine's catalog, because the classes it can be
 /// ordered in are the engine's and not a front door's: both views of the one `rds` door that
@@ -486,8 +533,8 @@ pub const INSTANCE_FAMILIES: &[(&str, &[&str])] = &[
     ("t4g", BURSTABLE_SIZES),
     ("r5", R5_SIZES),
     ("r6g", GRAVITON_SIZES),
-    ("r6gd", GRAVITON_SIZES),
-    ("r7g", GRAVITON_SIZES),
+    ("r6gd", NVME_GRAVITON_SIZES),
+    ("r8g", CURRENT_GRAVITON_SIZES),
 ];
 
 /// Every `DBInstanceClass` this engine offers, in the order [`INSTANCE_FAMILIES`] publishes
@@ -501,6 +548,57 @@ pub fn instance_classes() -> Vec<String> {
                 .map(move |size| format!("db.{family}.{size}"))
         })
         .collect()
+}
+
+/// The SERVERLESS capacity class a cluster member of this engine can be ordered with.
+///
+/// It is not a `db.<family>.<size>` class and so belongs to no row of [`INSTANCE_FAMILIES`]:
+/// what a caller orders with it is CAPACITY rather than a host of a published size, which is
+/// why the control plane of this engine publishes serverless platform versions of its own
+/// (`DescribeServerlessV2PlatformVersions`) and a cluster's serverless capacity range beside
+/// the classes above.
+pub const SERVERLESS_CLASS: &str = "db.serverless";
+
+/// Every `DBInstanceClass` an orderable option of this engine is published for: the
+/// family-and-size classes [`instance_classes`] names, then the serverless capacity class
+/// ([`SERVERLESS_CLASS`]).
+///
+/// This is the list both views of the one front door that answer
+/// `DescribeOrderableDBInstanceOptions` for this engine publish, so a client reads the same
+/// orderable classes whichever view it addresses.
+pub fn orderable_classes() -> Vec<String> {
+    let mut classes = instance_classes();
+    classes.push(SERVERLESS_CLASS.to_string());
+    classes
+}
+
+/// The capabilities an orderable option of `class` publishes for this engine: the engine's own
+/// set ([`OPTION_CAPABILITIES`]), narrowed by what the CLASS offers.
+///
+/// One of them is the class's as much as the engine's: membership of a GLOBAL CLUSTER. A
+/// global cluster of this engine is built from memory-optimised cluster members, so a
+/// burstable class is not one a cluster of a global cluster can be ordered in, and an option
+/// of one reports the capability unavailable where an option of a memory-optimised class
+/// reports it available. A client that gates a create on it is then told no for exactly the
+/// classes it cannot be enabled on, rather than being told the engine-wide answer for a class
+/// that does not offer it.
+///
+/// A class this engine publishes no option for at all answers as a memory-optimised one would;
+/// which classes it publishes is [`instance_classes`]'s answer.
+pub fn class_capabilities(class: &str) -> OptionCapabilities {
+    let mut capabilities = OPTION_CAPABILITIES;
+    if class_is_burstable(class) {
+        capabilities.global_databases = false;
+    }
+    capabilities
+}
+
+/// Whether `class` names one of this engine's BURSTABLE families ([`BURSTABLE_FAMILIES`]).
+fn class_is_burstable(class: &str) -> bool {
+    let family = crate::rds_front_door_catalog_elements::instance_class_family(class);
+    BURSTABLE_FAMILIES
+        .iter()
+        .any(|burstable| family.eq_ignore_ascii_case(burstable))
 }
 
 /// `SupportedActivityStreamModes` of an option of this engine: the DocumentDB control plane

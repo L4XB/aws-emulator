@@ -43,20 +43,30 @@ const CLUSTER_MANAGED_STORAGE_MEMBERS: &[&str] = &[
 /// `CreateDBCluster$StorageType` publishes them ("standard | iopt1").
 const DOCUMENT_STORAGE_TYPES: [&str; 2] = ["standard", "iopt1"];
 
+/// The serverless CAPACITY class, which has no family-and-size form and is therefore not one
+/// of the engine's published family rows: a cluster member of any cluster engine of this door
+/// can be ordered with it.
+const SERVERLESS_CAPACITY_CLASS: &str = "db.serverless";
+
 /// One class read against the document engine's published table, and whether that table names
 /// it.
 ///
 /// Source: the "Amazon DocumentDB instance classes" section of the Amazon DocumentDB
 /// Developer Guide, held in `service_common::docdb_engine_catalog::INSTANCE_FAMILIES` — the
-/// two burstable `medium` classes, the memory-optimised `r5` line up to `24xlarge` and the
-/// Graviton `r6g` and `r7g` lines up to `16xlarge`. `db.r6i.large` and `db.serverless` are
-/// classes of this door's OWN cluster list, which that engine is not offered in.
+/// two burstable `medium` classes, the memory-optimised `r5` line up to `24xlarge`, the
+/// Graviton `r6g` line up to `16xlarge`, the NVMe-backed `r6gd` line from `xlarge` up and the
+/// current `r8g` line — beside the serverless CAPACITY class, which every cluster engine of
+/// this door is ordered with. `db.r6i.large` and `db.r7g.16xlarge` are classes of this door's
+/// OWN cluster list and of the graph engine's, which that engine is not offered in.
 const CLASS_ROWS: &[(&str, bool)] = &[
     ("db.r5.24xlarge", true),
-    ("db.r7g.16xlarge", true),
+    ("db.r8g.48xlarge", true),
+    ("db.r6gd.xlarge", true),
     ("db.t4g.medium", true),
+    ("db.serverless", true),
     ("db.r6i.large", false),
-    ("db.serverless", false),
+    ("db.r7g.16xlarge", false),
+    ("db.r6gd.large", false),
     ("db.m5.large", false),
 ];
 
@@ -198,7 +208,11 @@ async fn the_document_engine_is_orderable_in_the_classes_its_own_table_publishes
     // handler reads cannot drift from the catalog the engine's own control plane publishes.
     let version = ::service_common::docdb_engine_catalog::DEFAULT_ENGINE_VERSION;
     let storage_types = ::service_common::docdb_engine_catalog::STORAGE_TYPES.len();
-    let published: Vec<String> = ::service_common::docdb_engine_catalog::instance_classes();
+    // The engine's own family-and-size classes, plus the serverless CAPACITY class: that one
+    // is not a family-and-size class, so the shared table does not name it, and every cluster
+    // engine of this door is ordered with it.
+    let mut published: Vec<String> = ::service_common::docdb_engine_catalog::instance_classes();
+    published.push(SERVERLESS_CAPACITY_CLASS.to_string());
     let whole = expect_ok(
         "the whole report",
         call(

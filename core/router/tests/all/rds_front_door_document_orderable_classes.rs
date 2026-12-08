@@ -57,16 +57,21 @@ const STORAGE_TYPES: [&str; 2] = ["standard", "iopt1"];
 /// Source: the "Amazon DocumentDB instance classes" section of the Amazon DocumentDB Developer
 /// Guide, which the emulator holds in `service_common::docdb_engine_catalog::INSTANCE_FAMILIES`
 /// — the two burstable `medium` classes, the Intel memory-optimised `r5` line up to
-/// `24xlarge`, and the Graviton `r6g`, `r6gd` and `r7g` lines up to `16xlarge`. `db.r6i.large`
-/// is a class of this door's own Aurora list, which this engine is not offered in; and no
-/// family of this engine publishes a `32xlarge` size.
+/// `24xlarge`, the Graviton `r6g` line up to `16xlarge`, the NVMe-backed `r6gd` line from
+/// `xlarge` up and the current `r8g` line. `db.r6i.large` is a class of this door's own Aurora
+/// list and `db.r7g.large` one of that list and the graph engine's, neither of which this
+/// engine is offered in; the NVMe-backed line publishes no `large` size, and no family of this
+/// engine publishes a `32xlarge` one.
 const CLASS_ROWS: &[(&str, bool)] = &[
     ("db.r6gd.12xlarge", true),
-    ("db.r6gd.large", true),
+    ("db.r6gd.xlarge", true),
     ("db.r6gd.16xlarge", true),
     ("db.r6g.16xlarge", true),
+    ("db.r8g.48xlarge", true),
     ("db.t3.medium", true),
+    ("db.r6gd.large", false),
     ("db.r6gd.32xlarge", false),
+    ("db.r7g.large", false),
     ("db.r6i.large", false),
 ];
 
@@ -217,9 +222,9 @@ fn every_class_the_document_engines_table_publishes_is_orderable() {
 
                 // The whole report of one release, read for its ORDER: the options of a
                 // release are published grouped by instance class, so the NVMe-backed family
-                // is published as a block of its own between the two Graviton lines it sits
-                // between — a client that pages or indexes into the report reads the option
-                // metadata of the class at that position.
+                // is published as a block of its own between the Graviton line it follows and
+                // the current one it precedes — a client that pages or indexes into the report
+                // reads the option metadata of the class at that position.
                 let case = format!("the whole report via {key}");
                 let whole = ok(
                     &router,
@@ -249,15 +254,15 @@ fn every_class_the_document_engines_table_publishes_is_orderable() {
                     position("r6g", true),
                     position("r6gd", false),
                     position("r6gd", true),
-                    position("r7g", false),
+                    position("r8g", false),
                 );
-                let (last_r6g, first_r6gd, last_r6gd, first_r7g) = order;
+                let (last_r6g, first_r6gd, last_r6gd, first_r8g) = order;
                 assert!(
-                    [last_r6g, first_r6gd, last_r6gd, first_r7g]
+                    [last_r6g, first_r6gd, last_r6gd, first_r8g]
                         .iter()
                         .all(Option::is_some)
                         && last_r6g < first_r6gd
-                        && last_r6gd < first_r7g,
+                        && last_r6gd < first_r8g,
                     "case {case:?}: expected the NVMe family between the two Graviton lines, \
                      got {order:?} in {published:?}"
                 );

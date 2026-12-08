@@ -76,14 +76,14 @@ const OTHER_ENGINES: [(&str, &str, bool); 3] = [
 
 /// The instance classes an option is read for, spanning the families and sizes the document
 /// engine is offered in — the two smallest and the largest of the Intel line, a size of each
-/// Graviton line (the NVMe-backed one included) and the one burstable size.
+/// Graviton line (the NVMe-backed one and the current one included) and the one burstable size.
 const OPTION_CLASSES: [&str; 7] = [
     "db.r5.large",
     "db.r5.xlarge",
     "db.r5.24xlarge",
     "db.r6g.2xlarge",
     "db.r6gd.4xlarge",
-    "db.r7g.16xlarge",
+    "db.r8g.16xlarge",
     "db.t3.medium",
 ];
 

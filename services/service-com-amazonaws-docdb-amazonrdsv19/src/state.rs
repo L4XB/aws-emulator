@@ -2342,11 +2342,20 @@ pub fn unrecognized_filter_name_message(name: &str) -> String {
 /// depending on how it addressed the door.
 pub use ::service_common::docdb_engine_catalog::INSTANCE_FAMILIES as DOCDB_INSTANCE_FAMILIES;
 
-/// Every `DBInstanceClass` this service offers, in the order
-/// [`DOCDB_INSTANCE_FAMILIES`] publishes them.
+/// Every `DBInstanceClass` an orderable option of this service is published for: the classes
+/// [`DOCDB_INSTANCE_FAMILIES`] publishes, in that order, and then the serverless CAPACITY
+/// class the shared catalog names beside them
+/// ([`::service_common::docdb_engine_catalog::orderable_classes`]) — one list for this view
+/// and the Amazon RDS view of the same front door, so a client reads the same orderable
+/// classes whichever view it addresses.
 pub fn instance_classes() -> Vec<String> {
-    ::service_common::docdb_engine_catalog::instance_classes()
+    ::service_common::docdb_engine_catalog::orderable_classes()
 }
+
+/// The serverless CAPACITY class a cluster member of this engine can be ordered with, which
+/// is not a `db.<family>.<size>` class — the shared catalog's own
+/// ([`::service_common::docdb_engine_catalog::SERVERLESS_CLASS`]).
+pub use ::service_common::docdb_engine_catalog::SERVERLESS_CLASS;
 
 /// The storage types a cluster member of this engine can be ordered with, in the order the
 /// value list publishes them — the shared catalog's own
@@ -2390,12 +2399,17 @@ pub fn orderable_option_to_shape(
         engine_version: Some(version.to_string()),
         db_instance_class: Some(instance_class.to_string()),
         license_model: Some(DOCDB_LICENSE_MODEL.to_string()),
-        availability_zones: Some(
+        // "A list of Availability Zones for a DB instance": the zones an instance of the
+        // option can be placed in. The SERVERLESS capacity class is not ordered per zone — the
+        // cluster places the capacity it runs a serverless member on — so an option of that
+        // class carries NO zone list rather than the Region's, which is what the front door
+        // this view belongs to answers for that class.
+        availability_zones: (!instance_class.eq_ignore_ascii_case(SERVERLESS_CLASS)).then(|| {
             ::service_common::aws_availability_zones::availability_zones(region)
                 .into_iter()
                 .map(|zone| AvailabilityZone { name: Some(zone) })
-                .collect(),
-        ),
+                .collect()
+        }),
         vpc: Some(true),
         storage_type: Some(storage_type.to_string()),
     }

@@ -644,24 +644,39 @@ const CLUSTER_FAMILIES: &[InstanceFamily] = &[
 /// `tests/all/document_engine_published_record.rs` holds them to): the classes a cluster
 /// member of it can be ordered in are the ENGINE's and not this door's, so this view and the
 /// DocumentDB view of the same door publish one class list rather than two — the two
-/// burstable `medium` classes, the Intel memory-optimised `r5` line up to `24xlarge` and the
-/// Graviton `r6g`, `r6gd` and `r7g` lines up to `16xlarge`. The Intel generations the Aurora
+/// burstable `medium` classes, the Intel memory-optimised `r5` line up to `24xlarge`, the
+/// Graviton `r6g` line up to `16xlarge`, the NVMe-backed `r6gd` line from `xlarge` up and the
+/// whole current `r8g` line. The Intel generations the Aurora
 /// list carries beside `r5` ([`CLUSTER_FAMILIES`]) are not in it, so a class that engine is
-/// not offered in is not reported as orderable for it, and `db.r5.24xlarge` and the
+/// not offered in is not reported as orderable for it — and neither is the `r7g` generation,
+/// which that engine's own catalog does not publish — while `db.r5.24xlarge` and the
 /// NVMe-backed `db.r6gd.*` classes, which it IS offered in, are.
 ///
 /// Published per CONTROL PLANE for the same reason [`GRAPH_FAMILIES`] is: an option of an
 /// engine another control plane owns is that control plane's own catalog entry, and this
-/// report is what a caller sizing a cluster member reads before it creates one. The
-/// serverless capacity class is not one of them ([`publishes_serverless_capacity`]).
+/// report is what a caller sizing a cluster member reads before it creates one. The serverless
+/// capacity class is not a family-and-size class and is added beside these rows, for this
+/// engine as for every other cluster engine of the door
+/// ([`publishes_serverless_capacity`]).
 const DOCUMENT_FAMILIES: &[InstanceFamily] = &[
     family("t3", CLUSTER_BURSTABLE_SIZES, true, false),
     family("t4g", CLUSTER_BURSTABLE_SIZES, true, true),
     family("r5", MEMORY_OPTIMISED_SIZES, false, false),
     family("r6g", STANDARD_SIZES, false, true),
-    family("r6gd", STANDARD_SIZES, false, true),
-    family("r7g", STANDARD_SIZES, false, true),
+    family("r6gd", DOCUMENT_NVME_SIZES, false, true),
+    family("r8g", DOCUMENT_CURRENT_GRAVITON_SIZES, false, true),
 ];
+
+/// The sizes the document engine's NVMe-backed `r6gd` line is published in, and the sizes its
+/// current `r8g` line is: the shared catalog's own columns for those two families
+/// (`::service_common::docdb_engine_catalog::published_family_sizes`), read from it rather
+/// than restated, so this view cannot offer a size that engine's own catalog does not publish.
+const DOCUMENT_NVME_SIZES: &[&str] =
+    ::service_common::docdb_engine_catalog::published_family_sizes("r6gd");
+
+/// See [`DOCUMENT_NVME_SIZES`].
+const DOCUMENT_CURRENT_GRAVITON_SIZES: &[&str] =
+    ::service_common::docdb_engine_catalog::published_family_sizes("r8g");
 
 /// The DB instance families a member of a GRAPH engine cluster can be ordered in.
 ///
@@ -883,8 +898,7 @@ pub fn class_memory_bytes(db_instance_class: &str) -> Option<u64> {
 /// stored instance already runs, and reads them from here so the two reports cannot
 /// disagree about a class.
 pub fn instance_classes(engine: &str) -> Vec<InstanceClass> {
-    let cluster = is_cluster_engine(engine) && publishes_serverless_capacity(engine);
-    let mut classes: Vec<InstanceClass> = instance_families(engine)
+    let cluster = publishes_serverless_capacity(engine);    let mut classes: Vec<InstanceClass> = instance_families(engine)
         .iter()
         .flat_map(|family| {
             family.sizes.iter().map(move |size| InstanceClass {
@@ -916,13 +930,14 @@ pub fn instance_classes(engine: &str) -> Vec<InstanceClass> {
 /// Whether a cluster member of `engine` can be ordered with SERVERLESS capacity, which is
 /// what the `db.serverless` capacity class is ([`SERVERLESS_CLASS`]).
 ///
-/// The Aurora engines of this control plane are ordered with it (Aurora Serverless v2), and
-/// so is a member of a graph cluster (Neptune Serverless). The DocumentDB control plane
-/// offers no serverless capacity for a cluster member at all — its elastic clusters are a
-/// resource of their own API, created with shards rather than with a DB instance class — so
-/// no option of that engine names the capacity class.
+/// Every CLUSTER engine this one door serves is: the Aurora engines of this control plane
+/// (Aurora Serverless v2), a member of a graph cluster (Neptune Serverless) and a member of a
+/// document cluster alike — the recorded option catalog of the document engine publishes the
+/// capacity class beside its family-and-size classes, so the capacity a cluster member of it
+/// is ordered with is one of the options a client sizing one reads. An engine whose DB
+/// instance owns its own storage is ordered in a family-and-size class only.
 fn publishes_serverless_capacity(engine: &str) -> bool {
-    engine != ::service_common::docdb_engine_catalog::ENGINE
+    is_cluster_engine(engine)
 }
 
 /// The DB instance FAMILIES `engine` can be ordered in: the family rows this report is
@@ -1677,16 +1692,29 @@ fn supports_kerberos_authentication(engine: &str) -> bool {
 /// A DB engine mode is named at the DB CLUSTER's create, and the member that names it is
 /// "Valid for Cluster Type: Aurora DB clusters only"
 /// (`smithy_query(query="doc",shape="CreateDBClusterMessage",member="EngineMode")`): an
-/// engine whose create takes no mode is ordered in none, so an option of it has no engine
-/// mode to report and leaves the member ABSENT — the reading every capability member of this
-/// report gets whose facility the engine publishes no form of (`SupportsStorageAutoscaling`
-/// on an engine whose cluster owns the storage is the same case), rather than reporting a
-/// mode of a facility that engine's own control plane has none of. The engines of the other
-/// control planes this one door serves publish no mode either, and their own option shapes
-/// declare no such member at all
-/// (`smithy_query(query="shape",shape="OrderableDBInstanceOption",model_path="services/service-com-amazonaws-neptune-amazonrdsv19/smithy-model/com-amazonaws-neptune-amazonrdsv19.json")`).
+/// engine of THIS control plane whose create takes no mode is ordered in none, so an option of
+/// it has no engine mode to report and leaves the member ABSENT — the reading every capability
+/// member of this report gets whose facility the engine publishes no form of
+/// (`SupportsStorageAutoscaling` on an engine whose cluster owns the storage is the same
+/// case), rather than reporting a mode of a facility that engine's own control plane has none
+/// of. An engine of ANOTHER control plane answers from its own catalog instead
+/// ([`docdb_modes`]).
 fn offers_a_db_engine_mode(engine: &str) -> bool {
     crate::state::is_aurora(engine)
+}
+
+/// The capacity modes the DOCUMENT engine's own catalog publishes for an option of it, or
+/// `None` for every other engine this door serves.
+///
+/// The capacity a cluster member of that engine is ordered with is its own control plane's
+/// fact, held once for both views of this front door that answer for it
+/// (`::service_common::docdb_engine_catalog::ENGINE_MODES`, which publishes the one mode that
+/// engine offers), so an option of it reports the mode that catalog names rather than leaving
+/// the member absent as an engine of THIS control plane with no mode does.
+fn docdb_modes(engine: &str) -> Option<&'static [&'static str]> {
+    engine
+        .eq_ignore_ascii_case(::service_common::docdb_engine_catalog::ENGINE)
+        .then_some(::service_common::docdb_engine_catalog::ENGINE_MODES)
 }
 
 /// The Database Activity Streams modes an option reports, exactly as
@@ -1796,18 +1824,26 @@ fn to_wire(
     let processor_features = available_processor_features(engine, class);
     // The capability answers of an engine of ANOTHER control plane are that control plane's,
     // held once for both views of this front door that answer for it: the document engine's
-    // are `::service_common::docdb_engine_catalog::OPTION_CAPABILITIES`, and an option of it
+    // are `::service_common::docdb_engine_catalog::class_capabilities`, its own set narrowed
+    // by what the CLASS offers, and an option of it
     // reports every member of that set rather than leaving the ones this door models for its
     // own engines absent. An engine of this door's own control plane answers from the tables
     // below as before.
     let docdb = (engine == ::service_common::docdb_engine_catalog::ENGINE)
-        .then_some(::service_common::docdb_engine_catalog::OPTION_CAPABILITIES);
+        .then(|| ::service_common::docdb_engine_catalog::class_capabilities(&class.name));
     OrderableDBInstanceOption {
         engine: Some(engine.to_string()),
         engine_version: Some(engine_version.to_string()),
         db_instance_class: Some(class.name.clone()),
         license_model: Some(license_model.to_string()),
-        availability_zones: Some(availability_zones(region)),
+        // "A list of Availability Zones for a DB instance": the zones an instance of the
+        // option can be placed in. The SERVERLESS capacity class is not ordered per zone at
+        // all — a cluster places the capacity it runs a serverless member on — so an option
+        // of that class carries NO zone list rather than the Region's, which is what the
+        // recorded option of this door's serverless class shows; every family-and-size class
+        // is offered in the Region's published zones.
+        availability_zones: (!class.name.eq_ignore_ascii_case(SERVERLESS_CLASS))
+            .then(|| availability_zones(region)),
         // Multi-AZ, a read replica and Enhanced Monitoring are INSTANCE-level
         // capabilities, so each is the engine's own rather than this front door's default:
         // a cluster engine's deployment and replication belong to its cluster, and the
@@ -1859,24 +1895,35 @@ fn to_wire(
         max_storage_size: storage_size.map(|(_, max)| max),
         supports_enhanced_monitoring: Some(supports_enhanced_monitoring(engine)),
         // Performance Insights is the ENGINE's first and the class's second: an engine
-        // that does not offer it claims it on no class.
-        supports_performance_insights: Some(
-            engine_offers_performance_insights(engine) && class.supports_performance_insights,
-        ),
+        // that does not offer it claims it on no class. An engine of another control plane
+        // answers from its own capability set, which is already the one its catalog publishes
+        // for this CLASS — the classes a capability is published on are that control plane's,
+        // not this door's.
+        supports_performance_insights: Some(match docdb {
+            Some(capabilities) => capabilities.performance_insights,
+            None => {
+                engine_offers_performance_insights(engine) && class.supports_performance_insights
+            }
+        }),
         supports_iam_database_authentication: Some(supports_iam_database_authentication(engine)),
         // The engine modes and the global-database capability are the VERSION's, read
         // from the engine catalogue, so this report and `DescribeDBEngineVersions` cannot
         // disagree about the version an option is offered for. The engine modes are reported
         // only where the engine is ordered in one at all ([`offers_a_db_engine_mode`]): an
         // engine that publishes no DB engine mode carries no such member, rather than naming
-        // a mode for a facility its own create has none of.
-        supported_engine_modes: offers_a_db_engine_mode(engine).then(|| {
-            profile
-                .engine_modes
-                .iter()
-                .map(|mode| (*mode).to_string())
-                .collect()
-        }),
+        // a mode for a facility its own create has none of — and an engine of another control
+        // plane publishes the modes THAT control plane's catalog holds for it, so the member
+        // is reported exactly where the catalog names a mode.
+        supported_engine_modes: match docdb_modes(engine) {
+            Some(modes) => Some(modes.iter().map(|mode| (*mode).to_string()).collect()),
+            None => offers_a_db_engine_mode(engine).then(|| {
+                profile
+                    .engine_modes
+                    .iter()
+                    .map(|mode| (*mode).to_string())
+                    .collect()
+            }),
+        },
         supports_global_databases: Some(docdb.map_or(
             profile.supports_global_databases,
             |capabilities| capabilities.global_databases,

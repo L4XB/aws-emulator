@@ -67,7 +67,7 @@ const OPTION_CLASSES: [&str; 6] = [
     "db.r5.large",
     "db.r6g.8xlarge",
     "db.r6gd.16xlarge",
-    "db.r7g.xlarge",
+    "db.r8g.xlarge",
     "db.t3.medium",
     "db.r5.24xlarge",
 ];

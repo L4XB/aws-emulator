@@ -53,8 +53,9 @@ fn gpu_usage_series(stream_class: &str, location: &str) -> String {
 ///
 /// SOURCE: the recorded default-quota listing of this service code, which publishes the
 /// capacity of two stream classes in two locations under exactly that name, window and
-/// series. The sentence AWS publishes for the class is not among the data available here,
-/// so a row of it carries none rather than one worded here.
+/// series, and whose sentence for such a row names the stream class and the LOCATION the
+/// GPUs are configured for streaming in — so the sentence is the class's own wording around
+/// those two, built here with the rest of the class rather than written out per row.
 fn gpu_capacity(code: &str, stream_class: &str, location: &str, gpus: f64) -> QuotaRow {
     quota(format!("{stream_class} GPUs, {location}"), gpus)
         .code(code)
@@ -66,6 +67,25 @@ fn gpu_capacity(code: &str, stream_class: &str, location: &str, gpus: f64) -> Qu
                 ("Type", "Resource"),
             ],
         ))
+        .describe(&gpu_capacity_description(stream_class, location))
+}
+
+/// The `Description` this service publishes for a per-location GPU capacity plane: the
+/// stream class whose GPUs are counted and the location they are configured for streaming
+/// in.
+///
+/// SOURCE: the recorded default-quota listing of this service code, whose sentence for the
+/// `Gen6n` capacity of the `ap-south-1` location names the stream class and the location in
+/// exactly this form. The rest of what that sentence says about the class is not among the
+/// data available here, so this is the wording of the CLASS as that row opens it — a choice
+/// of this catalog rather than the published sentence in full, replaced the moment the
+/// sentence can be sourced whole — and it is built once here so two rows of the class cannot
+/// word the same fact two ways.
+fn gpu_capacity_description(stream_class: &str, location: &str) -> String {
+    format!(
+        "The maximum number of {stream_class} GPUs you can configure for streaming in the \
+         {location} location."
+    )
 }
 
 /// Amazon GameLift Streams' published default-quota catalog.
@@ -83,7 +103,25 @@ fn gpu_capacity(code: &str, stream_class: &str, location: &str, gpus: f64) -> Qu
 /// location it is counted in, so a row this catalog cannot cite is not published at all.
 pub(in crate::state) fn gameliftstreams_quotas() -> Vec<QuotaRow> {
     vec![
-        gpu_capacity("L-71AE9182", "Gen6n", "ap-south-1", 0.0),
-        gpu_capacity("L-9DE2CD9C", "Gen5n", "eu-west-1", 0.0),
+        // The capacity planes whose stream class and location a source available here
+        // states, in code order: the `Gen6n` GPUs of `ap-northeast-2` and the `Gen6e` GPUs
+        // of `us-east-1` beside the two this catalog already published. Every one of them
+        // is published at the GPU count this service publishes a location's capacity at
+        // before any increase is granted, which is the figure the recorded listing states
+        // for the cited rows alike.
+        gpu_capacity("L-57293BF5", "Gen6n", "ap-northeast-2", NEW_LOCATION_GPUS),
+        gpu_capacity("L-71AE9182", "Gen6n", "ap-south-1", NEW_LOCATION_GPUS),
+        gpu_capacity("L-9DE2CD9C", "Gen5n", "eu-west-1", NEW_LOCATION_GPUS),
+        gpu_capacity("L-D8F36457", "Gen6e", "us-east-1", NEW_LOCATION_GPUS),
     ]
 }
+
+/// The GPUs of one stream class an account may hold in one location before an increase is
+/// granted.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which publishes this
+/// same count for every per-location capacity plane the evidence behind this catalog cites,
+/// so it is the figure the CLASS is published at rather than one row's own limit. A row
+/// whose own location no source names is still not published: without the stream class and
+/// the location its code is published for, the row has no identity to publish.
+const NEW_LOCATION_GPUS: f64 = 0.0;

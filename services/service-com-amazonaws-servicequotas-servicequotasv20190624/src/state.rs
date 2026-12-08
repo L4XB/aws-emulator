@@ -3680,8 +3680,11 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             vec![quota("Accelerators per account", 20.0).global()],
         ),
         service("glue", "AWS Glue", glue_quotas()),
+        service("grafana", "Amazon Managed Grafana", grafana_quotas()),
+        service("greengrass", "AWS IoT Greengrass", greengrass_quotas()),
         service("groundstation", "AWS Ground Station", groundstation_quotas()),
         service("guardduty", "Amazon GuardDuty", guardduty_quotas()),
+        service("healthlake", "AWS HealthLake", healthlake_quotas()),
         service(
             "iam",
             "AWS Identity and Access Management (IAM)",
@@ -3694,6 +3697,14 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             ],
         ),
         service("imagebuilder", "EC2 Image Builder", imagebuilder_quotas()),
+        // The CLASSIC plane of Amazon Inspector, a service code of its own beside
+        // `inspector2` with a catalog of its own.
+        service("inspector", "Amazon Inspector Classic", inspector_quotas()),
+        service(
+            "internetmonitor",
+            "CloudWatch Internet Monitor",
+            internetmonitor_quotas(),
+        ),
         service(
             // The `iot` code's own name, as [`SEED_SERVICE_CATALOG`] registers it (so
             // this string is only the fallback for a code that table does not carry);
@@ -3702,6 +3713,18 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "AWS IoT",
             vec![quota("Rules per account", 1000.0)],
         ),
+        service(
+            "iotdeviceadvisor",
+            "AWS IoT Core Device Advisor",
+            iotdeviceadvisor_quotas(),
+        ),
+        service("iotevents", "AWS IoT Events", iotevents_quotas()),
+        service(
+            "iotthingsgraph",
+            "AWS IoT Things Graph",
+            iotthingsgraph_quotas(),
+        ),
+        service("iottwinmaker", "AWS IoT TwinMaker", iottwinmaker_quotas()),
         service(
             "ivs",
             "Amazon Interactive Video Service",

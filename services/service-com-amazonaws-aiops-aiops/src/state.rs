@@ -896,18 +896,6 @@ pub fn validation_exception_message(violations: &[Violation]) -> Option<String> 
 /// This service's Smithy namespace, for the key member schemas below.
 const NAMESPACE: &str = "com.amazonaws.aiops";
 
-/// One map member's KEY shape: the member a clause names, and the key shape's own
-/// modelled constraints as the framework's walk reads them.
-struct MapKeyShape {
-    /// The map member the keys arrived on, which is what a clause names: a key is no
-    /// member of its own, so there is no path below the map to state it at — the same
-    /// rule the value bundle follows.
-    member: &'static str,
-    /// A member schema carrying the key shape's modelled constraints. Its own name is
-    /// never reported.
-    key: &'static Schema,
-}
-
 /// `TagKey`'s modelled constraints, as the model declares them
 /// (`smithy_query(query="shape",shape="Tags")`: the map's key targets `TagKey`,
 /// `@length` 1..128, `@pattern` `^([\p{L}\p{Z}\p{N}_.:/=+\-@]+)$`).
@@ -957,79 +945,24 @@ static M_SNS_TOPIC_ARN: Schema = Schema::new_member(
 .with_traits(&SNS_TOPIC_ARN_TRAITS);
 
 /// The `tags` map, whose keys every operation that accepts tags judges here.
-static TAGS_KEYS: MapKeyShape = MapKeyShape {
+///
+/// What a clause states a map entry's KEY had to satisfy: the key shape's whole
+/// constraint set, bundled at the map member for the same reason a value bundle is — the
+/// member is the subject of the clause and one map may hold many entries that break the
+/// rule. The sentence around the set is the shared module's, the one the framework's own
+/// key refusals are worded with.
+static TAGS_KEYS: MapEntryShape = MapEntryShape {
     member: "tags",
-    key: &M_TAG_KEY,
+    shape: &M_TAG_KEY,
+    requirement: ::service_common::validation_message::map_key_set_requirement,
 };
 
 /// The `chatbotNotificationChannel` map, whose keys a create and an update judge here.
-static CHATBOT_NOTIFICATION_CHANNEL_KEYS: MapKeyShape = MapKeyShape {
+static CHATBOT_NOTIFICATION_CHANNEL_KEYS: MapEntryShape = MapEntryShape {
     member: "chatbotNotificationChannel",
-    key: &M_SNS_TOPIC_ARN,
+    shape: &M_SNS_TOPIC_ARN,
+    requirement: ::service_common::validation_message::map_key_set_requirement,
 };
-
-/// The root of the shadow input the walk is driven over. Its member list is empty on
-/// purpose: the walk visits what [`CheckedKey`] (or [`CheckedValueCollection`]) WRITES,
-/// and a root struct schema contributes no path segment. The shape id is deliberately
-/// one the model does not declare, so it cannot collide with a modelled shape.
-static CHECKED_MAP_ENTRY_SCHEMA: Schema = Schema::new_struct(
-    ShapeId::from_static(
-        "com.amazonaws.aiops#CheckedMapEntry",
-        NAMESPACE,
-        "CheckedMapEntry",
-    ),
-    ShapeType::Structure,
-    &[],
-);
-
-/// One key written for the validating walk the way the codec writes a string member,
-/// against the member schema whose re-declared constraints the walk is to apply.
-struct CheckedKey<'a> {
-    member: &'static Schema,
-    value: &'a str,
-}
-
-impl SerializableStruct for CheckedKey<'_> {
-    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        s.write_string(self.member, self.value)
-    }
-}
-
-/// Whether `key` satisfies every constraint the key shape `member` carries, decided by
-/// the framework's own constraint walk rather than by character predicates.
-fn satisfies_key_shape(member: &'static Schema, key: &str) -> bool {
-    validate(
-        &CheckedKey {
-            member,
-            value: key,
-        },
-        &CHECKED_MAP_ENTRY_SCHEMA,
-    )
-    .is_empty()
-}
-
-/// The clause a map member states when any of `keys` is outside its key shape, or
-/// `None` when every one of them satisfies it.
-fn map_keys_clause<'a>(
-    shape: &MapKeyShape,
-    keys: impl IntoIterator<Item = &'a String>,
-) -> Option<String> {
-    keys.into_iter()
-        .any(|key| !satisfies_key_shape(shape.key, key))
-        .then(|| {
-            // What a clause states a map entry's KEY had to satisfy: the key shape's
-            // whole constraint set, bundled at the map member for the same reason a value
-            // bundle is — the member is the subject of the clause and one map may hold
-            // many entries that break the rule. The sentence around the set is the shared
-            // module's, the one the framework's own key refusals are worded with.
-            constraint_clause(
-                shape.member,
-                &::service_common::validation_message::map_key_set_requirement(
-                    &requirement_bundle(shape.key.traits()),
-                ),
-            )
-        })
-}
 
 // ---------------------------------------------------------------------------
 // A map VALUE that is itself a COLLECTION: the other modelled constraint no request
@@ -1081,73 +1014,117 @@ static M_CHAT_CONFIGURATION_ARNS: Schema = Schema::new_member(
 )
 .with_traits(&CHAT_CONFIGURATION_ARNS_TRAITS);
 
-/// One map member whose VALUE is a collection the model bounds: the member a clause
-/// names, and the value collection's own modelled constraints as the framework's walk
-/// reads them.
-struct MapValueCollectionShape {
-    /// The map member the entries arrived on, which is what a clause names — the same
-    /// rule the key bundle and the walk's own map-value clause follow.
-    member: &'static str,
-    /// A collection member schema carrying the value shape's own modelled constraints.
-    value: &'static Schema,
-}
-
 /// The `chatbotNotificationChannel` map, whose entries hold the one collection this model
 /// nests inside another collection.
-static CHATBOT_NOTIFICATION_CHANNEL_VALUES: MapValueCollectionShape = MapValueCollectionShape {
+///
+/// A clause about such an entry names the map MEMBER and bundles the value shape's
+/// requirements, the wording every other refusal about a map entry's value already uses.
+static CHATBOT_NOTIFICATION_CHANNEL_VALUES: MapEntryShape = MapEntryShape {
     member: "chatbotNotificationChannel",
-    value: &M_CHAT_CONFIGURATION_ARNS,
+    shape: &M_CHAT_CONFIGURATION_ARNS,
+    requirement: ::service_common::validation_message::map_value_set_requirement,
 };
 
-/// One entry's value collection written for the validating walk the way the codec writes
-/// a list member of `size` elements, against the member schema whose re-declared
-/// constraints the walk is to apply.
-struct CheckedValueCollection {
-    member: &'static Schema,
-    size: usize,
+// ---------------------------------------------------------------------------
+// The one walk both classes are judged by
+//
+// The two halves above are one computation: a map member, a shape carrying the
+// re-declared modelled constraints, a shadow value written for the framework's walk, and
+// a clause stating that shape's whole requirement bundle at the member. Only two things
+// differ — WHAT is written for the walk (one key as a string, or a list of the entry's
+// size) and WHICH shared renderer words the bundle — so both are parameters of the one
+// descriptor and the one clause builder below rather than a second copy of the walk.
+// ---------------------------------------------------------------------------
+
+/// One half of a map ENTRY the centralized walk never reaches: the member a clause names,
+/// the shape carrying that half's modelled constraints as the framework's walk reads
+/// them, and the sentence that words the requirement bundle at the member.
+struct MapEntryShape {
+    /// The map member the entries arrived on, which is what a clause names: neither a key
+    /// nor an entry is a member of its own, so there is no path below the map to state
+    /// one at — the same rule the walk's own map-value clause follows.
+    member: &'static str,
+    /// A member schema carrying that half's modelled constraints, in the framework's own
+    /// form. Its own name is never reported.
+    shape: &'static Schema,
+    /// The shared renderer that words `shape`'s requirement bundle at the member —
+    /// `service_common::validation_message`'s key sentence or its value sentence, so the
+    /// wording cannot drift from a framework-rendered refusal's.
+    requirement: fn(&[String]) -> String,
 }
 
-impl SerializableStruct for CheckedValueCollection {
+/// The root of the shadow input the walk is driven over. Its member list is empty on
+/// purpose: the walk visits what [`CheckedEntryPart`] WRITES, and a root struct schema
+/// contributes no path segment. The shape id is deliberately one the model does not
+/// declare, so it cannot collide with a modelled shape.
+static CHECKED_MAP_ENTRY_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "com.amazonaws.aiops#CheckedMapEntry",
+        NAMESPACE,
+        "CheckedMapEntry",
+    ),
+    ShapeType::Structure,
+    &[],
+);
+
+/// What one entry contributes to the walk: the half of it being judged.
+#[derive(Debug, Clone, Copy)]
+enum EntryPart<'a> {
+    /// A map entry's KEY, judged as the codec writes a string member.
+    Key(&'a str),
+    /// A value that is itself a COLLECTION, judged by the number of elements it holds.
+    ValueCollection(usize),
+}
+
+/// One half of one entry written for the validating walk the way the codec writes it,
+/// against the member schema whose re-declared constraints the walk is to apply.
+struct CheckedEntryPart<'a> {
+    member: &'static Schema,
+    part: EntryPart<'a>,
+}
+
+impl SerializableStruct for CheckedEntryPart<'_> {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        s.write_list(self.member, &|elements| {
-            // What is judged here is the entry's SIZE: every constraint on an ELEMENT is
-            // one the boundary walk already applied, and this shadow schema declares
-            // none, so an element is written as the empty string and contributes nothing
-            // but its position.
-            for _ in 0..self.size {
-                elements.write_string(self.member, "")?;
-            }
-            Ok(())
-        })
+        match self.part {
+            EntryPart::Key(key) => s.write_string(self.member, key),
+            EntryPart::ValueCollection(size) => s.write_list(self.member, &|elements| {
+                // What is judged for a value collection is the entry's SIZE: every
+                // constraint on an ELEMENT is one the boundary walk already applied, and
+                // this shadow schema declares none, so an element is written as the empty
+                // string and contributes nothing but its position.
+                for _ in 0..size {
+                    elements.write_string(self.member, "")?;
+                }
+                Ok(())
+            }),
+        }
     }
 }
 
-/// Whether a value collection of `size` elements satisfies every constraint the value
-/// shape `member` carries, decided by the framework's own constraint walk rather than by
-/// comparing numbers here.
-fn satisfies_value_collection_shape(member: &'static Schema, size: usize) -> bool {
-    validate(
-        &CheckedValueCollection { member, size },
-        &CHECKED_MAP_ENTRY_SCHEMA,
-    )
-    .is_empty()
+/// Whether `part` satisfies every constraint the shape `member` carries, decided by the
+/// framework's own constraint walk rather than by character predicates or by comparing
+/// numbers here.
+fn satisfies_entry_shape(member: &'static Schema, part: EntryPart<'_>) -> bool {
+    validate(&CheckedEntryPart { member, part }, &CHECKED_MAP_ENTRY_SCHEMA).is_empty()
 }
 
-/// The clause a map member states when any of `values` is a collection outside its value
-/// shape's modelled bound, or `None` when every one of them is within it.
-fn map_value_collections_clause<'a>(
-    shape: &MapValueCollectionShape,
-    values: impl IntoIterator<Item = &'a Vec<String>>,
+/// The clause a map member states when any of `entries` has a half outside `shape`, or
+/// `None` when every one of them satisfies it.
+///
+/// `part` is what each entry contributes to the walk, which is the only thing that
+/// differs between the key half and the value-collection half.
+fn map_entry_clause<'a, T: 'a>(
+    shape: &MapEntryShape,
+    entries: impl IntoIterator<Item = &'a T>,
+    part: impl Fn(&'a T) -> EntryPart<'a>,
 ) -> Option<String> {
-    values
+    entries
         .into_iter()
-        .any(|value| !satisfies_value_collection_shape(shape.value, value.len()))
+        .any(|entry| !satisfies_entry_shape(shape.shape, part(entry)))
         .then(|| {
             constraint_clause(
                 shape.member,
-                &::service_common::validation_message::map_value_set_requirement(
-                    &requirement_bundle(shape.value.traits()),
-                ),
+                &(shape.requirement)(&requirement_bundle(shape.shape.traits())),
             )
         })
 }
@@ -1174,12 +1151,20 @@ pub fn map_entry_rejection(
     chatbot_notification_channel: Option<&HashMap<String, Vec<String>>>,
 ) -> Option<String> {
     let clauses: Vec<String> = [
-        tags.and_then(|tags| map_keys_clause(&TAGS_KEYS, tags.keys())),
-        chatbot_notification_channel.and_then(|channel| {
-            map_keys_clause(&CHATBOT_NOTIFICATION_CHANNEL_KEYS, channel.keys())
+        tags.and_then(|tags| {
+            map_entry_clause(&TAGS_KEYS, tags.keys(), |key| EntryPart::Key(key))
         }),
         chatbot_notification_channel.and_then(|channel| {
-            map_value_collections_clause(&CHATBOT_NOTIFICATION_CHANNEL_VALUES, channel.values())
+            map_entry_clause(&CHATBOT_NOTIFICATION_CHANNEL_KEYS, channel.keys(), |key| {
+                EntryPart::Key(key)
+            })
+        }),
+        chatbot_notification_channel.and_then(|channel| {
+            map_entry_clause(
+                &CHATBOT_NOTIFICATION_CHANNEL_VALUES,
+                channel.values(),
+                |value| EntryPart::ValueCollection(value.len()),
+            )
         }),
     ]
     .into_iter()

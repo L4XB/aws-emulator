@@ -3,8 +3,8 @@
 //! @op DeleteDataSource
 //!
 //! Accepts the deletion of one data source of a knowledge base: the stored data
-//! source reports the modelled `DELETING` status from here on and the clock owes
-//! its removal, after which `GetDataSource` answers the modelled
+//! source is answered in the modelled `DELETING` status and retired from the
+//! store as this call returns, after which `GetDataSource` answers the modelled
 //! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
@@ -220,16 +220,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .flatten();
 
-            // The deletion is ACCEPTED here (202) and the data source reports
-            // `DELETING` from now on; the record is removed once the span the clock
-            // owes has passed, so a caller that deletes and then polls observes the
-            // status the modelled `DataSource$status` documents ("Deleting – The
-            // data source is being deleted") and then the modelled 404, rather than
-            // a resource that vanished mid-call.
+            // The deletion is ACCEPTED here (202) and answered with the data
+            // source in the modelled `DELETING` status ("Deleting – The data
+            // source is being deleted"), which is the one place that transient
+            // status is reported: the data source and the documents ingested
+            // into it are retired as this call returns, because the crawl and
+            // the vectors it owned are torn down out of band and no read of a
+            // data source the knowledge base no longer holds can report it. So a
+            // caller that deletes and then polls `GetDataSource` sees the
+            // modelled 404 on its first read.
             //
-            // `DeleteDataSource` is `@idempotent`, so a repeat while the deletion is
-            // still under way reports that same data source instead of re-arming the
-            // clock.
+            // `DeleteDataSource` is `@idempotent`, which makes a repeat safe,
+            // not endlessly successful: once the data source is gone a repeat
+            // answers the modelled `ResourceNotFoundException`, as it does for
+            // any id the knowledge base holds no data source under.
             if !already_deleting {
                 state.begin_data_source_deletion(
                     &input.knowledge_base_id,

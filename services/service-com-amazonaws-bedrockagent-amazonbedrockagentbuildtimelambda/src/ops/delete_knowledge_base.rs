@@ -3,9 +3,9 @@
 //! @op DeleteKnowledgeBase
 //!
 //! Accepts the deletion of a knowledge base: the stored knowledge base, and
-//! every data source inside it, report the modelled `DELETING` status from here
-//! on and the clock owes their removal, after which `GetKnowledgeBase` answers
-//! the modelled `ResourceNotFoundException`.
+//! every data source inside it, are answered in the modelled `DELETING` status
+//! and retired from the store as this call returns, after which
+//! `GetKnowledgeBase` answers the modelled `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -210,17 +210,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .collect()
             };
 
-            // The deletion is ACCEPTED here (202) and the knowledge base reports
-            // `DELETING` from now on; the record, and every data source inside it,
-            // are removed once the span the clock owes has passed, so a caller that
-            // deletes and then polls observes the status the modelled
-            // `KnowledgeBase$status` documents ("DELETING – The knowledge base is
-            // being deleted") and then the modelled 404, rather than a resource that
-            // vanished mid-call.
+            // The deletion is ACCEPTED here (202) and answered with the
+            // knowledge base in the modelled `DELETING` status ("DELETING – The
+            // knowledge base is being deleted"), which is the one place that
+            // transient status is reported: the knowledge base, every data
+            // source inside it and every document ingested into them are retired
+            // as this call returns, because the compute they stood on is torn
+            // down out of band and no read of a knowledge base the account no
+            // longer holds can report it. So a caller that deletes and then
+            // polls `GetKnowledgeBase` — the standard delete waiter — sees the
+            // modelled 404 on its first read rather than a resource that keeps
+            // answering for a while.
             //
-            // `DeleteKnowledgeBase` is `@idempotent`, so a repeat while the deletion
-            // is still under way reports that same knowledge base instead of
-            // re-arming the clock.
+            // `DeleteKnowledgeBase` is `@idempotent`, which makes a repeat safe,
+            // not endlessly successful: once the knowledge base is gone a repeat
+            // answers the modelled `ResourceNotFoundException`, as it does for
+            // any id the store holds nothing for.
             //
             // No agent check: this operation documents disassociating the knowledge
             // base from the agents it is associated with as something the CALLER

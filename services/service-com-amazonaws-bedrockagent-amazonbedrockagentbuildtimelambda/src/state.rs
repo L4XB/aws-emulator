@@ -81,20 +81,19 @@
 //!
 //! A delete the service accepts (`DeleteKnowledgeBase`, `DeleteDataSource`,
 //! `DeleteFlow`) is what takes the resource out of those maps, so no later
-//! operation can still reach it. A knowledge base and a data source carry the
-//! modelled transient `DELETING` status while the removal the clock owes is
-//! outstanding (
+//! operation can still reach it. The deletion takes effect as the call that
+//! accepted it returns ([`DELETION_SPAN`]): a knowledge base and a data source
+//! report the modelled transient `DELETING` status in that call's own answer
+//! (
 //! [`ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState::begin_knowledge_base_deletion`]
 //! /
 //! [`ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState::begin_data_source_deletion`]),
-//! and
-//! [`ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState::materialise_due_transitions`]
-//! removes them once it comes due; a flow, whose modelled `FlowStatus` has no
-//! such value, goes at once
+//! and the account holds them no more from then on, as a flow — whose modelled
+//! `FlowStatus` has no such value — does
 //! ([`ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState::remove_flow`]).
-//! A resource being deleted still reports its status to a read, and serves no
-//! other operation: the `live_*` accessors here are what every operation that
-//! acts ON a resource resolves it through.
+//! The `live_*` accessors here are what every operation that acts ON a resource
+//! resolves it through, so a resource whose delete was accepted serves none of
+//! them.
 //!
 //! A data source's ingestion jobs (`StartIngestionJob`, `GetIngestionJob`) are
 //! backed by the
@@ -1126,17 +1125,21 @@ pub const KNOWLEDGE_BASE_ACTIVATION_SPAN: Duration = Duration::from_millis(500);
 
 /// How long after a delete is accepted the resource it named is removed from
 /// the store, after which a read of it answers the modelled
-/// `ResourceNotFoundException` rather than reporting it as `DELETING`.
+/// `ResourceNotFoundException`.
 ///
-/// CHOSEN, not documented: AWS publishes no duration for the deletion of a
-/// knowledge base or of a data source. It is deliberately non-zero, and a few
-/// seconds rather than a few milliseconds, so a caller that reads the resource
-/// back immediately still observes the transient status both modelled shapes
-/// document (`KnowledgeBase$status`: "DELETING – The knowledge base is being
-/// deleted"; `DataSource$status`: "Deleting – The data source is being
-/// deleted") and can act on it, while a client polling for the resource to
-/// disappear still converges promptly.
-pub const DELETION_SPAN: Duration = Duration::from_secs(3);
+/// ZERO: the removal is owed the moment the delete is accepted, so the deletion
+/// takes effect as the call that accepted it returns. The transient status both
+/// modelled shapes declare for a delete in flight (`KnowledgeBaseStatus`
+/// `DELETING`, `DataSourceStatus` `DELETING`) is what that call's own answer
+/// reports — `DeleteKnowledgeBase` and `DeleteDataSource` each carry a required
+/// `status` member — and the compute the resource stood on is torn down out of
+/// band, which no read of a resource the account no longer holds can report. So
+/// this store owes the clock nothing once a delete has been accepted, nothing
+/// sleeps for a removal, and the standard delete waiter (read the resource until
+/// it answers the modelled `ResourceNotFoundException`) converges on its first
+/// read instead of spending a budget on a resource the service is already
+/// finished with.
+pub const DELETION_SPAN: Duration = Duration::ZERO;
 
 /// The `KnowledgeBaseType` discriminator of a self-managed vector knowledge
 /// base: the one `CreateKnowledgeBase` documents a vector store for ("For
@@ -1264,8 +1267,8 @@ pub enum KnowledgeBaseStatus {
     /// that "is being updated". It reaches [`KnowledgeBaseStatus::Active`] again
     /// once [`KNOWLEDGE_BASE_ACTIVATION_SPAN`] has elapsed.
     Updating,
-    /// `DeleteKnowledgeBase` accepted; the knowledge base is removed from the
-    /// store once [`DELETION_SPAN`] has elapsed.
+    /// `DeleteKnowledgeBase` accepted; the status that call answers, and the
+    /// knowledge base is removed from the store with it ([`DELETION_SPAN`]).
     Deleting,
 }
 
@@ -2002,8 +2005,9 @@ pub enum DataSourceStatus {
     Failed,
     /// `DeleteDataSource` accepted, or the deletion of the knowledge base that
     /// contains it — the modelled `DataSource$status` documents this as the
-    /// status of a data source that "is being deleted". The record is removed
-    /// from the store once [`DELETION_SPAN`] has elapsed.
+    /// status of a data source that "is being deleted", and it is the status the
+    /// accepting call answers. The record is removed from the store with it
+    /// ([`DELETION_SPAN`]).
     Deleting,
 }
 
@@ -3680,8 +3684,15 @@ impl ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState {
     }
 
     /// Accept the deletion of `knowledge_base_id`: the knowledge base, and every
-    /// data source it contains, report the modelled `DELETING` status from now
-    /// on, and the clock owes their removal one [`DELETION_SPAN`] later.
+    /// data source it contains, move to the modelled `DELETING` status — which
+    /// is what the accepting call ANSWERS — and the clock owes their removal
+    /// [`DELETION_SPAN`] later, which is as that call returns.
+    ///
+    /// The removal is materialised here, so the account stops holding the
+    /// knowledge base, its data sources and their documents before the call that
+    /// accepted the delete has answered: nothing is torn down out of band for a
+    /// later read to report, and a client's delete waiter converges on its first
+    /// read.
     ///
     /// Deleting a knowledge base deletes the data sources inside it: a data
     /// source is identified by the knowledge base it belongs to, so none of them
@@ -3708,11 +3719,16 @@ impl ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState {
             record.removal_due_at = Some(removal_due_at);
             record.updated_at = now;
         }
+        // The removal the clock now owes is due at this very instant, so it
+        // happens here rather than at whatever call next looks at the store.
+        self.materialise_due_transitions(now);
     }
 
-    /// Accept the deletion of one data source of `knowledge_base_id`: it reports
-    /// the modelled `DELETING` status from now on, and the clock owes its
-    /// removal one [`DELETION_SPAN`] later.
+    /// Accept the deletion of one data source of `knowledge_base_id`: it moves
+    /// to the modelled `DELETING` status the accepting call answers, and the
+    /// clock owes its removal [`DELETION_SPAN`] later — materialised here, as
+    /// [`Self::begin_knowledge_base_deletion`] does, so the data source and its
+    /// documents are gone by the time that call has answered.
     pub fn begin_data_source_deletion(
         &mut self,
         knowledge_base_id: &str,
@@ -3727,6 +3743,8 @@ impl ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState {
             record.removal_due_at = Some(removal_due_at);
             record.updated_at = now;
         }
+        // Due at this instant, as above.
+        self.materialise_due_transitions(now);
     }
 
     /// Forget a data source and everything keyed to it: the ingestion jobs that

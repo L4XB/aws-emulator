@@ -14,22 +14,20 @@
 //! * a `nextToken` this service never issued, and a `maxResults` outside the
 //!   modelled range, are bad requests;
 //! * the listing follows the store through the transitions the CLOCK owes: a
-//!   knowledge base is reported `CREATING` and then `ACTIVE`, reports `DELETING`
-//!   while its accepted removal is still pending, and leaves the listing once
-//!   that removal comes due — and listing changes nothing for a later caller.
+//!   knowledge base is reported `CREATING` and then `ACTIVE`, and leaves the
+//!   listing as the delete that accepted its removal returns — and listing
+//!   changes nothing for a later caller.
 //!
 //! Every assertion here goes through the router, so it exercises the real wire
 //! path (route matching, model constraint validation, serialization) rather than
 //! calling a handler directly.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_bedrockagent_amazonbedrockagentbuildtimelambda::state::{
-    DELETION_SPAN, KNOWLEDGE_BASE_ACTIVATION_SPAN,
-};
+use service_com_amazonaws_bedrockagent_amazonbedrockagentbuildtimelambda::state::KNOWLEDGE_BASE_ACTIVATION_SPAN;
 use service_com_amazonaws_bedrockagent_amazonbedrockagentbuildtimelambda::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -67,9 +65,13 @@ const SUMMARY_MEMBERS: [&str; 5] = [
     "updatedAt",
 ];
 
-/// How long a test waits past a span the clock owes before asserting the
-/// transition it owed has been materialised.
-const MARGIN: Duration = Duration::from_millis(200);
+/// How long a test polls for a transition the clock owes: many times the span
+/// this service owes one at, so a loaded machine still converges, and bounded so
+/// a transition that never happens fails the test rather than hanging the suite.
+const ACTIVATION_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long one poll attempt waits before looking again.
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// One HTTP answer from the emulator, parsed.
 #[derive(Debug)]
@@ -549,9 +551,9 @@ async fn the_listing_refuses_a_foreign_token_and_a_max_results_out_of_range() {
 }
 
 /// The listing follows the store through the transitions the CLOCK owes: it
-/// reports `CREATING` and then `ACTIVE`, reports `DELETING` while an accepted
-/// removal is still pending, and drops the knowledge base once that removal
-/// comes due — while listing itself changes nothing for a later caller.
+/// reports `CREATING` and then `ACTIVE`, and drops a knowledge base as the
+/// delete that accepted its removal returns — while listing itself changes
+/// nothing for a later caller.
 #[tokio::test]
 async fn the_listing_follows_the_store_through_activation_and_deletion() {
     let emulator = Emulator::new();
@@ -605,9 +607,26 @@ async fn the_listing_follows_the_store_through_activation_and_deletion() {
     }
 
     // Past the span the transition is owed whether or not anybody called, and
-    // the listing reports it exactly as a read of the knowledge base does.
-    tokio::time::sleep(KNOWLEDGE_BASE_ACTIVATION_SPAN + MARGIN).await;
-    let (summaries, _) = emulator.page("after the activation span", None, None).await;
+    // the listing reports it exactly as a read of the knowledge base does. The
+    // CONDITION is what is waited for: the listing is taken again until every
+    // knowledge base reports the status the clock owes it, or a deadline far
+    // longer than that span passes.
+    let deadline = Instant::now() + ACTIVATION_DEADLINE;
+    let summaries = loop {
+        let (summaries, _) = emulator.page("after the activation span", None, None).await;
+        let settled = summaries
+            .iter()
+            .all(|summary| summary["status"].as_str() == Some("ACTIVE"));
+        if settled {
+            break summaries;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case after the activation span: the clock owes every knowledge base ACTIVE, got \
+             {summaries:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
     for summary in &summaries {
         assert_eq!(
             summary["status"].as_str(),
@@ -625,53 +644,50 @@ async fn the_listing_follows_the_store_through_activation_and_deletion() {
          {again:?}"
     );
 
-    // An accepted delete puts the removal on the clock; until it comes due the
-    // knowledge base is still held, and the listing reports it as DELETING.
+    // An accepted delete retires the knowledge base as it returns, so the very
+    // next listing reports the ones around it and not the deleted one.
     let deleting = &stored[1];
     let accepted = emulator.delete_knowledge_base(deleting).await;
     assert_eq!(
         accepted.status, 202,
         "case the accepted delete: expected DeleteKnowledgeBase -> 202, got {accepted:?}"
     );
-    let (summaries, _) = emulator.page("while the removal is pending", None, None).await;
-    let pending: Vec<(String, String)> = summaries
-        .iter()
-        .map(|summary| {
-            (
-                summary_id("while the removal is pending", summary),
-                summary["status"].as_str().unwrap_or_default().to_string(),
-            )
-        })
-        .collect();
-    let expected: Vec<(String, String)> = stored
-        .iter()
-        .map(|knowledge_base_id| {
-            let status = if knowledge_base_id == deleting {
-                "DELETING"
-            } else {
-                "ACTIVE"
-            };
-            (knowledge_base_id.clone(), status.to_string())
-        })
-        .collect();
     assert_eq!(
-        pending, expected,
-        "case while the removal is pending: the listing reports every held knowledge base, \
-         the deleted one as DELETING, got {pending:?}"
+        accepted.body["status"].as_str(),
+        Some("DELETING"),
+        "case the accepted delete: the delete's own answer reports the transient status, \
+         got {accepted:?}"
     );
-
-    // Once the removal comes due the knowledge base is gone from the listing,
-    // and the ones around it are untouched.
-    tokio::time::sleep(DELETION_SPAN + MARGIN).await;
-    let walked = walk(&emulator, "after the removal came due", None).await;
     let survivors: Vec<String> = stored
         .iter()
         .filter(|knowledge_base_id| *knowledge_base_id != deleting)
         .cloned()
         .collect();
+    let (summaries, _) = emulator.page("after the accepted delete", None, None).await;
+    let remaining: Vec<(String, String)> = summaries
+        .iter()
+        .map(|summary| {
+            (
+                summary_id("after the accepted delete", summary),
+                summary["status"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    let expected: Vec<(String, String)> = survivors
+        .iter()
+        .map(|knowledge_base_id| (knowledge_base_id.clone(), "ACTIVE".to_string()))
+        .collect();
+    assert_eq!(
+        remaining, expected,
+        "case after the accepted delete: the listing reports every knowledge base the \
+         account still holds and not the deleted one, got {remaining:?}"
+    );
+
+    // And the ones around it are untouched by the removal.
+    let walked = walk(&emulator, "after the removal happened", None).await;
     assert_eq!(
         walked, survivors,
-        "case after the removal came due: a removed knowledge base is in no listing, got \
+        "case after the removal happened: a removed knowledge base is in no listing, got \
          {walked:?}"
     );
 }

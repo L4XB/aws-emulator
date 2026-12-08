@@ -13,11 +13,10 @@
 //! run for it, the kind of knowledge base it belongs to, and the form the
 //! request names the resource by (a bare id or an ARN).
 //!
-//! A knowledge base and a data source carry the transient `DELETING` status
-//! their modelled shapes document while the removal the clock owes is
-//! outstanding, so the read after the delete is polled to its 404; a flow,
-//! whose modelled `FlowStatus` has no such value, is gone by the time the
-//! delete answers.
+//! A knowledge base and a data source are answered in the transient `DELETING`
+//! status their modelled shapes declare by the delete that accepts their
+//! removal, and the account holds them no more from that answer on, as a flow
+//! — whose modelled `FlowStatus` has no such value — does.
 //!
 //! Every assertion here goes through the router, so it exercises the real wire
 //! path (route matching, model constraint validation, serialization) rather
@@ -28,7 +27,6 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_bedrockagent_amazonbedrockagentbuildtimelambda::state::DELETION_SPAN;
 use service_com_amazonaws_bedrockagent_amazonbedrockagentbuildtimelambda::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1084,8 +1082,9 @@ async fn deleting_what_nothing_holds_is_the_modelled_not_found() {
         &unknown_flow,
     );
 
-    // A repeat while the deletion is still under way reports the same resource
-    // in the same status: the delete is modelled `@idempotent`.
+    // An accepted delete retires the resource as it returns, so a repeat has
+    // nothing left to delete: `@idempotent` makes the repeat SAFE, not endlessly
+    // successful, and the modelled not-found is what it answers.
     let data_source_id = emulator
         .data_source_id(
             &knowledge_base_id,
@@ -1095,32 +1094,34 @@ async fn deleting_what_nothing_holds_is_the_modelled_not_found() {
     let once = emulator
         .delete_data_source(&knowledge_base_id, &data_source_id)
         .await;
+    assert_eq!(
+        (once.status, once.string(&["status"])),
+        (202, "DELETING".to_string()),
+        "case a repeated DeleteDataSource: expected the first delete to be accepted, \
+         got {once:?}"
+    );
     let again = emulator
         .delete_data_source(&knowledge_base_id, &data_source_id)
         .await;
-    assert_eq!(
-        (once.status, once.string(&["status"])),
-        (again.status, again.string(&["status"])),
-        "case a repeated DeleteDataSource: expected the same answer as {once:?}, got {again:?}"
+    assert_not_found(
+        "a repeated DeleteDataSource",
+        "DeleteDataSource",
+        &data_source_of_knowledge_base_not_found(&data_source_id, &knowledge_base_id),
+        &again,
     );
 
     let kb_once = emulator.delete_knowledge_base(&knowledge_base_id).await;
-    let kb_again = emulator.delete_knowledge_base(&knowledge_base_id).await;
     assert_eq!(
         (kb_once.status, kb_once.string(&["status"])),
-        (kb_again.status, kb_again.string(&["status"])),
-        "case a repeated DeleteKnowledgeBase: expected the same answer as {kb_once:?}, \
-         got {kb_again:?}"
+        (202, "DELETING".to_string()),
+        "case a repeated DeleteKnowledgeBase: expected the first delete to be accepted, \
+         got {kb_once:?}"
     );
-
-    // Once the clock has made the removal due, the delete itself answers the
-    // modelled not-found: there is nothing left to delete.
-    tokio::time::sleep(DELETION_SPAN + POLL_INTERVAL).await;
-    let after_removal = emulator.delete_knowledge_base(&knowledge_base_id).await;
+    let kb_again = emulator.delete_knowledge_base(&knowledge_base_id).await;
     assert_not_found(
-        "DeleteKnowledgeBase once the removal has happened",
+        "a repeated DeleteKnowledgeBase",
         "DeleteKnowledgeBase",
         &knowledge_base_not_found(&knowledge_base_id),
-        &after_removal,
+        &kb_again,
     );
 }

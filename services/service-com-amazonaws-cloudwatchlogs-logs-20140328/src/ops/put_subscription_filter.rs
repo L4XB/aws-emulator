@@ -29,9 +29,14 @@
 //! wiring time that the destination it named is reachable. That record is written UNDER the
 //! `roleArn` the filter is configured with, like every later delivery, so a role whose
 //! permissions do not let CloudWatch Logs write to the destination puts nothing on it — and a
-//! configuration whose role states such permissions is refused with
-//! `InvalidParameterException` before anything is stored
-//! ([`crate::state::subscription_delivery::undeliverable_under_role_message`]).
+//! configuration no readable document allows that write to is refused with
+//! `InvalidParameterException` before anything is stored, carrying the destination service's own
+//! authorization answer ([`crate::state::subscription_delivery::undeliverable_under_role_message`]).
+//! A destination whose STREAM could not take that record at all — one its own service reports it
+//! does not hold, or reports in any status other than the one it takes records in — is refused
+//! with this service's own sentence about the stream instead
+//! ([`crate::state::subscription_delivery::unusable_destination_message`]), which is the refusal a
+//! look again once the stream is ready resolves.
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -291,8 +296,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
         // A STREAM destination is validated at configuration time by the record the put writes
-        // to it ([`crate::state::subscription_delivery::health_check`]), so whether the service
-        // that owns that stream holds it at all is asked of that service here — before the
+        // to it ([`crate::state::subscription_delivery::health_check`]), so whether that stream is
+        // one the record could be put on at all — held by the service that owns it, and in the
+        // status such a service takes records in — is asked of that service here, before the
         // store's guard is taken, for the reason above. The destination the question is about
         // is the PHYSICAL one a delivery would reach, so a logical destination is resolved to
         // its target first; that read holds the guard for its own duration only, and the guard
@@ -318,9 +324,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })
             .unwrap_or((None, None));
-        let missing_destination = match physical_destination.as_deref() {
+        let unusable_destination = match physical_destination.as_deref() {
             Some(destination_arn) => {
-                crate::state::subscription_delivery::missing_destination_resource_message(
+                crate::state::subscription_delivery::unusable_destination_message(
                     ctx,
                     &region,
                     destination_arn,
@@ -360,9 +366,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             unassumable_role,
             unpermitted_destination,
-            missing_destination
-                .map(ToString::to_string)
-                .or(undeliverable_under_role),
+            unusable_destination.or(undeliverable_under_role),
         )?;
         // The put VALIDATES the destination: CloudWatch Logs writes one health-check record
         // to it, before any log event of this filter exists
@@ -587,10 +591,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
         }
 
         // The same validation for a STREAM destination: the service that owns the stream the
-        // filter would deliver to reports it holds no such stream, or the role the test delivery
-        // would be made under may not write to it, so the configuration could never deliver a
-        // record and the filter is not stored
-        // ([`crate::state::subscription_delivery::missing_destination_resource_message`],
+        // filter would deliver to reports no such stream or one in no state to take a record, or
+        // that service would not authorize the test delivery under the role it would be made
+        // under, so the configuration could never deliver a record and the filter is not stored.
+        // Which of those the refusal STATES is the condition it found
+        // ([`crate::state::subscription_delivery::unusable_destination_message`],
         // [`crate::state::subscription_delivery::undeliverable_under_role_message`]).
         if let Some(message) = undeliverable_destination {
             return Err(invalid(message));

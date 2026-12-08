@@ -329,11 +329,10 @@ struct Row {
     /// Whether the filter put must configure the filter.
     filter_configured: bool,
     /// For a row whose filter put is REFUSED, whether the refusal carries the AUTHORIZATION
-    /// ANSWER of the destination's own service — which it does where a permissions document in
-    /// force on the role decided the write and withheld it — rather than the stream-state
-    /// sentence, the answer where nothing judged the write at all: the assume could not be made,
-    /// or the role carries no permissions document for either side to decide it with. Unread for a
-    /// row whose filter put is served.
+    /// ANSWER of the destination's own service — which it does wherever that service judged the
+    /// write and withheld it, the default deny of a role nothing readable grants it included —
+    /// rather than the stream-state sentence, the answer where the write was never attempted at
+    /// all because the assume could not be made. Unread for a row whose filter put is served.
     filter_refused_by_the_write: bool,
     /// Whether the destination put must configure the destination.
     destination_configured: bool,
@@ -361,15 +360,15 @@ fn rows() -> Vec<Row> {
             filter_refused_by_the_write: false,
             destination_configured: true,
         },
-        // A role carrying no permissions document is still refused the write, but no document was
-        // in force for either side to decide it, so there is no authorization answer to state.
+        // A role carrying no permissions document grants the write nothing, so the destination's
+        // own service answers it with the deny that names the action nothing granted.
         Row {
             case: "a role carrying no permissions policy at all",
             name: "no-permissions",
             trust: Some(trust("")),
             permissions: None,
             filter_configured: false,
-            filter_refused_by_the_write: false,
+            filter_refused_by_the_write: true,
             destination_configured: false,
         },
         // The recorded case for the mis-scoped permissions: the write is allowed somewhere else,
@@ -480,10 +479,9 @@ fn destination_of(row: &Row) -> String {
     format!("dst-{}", row.name)
 }
 
-/// The sentence `PutSubscriptionFilter` refuses a delivery NOTHING answered about with — the role
-/// is one it could not assume, or one no permissions document is in force on, so no service
-/// answered anything about the write: fixed text whose one variable part is the KIND of stream the
-/// filter names.
+/// The sentence `PutSubscriptionFilter` refuses a delivery NO WRITE was ever attempted for with —
+/// the role is one it could not assume, so no destination service answered anything about the
+/// write: fixed text whose one variable part is the KIND of stream the filter names.
 fn stream_refusal() -> String {
     "Could not deliver test message to specified Kinesis stream. Check if the given Kinesis \
      stream is in ACTIVE state."

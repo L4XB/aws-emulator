@@ -27,12 +27,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use crate::harness::{base_ms, now_ms};
+use crate::harness::{base_ms, error_code, now_ms};
 use crate::subscription_delivery_telemetry::{
     destination_type_of, dimensions, listed_series, sum, DELIVERY_ERRORS, DESTINATION_TYPE,
     FILTER_NAME, FORWARDED_LOG_EVENTS, LOG_GROUP_NAME,
 };
-use crate::subscription_fan_out::{past_activation, role_arn, stream_arn, Emulator};
+use crate::subscription_fan_out::{role_arn, stream_arn, Emulator, LOGS_TARGET_PREFIX};
 use crate::subscription_filter_delivery::delivered_by;
 use crate::transformed_subscription_delivery::{
     full_record_document, parse_vpc, rejected_record_document, FULL_RECORD, REJECTED_RECORD,
@@ -201,8 +201,10 @@ async fn every_filter_of_one_group_carries_the_reading_its_own_pattern_selected(
     let group = "/aws/emulator/independent-filters";
     let emulator = Emulator::new();
     let stream = "independent-filters";
-    emulator.create_stream(case, stream).await;
-    tokio::time::sleep(past_activation()).await;
+    // Waited for until the stream reports itself usable: a put validates the destination it is
+    // handed by writing one record to it, so a stream that cannot take a record yet is a
+    // configuration the service refuses.
+    emulator.usable_stream(case, stream).await;
     given_log_stream(&emulator, case, group, Some(parse_vpc())).await;
 
     let subscriptions = subscriptions();
@@ -354,7 +356,8 @@ async fn every_filter_of_one_group_carries_the_reading_its_own_pattern_selected(
 }
 
 /// A destination that would not take one filter's envelope stops THAT filter: it counts the
-/// delivery error, stops being attempted until a put re-validates it, and leaves the sibling
+/// delivery error, stops being attempted until a put re-validates it — which a put naming a
+/// destination that is no longer usable cannot do, being refused itself — and leaves the sibling
 /// filter of the same log group delivering every batch.
 #[tokio::test]
 async fn a_refusing_destination_stops_only_the_filter_that_names_it() {
@@ -363,9 +366,8 @@ async fn a_refusing_destination_stops_only_the_filter_that_names_it() {
     let emulator = Emulator::new();
     let standing = "standing-destination";
     let doomed = "doomed-destination";
-    emulator.create_stream(case, standing).await;
-    emulator.create_stream(case, doomed).await;
-    tokio::time::sleep(past_activation()).await;
+    emulator.usable_stream(case, standing).await;
+    emulator.usable_stream(case, doomed).await;
     given_log_stream(&emulator, case, group, None).await;
 
     let to_standing = "to-standing";
@@ -463,20 +465,32 @@ async fn a_refusing_destination_stops_only_the_filter_that_names_it() {
         "case {case}: every line stays readable in the log group, got {held:?}"
     );
 
-    // The identical put re-validates the destination, so the next batch is ATTEMPTED again —
-    // and against a destination that is still gone it counts a second delivery error, while
-    // the sibling goes on delivering.
-    emulator
-        .logs(case, "PutSubscriptionFilter", &doomed_put)
+    // The identical put is how a client re-validates a destination — but this one is no longer
+    // usable, so the put is REFUSED itself (the service validates the destination it is handed by
+    // writing one record to it) and re-validates nothing: the filter stays marked, the batch after
+    // it is not attempted at all, and the sibling goes on delivering.
+    let (status, refusal) = emulator
+        .call(
+            "logs",
+            LOGS_TARGET_PREFIX,
+            "PutSubscriptionFilter",
+            &doomed_put,
+        )
         .await;
-    let re_put = "ERROR after the re-put";
+    assert_eq!(
+        (status, error_code(&refusal).as_str()),
+        (400, "InvalidParameterException"),
+        "case {case}: a put naming a destination its own service no longer holds in a usable \
+         state is refused, got {status} {refusal}"
+    );
+    let re_put = "ERROR after the refused re-put";
     write(&emulator, case, group, &[(at + 30, re_put)]).await;
     let now = now_ms();
     assert_eq!(
         sum(&emulator, case, DELIVERY_ERRORS, &doomed_series, now).await,
-        Some(2.0),
-        "case {case}: a re-validated destination is attempted again, and refusing again \
-         counts another {DELIVERY_ERRORS}"
+        Some(1.0),
+        "case {case}: a refused put re-validates nothing, so the batch after it is not attempted \
+         and counts no further {DELIVERY_ERRORS}"
     );
     assert_eq!(
         sum(&emulator, case, FORWARDED_LOG_EVENTS, &standing_series, now).await,

@@ -1,25 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The refusal `PutSubscriptionFilter` answers a test delivery NOTHING judged is the one a GRANT
+//! The refusal `PutSubscriptionFilter` answers a test delivery nothing ALLOWED is the one a GRANT
 //! resolves.
 //!
 //! RULE: the put probes the wiring it configures by test-delivering one record to `destinationArn`
 //! under `roleArn` ("an IAM role that grants CloudWatch Logs permissions to deliver ingested log
 //! events to the destination stream"), and a delivery role carrying no permissions document at all
-//! has nothing in force to decide that write, so no service answered anything about it: the put is
-//! refused HTTP 400 `InvalidParameterException` with this service's own sentence for a delivery
-//! that did not go through, closed by the state of the named kind of stream to check — fixed text
-//! naming nothing of the request, because there is no authorization answer to name anything from.
-//! That sentence is therefore the RETRYABLE one: the identical put, once a document granting the
-//! destination service's write IS in force on the role, is served, the filter is reported back, and
-//! the stream really does take the record the put validated it with and then the envelope of an
-//! ingested batch.
+//! grants that write nothing, so the service that owns the destination refuses it by default deny:
+//! the put is refused HTTP 400 `InvalidParameterException` with the delivery this service could not
+//! make followed by that service's own authorization answer — the session the write is made as, the
+//! action it is authorized under, the destination resource the request named, and the deny naming
+//! the action nothing granted. That answer is what a client ACTS on: the identical put, once a
+//! document granting the destination service's write IS in force on the role, is served, the filter
+//! is reported back, and the stream really does take the record the put validated it with and then
+//! the envelope of an ingested batch.
 //!
-//! So a client wiring a log pipeline against a role it has only just created can loop on this
-//! refusal — add the grant, put again — rather than reading it as a policy decision that was never
-//! made. Which refusal each configuration earns is graded by
-//! `logs_subscription_probe_refusal_wording.rs`; this suite grades that the refusal is resolved by
-//! a grant and that what follows it is a real delivery.
+//! So a client wiring a log pipeline against a role it has only just created is told which
+//! principal needs which action on which resource, rather than being sent to a stream that was
+//! never the problem. Which refusal each configuration earns is graded by
+//! `logs_subscription_probe_refusal_wording.rs`, and the stream-state sentence — the refusal a
+//! destination whose own stream could not take the record earns — by
+//! `logs_subscription_probe_stream_state_sentence.rs`; this suite grades that the refusal is
+//! resolved by a grant and that what follows it is a real delivery.
 //!
 //! The rows differ along what the rule generalises over: the FORM the resolving grant takes — where
 //! the document is held (an inline policy embedded in the role, a customer-managed policy attached
@@ -39,8 +41,8 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 };
 
 use super::logs_subscription_filter_test_delivery_authorization::{
-    error_code, identity_policy, not_deliverable_stream_state, policy_arn, role_arn, stream_arn,
-    trust, Emulator, INVALID_PARAMETER, PUT_RECORD,
+    error_code, identity_policy, no_identity_policy_allows, policy_arn, role_arn, stream_arn, trust,
+    undeliverable, Emulator, INVALID_PARAMETER, PUT_RECORD,
 };
 
 /// The filter every row configures, the pattern it carries (the empty pattern selects every event
@@ -154,12 +156,13 @@ async fn delivered_keys(aws: &Emulator, case: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// RULE: a put whose delivery role carries no permissions document is refused with the stream state
-/// to check — fixed text naming nothing of the request, storing no filter and writing no record —
-/// and the identical put is served once a document granting the write is in force, after which the
-/// destination holds the record the put validated it with and the envelope of an ingested batch.
+/// RULE: a put whose delivery role carries no permissions document is refused with the
+/// authorization answer of the service that owns the destination — the session, the action and the
+/// resource a grant has to cover, storing no filter and writing no record — and the identical put
+/// is served once a document granting the write is in force, after which the destination holds the
+/// record the put validated it with and the envelope of an ingested batch.
 #[tokio::test]
-async fn the_refusal_nothing_judged_is_resolved_by_a_grant_in_any_form() {
+async fn the_refusal_nothing_allows_is_resolved_by_a_grant_in_any_form() {
     let aws = Emulator::new();
     let rows = rows();
 
@@ -192,7 +195,7 @@ async fn the_refusal_nothing_judged_is_resolved_by_a_grant_in_any_form() {
         let role = role_arn(row.name);
 
         // The role as a client has just created it: trusted by this service, carrying no
-        // permissions document at all, so nothing is in force to decide the write.
+        // permissions document at all, so nothing readable grants the write.
         aws.iam_ok(
             case,
             "CreateRole",
@@ -219,8 +222,15 @@ async fn the_refusal_nothing_judged_is_resolved_by_a_grant_in_any_form() {
             "roleArn": &role,
         });
 
-        // Nothing judged the test delivery, so the refusal is the stream state to check.
-        let expected = not_deliverable_stream_state("Kinesis");
+        // Nothing allows the test delivery, so the refusal is the destination service's own
+        // authorization answer, closed by the deny that names the action nothing granted.
+        let expected = undeliverable(
+            "Kinesis",
+            row.name,
+            PUT_RECORD,
+            &destination,
+            &no_identity_policy_allows(PUT_RECORD),
+        );
         let (status, body) = aws.logs("PutSubscriptionFilter", &put).await;
         assert_eq!(
             (
@@ -231,14 +241,14 @@ async fn the_refusal_nothing_judged_is_resolved_by_a_grant_in_any_form() {
             (400, INVALID_PARAMETER, expected.as_str()),
             "case {case:?}: expected 400 {INVALID_PARAMETER} {expected:?}, got {status} {body}"
         );
-        // And it names NOTHING of the request: there is no authorization answer behind it, so no
-        // session of the role, no role, no destination and no action appear in it.
+        // And it names what a client has to go and grant: the session the write would be made as,
+        // the action the destination's service authorizes it under, and the resource it names.
         let message = body["message"].as_str().unwrap_or_default();
-        for named in [row.name, destination.as_str(), role.as_str(), PUT_RECORD] {
+        for named in [row.name, destination.as_str(), PUT_RECORD] {
             assert!(
-                !message.contains(named),
-                "case {case:?}: the refusal nothing judged names nothing of the request, yet it \
-                 carries {named:?}: {message:?}"
+                message.contains(named),
+                "case {case:?}: the authorization answer names what the grant must cover, yet it \
+                 carries no {named:?}: {message:?}"
             );
         }
         let held = aws.held_filters(case, &group).await;

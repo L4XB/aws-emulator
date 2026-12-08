@@ -87,10 +87,14 @@
 //! That test delivery is made under the configured role like every other, so it is the role's
 //! to make: a configuration nothing allows that write to is one whose test message could never
 //! be delivered, and the put is REFUSED rather than stored
-//! ([`undeliverable_under_role_message`]). What that refusal SAYS is what the probe learned —
-//! the destination service's own authorization answer where a document in force decided the
-//! write, and this service's stream-state sentence where no document decided it at all
-//! ([`not_active_sentence`]).
+//! ([`undeliverable_under_role_message`]). What that refusal SAYS is what the probe learned,
+//! because the two conditions ask different things of a client: a destination whose own STREAM
+//! could not take the record — one the owning service reports it does not hold, or reports in any
+//! status other than the one a stream takes records in ([`unusable_destination_message`]) — earns
+//! this service's own sentence about the stream ([`not_active_sentence`]), which a look again
+//! resolves, while a write that stream's service JUDGED and refused earns that service's
+//! authorization answer, which names the principal, the action and the resource a grant has to
+//! cover.
 //!
 //! A log group's filters are its own AND the one an account-level subscription filter policy
 //! configures for it ([`account_level_filter`]): "account-level and log-group-level
@@ -602,18 +606,20 @@ const DELIVERY_SESSION_NAME: &str = "CloudWatchLogsSubscriptionDelivery";
 /// whose test message could never be delivered, so the put is refused and nothing of the filter
 /// is stored, rather than leaving a configuration whose every delivery is dropped.
 ///
-/// The refusal carries the ANSWER the write was refused with where there IS one, because that is
-/// what a client acts on: the delivery sentence ([`undeliverable_test_message_sentence`]) followed
-/// by the authorization sentence of the service that owns the destination — the session the write
-/// is made as, the action that service authorizes the write under ([`DELIVERY_ACTIONS`]), the
-/// destination resource, and which of the documents in force withheld it
+/// The refusal carries the ANSWER the write was refused with, because that is what a client acts
+/// on: the delivery sentence ([`undeliverable_test_message_sentence`]) followed by the
+/// authorization sentence of the service that owns the destination — the session the write is made
+/// as, the action that service authorizes the write under ([`DELIVERY_ACTIONS`]), the destination
+/// resource, and which of the documents in force withheld it
 /// ([`service_common::iam_authorization::not_authorized_to_perform`] and the reason clauses beside
-/// it). An authorization answer exists only where a document in force DECIDED the write, so a
-/// role carrying no permissions document at all — nothing to decide it with, which is the routine
-/// state of a role a client has only just created — is refused with the service's own stream-state
-/// wording instead ([`not_active_sentence`]), the answer for a delivery that did not go through
-/// with nothing to say about who refused it. That wording is also the retryable one, and such a
-/// configuration is exactly what a grant resolves.
+/// it). A role granted the write by nothing readable is answered that way too: the authorization
+/// answer of an IMPLICIT deny names the action nothing granted, and a role carrying no permissions
+/// document at all — the routine state of a role a client has only just created — grants it
+/// nothing just as a document that mentions it nowhere does, so it earns the same answer. The
+/// stream-state wording belongs to the stream rather than to the grant: it is what a destination
+/// whose own stream cannot take the record earns ([`unusable_destination_message`]), and what a
+/// role this service cannot assume at all earns, no write having been attempted under it
+/// ([`super::delivery_role`]).
 ///
 /// The refusal rests on what the two holders of those documents ANSWERED. IAM is asked about the
 /// role's own permissions over the in-process hop
@@ -633,12 +639,6 @@ pub async fn undeliverable_under_role_message(
 ) -> Option<String> {
     let label = destination_type(destination_arn)?;
     let withheld = withheld_write(ctx, region, destination_arn, role_arn).await?;
-    let Some(reason) = withheld.reason else {
-        // No document in force decided the write, so no service produced an authorization
-        // answer about it and there is none to pass on: the refusal states the delivery that
-        // did not go through, closed by the stream state to check ([`not_active_sentence`]).
-        return Some(not_active_sentence(label));
-    };
     Some(format!(
         "{} {} {}",
         undeliverable_test_message_sentence(label),
@@ -650,7 +650,7 @@ pub async fn undeliverable_under_role_message(
             withheld.action,
             destination_arn,
         ),
-        reason,
+        withheld.reason,
     ))
 }
 
@@ -682,12 +682,11 @@ struct WithheldWrite {
     /// ([`DELIVERY_ACTIONS`]), which is the grant a client adds to the role.
     action: &'static str,
     /// Which of the documents in force withheld it, as the reason clause an authorization
-    /// sentence closes with ([`service_common::iam_authorization`]) — and `None` where NO
-    /// document in force decided the write at all, the role carrying no permissions document
-    /// for one to be in ([`service_common::iam_role::role_states_permissions`]). A write no
-    /// document allowed is withheld either way; what a role with no document leaves is nothing
-    /// to state about it, since no service answered anything about a write it never judged.
-    reason: Option<String>,
+    /// sentence closes with ([`service_common::iam_authorization`]): the statement that denied it
+    /// where one did, and otherwise IAM's default deny, which names the action nothing granted —
+    /// the answer a role no readable document grants the write gets, whether its documents mention
+    /// the write nowhere or it carries none at all.
+    reason: String,
 }
 
 /// What the documents in force answered about the write of one test record to `destination_arn`
@@ -725,7 +724,7 @@ async fn withheld_write(
         // A statement that says no refuses the write whatever any other document says, and the
         // refusal names the document that carried it.
         ::service_common::iam_authorization::Decision::Denied => {
-            Some(::service_common::iam_authorization::IDENTITY_POLICY_EXPLICIT_DENY.to_string())
+            ::service_common::iam_authorization::IDENTITY_POLICY_EXPLICIT_DENY.to_string()
         }
         // The role's permissions state nothing about the write, so what the DESTINATION's own
         // policy states decides it: within one account an allow from either side grants.
@@ -737,21 +736,16 @@ async fn withheld_write(
                 }
                 // The destination's own document carried the deny, so that is the document the
                 // refusal names.
-                Some(::service_common::iam_authorization::Decision::Denied) => Some(
-                    ::service_common::iam_authorization::RESOURCE_POLICY_EXPLICIT_DENY.to_string(),
-                ),
-                // Neither side states anything about the write, and what an implicit deny is an
-                // answer ABOUT is whether any document was in force to answer: a role carrying
-                // permissions documents that mention nothing of the write is IAM's default deny,
-                // which names the action nothing granted, while a role carrying none at all had
-                // no document for either side to decide, so there is no answer to state
-                // ([`service_common::iam_role::role_states_permissions`]).
+                Some(::service_common::iam_authorization::Decision::Denied) => {
+                    ::service_common::iam_authorization::RESOURCE_POLICY_EXPLICIT_DENY.to_string()
+                }
+                // Neither side states anything about the write, which is IAM's DEFAULT DENY: the
+                // answer names the action nothing granted. It is the answer whether the role's
+                // documents mention the write nowhere or it carries no document at all — a role
+                // that states no permissions grants nothing, so nothing allows the write either
+                // way, and that is what the destination's service answers the write with.
                 Some(::service_common::iam_authorization::Decision::NotStated) => {
-                    ::service_common::iam_role::role_states_permissions(ctx, &region, role_arn)
-                        .await
-                        .then(|| {
-                            ::service_common::iam_authorization::no_identity_policy_allows(action)
-                        })
+                    ::service_common::iam_authorization::no_identity_policy_allows(action)
                 }
             }
         }
@@ -828,33 +822,41 @@ async fn destination_policy_decision(
     ))
 }
 
-/// AWS's refusal for a subscription destination whose RESOURCE the service that owns it reports
-/// it does not hold: the sentence this service states for a destination its test message could
-/// not be delivered to at all ([`TEST_MESSAGE_UNDELIVERABLE`]) — the one it answers for the
-/// identical condition on the other put that configures a delivery to a stream
-/// (`PutDestination`, whose target that service reports missing earns exactly this sentence),
-/// naming nothing of the request.
+/// AWS's refusal for a subscription destination whose STREAM IS NOT ONE A RECORD CAN BE PUT ON,
+/// as the service that owns it reports the stream — and `None` where that service reports a
+/// stream a record CAN be put on, or reports nothing at all.
 ///
 /// `PutSubscriptionFilter` validates the destination while it configures the filter — it writes
-/// one record to it ([`health_check`]) — so a destination resolving to a stream that does not
-/// exist is a `destinationArn` that could never deliver anything, and the put is refused rather
-/// than storing a filter whose every delivery would be dropped.
+/// one record to it ([`health_check`]) — so a destination whose stream could not take that record
+/// is a `destinationArn` that could never deliver anything, and the put is refused rather than
+/// storing a filter whose every delivery would be dropped.
 ///
-/// Only the OWNING SERVICE'S OWN ANSWER grounds the refusal, and only one answer does: that
-/// service reporting the resource MISSING. Every other outcome establishes nothing — an
-/// emulator assembled with that service absent, a call that could not be made, any other fault
-/// — so it refuses nothing, and a destination of no stream-like kind is not asked about at all
-/// (a Lambda function is resolved through its own resource policy instead,
-/// [`super::lambda_destination`]).
+/// The two ways the owning service can report such a stream carry the two refusals this service
+/// states, because they are different conditions for the client:
+///
+/// * the service reports it holds NO such resource — a destination that is not there at all, so
+///   the sentence is the one this service states for a destination its test message could not be
+///   delivered to ([`TEST_MESSAGE_UNDELIVERABLE`]), the same wording the other put that configures
+///   a delivery to a stream answers for the identical condition (`PutDestination`);
+/// * the service reports the resource in a LIFECYCLE STATE other than the one a stream takes
+///   records in — a stream still being created, being re-tiled or being removed — so the sentence
+///   is the stream-state one ([`not_active_sentence`]), which is exactly what it says: the stream
+///   is not ACTIVE, and a client that looks again once it is gets its filter configured.
+///
+/// Both rest on the OWNING SERVICE'S OWN ANSWER and on nothing else. Every other outcome
+/// establishes nothing — an emulator assembled with that service absent, a call that could not be
+/// made, an answer carrying no description, any other fault — so it refuses nothing, and a
+/// destination of no stream-like kind is not asked about at all (a Lambda function is resolved
+/// through its own resource policy instead, [`super::lambda_destination`]).
 ///
 /// `region` is the Region the request was signed for, used only for a `destination_arn` that
 /// names no Region of its own; the Region that reaches the endpoint is held to the grammar a
 /// Region is written in, so no value a request carried can name a host.
-pub async fn missing_destination_resource_message(
+pub async fn unusable_destination_message(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     destination_arn: &str,
-) -> Option<&'static str> {
+) -> Option<String> {
     let destination_type = destination_type(destination_arn)?;
     let target_region = destination_region(region, destination_arn);
     if destination_type == KINESIS_DESTINATION_TYPE {
@@ -866,12 +868,25 @@ pub async fn missing_destination_resource_message(
             .stream_name(stream_name)
             .send()
             .await;
-        answer.err().and_then(|error| {
-            let reported_absent = error.as_service_error().is_some_and(
-                ::aws_sdk_kinesis::operation::describe_stream_summary::DescribeStreamSummaryError::is_resource_not_found_exception,
-            );
-            refused_destination(reported_absent, &error, destination_arn)
-        })
+        match answer {
+            // "StreamStatus - The current status of the stream being described" and a record is
+            // put on one in `ACTIVE` ("the stream exists and is ready for read and write
+            // operations"); every other status it reports is a stream that cannot take the test
+            // record yet.
+            Ok(described) => described
+                .stream_description_summary()
+                .filter(|summary| {
+                    summary.stream_status() != &::aws_sdk_kinesis::types::StreamStatus::Active
+                })
+                .map(|_| not_active_sentence(destination_type)),
+            Err(error) => {
+                let reported_absent = error.as_service_error().is_some_and(
+                    ::aws_sdk_kinesis::operation::describe_stream_summary::DescribeStreamSummaryError::is_resource_not_found_exception,
+                );
+                refused_destination(reported_absent, &error, destination_arn)
+                    .map(::std::string::ToString::to_string)
+            }
+        }
     } else if destination_type == FIREHOSE_DESTINATION_TYPE {
         let stream_name = ::service_common::arn::resource_id_of_type(
             destination_arn,
@@ -883,12 +898,25 @@ pub async fn missing_destination_resource_message(
             .delivery_stream_name(stream_name)
             .send()
             .await;
-        answer.err().and_then(|error| {
-            let reported_absent = error.as_service_error().is_some_and(
-                ::aws_sdk_firehose::operation::describe_delivery_stream::DescribeDeliveryStreamError::is_resource_not_found_exception,
-            );
-            refused_destination(reported_absent, &error, destination_arn)
-        })
+        match answer {
+            // The same reading of a delivery stream's own status
+            // (`DeliveryStreamDescription$DeliveryStreamStatus`), whose `ACTIVE` is likewise the
+            // one it takes records in.
+            Ok(described) => described
+                .delivery_stream_description()
+                .filter(|description| {
+                    description.delivery_stream_status()
+                        != &::aws_sdk_firehose::types::DeliveryStreamStatus::Active
+                })
+                .map(|_| not_active_sentence(destination_type)),
+            Err(error) => {
+                let reported_absent = error.as_service_error().is_some_and(
+                    ::aws_sdk_firehose::operation::describe_delivery_stream::DescribeDeliveryStreamError::is_resource_not_found_exception,
+                );
+                refused_destination(reported_absent, &error, destination_arn)
+                    .map(::std::string::ToString::to_string)
+            }
+        }
     } else {
         None
     }
@@ -899,12 +927,13 @@ pub async fn missing_destination_resource_message(
 /// check — fixed text whose one variable part is the KIND of stream the configuration names
 /// ([`destination_type`]), and nothing of the request's own values.
 ///
-/// This is the wording of every case NO service answered anything about the write: a stream that
-/// is not ready yet, which a retry resolves; a role this service cannot assume at all
-/// ([`super::delivery_role`]), where the test record was never attempted; and a role no permissions
-/// document was in force on, where nothing judged the write
-/// ([`undeliverable_under_role_message`]). A write a document in force DECIDED is answered with
-/// that authorization answer instead: there the client is sent to the grant the answer names
+/// This is the wording of a delivery the STREAM was not in a state to take, and of that alone:
+/// a stream the service that owns it reports in any status other than the one it takes records in
+/// ([`unusable_destination_message`]), which a look again once it is ACTIVE resolves; and a role
+/// this service cannot assume at all ([`super::delivery_role`]), where no write was ever attempted
+/// and so no destination service answered anything about one. A write the destination's service
+/// DID answer about is refused with that authorization answer instead
+/// ([`undeliverable_under_role_message`]): there the client is sent to the grant the answer names
 /// rather than to the stream.
 pub fn not_active_sentence(label: &str) -> String {
     format!(
@@ -918,9 +947,9 @@ pub fn not_active_sentence(label: &str) -> String {
 /// is the KIND of stream the configuration names.
 ///
 /// What FOLLOWS it is what the delivery failed on, because that is what a client acts on: the
-/// stream state where no service answered anything about the write ([`not_active_sentence`]), and
-/// the authorization answer where a document in force decided it
-/// ([`undeliverable_under_role_message`]).
+/// stream's own state where the stream was not one a record could be put on
+/// ([`not_active_sentence`]), and the authorization answer where the destination's service judged
+/// the write ([`undeliverable_under_role_message`]).
 fn undeliverable_test_message_sentence(label: &str) -> String {
     format!("Could not deliver test message to specified {label} stream.")
 }

@@ -12,13 +12,12 @@
 //! carries, an allow from either granting it and a deny from either refusing it. A configuration
 //! nothing allows that write to could never deliver the test message: it is refused HTTP 400
 //! `InvalidParameterException` and NO filter is stored. What that refusal SAYS is the delivery this
-//! service could not make, followed by the AUTHORIZATION ANSWER the write was refused with where
-//! there is one — the session the write is made as, the action the destination's service authorizes
-//! it under, the destination resource and the rule that withheld it — which is the case a document
-//! in force on the role DECIDED the write; a role carrying no permissions document at all is
-//! refused with the service's own stream-state sentence instead, nothing having judged the write
-//! (`logs_subscription_probe_refusal_wording.rs` is that half of the rule's own suite). A
-//! configuration the write is allowed for is stored and reported back.
+//! service could not make, followed by the AUTHORIZATION ANSWER the write was refused with — the
+//! session the write is made as, the action the destination's service authorizes it under, the
+//! destination resource and the rule that withheld it; a role granted the write by nothing readable
+//! earns the answer of an implicit deny, whether its documents mention the write nowhere or it
+//! carries no document at all (`logs_subscription_probe_refusal_wording.rs` is that half of the
+//! rule's own suite). A configuration the write is allowed for is stored and reported back.
 //!
 //! The rows differ along what the rule generalises over: the VENDOR that owns the destination
 //! (which decides both the write action the role needs and the kind the refusal names), WHICH
@@ -220,14 +219,19 @@ impl Emulator {
 
     /// One Kinesis operation that must succeed.
     pub(crate) async fn kinesis_ok(&self, case: &str, operation: &str, body: &Value) -> Value {
-        let (status, parsed) = self
-            .json("kinesis", "Kinesis_20131202", operation, body)
-            .await;
+        let (status, parsed) = self.kinesis(operation, body).await;
         assert_eq!(
             status, 200,
             "case {case:?}: kinesis {operation} must succeed, got {status} {parsed}"
         );
         parsed
+    }
+
+    /// One Kinesis operation whose ANSWER the caller grades itself — the refusal a stream its own
+    /// service holds nothing under earns included.
+    pub(crate) async fn kinesis(&self, operation: &str, body: &Value) -> (u16, Value) {
+        self.json("kinesis", "Kinesis_20131202", operation, body)
+            .await
     }
 
     /// One `awsQuery` IAM action that must succeed, its parameters percent-encoded so a policy
@@ -682,13 +686,11 @@ fn resolved(
 }
 
 /// The whole sentence a refused row must answer: the authorization answer of the service that owns
-/// the destination where a document in force on the role DECIDED the write — a row whose role
-/// carries an explicit `Deny` is refused BY that deny, whatever else any document states, and a row
-/// whose documents merely grant it nothing by IAM's default deny — and the service's own
-/// stream-state sentence for a row whose role carries NO permissions document at all, where no
-/// document was in force for either side to decide the write and so no service answered anything
-/// about it ([`crate::logs_subscription_probe_refusal_wording`] is that half of the rule's own
-/// suite).
+/// the destination — a row whose role carries an explicit `Deny` is refused BY that deny, whatever
+/// else any document states, and a row no readable document grants the write by IAM's default deny,
+/// which names the action nothing granted (the answer a row carrying no permissions document at all
+/// earns too, a role that states no permissions granting nothing;
+/// [`crate::logs_subscription_probe_refusal_wording`] is that half of the rule's own suite).
 fn refusal_message(row: &Row, target: &str) -> String {
     let documents: Vec<&(&str, &str, Resource)> = row
         .inline
@@ -696,9 +698,6 @@ fn refusal_message(row: &Row, target: &str) -> String {
         .flatten()
         .chain(row.attached.iter().flatten())
         .collect();
-    if documents.is_empty() {
-        return not_deliverable_stream_state(row.vendor.kind());
-    }
     let reason = if documents.iter().any(|(effect, _, _)| *effect == "Deny") {
         IDENTITY_POLICY_EXPLICIT_DENY.to_string()
     } else {
@@ -945,10 +944,16 @@ async fn a_refused_configuration_is_served_once_the_role_is_granted_the_write() 
         "roleArn": role_arn(role),
     });
 
-    // Nothing is in force to allow the write and nothing is in force to refuse it either: the put
-    // is refused with the sentence for a test delivery no service answered about, and the group
-    // holds no filter.
-    let expected = not_deliverable_stream_state(Vendor::Kinesis.kind());
+    // Nothing readable allows the write, which is the default deny the destination's own service
+    // answers it with: the put is refused with that authorization answer, and the group holds no
+    // filter.
+    let expected = undeliverable(
+        Vendor::Kinesis.kind(),
+        role,
+        PUT_RECORD,
+        &arn,
+        &no_identity_policy_allows(PUT_RECORD),
+    );
     let (status, body) = aws.logs("PutSubscriptionFilter", &put).await;
     assert_eq!(
         (status, error_code(&body).as_str(), body["message"].as_str()),

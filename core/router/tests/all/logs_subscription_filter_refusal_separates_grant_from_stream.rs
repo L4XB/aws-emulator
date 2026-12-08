@@ -6,21 +6,24 @@
 //! RULE: the put validates the wiring it is asked to configure by writing one test record to
 //! `destinationArn` under `roleArn` ("an IAM role that grants CloudWatch Logs permissions to
 //! deliver ingested log events to the destination stream"), and the refusal of a configuration
-//! that record could not be delivered for carries THE ANSWER THAT DECIDED IT. Where a document in
-//! force judged the write and withheld it, that answer is the authorization answer of the service
-//! owning the destination: the session the write is made as (a role is acted as through a session,
+//! that record could not be delivered for carries THE ANSWER THAT DECIDED IT. Where the service
+//! owning the destination judged the write and withheld it, that answer is its authorization
+//! answer: the session the write is made as (a role is acted as through a session,
 //! so `arn:aws:sts::<account>:assumed-role/<role name>/<session>` of the configuration's own
 //! role), the action that service authorizes the write under, the destination resource the request
-//! named, and which document withheld it. The stream-state wording — the answer a RETRY resolves —
-//! is reserved for a configuration whose write NOTHING judged: a role this service cannot assume
-//! at all leaving the destination's service with nothing to answer, and a role carrying no
-//! permissions document for either side to decide the write with. Either refusal stores no
+//! named, and which rule withheld it — the default deny that names the action nothing granted
+//! included, which is what a role granted the write by nothing readable earns, whether its
+//! documents mention the write nowhere or it carries none at all. The stream-state wording — the
+//! answer a RETRY resolves — is reserved for a configuration whose write was never judged: a
+//! destination whose own stream could not take the record, and a role this service cannot assume at
+//! all, which leaves the destination's service with nothing to answer. Either refusal stores no
 //! filter and writes no record. A configuration the write IS allowed for is stored, reported back,
 //! and the record reaches the stream.
 //!
-//! So a client reading one refusal can tell a delivery nothing answered about — which a grant or a
-//! destination coming up resolves, so it is retried — from a grant a document in force demonstrably
-//! withholds (the policy has to change), and the two never share one sentence.
+//! So a client reading one refusal can tell a delivery nothing was ever attempted for — which a
+//! destination coming up or a trust document resolves, so it is retried — from a grant the
+//! destination's service demonstrably withholds (the policy has to change), and the two never share
+//! one sentence.
 //!
 //! The rows differ along what the rule generalises over: what the role's own permissions state
 //! about the write (nothing at all, the write on ANOTHER row's equally usable stream, the batch
@@ -404,8 +407,8 @@ enum Outcome {
     /// A document in force judged the write and withheld it, so the refusal carries that
     /// authorization answer.
     WithheldWrite,
-    /// Nothing judged the write — no document was in force to decide it, or the role is not one
-    /// this service may assume — so the refusal is the stream-state sentence.
+    /// Nothing judged the write — the role is not one this service may assume, so no write was
+    /// attempted — and the refusal is the stream-state sentence.
     Unjudged,
     /// The write is allowed: the filter is stored and the record reaches the stream.
     Served,
@@ -428,14 +431,15 @@ fn rows() -> Vec<Row> {
     let own = |name: &str| stream_arn(&stream_of(name));
     vec![
         // The recorded case: a role created moments earlier, trusted by this service, holding no
-        // permissions document at all, against a stream that is demonstrably usable. No document
-        // was in force for either side to decide the write, so nothing answered anything about it.
+        // permissions document at all, against a stream that is demonstrably usable. A role that
+        // states no permissions grants the write nothing, so the destination's service answers it
+        // with the deny that names the action nothing granted.
         Row {
             case: "a delivery role carrying no permissions document at all",
             name: "granted-nothing",
             trusted: LOGS_PRINCIPAL,
             inline: None,
-            outcome: Outcome::Unjudged,
+            outcome: Outcome::WithheldWrite,
         },
         // The grant is in force and names ANOTHER row's equally usable stream, so what the refusal
         // names has to be the destination THIS request carried.

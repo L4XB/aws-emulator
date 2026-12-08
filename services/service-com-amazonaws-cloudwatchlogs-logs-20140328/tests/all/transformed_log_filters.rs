@@ -34,9 +34,7 @@ use serde_json::{json, Value};
 
 use crate::harness::{base_ms, group_with_stream, Logs};
 use crate::metric_filter_extraction::published;
-use crate::subscription_fan_out::{
-    past_activation, role_arn, stream_arn, Emulator, BY_LOG_STREAM, DATA_MESSAGE,
-};
+use crate::subscription_fan_out::{role_arn, stream_arn, Emulator, BY_LOG_STREAM, DATA_MESSAGE};
 
 /// One row of the metric-filter table.
 struct Row {
@@ -451,7 +449,10 @@ async fn a_subscription_filter_delivers_the_version_its_configuration_names() {
     let log_stream = "events";
     let message = r#"{"lvl":"ERROR"}"#;
 
-    emulator.create_stream(case, stream).await;
+    // The destination is waited for until it reports itself usable before any filter names it: a
+    // put validates the destination it is handed by writing one record to it, so a stream that
+    // cannot take a record yet is a configuration the service refuses.
+    emulator.usable_stream(case, stream).await;
     emulator
         .logs(case, "CreateLogGroup", &json!({"logGroupName": group}))
         .await;
@@ -492,7 +493,6 @@ async fn a_subscription_filter_delivers_the_version_its_configuration_names() {
             )
             .await;
     }
-    tokio::time::sleep(past_activation()).await;
 
     emulator
         .logs(

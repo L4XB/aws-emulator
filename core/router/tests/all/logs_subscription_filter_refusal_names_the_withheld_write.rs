@@ -13,11 +13,11 @@
 //! permissions to call the Amazon Kinesis PutRecord operation on the destination stream"), the
 //! destination resource the record was to be put on, and which of the documents in force withheld
 //! it. The stream-state wording — the answer a RETRY resolves — is reserved for a write NOTHING
-//! judged: a stream that is not usable, and a role carrying no permissions document at all, neither
-//! of which leaves any authorization answer to state
-//! (`logs_subscription_probe_refusal_wording.rs`). So a client reading the refusal can tell a
-//! delivery nothing answered about from a role a document in force demonstrably withholds the write
-//! from. Either way the refused put stores nothing.
+//! judged: a destination whose own stream could not take the record, and a role this service cannot
+//! assume at all, neither of which leaves any authorization answer to state
+//! (`logs_subscription_probe_stream_state_sentence.rs`). So a client reading the refusal can tell a
+//! delivery nothing was attempted for from a role a document in force demonstrably withholds the
+//! write from. Either way the refused put stores nothing.
 //!
 //! The rows differ along what the rule generalises over: WHICH document withheld the write (one in
 //! force that grants another action of the destination's service, one that grants the write

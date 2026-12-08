@@ -6,14 +6,15 @@
 //! `destinationArn` under `roleArn` ("an IAM role that grants CloudWatch Logs permissions to
 //! deliver ingested log events to the destination stream"), and refuses every configuration that
 //! write is not allowed for with HTTP 400 `InvalidParameterException`, storing nothing. The message
-//! states what the probe LEARNED: the destination service's own authorization answer — the session
-//! the write is made as, the action that service authorizes it under, the destination resource and
-//! the rule that withheld it — is passed on only where a permissions document IN FORCE on the
-//! delivery role decided the write, whether by denying it outright or by granting it nothing; where
-//! the role carries no permissions document at all there was nothing to decide it with, so no
-//! service answered anything about the write and the refusal is the service's own sentence for a
-//! test delivery that did not go through, closed by the state of the named kind of stream to check.
-//! A configuration the write IS allowed for is stored and reported back.
+//! states what the probe LEARNED: where the destination's own service JUDGED the write and refused
+//! it, the refusal passes that service's authorization answer on — the session the write is made
+//! as, the action that service authorizes it under, the destination resource and the rule that
+//! withheld it. An IMPLICIT deny is such an answer: a role whose documents mention the write
+//! nowhere and a role carrying no permissions document at all both grant it nothing, so both earn
+//! the answer that names the action nothing granted. The stream-state sentence is reserved for a
+//! destination whose own STREAM could not take the record
+//! (`logs_subscription_probe_stream_state_sentence.rs` is that half of the rule's own suite). A
+//! configuration the write IS allowed for is stored and reported back.
 //!
 //! The rows differ along what the rule generalises over: whether the role carries a permissions
 //! document at all, WHICH document carries it (an inline policy of the role, a customer-managed
@@ -36,9 +37,9 @@
 use serde_json::{json, Value};
 
 use super::logs_subscription_filter_test_delivery_authorization::{
-    delivery_stream_arn, error_code, identity_policy, not_deliverable_stream_state, policy_arn,
-    role_arn, stream_arn, trust, undeliverable, Emulator, FIREHOSE_PUT_RECORD,
-    IDENTITY_POLICY_EXPLICIT_DENY, INVALID_PARAMETER, PUT_RECORD,
+    delivery_stream_arn, error_code, identity_policy, policy_arn, role_arn, stream_arn, trust,
+    undeliverable, Emulator, FIREHOSE_PUT_RECORD, IDENTITY_POLICY_EXPLICIT_DENY, INVALID_PARAMETER,
+    PUT_RECORD,
 };
 
 /// The filter every row configures, and the pattern it carries — the empty pattern, which selects
@@ -103,12 +104,10 @@ enum Answer {
     /// Served: the filter is stored and reported back.
     Configured,
     /// Refused with the authorization answer of the destination's own service, closed by IAM's
-    /// default deny — nothing in force granted the write.
+    /// default deny — nothing readable granted the write.
     AuthorizationNothingAllows,
     /// Refused with that answer closed by the explicit deny that refused it.
     AuthorizationExplicitDeny,
-    /// Refused with the service's own sentence for a delivery no document judged.
-    StreamState,
 }
 
 /// One row: the documents in force on the delivery role, the destination they are judged against,
@@ -148,14 +147,16 @@ impl Resource {
 fn rows() -> Vec<Row> {
     vec![
         // The recorded case: a feed role created moments earlier, holding nothing at all, against
-        // an existing single-shard stream, for a Lambda function's own log group.
+        // an existing single-shard stream, for a Lambda function's own log group. A role that
+        // states no permissions grants the write nothing, which is what the destination's service
+        // answers it with.
         Row {
             case: "a role carrying no permissions document, on a function's log group",
             name: "fresh-no-policy",
             vendor: Vendor::Kinesis,
             group: "/aws/lambda/report-writer",
             document: None,
-            answer: Answer::StreamState,
+            answer: Answer::AuthorizationNothingAllows,
         },
         Row {
             case: "a role carrying no permissions document, on a log group of any other name",
@@ -163,7 +164,7 @@ fn rows() -> Vec<Row> {
             vendor: Vendor::Kinesis,
             group: "/aws/emulator/plain",
             document: None,
-            answer: Answer::StreamState,
+            answer: Answer::AuthorizationNothingAllows,
         },
         Row {
             case: "a Firehose destination under a role carrying no permissions document",
@@ -171,7 +172,7 @@ fn rows() -> Vec<Row> {
             vendor: Vendor::Firehose,
             group: "/aws/emulator/firehose-none",
             document: None,
-            answer: Answer::StreamState,
+            answer: Answer::AuthorizationNothingAllows,
         },
         Row {
             case: "an inline policy allowing another action of the destination's own service",
@@ -213,8 +214,8 @@ fn rows() -> Vec<Row> {
             document: Some((Held::Inline, "Allow", FIREHOSE_DESCRIBE, Resource::OwnStream)),
             answer: Answer::AuthorizationNothingAllows,
         },
-        // The grant the stream-state rows send a client to: the identical configuration, with the
-        // write allowed, is stored and read back.
+        // The grant a refused client is sent to: the identical configuration, with the write
+        // allowed, is stored and read back.
         Row {
             case: "an inline policy allowing the write on the destination stream",
             name: "inline-allow",
@@ -230,7 +231,6 @@ fn rows() -> Vec<Row> {
 fn expected_message(row: &Row, destination: &str) -> String {
     match row.answer {
         Answer::Configured => unreachable!("a served row is asserted against the stored filter"),
-        Answer::StreamState => not_deliverable_stream_state(row.vendor.kind()),
         Answer::AuthorizationNothingAllows => undeliverable(
             row.vendor.kind(),
             row.name,
@@ -252,8 +252,7 @@ fn expected_message(row: &Row, destination: &str) -> String {
 }
 
 #[tokio::test]
-async fn the_probe_states_an_authorization_answer_only_where_a_document_in_force_decided_the_write()
-{
+async fn the_probe_states_the_authorization_answer_of_the_service_that_judged_the_write() {
     let aws = Emulator::new();
     let rows = rows();
 

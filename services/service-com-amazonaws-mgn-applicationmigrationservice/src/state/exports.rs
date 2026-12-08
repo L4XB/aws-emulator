@@ -454,6 +454,17 @@ pub fn unwritable_destination_raw_error(bucket: &str, key: &str) -> String {
     format!("The object {bucket}/{key} could not be written.")
 }
 
+/// The refusal for an `exportID` the account holds no export under: the resource the request
+/// addressed does not exist, which is the `ResourceNotFoundException` (HTTP 404) this service
+/// words a missing resource an operation named by its TYPED ID with.
+///
+/// Worded through [`resource_not_found`], the one place this service composes that sentence, so
+/// the id the request asked for is reported in `resourceId` and the kind in `resourceType`
+/// ([`EXPORT_RESOURCE_TYPE`]) exactly as it is for every other kind.
+pub fn export_not_found(export_id: &str) -> ResourceNotFoundException {
+    resource_not_found(EXPORT_RESOURCE_TYPE, export_id)
+}
+
 /// The modelled refusal for an account already holding [`EXPORT_QUOTA`] exports, so no
 /// further one can be recorded.
 pub fn export_quota_exceeded(account_id: &str) -> ServiceQuotaExceededException {

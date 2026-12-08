@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListExportErrors
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListExportErrors`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Lists the rows one export could not write out, newest page last.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListExportErrors::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An export writes the account's waves, applications and source servers into one
+//! comma-separated object, and whatever it could not write (a destination the object store
+//! holds no bucket for, one it may not write, one the write did not reach) is recorded
+//! against the task so a caller can tell a SUCCEEDED export that wrote everything from one
+//! that did not. A listing REPORTS: it writes nothing and settles nothing, and while the
+//! export is still running it reports no errors, because its sheet is still being written.
+//!
+//! Application Migration Service is account-scoped, so this operation, which models
+//! `UninitializedAccountException`, refuses with it for an account this service holds no
+//! initialization of. An `exportID` the account holds no export under addresses a resource
+//! that does not exist, so it is answered with this service's `ResourceNotFoundException`
+//! (HTTP 404) naming the id in `resourceId` and the kind in `resourceType`, the one wording
+//! this service states a missing resource an operation named by its typed id with: the
+//! mirror of `crate::ops::list_import_errors`.
 //!
 //! ## Shape of an operation
 //!
@@ -82,11 +89,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `ListExportErrorsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#ListExportErrors")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest answer
+// when the engine carries no store for this service, and `ResourceNotFoundException`
+// (HTTP 404) is what an `exportID` naming no export of the account is answered with — the
+// service declares the shape and this operation's error list does not name it, exactly as
+// for `ListImportErrors`.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#ListExportErrors",
+    extra_errors = ["InternalServerException", "ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum ListExportErrorsErrorModeled {
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
+    ResourceNotFoundException(ResourceNotFoundException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -140,18 +158,95 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListExportErrors` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListExportErrorsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListExportErrors"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListExportErrorsErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+        })?;
+        // This operation models no `accountID`, so it reports the export of the account the
+        // request is signed for.
+        let account = crate::state::account_key(None);
+        let now = ::std::time::SystemTime::now();
+
+        // `nextToken` is this service's own cursor: the marker below plus the position the
+        // previous page ended at. The items are an export's own error list rather than
+        // records with ids of their own, so the anchor is that position.
+        let resume_after = match input.next_token.as_deref() {
+            None | Some("") => None,
+            Some(token) => Some(
+                token
+                    .strip_prefix(PAGE_TOKEN_PREFIX)
+                    .and_then(|position| position.parse::<usize>().ok())
+                    .ok_or_else(|| {
+                        ListExportErrorsErrorModeled::ValidationException(
+                            crate::state::validation_failed(),
+                        )
+                    })?,
+            ),
+        };
+        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+            .unwrap_or(MAX_PAGE_SIZE as usize)
+            // Defensive only: the modelled `MaxResultsType` range 1..1000 is already
+            // refused at the boundary, so no out-of-range value reaches this handler.
+            .clamp(1, MAX_PAGE_SIZE as usize);
+
+        let store = state.lock();
+        if !store.is_initialized(&account) {
+            return Err(ListExportErrorsErrorModeled::UninitializedAccountException(
+                crate::state::uninitialized_account(),
+            )
+            .into());
+        }
+
+        // An `exportID` the account holds no export under addresses nothing this listing
+        // could report, so the request is refused rather than answered with an empty page
+        // that would read as an export that ran cleanly, and the refusal says WHAT was
+        // missing, the export the id named, rather than that the request was invalid.
+        let items = store
+            .export_of(&account, &input.export_id)
+            .map(|export| export.error_shapes(now))
+            .ok_or_else(|| {
+                ListExportErrorsErrorModeled::ResourceNotFoundException(
+                    crate::state::export_not_found(&input.export_id),
+                )
+            })?;
+
+        let start = match resume_after {
+            None => 0usize,
+            // A position past the errors the export holds cannot be resumed: it is a token
+            // for a selection that no longer exists.
+            Some(position) if position <= items.len() => position,
+            Some(_) => {
+                return Err(ListExportErrorsErrorModeled::ValidationException(
+                    crate::state::validation_failed(),
+                )
+                .into())
+            }
+        };
+        let page: Vec<ExportTaskError> =
+            items.iter().skip(start).take(page_size).cloned().collect();
+        // A token only when errors remain after this page, so a caller that follows tokens
+        // sees every error exactly once.
+        let next = start.saturating_add(page.len());
+        let next_token = if next < items.len() {
+            Some(format!("{PAGE_TOKEN_PREFIX}{next}"))
+        } else {
+            None
+        };
+
+        Ok(ListExportErrorsOutput {
+            items: Some(page),
+            next_token,
+        })
     }
 }
+
+/// The largest page `maxResults` can ask for, and the page size used when the request names
+/// none: the model's `MaxResultsType` range is 1..1000.
+const MAX_PAGE_SIZE: i32 = 1000;
+
+/// The marker every `nextToken` this operation issues carries, ahead of the position in the
+/// export's error list the page ended at, so a string the service never issued cannot be
+/// mistaken for a cursor.
+const PAGE_TOKEN_PREFIX: &str = "mgn-export-errors-";

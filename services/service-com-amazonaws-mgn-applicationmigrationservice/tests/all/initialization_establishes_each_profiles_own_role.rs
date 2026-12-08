@@ -127,8 +127,8 @@ async fn an_initialization_establishes_only_a_profile_holding_its_own_role() {
 
     for (case, already_held, refusal) in rows {
         let emulator = Emulator::new();
-        // A FIRST initialization of an account nothing has recorded, which is the position
-        // every account starts in.
+        // A FIRST initialization of an account nothing has recorded; the seam states that
+        // precondition.
         emulator.withdraw_initialization();
         match already_held {
             AlreadyHeld::TheProfilesOwnRole => {

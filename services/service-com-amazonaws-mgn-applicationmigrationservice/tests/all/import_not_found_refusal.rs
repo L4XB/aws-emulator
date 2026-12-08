@@ -32,7 +32,7 @@ use service_com_amazonaws_mgn_applicationmigrationservice::state::{
 use crate::application_lifecycle::{error_code, Mgn, EMULATOR_ACCOUNT, REGION};
 
 /// The `resourceType` an import's not-found refusal names: the kind, as the API spells it.
-const IMPORT_RESOURCE_TYPE: &str = "Import";
+pub(crate) const IMPORT_RESOURCE_TYPE: &str = "Import";
 
 /// The namespace this service's wire names an error shape of its model under, in the body's
 /// `__type` (see the crate's `service::wire`).
@@ -46,7 +46,7 @@ const UNINITIALIZED_ACCOUNT: &str = "UninitializedAccountException";
 /// `importID`s in the modelled shape (`^import-[0-9a-zA-Z]{17}$`, length 24..24) that no
 /// import of this test's account is recorded under — the class the rule generalises over:
 /// the alphabet's digits, its lower and upper case letters, and a mixture of them.
-const UNHELD_IMPORT_IDS: &[(&str, &str)] = &[
+pub(crate) const UNHELD_IMPORT_IDS: &[(&str, &str)] = &[
     ("all digits", "import-00000000000000000"),
     ("lower-case letters", "import-abcdefghijklmnopq"),
     ("upper-case letters", "import-ZZZZZZZZZZZZZZZZZ"),
@@ -54,7 +54,7 @@ const UNHELD_IMPORT_IDS: &[(&str, &str)] = &[
 ];
 
 /// The id an import is seeded under, likewise in the modelled shape.
-const HELD_IMPORT_ID: &str = "import-held0000000000000";
+pub(crate) const HELD_IMPORT_ID: &str = "import-held0000000000000";
 
 /// An emulator whose account is ONBOARDED and which holds ONE import of it, under
 /// [`HELD_IMPORT_ID`].
@@ -72,8 +72,19 @@ const HELD_IMPORT_ID: &str = "import-held0000000000000";
 async fn emulator() -> Mgn {
     let emulator = Mgn::new();
     emulator.initialize().await;
+    seed_one_import(&emulator);
+    emulator
+}
+
+/// Put ONE settled import of the served account straight into `mgn`'s store, under
+/// [`HELD_IMPORT_ID`], as if `StartImport` had placed it.
+///
+/// `pub(crate)` because the sibling `served_account_is_onboarded_from_the_start.rs` asks what
+/// the same lookup answers with no onboarding call ahead of it, so the precondition is seeded
+/// in ONE place and the two suites cannot drift on what the account holds.
+pub(crate) fn seed_one_import(mgn: &Mgn) {
     let now = SystemTime::now();
-    let stored = emulator.store().lock().insert_import(ImportRecord {
+    let stored = mgn.store().lock().insert_import(ImportRecord {
         import_id: HELD_IMPORT_ID.to_string(),
         arn: import_arn(REGION, HELD_IMPORT_ID),
         account_id: EMULATOR_ACCOUNT.to_string(),
@@ -96,13 +107,14 @@ async fn emulator() -> Mgn {
         stored,
         "seeding {HELD_IMPORT_ID:?} must store it (the store bound was not reached)"
     );
-    emulator
 }
 
 /// The ids every row of the not-found table asks for: the unheld ones above, plus one that
 /// differs from the import the account DOES hold by a single character — the nearest id to a
 /// held one that still names no import.
-fn unheld_ids() -> Vec<(String, String)> {
+///
+/// `pub(crate)` for the same reason [`seed_one_import`] is: the class is stated once.
+pub(crate) fn unheld_ids() -> Vec<(String, String)> {
     let mut near_miss = HELD_IMPORT_ID.to_string();
     near_miss.pop();
     near_miss.push('9');

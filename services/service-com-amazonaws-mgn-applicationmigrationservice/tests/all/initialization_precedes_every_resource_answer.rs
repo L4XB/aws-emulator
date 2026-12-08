@@ -13,8 +13,8 @@
 //! resource. Once the account is initialized, each of those requests is answered by the
 //! operation's own contract instead.
 //!
-//! No account is initialized when the store comes up, so the rows below reach the gate's
-//! refusal without doing anything first; the seam that states that precondition is
+//! The one account this emulator SERVES is onboarded from the moment its store comes up, so
+//! the rows below reach the gate's refusal through the seam that states that precondition,
 //! `Mgn::withdraw_initialization`.
 //!
 //! The rows differ along what the rule generalises over: WHICH answer the request would get on
@@ -164,8 +164,8 @@ async fn every_gated_request_is_the_gate_until_the_account_is_initialized() {
 #[tokio::test]
 async fn a_malformed_member_is_refused_ahead_of_the_gate() {
     let mgn = Mgn::new();
-    // The gate's refusal is reachable for an account nothing has initialized, which is the
-    // position every account starts in; the seam states that precondition.
+    // The gate's refusal is reachable for an account nothing has initialized; the seam
+    // states that precondition.
     mgn.withdraw_initialization();
     let malformed = json!({"name": "migration-connector", "ssmInstanceID": MALFORMED_INSTANCE});
     let (status, answer) = mgn.call("CreateConnector", &malformed).await;

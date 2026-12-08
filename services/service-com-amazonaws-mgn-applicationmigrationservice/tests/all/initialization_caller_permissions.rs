@@ -466,8 +466,8 @@ async fn an_initialization_establishes_what_the_callers_policies_allow() {
     } in rows()
     {
         let emulator = Emulator::new();
-        // A FIRST initialization of an account nothing has initialized yet, which is the
-        // position every account starts in; the seam states that precondition.
+        // A FIRST initialization of an account nothing has initialized yet; the seam states
+        // that precondition.
         emulator.withdraw_initialization();
         let access_key_id = match &policy {
             Some(policy) => emulator.given_user_allowed(case, policy).await,

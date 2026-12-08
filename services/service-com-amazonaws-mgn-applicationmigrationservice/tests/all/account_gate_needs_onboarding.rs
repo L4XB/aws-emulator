@@ -4,16 +4,22 @@
 //!
 //! THE RULE UNDER TEST: every operation whose model declares `UninitializedAccountException`
 //! refuses the account the request acts on — HTTP 400, that shape, and this service's fixed
-//! sentence `Account not initialized` — until `InitializeService` has RECORDED an onboarding
-//! for that account; no account, the one the caller's credentials speak for included, is
-//! onboarded by a store merely existing. The refusal is decided ahead of the operation's own
-//! resource work, so a request naming an id the account holds nothing under is still answered
-//! about the ACCOUNT rather than about the resource, and a refused create mints nothing. Once
-//! the record exists, the same request is answered by the operation's own contract. An
-//! operation whose model declares no such error is answered normally either way —
+//! sentence `Account not initialized` — while this service holds no onboarding of that
+//! account, and `InitializeService` is what records one. The refusal is decided ahead of the
+//! operation's own resource work, so a request naming an id the account holds nothing under is
+//! still answered about the ACCOUNT rather than about the resource, and a refused create mints
+//! nothing. Once the record exists, the same request is answered by the operation's own
+//! contract. An operation whose model declares no such error is answered normally either way —
 //! `ListNetworkMigrationDefinitions` is the positive control — and an account the caller cannot
 //! onboard, the linked-account path an `accountID` member addresses, stays refused, because
 //! `InitializeService` records only the account the request was signed for.
+//!
+//! The one account this emulator SERVES is onboarded from the moment the store exists (it is
+//! the account whose credentials this emulator presents, so there is no operator of it who
+//! has not onboarded it), so the rows below reach the refusal through the seam every suite of
+//! this target states that precondition with, `Mgn::withdraw_initialization`; what the served
+//! account is answered without any onboarding call is
+//! `served_account_is_onboarded_from_the_start.rs`.
 //!
 //! The rows differ along what the rule generalises over: WHICH operation reads the gate (a
 //! create, a list, a describe, an update, two deletes, across waves, applications, connectors,
@@ -241,9 +247,11 @@ async fn every_gated_entry_point_is_refused_until_the_account_is_onboarded() {
     // both are the account the request is signed for, so both are gated on the same record.
     for account in [None, Some(EMULATOR_ACCOUNT)] {
         for call in gated_calls(account) {
-            // A fresh emulator per row: the rule is about the FIRST gated call of a store
-            // nothing has called, which only an untouched store can be asked.
+            // A fresh emulator per row, with this service's record of the served account's
+            // onboarding withdrawn: the rule is about the first gated call of a store that
+            // holds no onboarding of the account the request acts on.
             let mgn = Mgn::new();
+            mgn.withdraw_initialization();
             let (status, error_type, answer) = mgn
                 .call_reporting_error_type(call.operation, &call.body)
                 .await;
@@ -307,6 +315,7 @@ async fn every_gated_entry_point_is_refused_until_the_account_is_onboarded() {
 #[tokio::test]
 async fn a_refused_call_creates_nothing() {
     let mgn = Mgn::new();
+    mgn.withdraw_initialization();
     for call in gated_calls(None) {
         let (status, answer) = mgn.call(call.operation, &call.body).await;
         assert_eq!(

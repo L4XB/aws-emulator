@@ -22,8 +22,9 @@
 //! claims.
 //!
 //! The task is read BACK through `ListExports`, which pages and filters the account's
-//! exports; `ListExportErrors` is a scaffold still, so the sentence a failed export records
-//! is read here through this service's store.
+//! exports; what a failed export recorded about WHY is read here through this service's store,
+//! and `export_error_listing.rs` is the suite that reads the same record through
+//! `ListExportErrors`.
 //!
 //! The harness is the one `inventory_import.rs` defines (`Imports`), which is this target's
 //! one assembly of this service beside the object store.
@@ -37,7 +38,11 @@ use crate::inventory_import::{counts, Imports, BUCKET};
 
 /// The `ExportStatus` values of an export that has not settled yet, from the model's
 /// `ExportStatus` (`PENDING`, `STARTED`, `FAILED`, `SUCCEEDED`).
-const RUNNING_STATUSES: &[&str] = &["PENDING", "STARTED"];
+///
+/// `pub(crate)` with the settle helpers below: the sibling `export_error_listing.rs` reads what
+/// an export RAN INTO through `ListExportErrors`, so the value set, the deadline and the poll
+/// are stated once and the two suites cannot drift on them.
+pub(crate) const RUNNING_STATUSES: &[&str] = &["PENDING", "STARTED"];
 
 /// The header row the import template publishes, in the order it lays its columns out: the
 /// one every exported sheet opens with, and the one `StartImport` reads back.
@@ -48,7 +53,7 @@ const TEMPLATE_HEADER: &str =
 const SEED_KEY: &str = "inventory/seed.csv";
 
 /// The key the exports below deliver to. `.csv`, as the modelled `S3Key` pattern requires.
-const EXPORT_KEY: &str = "exports/plan.csv";
+pub(crate) const EXPORT_KEY: &str = "exports/plan.csv";
 
 /// A well-formed `SourceServerID` (`^s-[0-9a-zA-Z]{17}$`), as an agent installation would
 /// have registered one.
@@ -92,7 +97,7 @@ async fn start_export(emulator: &Imports, key: &str, extra: Value) -> (u16, Valu
 }
 
 /// `StartExport`, asserting the modelled success status and answering the task.
-async fn started(emulator: &Imports, case: &str, key: &str, extra: Value) -> Value {
+pub(crate) async fn started(emulator: &Imports, case: &str, key: &str, extra: Value) -> Value {
     let (status, body) = start_export(emulator, key, extra).await;
     assert_eq!(
         status, 202,
@@ -112,7 +117,7 @@ async fn list_exports(emulator: &Imports, request: &Value) -> Value {
 }
 
 /// The export `export_id` names, as `ListExports` reports it right now.
-async fn export(emulator: &Imports, case: &str, export_id: &str) -> Value {
+pub(crate) async fn export(emulator: &Imports, case: &str, export_id: &str) -> Value {
     let listed = list_exports(emulator, &json!({"filters": {"exportIDs": [export_id]}})).await;
     let items = listed["items"]
         .as_array()
@@ -128,7 +133,7 @@ async fn export(emulator: &Imports, case: &str, export_id: &str) -> Value {
 
 /// The export `export_id` names once it has SETTLED, as `ListExports` reports it: looked at
 /// again until its status is no longer a running one, or a generous deadline passes.
-async fn settled(emulator: &Imports, case: &str, export_id: &str) -> Value {
+pub(crate) async fn settled(emulator: &Imports, case: &str, export_id: &str) -> Value {
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
         let task = export(emulator, case, export_id).await;
@@ -145,9 +150,9 @@ async fn settled(emulator: &Imports, case: &str, export_id: &str) -> Value {
 }
 
 /// The sentences the export `export_id` records about what it ran into, read through this
-/// service's store: `ListExportErrors`, which is what reports them to a client, is a scaffold
-/// still and has its own issue.
-fn recorded_errors(emulator: &Imports, case: &str, export_id: &str) -> Vec<String> {
+/// service's store; that `ListExportErrors` reports the same record to a client is
+/// `export_error_listing.rs`.
+pub(crate) fn recorded_errors(emulator: &Imports, case: &str, export_id: &str) -> Vec<String> {
     let state = emulator.store();
     let store = state.lock();
     let export = store

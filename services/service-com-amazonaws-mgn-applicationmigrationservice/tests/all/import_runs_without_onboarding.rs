@@ -3,15 +3,15 @@
 //! The mgn inventory IMPORT flow driven from a client's FIRST calls, end to end over HTTP.
 //!
 //! THE RULE UNDER TEST: `StartImport` is one of the operations whose model declares
-//! `UninitializedAccountException`, so until `InitializeService` has recorded an onboarding for
-//! the account the request acts on, the whole import flow answers that refusal (HTTP 400, the
-//! fixed sentence `Account not initialized`) and starts nothing — the account precondition
-//! being read ahead of the object the request points at. From the call right after that record
-//! exists, the flow is answered by the operation's own contract: the modelled 202 with the task
-//! that echoes the object it was pointed at, which settles `SUCCEEDED` and whose per-entity
-//! counts are the records the import placed, and the `@idempotencyToken` contract (the same
-//! arguments answer the first import, different arguments are refused `ConflictException`)
-//! holds on that first import too.
+//! `UninitializedAccountException`, and this service holds an onboarding of the one account
+//! this emulator serves from the moment its store exists, so a client working in that account
+//! never has to call `InitializeService` first: its very FIRST request starts the import and is
+//! answered by the operation's own contract — the modelled 202 with the task that echoes the
+//! object it was pointed at, which settles `SUCCEEDED` and whose per-entity counts are the
+//! records the import placed, and the `@idempotencyToken` contract (the same arguments answer
+//! the first import, different arguments are refused `ConflictException`) holds on that first
+//! import too. The account refusal is what the gate answers for an account this service holds
+//! no onboarding of, which is the last case below.
 //!
 //! The rows differ along what the rule generalises over: WHICH object the import is pointed
 //! at, WHICH columns its sheet carries and how many rows it has, whether the request carries
@@ -19,7 +19,7 @@
 //! the recorded one-row `mgn:wave:name,mgn:app:name,mgn:app:description` sheet being the
 //! first row. What this suite adds to `inventory_import.rs` is the PRECONDITION: every
 //! emulator here starts as a store nothing has called, so the flow is driven from a client's
-//! very first requests, the onboarding among them.
+//! very first requests, with no onboarding call among them.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same restJson1
 //! deserialize → handle → serialize path a client drives, and every record an import places
@@ -123,10 +123,10 @@ fn first_calls() -> Vec<FirstCall> {
     ]
 }
 
-/// RULE: an import is refused while the account has no onboarding recorded and starts nothing;
-/// from the call right after `InitializeService` the same request answers the modelled 202,
-/// settles `SUCCEEDED` reporting the counts of what it placed, reports no error for a sheet it
-/// placed whole, and the waves and applications it placed are the ones this service's own
+/// RULE: the FIRST request a client makes to a store nothing has called starts the import —
+/// the served account needs no onboarding call ahead of it — answering the modelled 202,
+/// settling `SUCCEEDED` reporting the counts of what it placed, reporting no error for a sheet
+/// it placed whole, and the waves and applications it placed are the ones this service's own
 /// listings report.
 #[tokio::test]
 async fn the_import_flow_runs_from_a_clients_first_calls() {
@@ -138,48 +138,22 @@ async fn the_import_flow_runs_from_a_clients_first_calls() {
         placed,
     } in first_calls()
     {
-        // A store nothing has called: no `InitializeService` yet, so this import is what a
+        // A store nothing has called: no `InitializeService` at all, so this import is what a
         // client's very first request to this service is answered with.
         let emulator = Imports::fresh().await;
         emulator.stage(key, sheet).await;
 
-        let (status, refused) = emulator.start(key, extra.clone()).await;
-        assert_eq!(
-            (status, error_code(&refused)),
-            (UNINITIALIZED_STATUS, UNINITIALIZED),
-            "case {case:?}: the first request of a store nothing has onboarded must be refused on \
-             the account, got {status} with {refused:?}"
-        );
-        assert_eq!(
-            refused["message"].as_str(),
-            Some(UNINITIALIZED_MESSAGE),
-            "case {case:?}: expected the fixed sentence {UNINITIALIZED_MESSAGE:?}, got {:?}",
-            refused["message"]
-        );
-        assert!(
-            emulator.store().lock().imports.is_empty(),
-            "case {case:?}: a refused request must have started no import"
-        );
-
-        // The onboarding is the call the client makes next, and the import is served from
-        // there on.
-        let (status, initialized) = emulator.call("InitializeService", &json!({})).await;
-        assert_eq!(
-            status, 204,
-            "case {case:?}: InitializeService expected 204, got {status} with {initialized:?}"
-        );
-
         let (status, answer) = emulator.start(key, extra).await;
         assert_eq!(
             status, STARTED_STATUS,
-            "case {case:?}: the first request after the onboarding must start the import, got \
-             {status} with {answer:?}"
+            "case {case:?}: the first request of a store nothing has called must start the \
+             import, got {status} with {answer:?}"
         );
         assert_ne!(
             error_code(&answer),
             UNINITIALIZED,
-            "case {case:?}: an onboarded account must never be told to onboard itself, got \
-             {answer:?}"
+            "case {case:?}: the account this emulator serves must never be told to onboard \
+             itself, got {answer:?}"
         );
 
         let task = answer["importTask"].clone();
@@ -398,7 +372,7 @@ async fn the_record_the_gate_reads_is_what_decides_the_import() {
         );
         assert_eq!(
             answer["message"].as_str(),
-            Some("Account not initialized"),
+            Some(UNINITIALIZED_MESSAGE),
             "case {case:?}: expected this service's fixed sentence, got {:?}",
             answer["message"]
         );

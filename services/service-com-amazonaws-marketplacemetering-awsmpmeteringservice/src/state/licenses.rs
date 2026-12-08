@@ -43,12 +43,15 @@ pub struct License {
 }
 
 impl License {
-    /// Whether this license was granted to `customer`, named in either of the two forms
-    /// a record identifies its customer by.
+    /// Whether this license was granted to the buyer a record names, in either of the two
+    /// forms either side holds that buyer in.
+    ///
+    /// Both sides are pairs: a license carries the buyer's account id and/or its legacy
+    /// identifier, and a record names its buyer by the same pair, so the license names the
+    /// record's buyer when any form the license holds is a form the record named.
     #[must_use]
-    pub fn names_customer(&self, customer: &str) -> bool {
-        (!self.customer_aws_account_id.is_empty() && self.customer_aws_account_id == customer)
-            || (!self.customer_identifier.is_empty() && self.customer_identifier == customer)
+    pub fn names_customer(&self, customer: super::CustomerIdentity<'_>) -> bool {
+        customer.names(&self.customer_aws_account_id) || customer.names(&self.customer_identifier)
     }
 
     /// Whether usage at `at_secs` falls inside the license's activation period.
@@ -67,8 +70,8 @@ impl License {
 pub struct LicensedUsage<'a> {
     /// The record's `LicenseArn`, `None` when it named none.
     pub license_arn: Option<&'a str>,
-    /// The customer the record identified, in whichever form it named.
-    pub customer: &'a str,
+    /// The buyer the record identified, in both forms it may have named.
+    pub customer: super::CustomerIdentity<'a>,
     /// The instant the record reported its usage at, in epoch seconds.
     pub timestamp_secs: i64,
 }

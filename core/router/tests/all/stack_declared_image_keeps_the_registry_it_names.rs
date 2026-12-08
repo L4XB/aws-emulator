@@ -30,7 +30,8 @@
 //! reference forms the rows below are drawn from — and the registry authority an Amazon ECR
 //! image carries is the registry URL format `AuthorizationData$proxyEndpoint` documents
 //! (`aws_account_id.dkr.ecr.region.amazonaws.com`), written over the zone and port of the socket
-//! this emulator serves that registry at.
+//! this emulator serves that registry at, or that socket's own `host:port` where the owning
+//! service publishes the address it answers the registry on.
 //!
 //! Three crates have to agree for one of these templates to deploy — CloudFormation resolves
 //! the declaration and registers the revision, Amazon ECR publishes the address of the

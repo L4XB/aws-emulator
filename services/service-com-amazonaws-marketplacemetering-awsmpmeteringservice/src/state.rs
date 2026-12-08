@@ -41,6 +41,10 @@ mod quantity;
 /// The granted licenses a license-named metering record resolves its product through.
 mod licenses;
 
+/// The pair of members a usage record identifies its buyer by — the one place a record's
+/// two customer forms become one identity.
+mod customer_identity;
+
 /// Whether the tags one usage allocation carries name its share once each.
 mod allocation_tags;
 
@@ -48,6 +52,7 @@ mod allocation_tags;
 mod usage_window;
 
 pub use allocation_tags::*;
+pub use customer_identity::*;
 pub use licenses::*;
 pub use quantity::*;
 pub use usage_window::*;
@@ -108,7 +113,9 @@ pub struct Product {
     /// `InvalidUsageDimensionException`.
     pub dimensions: BTreeSet<String>,
     /// The customers entitled to the product, held by `CustomerIdentifier` and/or
-    /// `CustomerAWSAccountId` — both forms identify a customer on the wire.
+    /// `CustomerAWSAccountId` — both forms identify a customer on the wire, so a record
+    /// is entitled when ANY form it names its buyer by is in here (see
+    /// [`CustomerIdentity::in_set`]).
     pub entitled_customers: BTreeSet<String>,
     pub public_key_versions: BTreeMap<i32, PublicKeyEntry>,
 }
@@ -158,7 +165,10 @@ pub struct MeteringRecord {
     /// The `LicenseArn` the usage was metered under, `None` for a record that named
     /// its product rather than an agreement.
     pub license_arn: Option<String>,
-    /// The customer the usage is billed to, as the record identified it.
+    /// The customer the usage is billed to, in the form its ledger entries are keyed
+    /// under: the record's `CustomerIdentifier` when it carried one, otherwise its
+    /// `CustomerAWSAccountId` (see [`CustomerIdentity::key_form`]). Which buyer a record
+    /// NAMES is read off both forms; this is the key the de-duplication index uses.
     pub customer_identifier: String,
     pub customer_aws_account_id: Option<String>,
     pub dimension: String,

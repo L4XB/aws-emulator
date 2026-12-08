@@ -10,7 +10,9 @@
 //!   is stored under (the id of the earlier record when this one repeats it, because
 //!   "Identical requests are idempotent and can be retried with the same records or a
 //!   subset of records").
-//! * `CustomerNotSubscribed` — the record's customer is not entitled to the product.
+//! * `CustomerNotSubscribed` — the record's customer is not entitled to the product:
+//!   neither of the two forms the record names its buyer by is a form the product's
+//!   seller entitled.
 //! * `DuplicateRecord` — "A previously metered UsageRecord had the same customer,
 //!   dimension, and time, but a different quantity."
 //!
@@ -388,7 +390,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            if record_customer(record).is_none() {
+            if record_customer(record).names_nobody() {
                 return Err(BatchMeterUsageError::validation(
                     RECORD_WITHOUT_CUSTOMER,
                 ));
@@ -406,7 +408,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .iter()
                     .map(|record| crate::state::LicensedUsage {
                         license_arn: record_license_arn(record),
-                        customer: record_customer(record).unwrap_or_default(),
+                        customer: record_customer(record),
                         timestamp_secs: record.timestamp.secs(),
                     })
                     .collect();
@@ -451,9 +453,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut results = Vec::with_capacity(input.usage_records.len());
         for record in input.usage_records {
-            let customer = record_customer(&record)
-                .unwrap_or_default()
-                .to_string();
+            let identity = record_customer(&record);
+            // The form this record's ledger entries are keyed under. Already validated by
+            // the pass above, so a record naming nobody never reaches here.
+            let customer = identity.key_form().unwrap_or_default().to_string();
             let timestamp_secs = record.timestamp.secs();
             // Read by value, and already validated by the pass above, so a record whose
             // pair cannot be read never reaches here.
@@ -475,8 +478,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // written for it. A license IS the buyer's agreement for the product it
             // grants, so a license-identified record is entitled by the license the
             // batch already resolved; a product-identified one is billable only for a
-            // customer the product's seller entitled.
-            if !licensed && !entitled_customers.contains(&customer) {
+            // customer the product's seller entitled — named in EITHER of the two forms
+            // the record identifies its buyer by, because the seller's set holds buyers in
+            // either form and both name the same buyer.
+            if !licensed && !identity.in_set(&entitled_customers) {
                 results.push(UsageRecordResult {
                     usage_record: Some(record),
                     metering_record_id: None,
@@ -553,15 +558,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 const RECORD_WITHOUT_CUSTOMER: &str =
     "CustomerIdentifier or CustomerAWSAccountId is required in Usage record";
 
-/// The customer a record meters usage for: its `CustomerIdentifier` when it carries a
-/// non-empty one (the member has a `""` default, which identifies nobody), otherwise
-/// its `CustomerAWSAccountId`. `None` is a record that names no customer at all.
-fn record_customer(record: &UsageRecord) -> Option<&str> {
-    record
-        .customer_identifier
-        .as_deref()
-        .filter(|identifier| !identifier.is_empty())
-        .or(record.customer_aws_account_id.as_deref())
+/// The buyer a record meters usage for, as the PAIR of members that name it: a record may
+/// carry its `CustomerIdentifier`, its `CustomerAWSAccountId`, or both, and either form
+/// names the same buyer — so every decision about whose usage this is reads the whole pair
+/// (see [`crate::state::CustomerIdentity`]). An identity naming nobody is a record that
+/// named no customer at all.
+fn record_customer(record: &UsageRecord) -> crate::state::CustomerIdentity<'_> {
+    crate::state::CustomerIdentity::new(
+        record.customer_identifier.as_deref(),
+        record.customer_aws_account_id.as_deref(),
+    )
 }
 
 /// The license one record names, `None` when it names none. An empty member names no

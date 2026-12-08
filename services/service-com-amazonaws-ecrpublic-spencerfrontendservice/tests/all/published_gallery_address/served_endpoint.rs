@@ -3,15 +3,15 @@
 //! Two rules about what a READER of this registry is handed, driven end to end over the wire.
 //!
 //! The ADDRESS rule, the parent suite's rule taken to what a request CLAIMS: the authority
-//! `Registry$registryUri` and `Repository$repositoryUri` carry is the address THIS emulator is
-//! served at — the address the core bound, host and port — and is composed from nothing the
-//! request states. A `Host` field, an absolute-form target and the `X-Forwarded-*` fields a
-//! front end writes are all the caller's own claim about where it dialled: a port named there
-//! is a port this process need never have bound, and taking it would publish an address nothing
-//! answers on, and a different one to every reader of the same repository. So the rows below
-//! span those claims — ports and hosts this emulator is NOT served on, the gallery host AWS
-//! serves, and the fixed public-registry labels written over this emulator's own zone with
-//! another port — and every one of them is answered the one address this process answers on.
+//! `Registry$registryUri` and `Repository$repositoryUri` carry is the service's universal
+//! registry prefix — the fixed `public`.`ecr` labels over the domain this partition's public
+//! gallery is served in — and is composed from nothing the request states. A `Host` field, an
+//! absolute-form target and the `X-Forwarded-*` fields a front end writes are all the caller's
+//! own claim about where it dialled: taking one would publish a different URI to every reader
+//! of the same repository and embed a port in the registry component of an image name. So the
+//! rows below span those claims — ports and hosts this emulator is not served on, the gallery
+//! host AWS serves, and the fixed public-registry labels written over another zone — and every
+//! one of them is answered the one prefix this service publishes.
 //!
 //! The ORDER rule: `DescribeRepositories` reports "a list of repository objects" in the order
 //! the repositories were CREATED, oldest first, filtered or paged alike — `RepositoryList`
@@ -39,13 +39,13 @@ const TARGET_PREFIX: &str = "SpencerFrontendService";
 const SERVED_BASE: &str = "https://127.0.0.1:41125";
 
 /// The `host[:port]` half of [`SERVED_BASE`] — the socket every call below is answered at, and
-/// the `Host` a caller that dialled it states.
+/// the `Host` a caller that dialled it states. No published URI names it.
 const SERVED_AUTHORITY: &str = "127.0.0.1:41125";
 
-/// The authority every URI published to every call below has to carry: [`SERVED_AUTHORITY`]
-/// itself, host and port, because that is the address this emulator answers on. Spelled out
-/// rather than derived, so what is asserted is the address.
-const PUBLISHED_AUTHORITY: &str = "127.0.0.1:41125";
+/// The authority every URI published to every call below has to carry: the ECR Public universal
+/// registry prefix (`Registry$registryUri`'s "universal prefix"), spelled out rather than
+/// derived, so what is asserted is the value AWS publishes.
+const PUBLISHED_AUTHORITY: &str = "public.ecr.aws";
 
 /// One emulator carrying only this service, served at [`SERVED_BASE`].
 fn emulator() -> MultiServiceRouter {
@@ -136,8 +136,8 @@ struct Stated {
 /// The claims the table drives, spanning where a request states an endpoint and what it names.
 ///
 /// Every row is published [`PUBLISHED_AUTHORITY`]: that is the rule — none of these claims is
-/// evidence of what this process bound, and the forwarded rows and the public-registry row name
-/// ports and hosts nothing here is listening on at all.
+/// anything but the caller's own, and the forwarded rows and the public-registry row name ports
+/// and hosts nothing here is listening on at all.
 fn stated_endpoints() -> Vec<Stated> {
     vec![
         Stated {
@@ -180,7 +180,7 @@ fn stated_endpoints() -> Vec<Stated> {
             target: "/",
         },
         Stated {
-            case: "the fixed public-registry labels over this emulator's own zone",
+            case: "the fixed public-registry labels over another zone",
             fields: &[("host", "public.ecr.localhost:41815")],
             target: "/",
         },
@@ -219,8 +219,8 @@ fn listed_names(case: &str, answered: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn no_endpoint_a_request_states_reaches_a_published_uri() {
-    // RULE: every URI this registry publishes names the address this
-    // emulator is SERVED at, whatever endpoint the request states and wherever it states it.
+    // RULE: every URI this registry publishes is built on the universal registry prefix,
+    // whatever endpoint the request states and wherever it states it.
     for stated in stated_endpoints() {
         let router = emulator();
         let case = stated.case;
@@ -299,12 +299,12 @@ async fn no_endpoint_a_request_states_reaches_a_published_uri() {
                     "case {case:?}: expected {operation} to publish the authority this emulator \
                      publishes, got {authority:?}"
                 );
-                // Nothing the request claimed survives into the address — save a claim that
-                // named the serving socket itself, which is the one address every row here is
-                // published: what is published is read off the address this process is served
-                // at, never off the claim.
+                // Nothing the request claimed survives into the authority — save a claim that
+                // was itself the prefix AWS publishes, which is the one value every row here
+                // is published: what is published is the service's own prefix, never the
+                // claim.
                 for (field, value) in stated.fields {
-                    if *value == SERVED_AUTHORITY {
+                    if *value == PUBLISHED_AUTHORITY {
                         continue;
                     }
                     assert!(
@@ -313,6 +313,12 @@ async fn no_endpoint_a_request_states_reaches_a_published_uri() {
                          {field:?} field stated, got {published:?}"
                     );
                 }
+                // Nor does the socket this emulator is served on.
+                assert!(
+                    !published.contains(SERVED_AUTHORITY),
+                    "case {case:?}: expected {operation} to publish nothing of the serving \
+                     address {SERVED_AUTHORITY:?}, got {published:?}"
+                );
             }
         }
     }

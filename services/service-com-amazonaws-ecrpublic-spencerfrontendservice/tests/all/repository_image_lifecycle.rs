@@ -39,17 +39,16 @@ pub(crate) const ARN_PREFIX: &str = "arn:aws:ecr-public::000000000000:repository
 pub(crate) const PUBLIC_REGISTRY_LABELS: [&str; 2] =
     service_com_amazonaws_ecrpublic_spencerfrontendservice::state::registry_address::GALLERY_HOST_LABELS;
 
-/// The AUTHORITY every URI this registry publishes carries: the address this emulator is
-/// SERVED at, host and port together
-/// (`state::registry_address::published_gallery_authority`). No call in this target arrives on a
-/// socket, so that address is the authority of the base this emulator reports while it is served
-/// on no port (`smithy_server_runtime::UNSERVED_URL_BASE`, a name RFC 6761 reserves so that
-/// nothing resolves it, rather than a name of AWS's own).
+/// The AUTHORITY every URI this registry publishes carries: the ECR Public universal registry
+/// prefix — the two fixed labels ([`PUBLIC_REGISTRY_LABELS`]) over the domain the public
+/// gallery of this partition is served in, which is the host AWS publishes a public registry
+/// at. Spelled out rather than read from the crate, so a published value that drifts fails
+/// here; it carries no port and nothing of the address this emulator happens to be served at.
+///
+/// Source: `Registry$registryUri`, "The URI of a public registry. The URI contains a universal
+/// prefix and the registry alias" (`smithy_query(query="shape", shape="Registry")`).
 pub(crate) fn published_authority() -> String {
-    let base = smithy_server_runtime::UNSERVED_URL_BASE;
-    base.split_once("://")
-        .map_or(base, |(_scheme, authority)| authority)
-        .to_string()
+    "public.ecr.aws".to_string()
 }
 
 /// The alias this account's public registry is assigned

@@ -13,15 +13,15 @@
 //! rather than by whoever is starting the container.
 //!
 //! TWO kinds of host address this gallery, and both have to be read, because a client
-//! composes a reference on whichever of them it was given: an address this emulator answers
-//! on ([`registry_address::names_this_emulator`]), which is what every URI this registry
-//! PUBLISHES is built on ([`registry_address::published_gallery_authority`]) and the endpoint
-//! a client pointed straight at this emulator reaches it by; and an authority that names a
-//! public registry ([`registry_address::names_the_public_gallery`]) — the fixed
-//! `public`.`ecr` labels over a zone, which covers the name AWS serves its own gallery at
-//! ([`GALLERY_HOST`]) as a reference written BY HAND carries it. So the reference a client
-//! builds from the URI the API handed it resolves to the very repository that URI names, and
-//! so does one a container definition spells in AWS's own form.
+//! composes a reference on whichever of them it was given: an authority that names a public
+//! registry ([`registry_address::names_the_public_gallery`]) — the fixed `public`.`ecr` labels
+//! over a zone, which covers both the universal prefix every URI this registry PUBLISHES is
+//! built on ([`registry_address::published_gallery_authority`], the name AWS serves its own
+//! gallery at, [`GALLERY_HOST`]) and such a name as a reference written BY HAND carries it;
+//! and an address this emulator answers on ([`registry_address::names_this_emulator`]), the
+//! endpoint a client pointed straight at this emulator reaches it by. So the reference a
+//! client builds from the URI the API handed it resolves to the very repository that URI
+//! names, and so does one a container definition spells in AWS's own form.
 //!
 //! This registry's own STORE answers its own alias: an alias this registry was not assigned
 //! names some other public registry ([`ComAmazonawsEcrpublicSpencerfrontendserviceState::is_this_registry`]
@@ -126,9 +126,9 @@ pub fn parse_gallery_reference(image: &str) -> Option<GalleryReference> {
     })
 }
 
-/// Whether the host of a container reference addresses THIS gallery: an address this emulator
-/// answers on — which is what every URI this registry publishes is built on — or an authority
-/// that names a public registry of the gallery AWS serves (see the module docs).
+/// Whether the host of a container reference addresses THIS gallery: an authority that names a
+/// public registry — which is what every URI this registry publishes is built on — or an
+/// address this emulator answers on (see the module docs).
 ///
 /// Which public registry such a reference names is decided by the alias segment that follows,
 /// against the one alias this registry was assigned ([`serves_registry_alias`]).

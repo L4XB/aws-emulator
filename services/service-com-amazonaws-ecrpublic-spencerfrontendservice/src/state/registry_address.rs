@@ -3,80 +3,60 @@
 //! The ADDRESS this public registry PUBLISHES — for the registry itself and for every
 //! repository in it — and the reading of a gallery host a client wrote a reference on.
 //!
-//! # What the two published URIs have to be
+//! # What the two published URIs are
 //!
 //! `Registry$registryUri` is "The URI of a public registry. The URI contains a universal
 //! prefix and the registry alias", and `Repository$repositoryUri` is "The URI for the
-//! repository. You can use this URI for container image `push` and `pull` operations". Both
-//! are therefore DIALLED: a container client opens a connection to the authority ahead of the
-//! first `/` and asks it for the repository the path names. The authority AWS writes there is
-//! its gallery's own universal prefix ([`GALLERY_HOST_LABELS`] over [`AWS_GALLERY_ZONE`],
-//! which is [`super::GALLERY_HOST`]) — a name that resolves at the real public registry, which
-//! nothing here answers for.
+//! repository. You can use this URI for container image `push` and `pull` operations". The
+//! UNIVERSAL PREFIX the first of those names is the whole authority: a public registry is ONE
+//! global registry per account, addressed by its alias rather than by an account id and a
+//! Region, so the authority is the fixed [`GALLERY_HOST_LABELS`] (`public`.`ecr`) over the
+//! domain the gallery of this partition is served in ([`published_gallery_zone`]) — and
+//! nothing else. No port, no account id, no `dkr` label and no Region label: that
+//! `<account>.dkr.ecr.<region>` form belongs to the private registry, which is also why an
+//! `ecr-public` ARN carries an empty region field.
 //!
-//! So what this registry publishes is the address THIS PROCESS IS SERVED AT, whole
-//! ([`published_gallery_authority`], over [`gallery_authority_served_at`] of the base
-//! [`::smithy_server_runtime::OperationContext::endpoint`] reports — "the base URL a later
-//! request addresses… Callers send normally signed requests to it"): that base's own
-//! `host[:port]`, host and port together. A published authority is worth something only if a
-//! client can DIAL it, and the base this emulator is served at is the one address it is known
-//! to answer on — the port included, because this process answers on the port the core bound
-//! rather than on the port a bare registry host implies.
+//! So what this registry publishes is composed from the partition alone
+//! ([`published_gallery_authority`]), and from nothing a CALL brings with it: a `Host` or
+//! `Forwarded` field is the client's own claim about where it dialled, and the socket this
+//! process happens to be served on is an address of this deployment rather than the name the
+//! API reports. Either of those would hand two readers of the same repository two different
+//! URIs, embed a port in the registry component of an image name, and leave the value failing
+//! every reading that tells a public-registry URI from a private one.
 //!
-//! The fixed labels are NOT written ahead of that address. A name composed that way is one
-//! nothing here is reached by: no listener of this emulator is addressed under it, and a
-//! resolver answers a name under the zone reserved for the loopback interface only where it is
-//! configured to, so a push or a pull aimed at such an authority never connects. What AWS's
-//! shape costs nothing to keep is kept: the registry's alias and the repository's name follow
-//! the authority exactly as AWS composes them, so a client splits a reference it was handed
-//! the same way it splits one of AWS's.
-//!
-//! Two kinds of value are therefore never published (the sibling private registry publishes an
-//! ADDRESS of this emulator for the same reason —
-//! `service-com-amazonaws-ecr-amazonec2containerregistry-v20150921`'s `state::registry_socket`,
-//! the socket it serves each registry at):
-//!
-//! * a host AWS serves — its own gallery host, a name in the zone it serves that gallery in,
-//!   or any host AWS publishes an endpoint at: each resolves at genuine AWS infrastructure, so
-//!   a push or a pull aimed there leaves the emulated environment carrying the credential it is
-//!   holding;
-//! * anything a CALLER stated. A `Host` or `Forwarded` header is the client's own claim about
-//!   where it dialled, so an authority composed over one publishes a port this process never
-//!   bound and tells two callers of the same registry two different addresses.
-//!
-//! The composition AWS documents is kept over that authority: the registry's URI is the
+//! The composition AWS documents stands over that authority: the registry's URI is the
 //! authority scoped by the registry's own alias ([`registry_uri`]) — the alias AWS "displayed
 //! in both the repository URL and the image URI used in the docker pull commands" — and a
 //! repository's URI is the registry's URI followed by the repository name
-//! ([`repository_uri`]). So a client splits registry from repository path exactly as it does on
-//! AWS and recovers the alias it needs to compose a pull reference on what it was handed.
-//!
-//! What is published is always an address this module's own READING recognises as this
-//! emulator's ([`names_this_emulator`]), so publishing and reading cannot disagree: a container
-//! reference a client composes on a URI this registry handed out is read back as naming this
-//! gallery. That is what keeps a pull working: every image fetch in this tree resolves a
-//! gallery reference through [`super::gallery_pull::parse_gallery_reference`], which takes an
-//! address of this emulator as readily as the gallery AWS serves, so an image pushed to the URI
-//! the API handed out is pulled back through a reference composed on it.
-//!
-//! Nothing a client reads such a URI FOR is lost: the registry alias is reported beside it
-//! (`Registry$aliases`) and in the path of both URIs, and the owning account and the
-//! resource's identity are reported on the very response that carries the URI
-//! (`Repository$registryId`, `Repository$repositoryArn`) — those are LABELS, built from the
-//! stored record, and no endpoint changes them. The URI is read per RESPONSE rather than
-//! stored with the repository, so the address a reader is handed is the one this process is
-//! served at while that reader holds it, and the record itself is untouched by who read it.
+//! ([`repository_uri`]). So a client splits registry from repository path exactly as it does
+//! on AWS, recovers the alias it needs to compose a pull reference, and reads
+//! `repositoryUri == registryUri + "/" + repositoryName` as a value that holds.
 //!
 //! # Reading a gallery host a client wrote
 //!
-//! A reference a client brings IN is the other side of this. It may be written on the
-//! authority this registry published — an address of this process, which the reading takes as
-//! this emulator's ([`names_this_emulator`], which reads the fixed labels written over such an
-//! address just as readily) — or by hand on the gallery AWS serves, as a container
-//! definition written for AWS spells
-//! it ([`names_the_public_gallery`]), so both are read as addressing this gallery
-//! ([`super::gallery_pull::parse_gallery_reference`]) and the alias segment that follows says
-//! WHICH public registry the reference names.
+//! A reference a client brings IN is the other side of this, and it is read no more narrowly
+//! than it was before: the authority may be the universal prefix this registry publishes or a
+//! public-registry name written in any other zone ([`names_the_public_gallery`], over
+//! [`gallery_zone_of`]), or an address this emulator answers on
+//! ([`names_this_emulator`]) — the endpoint a client pointed straight at this process, with or
+//! without the fixed labels written over it. Both kinds resolve
+//! ([`super::gallery_pull::parse_gallery_reference`]), so an image pushed to the URI the API
+//! handed out is pulled back through a reference composed on it, and a container definition
+//! written by hand in AWS's own spelling resolves to this gallery too. The alias segment that
+//! follows the authority says WHICH public registry a reference names, and only this
+//! registry's own alias is answered from its store.
+//!
+//! Nothing here is DIALLED outward: a pull is decided in process against what this registry
+//! holds, so publishing the name AWS publishes costs no connection to a real endpoint — this
+//! service opens no outbound client, resolves no name, and its one listener serves the catalog
+//! logo assets ([`super::logo_socket`]) rather than the container-registry protocol, so no
+//! `host:port` of this process is a push or pull target either. Every consumer of a published
+//! URI inside this emulator resolves it through the reading above and stays inside.
+//!
+//! The URI is read per RESPONSE rather than stored with the repository, which keeps the
+//! stored record free of any address; the owning account and the resource's identity are
+//! reported beside it (`Repository$registryId`, `Repository$repositoryArn`) as LABELS built
+//! from that record.
 
 /// The two fixed labels every ECR Public registry authority AWS publishes LEADS with, as
 /// `Registry$registryUri`'s "universal prefix" spells them (`public.ecr.<dns suffix>`, the
@@ -85,104 +65,72 @@
 /// They are fixed text rather than anything about the account or the Region: the account
 /// appears only in `Repository$registryId` and the registry's alias in the path, and a
 /// public registry is global, so no Region appears in the authority at all. They are what a
-/// client reads to tell a public registry URI apart from a private
+/// client reads to tell a public registry URI from a private
 /// `<account>.dkr.ecr.<region>` one, which is why a reference written on such an authority is
 /// read as naming this gallery ([`names_the_public_gallery`]).
 pub const GALLERY_HOST_LABELS: [&str; 2] = ["public", "ecr"];
 
-/// The zone AWS serves its OWN public gallery in — what follows the fixed
-/// [`GALLERY_HOST_LABELS`] in [`super::GALLERY_HOST`].
-///
-/// It is a zone nothing of this emulator is ever published in: such a name resolves to the
-/// real public registry rather than to this process (see the module docs), so a reference
-/// written there names the gallery AWS serves and never an address of this emulator
-/// ([`names_this_emulator`]).
+/// The domain AWS serves the public gallery of the commercial partition in — what follows the
+/// fixed [`GALLERY_HOST_LABELS`] in [`super::GALLERY_HOST`].
 pub const AWS_GALLERY_ZONE: &str = "aws";
+
+/// The DNS domain each partition's public gallery is published in: the domain that follows the
+/// fixed [`GALLERY_HOST_LABELS`] in the universal prefix of a registry in that partition.
+///
+/// One row, because the only public gallery AWS publishes is the commercial partition's, at
+/// `public.ecr.aws`. It is a table rather than a bare constant so that a partition AWS gives a
+/// gallery of its own (an isolated partition, whose services sit in a domain of that
+/// partition's) is a ROW here, read by the one lookup below, rather than a second place where
+/// an authority is composed.
+const GALLERY_ZONES: [(&str, &str); 1] = [("aws", AWS_GALLERY_ZONE)];
 
 /// `public.ecr.<zone>` — a public-registry host in `zone`: the authority layout AWS publishes
 /// for a public registry, with the zone left open so the one reading of such a host
-/// ([`gallery_zone_of`]) and the one composer of one are inverses — the gallery AWS serves is
-/// this layout over AWS's own zone ([`AWS_GALLERY_ZONE`]), and a reference a client wrote may
-/// carry it over any other.
-///
-/// It is the layout for READING a reference written in AWS's spelling, and never what this
-/// registry PUBLISHES ([`published_gallery_authority`], the address this emulator is served
-/// at): nothing here is reached by a name composed this way, so no URI handed out carries one.
+/// ([`gallery_zone_of`]) and the one composer of one are inverses — the gallery of this
+/// partition is this layout over that partition's own domain
+/// ([`published_gallery_authority`]), and a reference a client wrote may carry it over any
+/// other.
 pub fn gallery_host_in_zone(zone: &str) -> String {
     let [public, ecr] = GALLERY_HOST_LABELS;
     format!("{public}.{ecr}.{zone}")
 }
 
-/// The AUTHORITY every URI this registry publishes is built on: the `host[:port]` of the
-/// address THIS emulator is SERVED at ([`gallery_authority_served_at`] of the base
-/// [`::smithy_server_runtime::OperationContext::endpoint`] reports).
-///
-/// `Registry$registryUri` is "The URI of a public registry. The URI contains a universal
-/// prefix and the registry alias" and `Repository$repositoryUri` the URI "you can use for
-/// container image `push` and `pull` operations", so the alias and the repository name are kept
-/// in the path exactly as AWS composes them. The authority ahead of them is DIALLED — that is
-/// where the image bytes are moved — so it is the address this process answers on, rather than
-/// the gallery AWS serves or any name composed over either (see the module docs).
-///
-/// It is the same address for every reader and is composed from NOTHING the request states: a
-/// `Host` or `Forwarded` header is the caller's own claim, and a port this process never bound
-/// is an address no push reaches.
-///
-/// Nothing a client reads such a URI FOR is lost: the registry alias is in the path of both
-/// URIs and beside them (`Registry$aliases`), and the owning account and the resource's
-/// identity are reported on the very response that carries the URI (see the module docs).
-pub fn published_gallery_authority(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
-    gallery_authority_served_at(ctx.endpoint().as_str())
+/// The domain the public gallery this registry belongs to is published in: the domain
+/// [`GALLERY_ZONES`] names for the partition this emulator serves — the partition of the ARNs
+/// it mints ([`super::minted_arn_partition`]) — and the commercial partition's domain for a
+/// partition AWS publishes no gallery of its own in, a public registry being one global
+/// registry rather than a per-Region or per-partition resource.
+pub fn published_gallery_zone() -> &'static str {
+    let partition = super::minted_arn_partition();
+    GALLERY_ZONES
+        .iter()
+        .find(|(named, _)| named.eq_ignore_ascii_case(&partition))
+        .map_or(AWS_GALLERY_ZONE, |(_, zone)| *zone)
 }
 
-/// The authority published by an emulator served at the base URL `served_base`: that base's
-/// own `host[:port]` (`service_common::data_plane_addressing::served_endpoint_authority`), host
-/// and port together.
+/// The AUTHORITY every URI this registry publishes is built on: the universal registry prefix
+/// `public.ecr.<domain>` — the fixed [`GALLERY_HOST_LABELS`] over the domain this partition's
+/// public gallery is served in ([`published_gallery_zone`]).
 ///
-/// The ONE composer of what this registry publishes, so the registry's URI and every
-/// repository's URI carry one authority. The PORT is kept because it is the half of the address
-/// a registry client cannot assume: this emulator answers on the port the core bound, not on
-/// the port a bare registry host implies. Nothing is composed OVER that address: a name written
-/// ahead of it is one no listener here is reached by (see the module docs), while the address
-/// itself is the one a client is already talking to this emulator on.
+/// It is the SAME value for every reader and is composed from nothing a request states and
+/// nothing this deployment is bound on: a public registry is addressed by its alias, so the
+/// authority is a property of the service rather than of the call, and it carries no port —
+/// a port in a published URI is a port in the registry component of an image name, which no
+/// registry client accepts.
 ///
-/// `served_base` is the base [`::smithy_server_runtime::OperationContext::endpoint`] reports:
-/// the data port's published URL while this emulator is served on one, and the base an
-/// emulator served on no port reports otherwise ([`::smithy_server_runtime::UNSERVED_URL_BASE`],
-/// a host RFC 6761 reserves so nothing resolves it) — which is the truth about such a
-/// deployment rather than a name of AWS's own, and is read back as this emulator's
-/// ([`names_this_emulator`]) exactly as a served address is. That second case is why the
-/// shared reading of a served address is not called on its own: it answers `None` there, and
-/// this registry publishes an authority in every deployment.
-///
-/// A base that names a host AWS SERVES is the one address not published as it stands — such a
-/// name resolves at genuine AWS infrastructure rather than here
-/// (`service_common::data_plane_addressing::addresses_an_aws_endpoint`, and the gallery's own
-/// universal prefix, [`names_the_public_gallery`]) — so the loopback interface the core binds
-/// its listeners on is published on that base's port instead.
-///
-/// Publishing is IDEMPOTENT: the authority handed out is the authority of a base naming it, so
-/// a client that dials what it was handed is published that very address again.
-pub fn gallery_authority_served_at(served_base: &str) -> String {
-    use ::service_common::data_plane_addressing as addressing;
-
-    let served = addressing::served_endpoint_authority(served_base).unwrap_or_else(|| {
-        addressing::url_authority(served_base)
-            .trim_end_matches('/')
-            .to_string()
-    });
-    let host = addressing::host_only(&served);
-    if !addressing::addresses_an_aws_endpoint(host) && !names_the_public_gallery(host) {
-        return served;
-    }
-    // Nothing of AWS's own is ever published: the loopback interface the core binds its
-    // listeners on is the address this process answers at instead, on the very port it is
-    // served on.
-    let loopback = ::std::net::Ipv4Addr::LOCALHOST.to_string();
-    match addressing::addressed_port(Some(&served)) {
-        Some(port) => format!("{loopback}:{port}"),
-        None => loopback,
-    }
+/// It is a NAME this API reports, and nothing in this emulator dials it. No code of this
+/// service opens an outbound connection or resolves a name: a pull is decided in process, out
+/// of what this registry holds ([`super::gallery_pull::serve_reference_pull`], which every
+/// compute service in this tree asks), and that reading takes a reference composed on this
+/// authority exactly as it takes one composed on an address of this process
+/// ([`names_the_public_gallery`] beside [`names_this_emulator`]) — so an image pushed through
+/// this API is pulled back through the URI the API handed out, without leaving the emulator.
+/// Nor is the value a socket of this process in disguise: this service opens one listener, the
+/// one serving the catalog logo assets ([`super::logo_socket`]), and nothing here speaks the
+/// container-registry protocol, so no `host:port` of this emulator would be a push or pull
+/// target either.
+pub fn published_gallery_authority() -> String {
+    gallery_host_in_zone(published_gallery_zone())
 }
 
 /// The host `authority` names UNDER every universal prefix it leads with — the address those
@@ -233,8 +181,8 @@ pub fn gallery_zone_of(authority: &str) -> Option<&str> {
 ///
 /// The gallery AWS serves ([`super::GALLERY_HOST`]) is such a name, which is what lets a
 /// container reference a client wrote BY HAND — the form a container definition written for
-/// AWS carries — be read as addressing this gallery
-/// ([`super::gallery_pull::parse_gallery_reference`]) — the alias segment that
+/// AWS carries, and the form every URI this registry publishes takes — be read as addressing
+/// this gallery ([`super::gallery_pull::parse_gallery_reference`]) — the alias segment that
 /// follows then says WHICH public registry it names, and only this registry's own alias is
 /// answered.
 pub fn names_the_public_gallery(authority: &str) -> bool {
@@ -242,10 +190,9 @@ pub fn names_the_public_gallery(authority: &str) -> bool {
 }
 
 /// `<authority>/<registry alias>` — `Registry$registryUri`, "The URI of a public registry. The
-/// URI contains a universal prefix and the registry alias": the authority this registry is
-/// published on (composed by [`published_gallery_authority`], the address this process answers
-/// on) scoped by the account's primary alias, which is what makes the value name WHICH public
-/// registry a client is talking to.
+/// URI contains a universal prefix and the registry alias": the universal prefix this registry
+/// is published on ([`published_gallery_authority`]) scoped by the account's primary alias,
+/// which is what makes the value name WHICH public registry a client is talking to.
 pub fn registry_uri(gallery_authority: &str, registry_alias: &str) -> String {
     format!(
         "{}/{registry_alias}",
@@ -264,15 +211,13 @@ pub fn repository_uri(registry_uri: &str, repository_name: &str) -> String {
 }
 
 /// Whether `host` — a `host[:port]`, with or without a universal prefix written over it —
-/// names an address THIS emulator answers on, which is what the authority every URI this
-/// registry publishes stands over ([`published_gallery_authority`]).
+/// names an address THIS emulator answers on.
 ///
-/// This is the READING side of the publishing above, and it exists because the two have to
-/// agree: a container reference a client composes on a `repositoryUri` it was handed carries
-/// the authority this registry published itself at, so the reading of such a reference
-/// ([`super::gallery_pull::parse_gallery_reference`]) recognises that address as naming this
-/// gallery. Without it a client that pushed to the URI the API gave it would be told the
-/// registry knows nothing about the reference it was handed.
+/// Part of the READING of a reference a client brings in, beside
+/// [`names_the_public_gallery`]: a client may have dialled this emulator's own endpoint and
+/// composed a reference on that address, and such a reference names this gallery as readily as
+/// one written on the universal prefix, so a push and the pull that follows it agree however
+/// the client spelled the registry.
 ///
 /// Every reading is the tree's own, and each is an address this emulator really answers on:
 /// the LOOPBACK interface the core binds its listeners on
@@ -329,6 +274,124 @@ mod tests {
     }
 
     #[test]
+    fn the_published_authority_is_the_universal_prefix_of_this_partition() {
+        // RULE: the authority every URI this registry publishes carries is the universal
+        // registry prefix — the two fixed labels over the domain this partition's public
+        // gallery is served in — and nothing else: no port, no account, no Region.
+        let published = published_gallery_authority();
+        let [public, ecr] = GALLERY_HOST_LABELS;
+        assert_eq!(
+            published,
+            gallery_host_in_zone(published_gallery_zone()),
+            "expected {public}.{ecr}. over this partition's gallery domain, got {published:?}"
+        );
+        assert_eq!(
+            published, GALLERY_HOST,
+            "expected the authority AWS publishes a public registry at, got {published:?}"
+        );
+        // The partition the lookup is made for is the one the ARNs reported beside the URI
+        // are written in, so the two cannot name different partitions.
+        let minted = crate::state::minted_arn_partition();
+        assert_eq!(
+            published_gallery_zone(),
+            GALLERY_ZONES
+                .iter()
+                .find(|(partition, _)| *partition == minted)
+                .map(|(_, zone)| *zone)
+                .unwrap_or(AWS_GALLERY_ZONE),
+            "expected the gallery domain of the partition {minted:?} this emulator mints ARNs \
+             in, got {:?}",
+            published_gallery_zone()
+        );
+        // It is an authority and nothing else, and it carries no port: a port here is a port
+        // inside the registry component of an image name.
+        assert!(
+            ::service_common::data_plane_addressing::is_host_shaped(&published)
+                && !published.contains('/')
+                && !published.contains('@')
+                && !published.contains(':'),
+            "expected a bare host with no port, got {published:?}"
+        );
+        // Its first two labels are literally the fixed ones, over a non-empty domain.
+        let labels: Vec<&str> = published.split('.').collect();
+        assert!(
+            labels.len() > 2 && labels[0] == public && labels[1] == ecr && !labels[2].is_empty(),
+            "expected {public}.{ecr}.<domain>, got {published:?}"
+        );
+        // Nothing of the private registry's addressing, and nothing of the account or a
+        // Region, appears in it.
+        for forbidden in [
+            "dkr",
+            ::engine::EMULATOR_ACCOUNT_ID,
+            crate::state::API_REGION,
+        ] {
+            assert!(
+                !published.contains(forbidden),
+                "expected no {forbidden:?} in the published authority, got {published:?}"
+            );
+        }
+        // Publishing is a function of the partition alone, so asking again answers the same
+        // authority.
+        assert_eq!(
+            published,
+            published_gallery_authority(),
+            "expected the same authority on every read, got {published:?}"
+        );
+    }
+
+    #[test]
+    fn a_reference_on_the_published_authority_is_this_gallerys_to_answer() {
+        // Every consumer of a published URI inside this emulator resolves it through the one
+        // reading of a container reference, which decides a pull from what this registry holds
+        // rather than by connecting anywhere. So a reference composed on what was published is
+        // read as naming this gallery — the property that keeps a push and the pull after it
+        // inside the emulator — and so is one composed on an address of this process, which a
+        // client that dialled this emulator directly may still be holding.
+        let published = published_gallery_authority();
+        let alias = alias();
+        let rows = [
+            ("the authority this registry publishes", published.clone()),
+            (
+                "the gallery AWS serves, as a hand-written reference spells it",
+                GALLERY_HOST.to_string(),
+            ),
+            (
+                "an address of this process a client dialled",
+                "127.0.0.1:9297".to_string(),
+            ),
+            (
+                "the fixed labels over an address of this process",
+                gallery_host_in_zone(::service_common::data_plane_addressing::LOOPBACK_ZONE),
+            ),
+        ];
+        for (case, authority) in rows {
+            let reference = format!("{authority}/{alias}/team/app:latest");
+            let parsed = super::super::gallery_pull::parse_gallery_reference(&reference)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected {reference:?} to name this gallery")
+                });
+            assert_eq!(
+                (
+                    parsed.registry_alias.as_str(),
+                    parsed.repository_name.as_str()
+                ),
+                (alias.as_str(), "team/app"),
+                "case {case:?}: expected the alias and repository the reference names, got \
+                 {parsed:?}"
+            );
+        }
+        // A registry of somebody else's is still nothing this gallery answers for, whatever
+        // this service publishes.
+        for foreign in ["quay.io", "000000000000.dkr.ecr.us-east-1.amazonaws.com"] {
+            let reference = format!("{foreign}/{alias}/team/app:latest");
+            assert!(
+                super::super::gallery_pull::parse_gallery_reference(&reference).is_none(),
+                "case {foreign:?}: expected no reference into this gallery, got one"
+            );
+        }
+    }
+
+    #[test]
     fn the_gallery_aws_serves_is_named_by_the_fixed_labels_and_its_own_zone() {
         // The host AWS publishes the gallery at is the fixed prefix over AWS's own zone, so
         // the one reading of such an authority recognises it.
@@ -348,11 +411,6 @@ mod tests {
             gallery_host_in_zone(AWS_GALLERY_ZONE),
             GALLERY_HOST,
             "expected the composer to spell the gallery AWS serves"
-        );
-        // It is NOT an address this emulator answers on, so no URI is published there.
-        assert!(
-            !names_this_emulator(GALLERY_HOST),
-            "expected {GALLERY_HOST:?} to name no address of this emulator"
         );
     }
 
@@ -415,53 +473,6 @@ mod tests {
     }
 
     #[test]
-    fn no_address_aws_serves_is_ever_published() {
-        // RULE: what is published is an address of THIS process, so no address AWS serves can
-        // be published — none of them is an endpoint of this process, and a push aimed at one
-        // leaves the emulated environment. The rows span the bases this emulator can be served
-        // at: the socket the core binds, a loopback name on another port, the base an emulator
-        // served on no port reports, and a base spelling the gallery AWS serves itself — none of
-        // which can be published as a host AWS serves.
-        let aws_addresses = [
-            GALLERY_HOST.to_string(),
-            gallery_host_in_zone(AWS_GALLERY_ZONE),
-            gallery_host_in_zone(&format!("gallery.{AWS_GALLERY_ZONE}")),
-            "api.ecr-public.us-east-1.amazonaws.com".to_string(),
-            "api.ecr-public.us-east-1.api.aws".to_string(),
-        ];
-        let gallery_base = format!("https://{GALLERY_HOST}");
-        let served_bases = [
-            "https://127.0.0.1:9297",
-            "https://localhost:39355",
-            ::smithy_server_runtime::UNSERVED_URL_BASE,
-            gallery_base.as_str(),
-            "https://api.ecr-public.us-east-1.amazonaws.com",
-        ];
-        for served_base in served_bases {
-            let published = gallery_authority_served_at(served_base);
-            for aws in &aws_addresses {
-                assert_ne!(
-                    &published, aws,
-                    "case {served_base:?}: expected no address AWS serves, got {published:?}"
-                );
-            }
-            assert!(
-                !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&published)
-                    && gallery_zone_of(&published)
-                        .is_none_or(|zone| !zone.eq_ignore_ascii_case(AWS_GALLERY_ZONE)),
-                "case {served_base:?}: expected no address AWS serves, got {published:?}"
-            );
-        }
-        // The gallery AWS serves is exactly the fixed labels over its own zone, which is what
-        // the reading side recognises a hand-written reference by.
-        assert_eq!(
-            gallery_host_in_zone(AWS_GALLERY_ZONE),
-            GALLERY_HOST,
-            "expected the composer over AWS's own zone to spell the gallery AWS serves"
-        );
-    }
-
-    #[test]
     fn a_public_registry_name_reads_back_as_the_zone_it_was_composed_over() {
         // The READING side's inverse pair, which is what lets a reference a client wrote BY
         // HAND on a public-registry authority be recognised: the one composer of such a host
@@ -490,152 +501,58 @@ mod tests {
 
     #[test]
     fn a_repository_uri_extends_the_registry_uri_it_is_held_in() {
-        // The rows span what the composition generalises over: the authorities this service
-        // publishes — the address this emulator is served at, in the forms that address takes
-        // (the socket the core binds, a loopback name on another port, the IPv6 loopback
-        // literal, the base reported while this emulator is served on no port, an address with
-        // no port at all) — crossed with the repository-name forms the modelled
-        // `RepositoryName` pattern admits.
-        let endpoints = [
-            gallery_authority_served_at("https://127.0.0.1:9297"),
-            gallery_authority_served_at("https://localhost:39355"),
-            gallery_authority_served_at("https://[::1]:38001"),
-            gallery_authority_served_at(::smithy_server_runtime::UNSERVED_URL_BASE),
-            gallery_authority_served_at("https://127.0.0.1"),
-        ];
+        // The rows span what the composition generalises over: the authority this service
+        // publishes, crossed with the repository-name forms the modelled `RepositoryName`
+        // pattern admits — including the `a/b/c` namespacing it allows, which is appended
+        // whole.
+        let authority = published_gallery_authority();
         let names = ["ab", "nginx", "team.app", "project-a/nginx-web-app"];
         let alias = alias();
-        for authority in &endpoints {
-            let authority = authority.as_str();
-            let registry = registry_uri(authority, &alias);
-            assert_eq!(
-                registry,
-                format!("{authority}/{alias}"),
-                "case {authority:?}: expected the registry URI to be the published authority \
-                 scoped by the alias, got {registry:?}"
-            );
-            for name in names {
-                let uri = repository_uri(&registry, name);
-                let case = format!("{authority} {name}");
-                assert_eq!(
-                    uri,
-                    format!("{registry}/{name}"),
-                    "case {case:?}: expected the repository URI under the registry URI, got \
-                     {uri:?}"
-                );
-                // The authority half is what a client DIALS, and the rest is the path it
-                // extends: the alias that says which public registry holds the repository,
-                // then the repository's own name.
-                let (dialled, path) = uri
-                    .split_once('/')
-                    .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no path"));
-                assert_eq!(
-                    dialled, authority,
-                    "case {case:?}: expected the published authority as the dialled one, got \
-                     {dialled:?}"
-                );
-                assert!(
-                    names_this_emulator(dialled),
-                    "case {case:?}: expected an address of this emulator, got {dialled:?}"
-                );
-                assert_eq!(
-                    path,
-                    format!("{alias}/{name}"),
-                    "case {case:?}: expected the alias-scoped repository path, got {path:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn every_published_authority_is_the_address_this_emulator_is_served_at() {
-        // RULE: the authority published to a call is the `host[:port]` of the address THIS
-        // process is SERVED at — the authority of the base `OperationContext::endpoint`
-        // reports, host and port together — and is composed from nothing the call itself states.
-        //
-        // The rows span the forms that base takes: the socket the core binds, a loopback name
-        // on a port a caller cannot predict, the bracketed IPv6 loopback literal, a base
-        // written with a trailing slash, a base naming no scheme at all, the base an
-        // emulator served on no port at all reports, and a base carrying no port.
-        let unserved = ::service_common::data_plane_addressing::url_authority(
-            ::smithy_server_runtime::UNSERVED_URL_BASE,
-        );
-        let rows: [(&str, String); 7] = [
-            ("https://127.0.0.1:9297", "127.0.0.1:9297".to_string()),
-            ("https://localhost:39355", "localhost:39355".to_string()),
-            ("https://[::1]:38001", "[::1]:38001".to_string()),
-            ("https://127.0.0.1:9297/", "127.0.0.1:9297".to_string()),
-            ("127.0.0.1:9297", "127.0.0.1:9297".to_string()),
-            (
-                ::smithy_server_runtime::UNSERVED_URL_BASE,
-                unserved.to_string(),
-            ),
-            ("https://127.0.0.1", "127.0.0.1".to_string()),
-        ];
-        for (served_base, expected) in rows {
-            let published = gallery_authority_served_at(served_base);
-            assert_eq!(
-                published, expected,
-                "case {served_base:?}: expected the published authority {expected:?}, got \
-                 {published:?}"
-            );
-            // It is an ADDRESS and nothing else — the form a client dials — and it reads back
-            // as this emulator's, so a reference composed on it resolves to this gallery.
-            assert!(
-                ::service_common::data_plane_addressing::is_host_shaped(&published)
-                    && !published.contains('/')
-                    && !published.contains('@'),
-                "case {served_base:?}: expected a host[:port] a client can dial, got \
-                 {published:?}"
-            );
-            assert!(
-                names_this_emulator(&published),
-                "case {served_base:?}: expected an address of this emulator, got {published:?}"
-            );
-            // The port is kept whole, because that is the half of the address a registry
-            // client cannot assume.
-            assert_eq!(
-                ::service_common::data_plane_addressing::addressed_port(Some(&published)),
-                ::service_common::data_plane_addressing::addressed_port(Some(
-                    ::service_common::data_plane_addressing::url_authority(served_base)
-                        .trim_end_matches('/')
-                )),
-                "case {served_base:?}: expected the port this emulator is served on, got \
-                 {published:?}"
-            );
-            // Publishing is idempotent: the authority published is itself the authority of a
-            // base naming it, so a client that dials what it was handed is published the very
-            // same address again.
-            let again = gallery_authority_served_at(&published);
-            assert_eq!(
-                again, published,
-                "case {served_base:?}: expected {published:?} to be published again, got \
-                 {again:?}"
-            );
-        }
-        // An operator that bound a routable address is published that address whole, host and
-        // port, because that is where this process answers.
-        let bound = gallery_authority_served_at("https://10.1.2.3:9297");
+        let authority = authority.as_str();
+        let registry = registry_uri(authority, &alias);
         assert_eq!(
-            bound, "10.1.2.3:9297",
-            "case \"a routable bind\": expected the address this emulator is served at, got \
-             {bound:?}"
+            registry,
+            format!("{authority}/{alias}"),
+            "expected the registry URI to be the universal prefix scoped by the alias, got \
+             {registry:?}"
         );
-        // A base naming a host AWS SERVES is the one address not published as it stands: the
-        // loopback interface the core binds its listeners on is published on that base's own
-        // port instead, since nothing here answers for a name of AWS's.
-        let loopback = ::std::net::Ipv4Addr::LOCALHOST.to_string();
-        let aws_bases = [
-            format!("https://{GALLERY_HOST}:9297"),
-            "https://api.ecr-public.us-east-1.amazonaws.com:9297".to_string(),
-        ];
-        for served_base in aws_bases {
-            let published = gallery_authority_served_at(&served_base);
+        for name in names {
+            let uri = repository_uri(&registry, name);
             assert_eq!(
-                published,
-                format!("{loopback}:9297"),
-                "case {served_base:?}: expected the loopback interface this emulator binds, \
-                 got {published:?}"
+                uri,
+                format!("{registry}/{name}"),
+                "case {name:?}: expected the repository URI under the registry URI, got {uri:?}"
+            );
+            // The authority half is what a client reads as the registry, and the rest is the
+            // path it extends: the alias that says which public registry holds the
+            // repository, then the repository's own name.
+            let (dialled, path) = uri
+                .split_once('/')
+                .unwrap_or_else(|| panic!("case {name:?}: {uri:?} names no path"));
+            assert_eq!(
+                dialled, authority,
+                "case {name:?}: expected the published authority first, got {dialled:?}"
+            );
+            assert!(
+                names_the_public_gallery(dialled),
+                "case {name:?}: expected a public-registry authority, got {dialled:?}"
+            );
+            assert_eq!(
+                path,
+                format!("{alias}/{name}"),
+                "case {name:?}: expected the alias-scoped repository path, got {path:?}"
+            );
+            // A reference composed on what was published reads back as naming this gallery,
+            // which is what keeps a pull working.
+            let reference = format!("{uri}:latest");
+            let parsed = super::super::gallery_pull::parse_gallery_reference(&reference)
+                .unwrap_or_else(|| {
+                    panic!("case {name:?}: expected {reference:?} to name this gallery")
+                });
+            assert_eq!(
+                (parsed.registry_alias.as_str(), parsed.repository_name.as_str()),
+                (alias.as_str(), name),
+                "case {name:?}: expected the alias and repository the URI names, got {parsed:?}"
             );
         }
     }

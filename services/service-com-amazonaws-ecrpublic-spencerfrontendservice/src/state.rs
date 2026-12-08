@@ -10,9 +10,8 @@
 //!
 //! * the ARN every repository carries ([`StoredRepository`] is built once, by
 //!   `CreateRepository`, and read back verbatim by every reporting operation) and the
-//!   registry / repository URIs this registry publishes, which are ADDRESSES a container
-//!   client dials and so are composed per answer, on the address this emulator answered that
-//!   caller at ([`registry_address`]);
+//!   registry / repository URIs this registry publishes, which are composed per answer on the
+//!   universal registry prefix of this partition's public gallery ([`registry_address`]);
 //! * the repository policy document ([`StoredRepository::policy_text`]) that
 //!   `SetRepositoryPolicy` writes in the one rendering this service reports a policy in
 //!   ([`canonical_policy_document`]) and `GetRepositoryPolicy` / `DeleteRepositoryPolicy`
@@ -167,10 +166,10 @@ pub fn unsupported_in_region(
 /// client WRITES BY HAND names this gallery by and how such a reference is read as addressing
 /// this registry ([`gallery_pull::parse_gallery_reference`]).
 ///
-/// It is not the authority this service PUBLISHES: this name resolves to the real public
-/// registry rather than to this process, so a URI this registry hands out carries the same
-/// fixed labels over a zone that leads back to this emulator instead
-/// ([`registry_address::published_gallery_authority`]).
+/// It is also the authority this service PUBLISHES: a public registry is addressed by its
+/// alias under that one universal prefix, so every URI this registry hands out is built on it
+/// ([`registry_address::published_gallery_authority`]) and a reference composed on one is read
+/// back as naming this gallery.
 pub const GALLERY_HOST: &str = "public.ecr.aws";
 
 /// The registry alias ECR Public assigns the public registry of the account `registry_id`.
@@ -904,13 +903,12 @@ impl StoredRepository {
     }
 
     /// This repository as the modelled `Repository` shape, published under the registry
-    /// URI this answer is served at (`registry_uri`, composed by
+    /// URI of this registry (`registry_uri`, composed by
     /// [`ComAmazonawsEcrpublicSpencerfrontendserviceState::registry_uri`]).
     ///
-    /// Every other member is the stored record's own: `repositoryUri` is the one ADDRESS in
-    /// the shape, so it follows the address this emulator answered that reader at, while the
-    /// ARN, the registry id, the name and `createdAt` are labels this record carries whoever
-    /// reads it.
+    /// Every other member is the stored record's own: `repositoryUri` is composed per answer
+    /// from the registry's URI and this repository's name, while the ARN, the registry id, the
+    /// name and `createdAt` are labels this record carries whoever reads it.
     ///
     /// `associatedRepositories` is "the repositories that are associated with this
     /// repository" — an association a caller makes with `AssociateRepositories` and breaks
@@ -1080,8 +1078,8 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
         ::engine::emulator_arn(ARN_NAMESPACE, "", &format!("registry/{}", self.registry_id))
     }
 
-    /// The URI of the registry, on the authority this emulator publishes to the reader (read
-    /// with [`published_gallery_authority`]): `Registry$registryUri` documents it as "a
+    /// The URI of the registry, on the universal prefix this service publishes (composed by
+    /// [`published_gallery_authority`]): `Registry$registryUri` documents it as "a
     /// universal prefix and the registry alias", so it is that authority scoped by this
     /// registry's own alias — which is the `repositoryUri` form without the trailing
     /// repository segment.
@@ -1322,6 +1320,23 @@ pub enum ResourceArnProblem {
 /// repository that may not exist yet, so neither can spell it differently.
 pub fn repository_arn(repository_name: &str) -> String {
     ::engine::emulator_arn(ARN_NAMESPACE, "", &format!("repository/{repository_name}"))
+}
+
+/// The PARTITION the ARNs this service mints are written in: the partition field of the ARN
+/// [`repository_arn`] builds (`engine::emulator_arn`), read back through this module's own
+/// reading of such an ARN ([`parse_repository_arn`]) rather than spelled a second time here.
+///
+/// It is what decides which partition's public gallery this registry publishes itself in
+/// ([`registry_address::published_gallery_zone`]), so the authority a client reads out of a
+/// published URI and the ARNs reported beside it name one partition. An empty answer means no
+/// ARN this service mints carries a partition the reading recognises, which the publishing side
+/// reads as the commercial partition's gallery.
+pub fn minted_arn_partition() -> String {
+    // Which repository an ARN names says nothing about its partition, so any name the modelled
+    // pattern admits stands in for one.
+    parse_repository_arn(&repository_arn("gallery"))
+        .map(|arn| arn.partition)
+        .unwrap_or_default()
 }
 
 /// The registry and repository a well-formed ECR Public repository ARN names.

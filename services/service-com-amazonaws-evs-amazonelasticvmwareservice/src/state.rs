@@ -1372,10 +1372,35 @@ impl StoredHost {
     /// Amazon EC2 store minted, and the ENIs attached to it — so a caller can look the
     /// host's instance up in EC2 with the id reported here. Both are absent together
     /// when no instance was launched at all, never one without the other.
+    ///
+    /// The members that report what the host HOLDS are reported only while it still
+    /// holds it: `networkInterfaces` is "The elastic network interfaces that are
+    /// attached to the host" and `ipAddress` is "The IP address of the host", and a host
+    /// that has reached the terminal `DELETED` state holds neither. Its deletion
+    /// terminated the EC2 instance an ESX host IS
+    /// ([`ec2_resources::terminate_host_instance`]) and the account's own Amazon EC2
+    /// store removed the interfaces attached to it with it — they are launched to be
+    /// deleted with the instance, because nothing outlives the instance a host IS — and
+    /// every address the host occupied is free for the next host
+    /// ([`StoredEnvironment::next_host_ips`]). So the record this service keeps for
+    /// reporting only ([`StoredEnvironment::purge_finished_hosts`]) names no resource
+    /// that is gone: no `eni-` id the account holds no interface for, and no address
+    /// another host may since have been given.
+    ///
+    /// What such a record goes on reporting is what the host was built from and what
+    /// still exists: `ec2InstanceId`, because the account's EC2 store keeps the
+    /// terminated instance record that id names, and the key pair, instance type and
+    /// placement the request named, which are resources of the caller's own that
+    /// deleting a host does not touch.
     pub fn to_wire(&self) -> Host {
+        // Whether this is a record this service has FINISHED with, read through the one
+        // rule that decides that for every record kind ([`FinishedRecord`]) — the same
+        // reading that gives a deleted host's addresses and DNS hostname back to the
+        // environment.
+        let gone = self.is_finished();
         Host {
             host_name: Some(self.host_name.clone()),
-            ip_address: Some(self.ip_address.clone()),
+            ip_address: (!gone).then(|| self.ip_address.clone()),
             key_name: Some(self.key_name.clone()),
             instance_type: Some(self.instance_type.clone()),
             placement_group_id: self.placement_group_id.clone(),
@@ -1385,7 +1410,7 @@ impl StoredHost {
             host_state: Some(self.state.clone()),
             state_details: None,
             ec2_instance_id: self.ec2.as_ref().map(|ec2| ec2.instance_id.clone()),
-            network_interfaces: self.ec2.as_ref().map(|ec2| {
+            network_interfaces: self.ec2.as_ref().filter(|_| !gone).map(|ec2| {
                 ec2.network_interface_ids
                     .iter()
                     .map(|network_interface_id| NetworkInterface {

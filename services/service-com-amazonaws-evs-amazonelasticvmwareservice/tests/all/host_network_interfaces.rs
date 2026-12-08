@@ -52,13 +52,16 @@ const UNMINTED_INTERFACE_ID: &str = "eni-0123456789abcdef0";
 
 /// One emulator serving BOTH services off one shared engine: Amazon EVS creates the host,
 /// Amazon EC2 is asked about the interfaces that host runs on.
-struct Emulator {
-    router: MultiServiceRouter,
+///
+/// Shared with the sibling suite that asks the same two stores what a host reports once it
+/// has been deleted (`tests/all/deleted_host_reporting.rs`).
+pub(crate) struct Emulator {
+    pub(crate) router: MultiServiceRouter,
     engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // These tests exercise behaviour, not signing.
@@ -96,7 +99,7 @@ impl Emulator {
     /// Create an environment whose VLAN subnets are `/prefix_len` blocks and wait for the
     /// deployment the clock owes it — by looking at the environment again and again until
     /// it IS `CREATED`, so a loaded host cannot fail the test — and answer its id.
-    async fn deployed_environment(&self, case: &str, prefix_len: u8) -> String {
+    pub(crate) async fn deployed_environment(&self, case: &str, prefix_len: u8) -> String {
         let environment_name: String = case
             .chars()
             .map(|character| {
@@ -133,7 +136,7 @@ impl Emulator {
     }
 
     /// Add one host and answer the `host` object the create reported.
-    async fn create_host(&self, case: &str, environment: &str, host_name: &str) -> Value {
+    pub(crate) async fn create_host(&self, case: &str, environment: &str, host_name: &str) -> Value {
         let request = json!({
             "environmentId": environment,
             "host": {
@@ -151,8 +154,9 @@ impl Emulator {
         body["host"].clone()
     }
 
-    /// Delete one host and answer nothing: what it leaves behind is read in EC2.
-    async fn delete_host(&self, case: &str, environment: &str, host_name: &str) {
+    /// Delete one host and answer the response body: what the delete REPORTS for the host
+    /// it took away, beside what it leaves behind in EC2.
+    pub(crate) async fn delete_host(&self, case: &str, environment: &str, host_name: &str) -> Value {
         let (status, body) = call(
             &self.router,
             "DeleteEnvironmentHost",
@@ -164,6 +168,7 @@ impl Emulator {
             "case {case:?}: DeleteEnvironmentHost expected 200, got {status} ({}) {body}",
             error_type(&body)
         );
+        body
     }
 
     /// The `subnetId` of the environment's `vmkManagement` VLAN, as `ListEnvironmentVlans`
@@ -188,7 +193,7 @@ impl Emulator {
 
     /// `DescribeNetworkInterfaces` for exactly the ids given, through the crate's shared
     /// ec2Query client ([`call_ec2`]).
-    async fn describe_interfaces(&self, ids: &[&str]) -> (u16, String) {
+    pub(crate) async fn describe_interfaces(&self, ids: &[&str]) -> (u16, String) {
         let params: Vec<(String, String)> = ids
             .iter()
             .enumerate()
@@ -225,7 +230,7 @@ impl Emulator {
     }
 
     /// The one instance EC2 holds for `instance_id`, as `DescribeInstances` reports it.
-    async fn describe_instance(&self, case: &str, instance_id: &str) -> String {
+    pub(crate) async fn describe_instance(&self, case: &str, instance_id: &str) -> String {
         let (status, body) = call_ec2(
             &self.router,
             REGION,
@@ -242,7 +247,7 @@ impl Emulator {
 }
 
 /// The `ec2InstanceId` a host reports, which must be there.
-fn instance_id_of(host: &Value, case: &str) -> String {
+pub(crate) fn instance_id_of(host: &Value, case: &str) -> String {
     host["ec2InstanceId"]
         .as_str()
         .unwrap_or_else(|| {
@@ -252,7 +257,7 @@ fn instance_id_of(host: &Value, case: &str) -> String {
 }
 
 /// The `networkInterfaces` ids a host reports, in the order reported.
-fn interface_ids_of(host: &Value, case: &str) -> Vec<String> {
+pub(crate) fn interface_ids_of(host: &Value, case: &str) -> Vec<String> {
     host["networkInterfaces"]
         .as_array()
         .unwrap_or_else(|| {
@@ -271,7 +276,7 @@ fn interface_ids_of(host: &Value, case: &str) -> Vec<String> {
 }
 
 /// The `ipAddress` a host reports: its management address.
-fn management_ip_of(host: &Value, case: &str) -> String {
+pub(crate) fn management_ip_of(host: &Value, case: &str) -> String {
     host["ipAddress"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: a host must report its management address, got {host}"))
@@ -408,7 +413,7 @@ async fn an_interface_the_account_does_not_hold_is_refused() {
     for interface_id in &reported {
         emulator.describe_interface("deleted-host", interface_id).await;
     }
-    emulator
+    let _ = emulator
         .delete_host("deleted-host", &environment, "esx-1")
         .await;
 

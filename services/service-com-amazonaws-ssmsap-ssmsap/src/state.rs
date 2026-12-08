@@ -4259,6 +4259,26 @@ pub fn not_registered_successfully() -> ConflictException {
     conflict(NOT_REGISTERED_SUCCESSFULLY_MESSAGE)
 }
 
+/// Whether a call that acts on the SAP system an application's registration established
+/// can act on `application`, or the modelled `ConflictException` (HTTP 409) refusing it
+/// because that registration has not completed successfully
+/// ([`StoredApplication::registered_successfully`]).
+///
+/// The ONE place that condition is decided, so every call carrying this precondition asks
+/// the same question and lifts the same refusal
+/// ([`not_registered_successfully`]) into its own modelled error variant — the same
+/// convention [`application_status_move_available`] follows for the weaker rule and
+/// [`application_control_available`] for the in-flight gate. It is asked of the
+/// application's own registration outcome alone, never of what else is in flight, and
+/// WHERE a handler asks it relative to that separate gate stays the handler's decision,
+/// stated where it calls this.
+pub fn registration_complete(application: &StoredApplication) -> Result<(), ConflictException> {
+    if !application.registered_successfully() {
+        return Err(not_registered_successfully());
+    }
+    Ok(())
+}
+
 /// The message a call that moves an application's own status reports when the
 /// registration of the application it names FAILED.
 ///

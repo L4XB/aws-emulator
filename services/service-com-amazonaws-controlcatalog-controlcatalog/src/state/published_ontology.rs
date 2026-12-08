@@ -322,11 +322,12 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                 "This control objective focuses on the development and maintenance of plans and procedures to mitigate the effects of and recover from a crisis or emergency, and ensure that critical business functions can continue.",
                 // The five common controls the library publishes under this objective, each
                 // under the identifier it names that record by (recorded in
-                // PUBLISHED_CATALOG_IDENTIFIERS below). The first three carry the library's
-                // own published names; the other two are served under the remaining
-                // identifiers the library publishes for this objective with their subject
-                // written in the library's voice, which is all an entry whose published
-                // wording this crate does not have can be served with.
+                // PUBLISHED_CATALOG_IDENTIFIERS below). Four of them carry the library's own
+                // published names, and the crisis-planning record its published paragraph as
+                // well, quoted in full from a recorded `ListCommonControls` page. The
+                // remaining identifier is served with its subject written in the library's
+                // voice, which is all an entry whose published wording this crate does not
+                // have can be served with.
                 &[
                     (
                         "emergency-planning",
@@ -349,9 +350,9 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "Keep the contact details of responders, suppliers and authorities current.",
                     ),
                     (
-                        "emergency-evacuation-and-standby-operation",
-                        "Emergency evacuation and standby operation",
-                        "Provide for evacuating a facility and for operating critical systems while it is unavailable.",
+                        "crisis-management-planning",
+                        "Crisis management planning",
+                        "Develop and implement crisis management plans detailing notification procedures and communication protocols. Regularly test procedures for effectiveness and update procedures. Notify and communicate with stakeholders and authorities during crises following established procedures.",
                     ),
                 ],
             ),
@@ -368,12 +369,14 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                 // under the identifier it names that record by (recorded in
                 // PUBLISHED_CATALOG_IDENTIFIERS below) and under the library's own name: the
                 // planning of a recovery, and the two architectural properties that let a
-                // workload survive the loss of what it runs on.
+                // workload survive the loss of what it runs on. The planning record carries
+                // the library's own paragraph, quoted in full from a recorded
+                // `ListCommonControls` page.
                 &[
                     (
                         "disaster-recovery-and-planning",
                         "Disaster recovery and planning",
-                        "Develop, document, and test plans for recovering critical information resources after a natural disaster, a security event or incident, or a system outage.",
+                        "Create and test disaster recovery plans to restore critical systems and data. Include communication procedures to notify stakeholders and authorities in the event of a disaster.",
                     ),
                     (
                         "high-availability-architecture",
@@ -412,8 +415,8 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "Identify the business processes a disruption would affect, and the impact and loss their downtime would cause.",
                     ),
                     (
-                        "backup-and-recovery-procedures",
-                        "Backup and recovery procedures",
+                        "backup-and-recovery-procedures-and-testing",
+                        "Backup and recovery procedures and testing",
                         "Define, document, and test procedures for backing up data and systems on a defined schedule and for restoring them from those copies.",
                     ),
                 ],
@@ -1837,8 +1840,8 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "blplx8cx7l3qy5jd6eryax5e7",
     ),
     // The five common controls published under the `crisis-and-emergency-management`
-    // objective: the first three under the library's own names, the last two under the
-    // remaining identifiers it publishes for this objective.
+    // objective: four under the library's own names, the fifth under the remaining
+    // identifier it publishes for this objective.
     (
         COMMON_CONTROL,
         "emergency-planning",
@@ -1861,7 +1864,7 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     ),
     (
         COMMON_CONTROL,
-        "emergency-evacuation-and-standby-operation",
+        "crisis-management-planning",
         "f23qb01nmegwilcco67p4dv7k",
     ),
     // The three common controls published under the `disaster-recovery` objective.
@@ -1893,7 +1896,7 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     ),
     (
         COMMON_CONTROL,
-        "backup-and-recovery-procedures",
+        "backup-and-recovery-procedures-and-testing",
         "5nzyjix1vm9734750ghlfxew7",
     ),
 ];

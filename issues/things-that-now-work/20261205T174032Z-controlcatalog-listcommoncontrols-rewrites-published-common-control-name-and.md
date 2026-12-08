@@ -51,6 +51,30 @@ Cause 2 (task#25): .../44eolncpedpd3w78z60ick63v .Description expected 'Create a
 Cause 3 (task#30): .../5nzyjix1vm9734750ghlfxew7 .Name expected 'Backup and recovery procedures and testing', got 'Backup and recovery procedures'; .Description mismatches also on .../3rcyajov1qp7dmyuxhty4la9z and .../4ac15bmhrj54hzbgrl8dq36go.
 The ARNs are the identities being looked up (stable catalog values), not per-run ids.
 
+## Resolution
+
+The catalog's seed table (`src/state/published_ontology.rs`) now carries the publication's
+own wording for every record of the three objectives whose published text this repository
+holds, so the listing projects it out of state as it always did:
+
+- `common-control/f23qb01nmegwilcco67p4dv7k` is published as "Crisis management planning"
+  and carries the paragraph this report quotes in full (cause 1);
+- `common-control/44eolncpedpd3w78z60ick63v` carries the "Create and test disaster recovery
+  plans..." paragraph this report quotes in full (cause 2);
+- `common-control/5nzyjix1vm9734750ghlfxew7` is published as "Backup and recovery procedures
+  and testing" (cause 3).
+
+NOT carried by this resolution, because it is Amazon Web Services-published text that no
+part of this repository quotes and that cannot be written without inventing it: the
+paragraphs of `.../7s3t061xlrf2pg0ku4uc9ies2`, `.../v4vb6zir7567vnkcna9ioze`,
+`.../djyqf4shcydocdojrlplpu7jj`, `.../4jj2lwgcq96fupk1uakercj4k`,
+`.../23cq38u90eg87yoc8ctsc25qv`, `.../dchokxd0zjgz3nmih9mal12jw`,
+`.../3rcyajov1qp7dmyuxhty4la9z`, `.../4ac15bmhrj54hzbgrl8dq36go` and
+`.../5nzyjix1vm9734750ghlfxew7`, and the name of `.../4jj2lwgcq96fupk1uakercj4k`, which
+this report names without quoting. Those records stay served under their published identity
+with their subject written in the library's voice, as the seed table's header records for an
+entry whose published wording this crate does not have.
+
 ## Steps to Reproduce
 1. Boot the emulator from this checkout.
 2. Replay fixture controlcatalog-catalog-list-common-controls.

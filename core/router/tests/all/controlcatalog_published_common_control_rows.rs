@@ -102,8 +102,14 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             },
             PublishedRow {
                 identifier: "f23qb01nmegwilcco67p4dv7k",
-                name: None,
-                description: None,
+                name: Some("Crisis management planning"),
+                description: Some(
+                    "Develop and implement crisis management plans detailing notification \
+                     procedures and communication protocols. Regularly test procedures for \
+                     effectiveness and update procedures. Notify and communicate with \
+                     stakeholders and authorities during crises following established \
+                     procedures.",
+                ),
             },
         ],
     },
@@ -116,7 +122,11 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             PublishedRow {
                 identifier: "44eolncpedpd3w78z60ick63v",
                 name: Some("Disaster recovery and planning"),
-                description: None,
+                description: Some(
+                    "Create and test disaster recovery plans to restore critical systems \
+                     and data. Include communication procedures to notify stakeholders and \
+                     authorities in the event of a disaster.",
+                ),
             },
             PublishedRow {
                 identifier: "23cq38u90eg87yoc8ctsc25qv",
@@ -148,7 +158,7 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             },
             PublishedRow {
                 identifier: "5nzyjix1vm9734750ghlfxew7",
-                name: Some("Backup and recovery procedures"),
+                name: Some("Backup and recovery procedures and testing"),
                 description: None,
             },
         ],

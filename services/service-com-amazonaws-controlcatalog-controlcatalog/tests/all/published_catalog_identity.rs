@@ -910,8 +910,9 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
     },
     // The common controls the catalog publishes under the three objectives of the business
     // continuity and recovery domain, each under the name it publishes for that
-    // identifier. A recorded `ListCommonControls` page names them without quoting their
-    // paragraphs, so no paragraph is written here for them.
+    // identifier. A recorded `ListCommonControls` page quotes the paragraph of the
+    // recovery-planning and the crisis-planning records in full and names the others
+    // without quoting theirs, so a paragraph is written here for exactly the two it quotes.
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "7s3t061xlrf2pg0ku4uc9ies2",
@@ -938,7 +939,11 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         identifier: "44eolncpedpd3w78z60ick63v",
         name: "Disaster recovery and planning",
         domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
-        description: None,
+        description: Some(
+            "Create and test disaster recovery plans to restore critical systems and \
+             data. Include communication procedures to notify stakeholders and \
+             authorities in the event of a disaster.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
@@ -971,9 +976,25 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "5nzyjix1vm9734750ghlfxew7",
-        name: "Backup and recovery procedures",
+        name: "Backup and recovery procedures and testing",
         domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
         description: None,
+    },
+    // The crisis-planning record of the crisis and emergency management objective: the
+    // catalog publishes it under this identifier, under this name, and with the paragraph
+    // a recorded `ListCommonControls` page narrowed to that objective quotes in full.
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "f23qb01nmegwilcco67p4dv7k",
+        name: "Crisis management planning",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
+        description: Some(
+            "Develop and implement crisis management plans detailing notification \
+             procedures and communication protocols. Regularly test procedures for \
+             effectiveness and update procedures. Notify and communicate with \
+             stakeholders and authorities during crises following established \
+             procedures.",
+        ),
     },
 ];
 

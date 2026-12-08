@@ -87,9 +87,11 @@ const BUSINESS_CONTINUITY_AND_RECOVERY_ID: &str = "33mjpzadrlwo1by3c1012ai5i";
 /// error checking and correction", "Data version control", "Data integrity and
 /// non-repudiation", "Data retention and records management policies", "Secure disposal
 /// of data", "Emergency planning", "Emergency
-/// communications systems", "Emergency training", "Disaster recovery and planning", "High
+/// communications systems", "Emergency training", "Crisis management planning", "Disaster
+/// recovery and planning", "High
 /// availability architecture", "Fault tolerance and redundancy", "Business continuity and
-/// planning", "Business impact analysis" and "Backup and recovery procedures" — and
+/// planning", "Business impact analysis" and "Backup and recovery procedures and testing"
+/// — and
 /// otherwise the entry's subject written in the library's voice (as
 /// `src/state/published_ontology.rs`'s header records); for the latter the name assertion
 /// pins the catalog against its own table rather than against the publication, which is
@@ -281,8 +283,8 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
     },
     // The three objectives the catalog publishes under the business continuity and
     // recovery domain, with the common controls published under each: the crisis and
-    // emergency set under the three names the catalog publishes for it and the two
-    // remaining identifiers it publishes for that objective, and the recovery and
+    // emergency set under the four names the catalog publishes for it and the one
+    // remaining identifier it publishes for that objective, and the recovery and
     // continuity sets under the catalog's own names.
     PublishedObjective {
         identifier: "3s5p8yvz8hb972himz4wdvag5",
@@ -294,10 +296,7 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
             ("v4vb6zir7567vnkcna9ioze", "Emergency communications systems"),
             ("djyqf4shcydocdojrlplpu7jj", "Emergency training"),
             ("4jj2lwgcq96fupk1uakercj4k", "Emergency contact maintenance"),
-            (
-                "f23qb01nmegwilcco67p4dv7k",
-                "Emergency evacuation and standby operation",
-            ),
+            ("f23qb01nmegwilcco67p4dv7k", "Crisis management planning"),
         ],
     },
     PublishedObjective {
@@ -322,7 +321,10 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
                 "Business continuity and planning",
             ),
             ("4ac15bmhrj54hzbgrl8dq36go", "Business impact analysis"),
-            ("5nzyjix1vm9734750ghlfxew7", "Backup and recovery procedures"),
+            (
+                "5nzyjix1vm9734750ghlfxew7",
+                "Backup and recovery procedures and testing",
+            ),
         ],
     },
 ];
@@ -783,6 +785,203 @@ async fn a_common_control_mapping_names_the_librarys_published_arn() {
                     "case {case}: expected the common control filtered on, got {row:?}"
                 );
             }
+        }
+    }
+}
+
+/// The wording the catalog publishes for the common controls of the business continuity
+/// and recovery domain: `(published identifier, published name, the published paragraph
+/// where this project holds it)`.
+///
+/// Source: the Control Catalog's own published common-control library — a recorded
+/// `ListCommonControls` page narrowed to each of the three objectives that domain
+/// publishes, which is where `src/state/published_ontology.rs` carries these records from
+/// (that module's header states which entries' wording follows the publication's own and
+/// which is its subject written in the library's voice). The paragraph is `None` for a
+/// record the publication's text is not held for in this project: writing one would
+/// invent published content, so what is asserted for such a record is that it carries a
+/// paragraph of its own, which
+/// [`every_common_control_row_carries_its_own_name_and_paragraph`] pins.
+///
+/// The rows are the WHOLE domain rather than the entries one page named: three objectives,
+/// published sets of five and of three, paragraphs of one and of three sentences, and
+/// records whose published name this project holds beside one whose name it does not.
+const BUSINESS_CONTINUITY_WORDING: &[(&str, &str, Option<&str>)] = &[
+    ("7s3t061xlrf2pg0ku4uc9ies2", "Emergency planning", None),
+    (
+        "v4vb6zir7567vnkcna9ioze",
+        "Emergency communications systems",
+        None,
+    ),
+    ("djyqf4shcydocdojrlplpu7jj", "Emergency training", None),
+    (
+        "4jj2lwgcq96fupk1uakercj4k",
+        "Emergency contact maintenance",
+        None,
+    ),
+    (
+        "f23qb01nmegwilcco67p4dv7k",
+        "Crisis management planning",
+        Some(
+            "Develop and implement crisis management plans detailing notification \
+             procedures and communication protocols. Regularly test procedures for \
+             effectiveness and update procedures. Notify and communicate with stakeholders \
+             and authorities during crises following established procedures.",
+        ),
+    ),
+    (
+        "44eolncpedpd3w78z60ick63v",
+        "Disaster recovery and planning",
+        Some(
+            "Create and test disaster recovery plans to restore critical systems and data. \
+             Include communication procedures to notify stakeholders and authorities in the \
+             event of a disaster.",
+        ),
+    ),
+    (
+        "23cq38u90eg87yoc8ctsc25qv",
+        "High availability architecture",
+        None,
+    ),
+    (
+        "dchokxd0zjgz3nmih9mal12jw",
+        "Fault tolerance and redundancy",
+        None,
+    ),
+    (
+        "3rcyajov1qp7dmyuxhty4la9z",
+        "Business continuity and planning",
+        None,
+    ),
+    ("4ac15bmhrj54hzbgrl8dq36go", "Business impact analysis", None),
+    (
+        "5nzyjix1vm9734750ghlfxew7",
+        "Backup and recovery procedures and testing",
+        None,
+    ),
+];
+
+/// Page sizes the wording is read at: the listing's own page, and a size that splits every
+/// one of the sets below across pages so a resumed walk carries the same text.
+const WORDING_PAGE_SIZES: [Option<u32>; 2] = [None, Some(2)];
+
+/// A common control is served with the name and the paragraph the catalog publishes for
+/// ITS identifier, through the unfiltered listing and through its objective's filter
+/// alike: the text is published content carried by the record the ARN names, so it is
+/// neither re-worded nor taken from a neighbouring record.
+#[tokio::test]
+async fn a_published_common_control_is_served_with_the_wording_published_for_its_arn() {
+    let emulator = Emulator::new();
+
+    for page_size in WORDING_PAGE_SIZES {
+        let whole = drain(
+            &emulator,
+            "/common-controls",
+            "CommonControls",
+            page_size,
+            "{}",
+        )
+        .await;
+
+        for (identifier, name, paragraph) in BUSINESS_CONTINUITY_WORDING {
+            let arn = catalog_kind_arn(COMMON_CONTROL, identifier);
+            let case = format!("common control {identifier} maxResults={page_size:?}");
+            let entry = whole
+                .iter()
+                .find(|item| at_path(item, &["Arn"]) == Some(arn.as_str()))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case}: the library must publish {arn}, got {:?}",
+                        arns(&whole)
+                    )
+                });
+            assert_eq!(
+                at_path(entry, &["Name"]),
+                Some(*name),
+                "case {case}: expected the published name {name:?}, got {:?}",
+                entry["Name"]
+            );
+            match paragraph {
+                Some(published) => assert_eq!(
+                    at_path(entry, &["Description"]),
+                    Some(*published),
+                    "case {case}: expected the published paragraph {published:?}, got {:?}",
+                    entry["Description"]
+                ),
+                None => assert!(
+                    at_path(entry, &["Description"]).is_some_and(|text| !text.is_empty()),
+                    "case {case}: a published common control carries its paragraph, got {:?}",
+                    entry["Description"]
+                ),
+            }
+
+            // The same record, read the way a client that walked the taxonomy reads it.
+            let objective_arn = at_path(entry, &["Objective", "Arn"])
+                .unwrap_or_else(|| panic!("case {case}: the entry reports its objective"))
+                .to_string();
+            let filtered = common_controls_of(&emulator, &objective_arn, page_size).await;
+            let through_filter = filtered
+                .iter()
+                .find(|item| at_path(item, &["Arn"]) == Some(arn.as_str()))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case}: the objective {objective_arn} it reports must serve it, \
+                         got {:?}",
+                        arns(&filtered)
+                    )
+                });
+            assert_eq!(
+                through_filter, entry,
+                "case {case}: the filtered and the unfiltered listing must report one record"
+            );
+        }
+    }
+}
+
+/// Every row of the WHOLE common-control population describes itself: no two rows share a
+/// `Name`, and no two share a `Description`.
+///
+/// The model documents `CommonControlSummary.Name` as "The name of the common control" and
+/// `.Description` as "The description of the common control"
+/// (`smithy_query(query="shape", shape="CommonControlSummary",
+/// model_path="services/service-com-amazonaws-controlcatalog-controlcatalog/smithy-model/com-amazonaws-controlcatalog-controlcatalog.json")`),
+/// so a name and a paragraph belong to the one record the catalog publishes them for. This
+/// is the half of the rule a per-record assertion cannot cover, and the failure mode a
+/// client sees as the wrong requirement under a resolved ARN: one record's text served
+/// under another's identifier. The rows are generated from every common control the
+/// library serves, so the whole published population is spanned rather than the records
+/// whose published text this project holds.
+#[tokio::test]
+async fn every_common_control_row_carries_its_own_name_and_paragraph() {
+    let emulator = Emulator::new();
+    let whole = drain(&emulator, "/common-controls", "CommonControls", None, "{}").await;
+    assert!(
+        !whole.is_empty(),
+        "case library: the catalog must publish its common controls"
+    );
+
+    for member in ["Name", "Description"] {
+        let mut by_text: std::collections::BTreeMap<&str, Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for item in &whole {
+            let arn = at_path(item, &["Arn"])
+                .unwrap_or_else(|| panic!("case {member}: every row carries its ARN, got {item:?}"));
+            let text = at_path(item, &[member]).unwrap_or_else(|| {
+                panic!("case {member} of {arn}: the member is required, got {item:?}")
+            });
+            assert!(
+                !text.is_empty(),
+                "case {member} of {arn}: expected the published text, got an empty string"
+            );
+            by_text.entry(text).or_default().push(arn);
+        }
+
+        for (text, holders) in &by_text {
+            assert_eq!(
+                holders.len(),
+                1,
+                "case {member} {text:?}: expected one record to carry it, got {holders:?}"
+            );
         }
     }
 }

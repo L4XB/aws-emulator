@@ -1227,17 +1227,6 @@ pub fn mismatched_checksum_algorithm_message(created_with: Option<&str>, named: 
 /// WITHOUT one: the absent value, spelled the way that refusal spells it.
 const UNDECLARED_CHECKSUM_ALGORITHM: &str = "null";
 
-/// The message S3 refuses a completion that names no part to assemble with.
-///
-/// "In the CompleteMultipartUpload request, you must provide the parts list and ensure that
-/// the parts list is complete" (`CompleteMultipartUpload`'s own documentation), and "if you do
-/// not supply a valid `Part` with your request, the service sends back an HTTP 400 response"
-/// (`CompletedMultipartUpload$Parts`) — a completion whose body carries no `Part` asks for an
-/// object assembled from nothing, which is a request S3 cannot carry out as given
-/// ([`INVALID_REQUEST_CODE`]) rather than a document that fails its schema. FIXED text,
-/// interpolating nothing from the request.
-pub const NO_PARTS_NAMED_MESSAGE: &str = "You must specify at least one part";
-
 /// The message S3 refuses a completion whose `x-amz-mp-object-size` is not the size the parts
 /// it names come to.
 ///

@@ -424,12 +424,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // "In the CompleteMultipartUpload request, you must provide the parts list and
         // ensure that the parts list is complete" (this operation's own documentation), and
         // "if you do not supply a valid Part with your request, the service sends back an
-        // HTTP 400 response" (`CompletedMultipartUpload$Parts`). A body carrying no part at
-        // all — an empty document, or no body whatsoever — asks for an object assembled from
-        // nothing, which is a request S3 cannot carry out as given: `InvalidRequest` (400)
-        // with the sentence that refusal publishes
-        // ([`crate::state::NO_PARTS_NAMED_MESSAGE`]), not a statement about the document's
-        // schema, since a document naming no part is a document the schema ADMITS.
+        // HTTP 400 response" (`CompletedMultipartUpload$Parts`). The payload S3 publishes a
+        // schema for therefore requires at least one `Part`, so a body carrying none — an
+        // empty container, a self-closed one, one holding only whitespace, or no bytes at all
+        // — is a document that does not validate against that schema rather than a complete
+        // document asking for something S3 cannot do. That is `MalformedXML` (400) with the
+        // fixed sentence that code publishes
+        // ([`crate::state::MALFORMED_XML_MESSAGE`]), the same refusal an entry missing one of
+        // its elements gets below, and it leaves the upload and its parts exactly as they were.
         let named_parts = input
             .multipart_upload
             .as_ref()
@@ -437,9 +439,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             .unwrap_or_default();
         if named_parts.is_empty() {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_REQUEST_CODE,
-                crate::state::INVALID_REQUEST_STATUS,
-                crate::state::NO_PARTS_NAMED_MESSAGE,
+                crate::state::MALFORMED_XML_CODE,
+                MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
             ));
         }
 

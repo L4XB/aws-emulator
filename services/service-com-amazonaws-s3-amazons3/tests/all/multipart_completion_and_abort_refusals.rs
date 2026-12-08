@@ -14,9 +14,9 @@
 //!    against the schema S3 publishes for this payload, which is 400 `MalformedXML` with that
 //!    code's own sentence — whichever element is missing, wherever in the list the entry sits,
 //!    and whether the part was written by an upload or by a server-side copy.
-//! 2. A completion naming NO part asks for an object assembled from nothing: 400
-//!    `InvalidRequest` 'You must specify at least one part', whether the body carries an empty
-//!    container or no bytes at all.
+//! 2. A completion naming NO part does not validate against the schema S3 publishes for this
+//!    payload, which requires at least one `Part`: 400 `MalformedXML` with that code's own
+//!    sentence, whether the body carries an empty container or no bytes at all.
 //! 3. An `x-amz-mp-object-size` that is not the size the named parts come to is 400
 //!    `InvalidRequest` naming the header and BOTH byte counts — the one declared and the one
 //!    computed — whichever side of the real size the declared value falls on.
@@ -283,9 +283,9 @@ async fn a_part_entry_missing_an_identifying_element_is_refused_for_the_schema()
     );
 }
 
-/// RULE (2): a completion naming no part at all is refused for the part list — 400
-/// `InvalidRequest` with that refusal's fixed sentence — whatever shape the body that names
-/// none has.
+/// RULE (2): a completion naming no part at all is refused for the payload's schema — 400
+/// `MalformedXML` with that code's fixed sentence — whatever shape the body that names none
+/// has.
 #[tokio::test]
 async fn a_completion_naming_no_part_is_refused_for_the_part_list() {
     let router = router();
@@ -315,13 +315,13 @@ async fn a_completion_naming_no_part_is_refused_for_the_part_list() {
         );
         assert_eq!(
             refused.error_code(),
-            INVALID_REQUEST,
-            "case {case:?}: expected the wire code {INVALID_REQUEST:?}, got {:?}",
+            MALFORMED_XML,
+            "case {case:?}: expected the wire code {MALFORMED_XML:?}, got {:?}",
             refused.error_code()
         );
         assert_eq!(
             refused.error_message(),
-            "You must specify at least one part",
+            MALFORMED_XML_MESSAGE,
             "case {case:?}: expected the published sentence, got {:?}",
             refused.error_message()
         );

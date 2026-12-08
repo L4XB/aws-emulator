@@ -248,16 +248,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the configuration document alone is not, so that one falls back to the
         // progressive value for a change in flight, `UPDATING` ("Workspace is being
         // updated").
-        workspace.status = if version_moved {
-            crate::state::WORKSPACE_VERSION_UPDATING
-        } else {
-            crate::state::WORKSPACE_UPDATING
-        }
-        .to_string();
-        workspace.pending = Some(crate::state::PendingTransition {
-            due: now + crate::state::LIFECYCLE_TRANSITION,
-            owed: crate::state::OwedChange::Status(crate::state::WORKSPACE_ACTIVE.to_string()),
-        });
+        workspace.accept_change(
+            if version_moved {
+                crate::state::WORKSPACE_VERSION_UPDATING
+            } else {
+                crate::state::WORKSPACE_UPDATING
+            },
+            now,
+        );
 
         Ok(UpdateWorkspaceConfigurationOutput {})
     }

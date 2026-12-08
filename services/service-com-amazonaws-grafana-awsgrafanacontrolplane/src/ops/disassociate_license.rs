@@ -196,19 +196,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // workspace carries the progressive value for a change in flight, `UPDATING`
             // ("Workspace is being updated"), until the clock owes it `ACTIVE` again.
             //
-            // A workspace whose lifecycle is ALREADY in flight keeps the status it reports
-            // and the change the clock owes it: this call takes the workspace's licence,
-            // not its place in the lifecycle, so the work an earlier accepted call started
-            // still reaches the status and the instant that call owed it.
-            if !workspace.lifecycle_in_flight() {
-                workspace.status = crate::state::WORKSPACE_UPDATING.to_string();
-                workspace.pending = Some(crate::state::PendingTransition {
-                    due: now + crate::state::LIFECYCLE_TRANSITION,
-                    owed: crate::state::OwedChange::Status(
-                        crate::state::WORKSPACE_ACTIVE.to_string(),
-                    ),
-                });
-            }
+            // This call takes the workspace's licence, not its place in the lifecycle, so a
+            // workspace already carrying work in flight keeps that status and what the
+            // clock owes it ([`crate::state::Workspace::accept_change`]).
+            workspace.accept_change(crate::state::WORKSPACE_UPDATING, now);
         }
 
         Ok(DisassociateLicenseOutput {

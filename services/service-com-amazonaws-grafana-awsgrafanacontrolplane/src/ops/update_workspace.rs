@@ -482,11 +482,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         workspace.modified = now;
         // The update is accepted, not finished: the workspace reports `UPDATING`
         // until the clock owes it `ACTIVE` again.
-        workspace.status = crate::state::WORKSPACE_UPDATING.to_string();
-        workspace.pending = Some(crate::state::PendingTransition {
-            due: now + crate::state::LIFECYCLE_TRANSITION,
-            owed: crate::state::OwedChange::Status(crate::state::WORKSPACE_ACTIVE.to_string()),
-        });
+        workspace.accept_change(crate::state::WORKSPACE_UPDATING, now);
 
         Ok(UpdateWorkspaceOutput {
             workspace: workspace.to_description(&authority),

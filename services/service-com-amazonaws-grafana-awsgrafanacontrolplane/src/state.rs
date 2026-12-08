@@ -394,6 +394,24 @@ pub struct PendingTransition {
     pub owed: OwedChange,
 }
 
+impl PendingTransition {
+    /// The return to `ACTIVE` the clock owes a workspace an asynchronous change
+    /// was accepted for, falling due one [`LIFECYCLE_TRANSITION`] after the call
+    /// at `now`.
+    ///
+    /// Every call this service ACCEPTS leaves the same transition behind — the
+    /// span and the status owed out of the progressive one do not depend on which
+    /// call started the work — so this is the one place that computes it. See
+    /// [`Workspace::accept_change`], which is how a call on a STORED workspace
+    /// accepts one.
+    pub fn returning_to_active(now: SystemTime) -> Self {
+        Self {
+            due: now + LIFECYCLE_TRANSITION,
+            owed: OwedChange::Status(WORKSPACE_ACTIVE.to_string()),
+        }
+    }
+}
+
 /// What the clock owes a workspace at [`PendingTransition::due`].
 ///
 /// Both are started by a call the service ACCEPTED (HTTP 202, "accepted, not
@@ -675,6 +693,37 @@ impl Workspace {
     /// consults before writing a status and a transition of its own.
     pub fn lifecycle_in_flight(&self) -> bool {
         IN_FLIGHT_WORKSPACE_STATUSES.contains(&self.status.as_str())
+    }
+
+    /// Accept an asynchronous change on this workspace: store the progressive
+    /// `WorkspaceStatus` naming the work the call started and pend the return to
+    /// `ACTIVE` the clock then owes it
+    /// ([`PendingTransition::returning_to_active`]).
+    ///
+    /// This is the accepting half of the rule [`Workspace::settle`] materialises,
+    /// held once for every call that accepts work on a stored workspace. `status`
+    /// is one of [`IN_FLIGHT_WORKSPACE_STATUSES`]: the value a workspace carries
+    /// while work on it is in flight is exactly the value the clock owes `ACTIVE`
+    /// out of, so pending that return for any other value would leave a workspace
+    /// resting in a status it is owed a change out of.
+    ///
+    /// A workspace whose lifecycle is ALREADY in flight
+    /// ([`Workspace::lifecycle_in_flight`]) keeps the status it reports and the
+    /// change the clock owes it: a call that writes to the workspace WITHOUT
+    /// taking its place in the lifecycle does not displace the work an earlier
+    /// accepted call started, which still reaches the status and the instant that
+    /// call owed it — so nothing is written here.
+    pub fn accept_change(&mut self, status: &str, now: SystemTime) {
+        debug_assert!(
+            IN_FLIGHT_WORKSPACE_STATUSES.contains(&status),
+            "a status an accepted change is pended out of is one a change in flight leaves \
+             behind, got {status:?}"
+        );
+        if self.lifecycle_in_flight() {
+            return;
+        }
+        self.status = status.to_string();
+        self.pending = Some(PendingTransition::returning_to_active(now));
     }
 
     /// Whether the removal an accepted deletion owes this workspace has fallen

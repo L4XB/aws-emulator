@@ -389,12 +389,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A workspace is not usable the instant the create returns; the
             // clock owes it `ACTIVE` once the transition span has passed.
             status: crate::state::WORKSPACE_CREATING.to_string(),
-            pending: Some(crate::state::PendingTransition {
-                due: now + crate::state::LIFECYCLE_TRANSITION,
-                owed: crate::state::OwedChange::Status(
-                    crate::state::WORKSPACE_ACTIVE.to_string(),
-                ),
-            }),
+            pending: Some(crate::state::PendingTransition::returning_to_active(now)),
             grafana_version: input
                 .grafana_version
                 .unwrap_or_else(|| crate::state::DEFAULT_GRAFANA_VERSION.to_string()),

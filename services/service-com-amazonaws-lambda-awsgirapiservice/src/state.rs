@@ -612,6 +612,13 @@ pub mod durable_events;
 pub mod function_url;
 pub use function_url::{AddressedFunctionUrl, FunctionUrlTarget};
 
+/// How a function URL's CORS settings are STORED — the header-name collections in the one
+/// canonical spelling a header name has — lives in [`function_url_cors`], beside the
+/// [`FunctionUrlConfigRecord`] that holds them. A SUBMODULE for the same reason as
+/// [`function_url`], re-exported here so a handler names it as `crate::state::…`.
+pub mod function_url_cors;
+pub use function_url_cors::{stored_cors, stored_cors_of};
+
 /// The ADDRESS one function URL is published on, and the listener that answers there: a
 /// function URL's identity belongs in the HOST a client is handed, because a consumer of a
 /// published endpoint carries a host and supplies the path itself. A SUBMODULE for the same

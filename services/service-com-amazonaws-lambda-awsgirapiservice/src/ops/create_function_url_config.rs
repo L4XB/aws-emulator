@@ -361,9 +361,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .map(|endpoint| endpoint.authority().to_string()),
             auth_type: input.auth_type.clone(),
-            // Stored exactly as configured: a member the caller did not set is not
-            // reported with a value this emulator made up.
-            cors: input.cors.clone(),
+            // Stored as configured, in the spelling the settings are KEPT in: a member the
+            // caller did not set is not reported with a value this emulator made up, and a
+            // header name is stored in its one canonical spelling
+            // (`crate::state::stored_cors_of`).
+            cors: crate::state::stored_cors_of(input.cors.as_ref()),
             // The same, member for member: `InvokeMode` is optional, so a request that
             // named none configured none. What such a URL SERVES IN is the documented
             // default (`FunctionUrlConfigRecord::served_invoke_mode`, which is what a READ

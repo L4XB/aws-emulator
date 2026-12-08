@@ -84,3 +84,37 @@ Cause 6 (lambda-function-url-cors-expose-headers-count-and-origin-length-bounds#
 1. git_clone, then replay_wire_corpus.
 2. Causes 1-4: replay any function-URL fixture, e.g. lam-page-list-function-url-configs. Step task#5 creates a function URL config (201) and step task#7 lists them; compare the host:port in $.FunctionUrl / $.FunctionUrlConfigs[0].FunctionUrl against the data listener the request was sent to - they differ, and the announced port differs between operations in one run. delete-function-url-config-digit-only-qualifier-refused#task#9 shows it on the Get path and function-url-update-cors-method-six-characters-kept-seven-refused#task#5 on the Update path.
 3. Causes 5-6: replay fixture lambda-function-url-cors-expose-headers-count-and-origin-length-bounds. Step task#7 sends UpdateFunctionUrlConfig with a Cors.ExposeHeaders list of 100 mixed-case header names ('X-Expose-000'...); the response echoes them with the sent casing instead of lower-cased. Step task#8 reads the config back with GetFunctionUrlConfig and the mixed-case values persist.
+
+## Resolution
+
+Causes 5 and 6 — FIXED. A function URL configuration now keeps the collections of HTTP
+header names in its `Cors` — `AllowHeaders` and `ExposeHeaders`, the two members targeting
+`com.amazonaws.lambda#HeadersList` — in the one canonical spelling a header name has, in
+lower case, element for element and in the order stated
+(`services/service-com-amazonaws-lambda-awsgirapiservice/src/state/function_url_cors.rs`,
+applied on the WRITE by `CreateFunctionUrlConfig` and `UpdateFunctionUrlConfig`, so every
+read path — the write's own answer, `GetFunctionUrlConfig`, `ListFunctionUrlConfigs` and the
+CORS answer the data plane decorates a response with — serves the stored spelling). Every
+other member of a `Cors` is stored as written, the case-sensitive `AllowMethods` included.
+Pinned over the class by
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/function_url_cors_header_case.rs`.
+The fixture replays clean.
+
+Causes 1, 2 and 4 — FIXED. The announced `FunctionUrl` is composed on an address this
+emulator is reached at, carrying the url id behind the reserved data-plane marker
+(`state::function_url::announced_function_url`), and `GetFunctionUrlConfig`,
+`UpdateFunctionUrlConfig` and `ListFunctionUrlConfigs` all report that one stored value;
+their divergence keys replay `fixed`.
+
+Cause 3 — the Create path announces that same own address, and the step this report cites
+for it (lam-page-list-function-url-configs#task#5) replays clean. What remains divergent on
+the same key is the OPPOSITE requirement, at lambda-function-url-config-lifecycle#task#8:
+that check wants the url id as the FIRST HOST LABEL of the announced value, the form AWS
+serves. The two exclude each other as the core stands — `ResourceListener::authority`
+(`vendor/server/src/listeners.rs:737`) vends an IP literal `host:port` and no name, and
+nothing on the machine the emulator runs on resolves a name this process composes — so
+announcing the documented host form makes the value unreachable, which is exactly the
+`host_not_own` verdict this report was filed for. The emulator keeps the address that
+answers; serving a NAME is the core-side capability already recorded in
+`issues/things-that-now-work/20261125T120000Z-lambda-sourceaccesstype-enum-order-and-function-url-host-form.md`
+(its cause 2), and that record stands.

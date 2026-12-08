@@ -7,7 +7,8 @@
 //! The rule under test: `CreateFunctionUrlConfig` creates, for the qualifier the request
 //! names, the ONE function URL that qualifier may have — persisting exactly the
 //! configuration the request described (`AuthType` as supplied, `Cors` as supplied and
-//! nothing more, `InvokeMode` as supplied and UNSET when the request named none) — and
+//! nothing more, with its header names in the one canonical spelling they are stored in,
+//! `InvokeMode` as supplied and UNSET when the request named none) — and
 //! answers that configuration with the ARN of the function it is attached to and the
 //! instant it was created; `GetFunctionUrlConfig` reports that same stored record, with
 //! the mode the URL SERVES IN (the documented `BUFFERED` default while none is
@@ -357,12 +358,15 @@ fn url_cases() -> Vec<UrlCase> {
             expected_auth_type: "NONE",
             expected_created_invoke_mode: json!("BUFFERED"),
             expected_invoke_mode: "BUFFERED",
+            // The header-name collections come back in the one canonical spelling a
+            // header name has, whatever case the request stated them in; every other
+            // member is stored as written (`tests/all/function_url_cors_header_case.rs`).
             expected_cors: json!({
                 "AllowCredentials": true,
-                "AllowHeaders": ["Date", "Keep-Alive", "X-Custom-Header"],
+                "AllowHeaders": ["date", "keep-alive", "x-custom-header"],
                 "AllowMethods": ["GET", "POST", "DELETE"],
                 "AllowOrigins": ["https://www.example.com", "http://localhost:60905"],
-                "ExposeHeaders": ["Date", "X-Custom-Header"],
+                "ExposeHeaders": ["date", "x-custom-header"],
                 "MaxAge": MAX_AGE_MAX,
             }),
         },

@@ -241,7 +241,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             config.auth_type = auth_type;
         }
         if input.cors.is_some() {
-            config.cors = input.cors.clone();
+            // In the spelling the settings are KEPT in: a header name is stored in its one
+            // canonical spelling, so every read of the configuration serves that
+            // (`crate::state::stored_cors_of`).
+            config.cors = crate::state::stored_cors_of(input.cors.as_ref());
         }
         if let Some(invoke_mode) = input.invoke_mode.clone() {
             config.invoke_mode = Some(invoke_mode);

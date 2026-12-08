@@ -2,7 +2,8 @@
 
 //! The CHILD-PROCESS half of this runtime's standard library: the `subprocess` module a
 //! Python handler — or a package it vendors, or the standard library's own `asyncio` —
-//! imports, and the programs it starts.
+//! imports, the shell helper of the operating-system module beside it
+//! ([`SHELL_COMMAND_SOURCE`]), and the programs they start.
 //!
 //! A `python3.x` runtime is a promise about an interpreter AND about the standard library
 //! that comes with it: a handler whose module body says `import subprocess`, or that imports
@@ -60,9 +61,19 @@
 //! environment to the handler itself ([`super::guest_mount`]) and is not in the tree a child
 //! runs over, because nothing here runs a program that works over bytes.
 //!
-//! A child's own standard ERROR is kept where its caller asked for it (`stderr=PIPE` or
-//! `STDOUT`) and is otherwise not kept at all; the `timeout` a caller names is never reached,
-//! because a program performed in this process is finished when it answers.
+//! # Where a child's own output GOES
+//!
+//! Where its caller left that stream pointing, which is what starting a child process means:
+//! a stream the caller asked for a pipe on is read back off the child (`stdout=PIPE`), one
+//! folded into the other travels with it (`stderr=STDOUT`), one thrown away is thrown away
+//! (`DEVNULL`), a stream of the caller's own is written, and a stream the caller named NOTHING
+//! for is the one its parent holds — a child inherits its parent's standard output and
+//! standard error. On a managed runtime the parent's two streams are the invocation's own log
+//! ([`super::bootstrap`]), so what such a child writes reaches that log exactly as the
+//! handler's own `print` does, in the order the run produced it.
+//!
+//! The `timeout` a caller names is never reached, because a program performed in this process
+//! is finished when it answers.
 
 use super::package::PackageModule;
 
@@ -81,6 +92,65 @@ pub fn runtime_stdlib_modules() -> Vec<PackageModule> {
     }]
 }
 
+/// The entry points of the OPERATING-SYSTEM module this half of the runtime supplies, each
+/// under the name `os` re-exports it by.
+///
+/// They are installed on the module `os` is built on, before any import of `os`, because that
+/// is where `os` takes them from ([`super::python`]) — the same seam the data `os` re-exports
+/// is installed through ([`super::host_posix::install_data_surface`]).
+///
+/// Both are about one program of this execution environment: the shell helper STARTS one, and
+/// the other reads back the status the first answers.
+pub(crate) const OPERATING_SYSTEM_ENTRY_POINTS: &[(&str, &str)] = &[
+    ("system", SHELL_COMMAND_SOURCE),
+    ("waitstatus_to_exitcode", EXIT_STATUS_SOURCE),
+];
+
+/// `os.system`: one command LINE of this execution environment, performed by that
+/// environment's own shell.
+///
+/// It is the shell helper of the operating-system module, so it starts a child exactly as the
+/// module below does — the same in-process session, the same command search over the same
+/// filesystem ([`super::guest_child_process`]) — and that child is started with the streams
+/// its parent holds, which is what makes its output part of the invocation's log. What it
+/// ANSWERS is the exit status in the form a wait reports one, which is the form the advertised
+/// runtime answers it in and the form [`EXIT_STATUS_SOURCE`] reads back.
+///
+/// The import is made inside the call, as the module's own process-pipe helper makes it: the
+/// child-process interface is built on `os`, so a module-level import of it here would be a
+/// cycle.
+const SHELL_COMMAND_SOURCE: &str = r##"
+def system(command):
+    """Perform one command line through this environment's shell, as a child of this run."""
+    import subprocess
+
+    # The bits of a wait status the exit status of a program that exited sits in, which is
+    # what `os.waitstatus_to_exitcode` reads it back out of.
+    exit_status_shift = 8
+    return subprocess.run(command, shell=True).returncode << exit_status_shift
+"##;
+
+/// `os.waitstatus_to_exitcode`: the exit status a wait status reports, which is what the
+/// answer of [`SHELL_COMMAND_SOURCE`] is read with.
+///
+/// Pure arithmetic over the number it is handed, so it is performed in the guest and asks the
+/// host nothing: the status of a program that exited sits in the high bits, a program a signal
+/// ended is reported as the negated number of that signal, and a status that reports a program
+/// merely STOPPED is the error the language raises for one, since such a status is no exit.
+const EXIT_STATUS_SOURCE: &str = r##"
+def waitstatus_to_exitcode(status):
+    """The exit status `status` reports, as the language reads one."""
+    status = status.__index__()
+    signal_bits = status & 0x7F
+    if signal_bits == 0x7F:
+        raise ValueError(
+            "process stopped by delivery of signal %d" % ((status >> 8) & 0xFF,)
+        )
+    if signal_bits:
+        return -signal_bits
+    return (status >> 8) & 0xFF
+"##;
+
 /// `subprocess`: the child-process interface of this runtime.
 ///
 /// The surface is the standard library's, so a handler and the standard library's own modules
@@ -94,6 +164,7 @@ import errno
 import io
 import json
 import os
+import sys
 
 _host = __import__("_lambda_host")
 
@@ -554,8 +625,48 @@ def _performed(argv, line, executable, cwd, env, fed):
     answered = json.loads(_host.child(json.dumps(asked)))
     if not answered.get("started"):
         raise _not_started(answered.get("failure") or {})
-    _apply_writes(answered.get("files") or {}, files)
+    # What the child left on the writable storage, for a child that ran over a tree of its own.
+    # A child performed in THIS execution environment wrote through that environment's own
+    # storage already — the interpreter's own children are (`sys.executable`) — and answers no
+    # tree at all, which is what leaves those writes where the child made them.
+    written = answered.get("files")
+    if written is not None:
+        _apply_writes(written, files)
     return answered
+
+
+def _own_stream(descriptor):
+    """The stream of THIS process that output on `descriptor` goes to.
+
+    Read at the time of the write rather than held from the import, because it is the stream
+    the run holds then: the runtime installs the invocation's log as both of them, and a
+    handler that put something else of its own there is written to instead.
+    """
+    return sys.stdout if descriptor == 1 else sys.stderr
+
+
+def _delivered(text, where, descriptor):
+    """Put what the child wrote on the stream its caller left that stream going to.
+
+    `where` is what the caller named for it and `descriptor` the number the stream is: a
+    stream thrown away is thrown away, a stream the caller named nothing for (or named by its
+    own number) is the one this process holds — a child inherits its parent's — and a stream
+    of the caller's own is written as it takes writes, text or bytes. A pipe is not reached
+    here: its caller reads it off the child itself.
+    """
+    if not text or where == DEVNULL:
+        return
+    if where is None or where == 1 or where == 2:
+        stream = _own_stream(descriptor if where is None else where)
+    else:
+        stream = where
+    write = getattr(stream, "write", None)
+    if write is None:
+        return
+    try:
+        write(text)
+    except TypeError:
+        write(text.encode("utf-8", "surrogateescape"))
 
 
 class Popen(object):
@@ -592,6 +703,9 @@ class Popen(object):
         self._out_wanted = stdout == PIPE
         self._err_wanted = stderr == PIPE
         self._err_joined = stderr == STDOUT
+        # Where each stream the caller did NOT ask for a pipe on goes ([_delivered]).
+        self._out_to = stdout
+        self._err_to = stderr
         self._out = ""
         self._err = ""
         self._status = None
@@ -622,8 +736,12 @@ class Popen(object):
         self._err = reported
         if self._out_wanted:
             self.stdout = self._stream(written)
+        else:
+            _delivered(written, self._out_to, 1)
         if self._err_wanted:
             self.stderr = self._stream(reported)
+        elif not self._err_joined:
+            _delivered(reported, self._err_to, 2)
 
     def _stream(self, text):
         """One of the child's streams as the caller reads it: text, or the bytes it wrote."""

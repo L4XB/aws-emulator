@@ -109,7 +109,9 @@ class _LogStream:
     It reports the DESCRIPTOR a process's own output stream is: a handler that writes by
     number rather than through the stream object — `os.write(1, ...)` — reaches the same log,
     because the filesystem of the environment answers those two descriptors through these
-    streams ([`super::guest_ephemeral`]).
+    streams ([`super::guest_ephemeral`]). A child process the handler starts and leaves that
+    stream of pointing at its own reaches it too, because a child inherits its parent's two
+    output streams ([`super::guest_process`]).
     """
 
     encoding = "utf-8"
@@ -148,6 +150,63 @@ class _LogStream:
 
     def fileno(self):
         return self._descriptor
+
+    @property
+    def buffer(self):
+        """The BINARY layer of this stream.
+
+        A process's standard output is a text stream over a buffered binary one, so a handler
+        that writes BYTES reaches its log through that layer
+        (`sys.stdout.buffer.write(b"...")`) exactly as one writing text reaches it through
+        this object.
+        """
+        return _LogBuffer(self)
+
+    def close(self):
+        return None
+
+
+class _LogBuffer:
+    """The binary layer of one of the handler's output streams ([_LogStream.buffer]).
+
+    What is written here is the same log: the bytes are read as the characters they spell,
+    with the encoding and the error handling the text stream above them carries, and handed
+    to that stream.
+    """
+
+    name = "<log>"
+    mode = "wb"
+    closed = False
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, data):
+        held = bytes(data)
+        self._stream.write(held.decode(_LogStream.encoding, _LogStream.errors))
+        return len(held)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def flush(self):
+        return None
+
+    def isatty(self):
+        return False
+
+    def readable(self):
+        return False
+
+    def writable(self):
+        return True
+
+    def seekable(self):
+        return False
+
+    def fileno(self):
+        return self._stream.fileno()
 
     def close(self):
         return None

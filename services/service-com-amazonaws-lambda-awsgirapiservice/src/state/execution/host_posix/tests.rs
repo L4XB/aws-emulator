@@ -433,11 +433,17 @@ fn every_standard_library_module_this_runtime_offers_imports_cleanly() {
 /// The surface being complete does not make it the HOST's: every call of it that would reach
 /// a host process or a host file is PRESENT and REFUSES. One row per call the fork
 /// registration and the open flags sit beside.
+///
+/// Running a command LINE is not one of them: a command line is one PROGRAM of this execution
+/// environment, performed in this process over that environment's own filesystem
+/// ([`super::super::guest_process`]). It is read here too, as the last assertion: the command
+/// names a HOST file, so the program it performs fails, and a status that is not success is
+/// what says the file is not in this environment.
 #[test]
 fn the_completed_surface_still_reaches_no_host_process_or_file() {
     const SOURCE: &str = "import os\n\
          REACHES = (('fork', ()), ('forkpty', ()), ('wait', ()), ('kill', (1, 9)),\n                   \
-                    ('system', ('echo hi',)), ('open', ('/etc/hostname', 0)),\n                   \
+                    ('open', ('/etc/hostname', 0)),\n                   \
                     ('listdir', ('/',)), ('stat', ('/etc/hostname',)))\n\
          def lambda_handler(event, context):\n    \
              outcome = {}\n    \
@@ -447,11 +453,12 @@ fn the_completed_surface_still_reaches_no_host_process_or_file() {
                      outcome[call] = 'answered'\n        \
                  except BaseException as error:\n            \
                      outcome[call] = type(error).__name__\n    \
+             outcome['system'] = 'performed' if os.system('cat /etc/hostname') else 'read it'\n    \
              return outcome\n";
     let finished = ran(SOURCE, "{}");
     let answered = returned(&finished, "the host surface");
     for call in [
-        "fork", "forkpty", "wait", "kill", "system", "open", "listdir", "stat",
+        "fork", "forkpty", "wait", "kill", "open", "listdir", "stat",
     ] {
         let outcome = answered
             .get(call)
@@ -463,4 +470,14 @@ fn the_completed_surface_still_reaches_no_host_process_or_file() {
              got {outcome:?} in {answered}"
         );
     }
+    let performed = answered
+        .get("system")
+        .and_then(::serde_json::Value::as_str)
+        .unwrap_or("<not reported>");
+    assert_eq!(
+        performed, "performed",
+        "case system: the command line is performed in this process and the host file it \
+         names is not in this environment, so the program fails, got {performed:?} in \
+         {answered}"
+    );
 }

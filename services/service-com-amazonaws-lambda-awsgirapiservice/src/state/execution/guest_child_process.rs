@@ -59,6 +59,17 @@
 //! for a program nothing performed. A text file with no interpreter line is run by the shell,
 //! which is what a shell does with a file it could not execute itself.
 //!
+//! The environment's OWN interpreter is the exception, and not a program this emulator is
+//! missing: a `python3.x` runtime's environment has that interpreter — the handler itself is
+//! running in it — so a child naming it ([`interpreter_call`]) runs the Python program it was
+//! handed, in that interpreter and under the run's own bounds
+//! ([`super::guest_interpreter_child`]). What resolves such a child is the NAME the call gives
+//! the program, so an interpreter named inside a command LINE is resolved by the session's own
+//! command search instead, which performs the programs that session has. An environment that is
+//! no managed Python runtime's — the program of a MACHINE another service of this emulator
+//! holds, run through this same engine — has no interpreter of such a runtime in it, and its
+//! children are resolved against its own catalog alone.
+//!
 //! # The filesystem the child runs over
 //!
 //! The environment's own: the read-only mounts the handler reads ([`super::guest_mount`]) and
@@ -170,6 +181,14 @@ const MAX_CHILD_OUTPUT_LINES: usize = 1_024;
 
 /// See [`MAX_CHILD_OUTPUT_LINES`].
 const MAX_CHILD_OUTPUT_LINE_BYTES: usize = 8 * 1024;
+
+/// How much of ONE of a child's streams is kept, as the one number the pair above comes to.
+///
+/// Stated for a child whose stream is not a tree of lines the session kept but one piece of
+/// text ([`super::guest_interpreter_child`]), so the two kinds of child are held to one
+/// ceiling: a program that wrote more has the first of it kept, which is what a caller reading
+/// the head of a child's output sees either way.
+pub const MAX_CHILD_OUTPUT_BYTES: usize = MAX_CHILD_OUTPUT_LINES * MAX_CHILD_OUTPUT_LINE_BYTES;
 
 /// How many files the tree one child runs over holds, and how many bytes they come to: the
 /// mounts and the ephemeral storage the guest hands over, and whatever the program writes.
@@ -658,6 +677,144 @@ fn file_text(volume: &ShellVolume, path: &str) -> Option<String> {
     volume.read(path)
 }
 
+/// The PYTHON PROGRAM a child that runs this execution environment's own interpreter was asked
+/// to run.
+///
+/// A `python3.x` runtime's environment HAS that interpreter — it is the one the handler itself
+/// is running in — so a child naming it is not a program this emulator is missing: the program
+/// it was handed is Python, and this is that program, together with what it reads as its own
+/// arguments and the unit a frame of it names. The run itself is the interpreter's
+/// ([`super::guest_interpreter_child`]).
+#[derive(Debug)]
+pub struct InterpreterCall {
+    /// The Python source the child runs.
+    pub source: String,
+    /// What the program reads as `sys.argv`, the way the interpreter lays it out: the selector
+    /// or the script in the first position and the operands after it.
+    pub argv: Vec<String>,
+    /// The unit a traceback frame standing in that program names — `<string>` for a program
+    /// handed on the command line, `<stdin>` for one read from standard input, and the script's
+    /// own path for a script of the environment.
+    pub origin: String,
+    /// What the caller handed the child on its standard input, which is what the program reads.
+    pub input: String,
+}
+
+/// The unit a frame of a program handed on the command line names, as the interpreter names one.
+const COMMAND_LINE_ORIGIN: &str = "<string>";
+
+/// The same for a program the interpreter read from its standard input.
+const STANDARD_INPUT_ORIGIN: &str = "<stdin>";
+
+/// The selector that hands the interpreter its program on the command line.
+const PROGRAM_SELECTOR: &str = "-c";
+
+/// The operand that tells the interpreter to read its program from standard input.
+const STANDARD_INPUT_SELECTOR: &str = "-";
+
+/// The interpreter options that take a VALUE in the next word, so the word after one of them is
+/// not the program. Source: the interpreter's own command line (`python --help`), of which these
+/// are the two that are followed by their argument.
+const OPTIONS_TAKING_A_VALUE: &[&str] = &["-X", "-W"];
+
+/// Whether a child this call names runs this execution environment's own interpreter, and with
+/// which Python program — `None` for every other child, which is one the environment's shell
+/// performs instead ([`answered`]).
+///
+/// WHICH interpreter the environment has is the environment's own statement of itself
+/// ([`super::python_release::interpreter_names`]), so a child of an environment that is no
+/// managed Python runtime's names no interpreter of one.
+///
+/// The program is read the way the interpreter reads its own command line: the options before
+/// the selector are settings of the interpreter and not the program, `-c` hands the program over
+/// as the next word, a bare `-` and a command line with no program at all read the program from
+/// standard input, and anything else is the SCRIPT at that path, read out of the environment's
+/// own files. A path the environment holds no file at is answered as no interpreter call at all,
+/// so it is reported as the file that is not there by the resolution every other child goes
+/// through — as is a command line naming a MODULE to run (`-m`), which this does not read: a
+/// module is run by the import machinery, whose loaders of this environment hand over no code
+/// object for one.
+#[must_use]
+pub fn interpreter_call(document: &str) -> Option<InterpreterCall> {
+    let request = read_request(document);
+    // A command LINE is the shell's own program: which commands it names is the session's
+    // command search, not this one.
+    if request.program.is_some() {
+        return None;
+    }
+    let (first, operands) = request.argv.split_first()?;
+    let named = request
+        .executable
+        .clone()
+        .filter(|named| !named.is_empty())
+        .unwrap_or_else(|| first.clone());
+    let names = super::python_release::interpreter_names(&request.environment)?;
+    let base = command_base_name(&named);
+    if !names.iter().any(|name| name == base) {
+        return None;
+    }
+    let input = request.input.clone().unwrap_or_default();
+    let mut rest = operands.iter();
+    while let Some(word) = rest.next() {
+        if OPTIONS_TAKING_A_VALUE.contains(&word.as_str()) {
+            let _ = rest.next();
+            continue;
+        }
+        if word == PROGRAM_SELECTOR {
+            let source = rest.next()?.clone();
+            let mut argv = vec![PROGRAM_SELECTOR.to_string()];
+            argv.extend(rest.cloned());
+            return Some(InterpreterCall {
+                source,
+                argv,
+                origin: COMMAND_LINE_ORIGIN.to_string(),
+                input,
+            });
+        }
+        if word == STANDARD_INPUT_SELECTOR {
+            let mut argv = vec![STANDARD_INPUT_SELECTOR.to_string()];
+            argv.extend(rest.cloned());
+            return Some(InterpreterCall {
+                source: input.clone(),
+                argv,
+                origin: STANDARD_INPUT_ORIGIN.to_string(),
+                input,
+            });
+        }
+        if word.starts_with('-') {
+            // Every other option is a setting of the interpreter, which changes nothing about
+            // which program it runs.
+            continue;
+        }
+        let path = at(&request.cwd, word);
+        let source = request.files.get(&path).cloned()?;
+        let mut argv = vec![word.clone()];
+        argv.extend(rest.cloned());
+        return Some(InterpreterCall {
+            source,
+            argv,
+            origin: path,
+            input,
+        });
+    }
+    // An interpreter given no program reads one from its standard input, which is what a
+    // handler piping a program into it does.
+    Some(InterpreterCall {
+        source: input.clone(),
+        argv: vec![String::new()],
+        origin: STANDARD_INPUT_ORIGIN.to_string(),
+        input,
+    })
+}
+
+/// The id the NEXT child that runs reports, handed out by the one counter every child of this
+/// process takes its id from ([`NEXT_CHILD_ID`]) — so a child the interpreter itself performed
+/// has an id of its own and no two children ever report one.
+#[must_use]
+pub fn next_child_id() -> u32 {
+    NEXT_CHILD_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The call the guest made, read out of its document. A member that is not there is one the
 /// caller did not name, and a document that is not readable at all asks for nothing: the
 /// resolution then finds no program, which is what the call reports.
@@ -879,6 +1036,151 @@ mod tests {
         assert_eq!(
             answered["stdout"], "2\n",
             "expected the utility to count what it was given, got {answered}"
+        );
+    }
+
+    /// The document a child of a managed `python3.12` runtime's environment is started with:
+    /// the same environment, naming the runtime the way an invocation's own environment does.
+    fn in_a_python_runtime(argv: ::serde_json::Value) -> ::serde_json::Value {
+        let mut document = with_layer_program(argv);
+        document["environment"][crate::state::execution::EXECUTION_ENV_VARIABLE] =
+            ::serde_json::json!("AWS_Lambda_python3.12");
+        document
+    }
+
+    /// RULE: a child naming the environment's own interpreter carries the Python program it was
+    /// handed, read the way the interpreter reads its command line.
+    ///
+    /// One row per way a program reaches it, and per name the installation carries the
+    /// interpreter under.
+    #[test]
+    fn a_child_of_the_environments_interpreter_carries_the_program_it_was_handed() {
+        // (case, the argv the child was started with, the program, what it reads as its
+        // arguments, the unit a frame of it names)
+        let rows: &[(&str, ::serde_json::Value, &str, &[&str], &str)] = &[
+            (
+                "a program on the command line",
+                ::serde_json::json!(["python3", "-c", "print(1)"]),
+                "print(1)",
+                &["-c"],
+                COMMAND_LINE_ORIGIN,
+            ),
+            (
+                "the release-qualified name, with the program's own operands",
+                ::serde_json::json!(["python3.12", "-c", "print(1)", "first"]),
+                "print(1)",
+                &["-c", "first"],
+                COMMAND_LINE_ORIGIN,
+            ),
+            (
+                "the unqualified name, behind an option of the interpreter",
+                ::serde_json::json!(["python3", "-u", "-c", "print(1)"]),
+                "print(1)",
+                &["-c"],
+                COMMAND_LINE_ORIGIN,
+            ),
+            (
+                "an option that takes the word after it",
+                ::serde_json::json!(["python3", "-X", "dev", "-c", "print(1)"]),
+                "print(1)",
+                &["-c"],
+                COMMAND_LINE_ORIGIN,
+            ),
+            (
+                "the path the interpreter reports for itself",
+                ::serde_json::json!(["/var/lang/bin/python3.12", "-c", "print(1)"]),
+                "print(1)",
+                &["-c"],
+                COMMAND_LINE_ORIGIN,
+            ),
+            (
+                "a script the environment holds",
+                ::serde_json::json!(["python3", "/var/task/index.py", "first"]),
+                "def handler(event, context):\n    return {}\n",
+                &["/var/task/index.py", "first"],
+                "/var/task/index.py",
+            ),
+        ];
+        for (case, argv, source, arguments, origin) in rows {
+            let call = interpreter_call(&in_a_python_runtime(argv.clone()).to_string())
+                .unwrap_or_else(|| panic!("case {case}: expected the interpreter's own child"));
+            let expected: Vec<String> =
+                arguments.iter().map(|word| (*word).to_string()).collect();
+            assert_eq!(
+                (call.source.as_str(), call.argv, call.origin.as_str()),
+                (*source, expected, *origin),
+                "case {case}: expected the program the interpreter was handed"
+            );
+        }
+    }
+
+    /// RULE: a program handed over on STANDARD INPUT is the program, which is what a bare `-`
+    /// and a command line naming no program at all ask for.
+    #[test]
+    fn a_program_the_interpreter_reads_from_standard_input_is_what_it_was_given() {
+        for argv in [
+            ::serde_json::json!(["python3", "-"]),
+            ::serde_json::json!(["python3"]),
+        ] {
+            let mut document = in_a_python_runtime(argv.clone());
+            document["input"] = ::serde_json::json!("print('fed')\n");
+            let call = interpreter_call(&document.to_string())
+                .unwrap_or_else(|| panic!("case {argv}: expected the interpreter's own child"));
+            assert_eq!(
+                (call.source.as_str(), call.origin.as_str()),
+                ("print('fed')\n", STANDARD_INPUT_ORIGIN),
+                "case {argv}: expected the program read from standard input"
+            );
+        }
+    }
+
+    /// RULE: the interpreter is the one the ENVIRONMENT has, so a child of an environment that
+    /// is no managed Python runtime's names none — and neither does a child naming a release
+    /// this environment does not carry, a module to run, a command LINE, or any other program.
+    #[test]
+    fn a_child_that_names_no_interpreter_of_this_environment_is_no_interpreter_call() {
+        // (case, the document the child was started with)
+        let rows: Vec<(&str, ::serde_json::Value)> = vec![
+            (
+                "an environment that names no managed Python runtime",
+                with_layer_program(::serde_json::json!(["python3", "-c", "print(1)"])),
+            ),
+            (
+                "a release this environment does not carry",
+                in_a_python_runtime(::serde_json::json!(["python3.9", "-c", "print(1)"])),
+            ),
+            (
+                "the bare name of an earlier language, which the installation does not carry",
+                in_a_python_runtime(::serde_json::json!(["python", "-c", "print(1)"])),
+            ),
+            (
+                "a module to run, which the import machinery runs",
+                in_a_python_runtime(::serde_json::json!(["python3", "-m", "json.tool"])),
+            ),
+            (
+                "a script the environment holds no file at",
+                in_a_python_runtime(::serde_json::json!(["python3", "/tmp/absent.py"])),
+            ),
+            (
+                "another program of the environment",
+                in_a_python_runtime(::serde_json::json!(["greet", "world"])),
+            ),
+        ];
+        for (case, document) in rows {
+            let call = interpreter_call(&document.to_string());
+            assert!(
+                call.is_none(),
+                "case {case}: expected no interpreter call at all, got {call:?}"
+            );
+        }
+        // A command LINE is the shell's own program, whichever command it names.
+        let mut document = in_a_python_runtime(::serde_json::json!([]));
+        document["program"] = ::serde_json::json!("python3 -c 'print(1)'");
+        let call = interpreter_call(&document.to_string());
+        assert!(
+            call.is_none(),
+            "case a command line: expected the shell's own command search to resolve it, got \
+             {call:?}"
         );
     }
 }

@@ -218,6 +218,10 @@ pub mod guest_executor;
 /// against its own `PATH` and mounts and run over its filesystem in this process.
 pub mod guest_child_process;
 
+/// The one program of that environment its OWN INTERPRETER runs: the Python program a child
+/// naming that interpreter was handed, run in this interpreter under the run's own bounds.
+mod guest_interpreter_child;
+
 /// The THREADS an invocation's own code starts, run on the invocation's own thread inside a
 /// slice of its own budget.
 mod guest_thread;

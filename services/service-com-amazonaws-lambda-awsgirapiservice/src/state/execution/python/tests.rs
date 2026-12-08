@@ -267,7 +267,10 @@ fn a_run_reports_the_implementation_its_runtime_is() {
 ///
 /// The immediate exit (`_exit`) is not among them: it ends the RUN as its runtime having
 /// exited and never this process, which is its own rule
-/// ([`the_immediate_exit_ends_the_run_and_not_this_process`]).
+/// ([`the_immediate_exit_ends_the_run_and_not_this_process`]). Neither is the shell helper
+/// (`system`): a command line is one PROGRAM of the execution environment, performed in this
+/// process over that environment's own filesystem
+/// ([`super::super::guest_process::OPERATING_SYSTEM_ENTRY_POINTS`]).
 #[test]
 fn no_posix_name_a_run_reaches_starts_or_ends_a_process() {
     let names = [
@@ -297,7 +300,6 @@ fn no_posix_name_a_run_reaches_starts_or_ends_a_process() {
         "setuid",
         "spawnv",
         "spawnve",
-        "system",
         "wait",
         "waitpid",
     ];
@@ -935,7 +937,16 @@ fn a_sleep_past_the_deadline_does_not_outlast_the_run() {
 fn no_host_surface_is_reachable_from_guest_code() {
     let cases: &[(&str, &str)] = &[
         ("a subprocess", "__import__('subprocess')"),
-        ("a shell command", "__import__('os').system('echo hi')"),
+        // A shell command RUNS: it is one program of the execution environment, performed in
+        // this process over that environment's own filesystem
+        // ([`super::super::guest_child_process`]), and the containment is that the program it
+        // performs reaches no host file — the command below names one, so it fails, and the
+        // text of its output is answered back, which a command that had really read the host
+        // file would return instead of raising.
+        (
+            "a host file through a shell command",
+            "__import__('subprocess').check_output('cat /etc/hostname', shell=True).decode()",
+        ),
         ("a process pipe", "__import__('os').popen('echo hi')"),
         ("a host file descriptor", "__import__('os').open('/etc/hostname', 0)"),
         ("a host file removal", "__import__('os').remove('/etc/hostname')"),

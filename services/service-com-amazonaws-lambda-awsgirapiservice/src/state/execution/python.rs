@@ -1082,7 +1082,7 @@ impl Session {
     }
 
     /// What the invocation being served may spend.
-    fn bounds(&self) -> Arc<Bounds> {
+    pub(super) fn bounds(&self) -> Arc<Bounds> {
         Arc::clone(
             &self
                 .serving
@@ -1533,6 +1533,9 @@ fn prepare(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<EnvironmentS
     // the `open` flags — installed before any import of `os`, because that is where `os`
     // takes them from ([`super::host_posix::install_data_surface`]).
     super::host_posix::install_data_surface(vm)?;
+    // And the CALLS `os` re-exports that this runtime supplies itself, installed before any
+    // import of `os` for that same reason.
+    install_operating_system_entry_points(vm)?;
     // The codec registry, AFTER the installation above: whatever it imports then sees the
     // same patched `io` and the same complete `os` every later import sees, so it can hold
     // neither an unpatched way of opening a host file nor a half-built `os`.
@@ -2784,6 +2787,15 @@ fn host_module(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<PyRef<Py
                     "one invocation may start at most {MAX_CHILDREN_PER_RUN} child processes"
                 )));
             }
+            // A child naming the environment's OWN interpreter runs the Python program it was
+            // handed, in this interpreter and under the bounds already in force on it
+            // ([`super::guest_interpreter_child`]); every other child is a program the
+            // environment's shell performs.
+            if let Some(answered) =
+                super::guest_interpreter_child::child_of_this_interpreter(vm, &starting, &document)
+            {
+                return Ok(vm.ctx.new_str(answered?).into());
+            }
             Ok(vm
                 .ctx
                 .new_str(super::guest_child_process::answered(&document))
@@ -3057,6 +3069,13 @@ fn signing_as_client(access: AwsAccess, credentials: Option<&str>) -> Result<Aws
 /// RUNTIME with a status, which is a thing a handler on a managed runtime really does and
 /// which the platform reports, so it is answered as that end rather than as a call this
 /// emulator does not carry ([`end_the_runtime`]) — and it still never touches this process.
+///
+/// The shell helper (`system`) is not on this list either, and neither is the helper that
+/// reads back the status it answers: a command line a handler runs through it is one PROGRAM
+/// of this execution environment, performed in this process over that environment's own
+/// filesystem exactly as the child-process module's own calls are
+/// ([`super::guest_process::OPERATING_SYSTEM_ENTRY_POINTS`], installed under those two names),
+/// so neither reaches a host process.
 const REFUSED_POSIX_CALLS: &[&str] = &[
     "abort",
     "access", "chdir", "chmod", "chown", "chroot", "close", "closerange", "confstr", "cpu_count",
@@ -3075,8 +3094,8 @@ const REFUSED_POSIX_CALLS: &[&str] = &[
     "setpgrp", "setpriority", "setregid", "setresgid", "setresuid", "setreuid", "setsid",
     "setuid", "spawnv", "spawnve",
     "pathconf", "fpathconf", "process_cpu_count", "sched_getaffinity", "sched_setaffinity",
-    "sysconf", "waitstatus_to_exitcode", "lockf", "getrandom",
-    "stat", "statvfs", "symlink", "sync", "system", "tcgetpgrp", "tcsetpgrp", "times", "truncate",
+    "sysconf", "lockf", "getrandom",
+    "stat", "statvfs", "symlink", "sync", "tcgetpgrp", "tcsetpgrp", "times", "truncate",
     "ttyname", "umask", "unlink", "utime", "wait", "wait3", "wait4", "waitpid", "write",
     "writev",
 ];
@@ -3107,6 +3126,23 @@ fn narrow_posix(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<()> {
         installed_refusal(vm, &system, name, &refusing, "posix")?;
     }
     end_the_runtime(vm, &system, session)
+}
+
+/// Put the entry points this runtime supplies for `os` on the module `os` is built out of,
+/// under the names it re-exports them by
+/// ([`super::guest_process::OPERATING_SYSTEM_ENTRY_POINTS`]).
+///
+/// Called before any import of `os`, for the reason the data surface is: `os` takes what it
+/// offers from the names it finds on that module. Neither of them is a call this emulator
+/// answers from the host — one performs a program of the execution environment in this
+/// process, the other is arithmetic — so neither widens what a run can reach.
+fn install_operating_system_entry_points(vm: &VirtualMachine) -> PyResult<()> {
+    let system = vm.import("posix", 0)?;
+    for &(name, source) in super::guest_process::OPERATING_SYSTEM_ENTRY_POINTS {
+        let built = super::host_posix::built_type(vm, name, source)?;
+        system.set_attr(name, built, vm)?;
+    }
+    Ok(())
 }
 
 /// The name an immediate exit of the process is made through, which `os` re-exports as

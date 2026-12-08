@@ -17,7 +17,7 @@
 //!
 //! The rows differ along what the rule generalises over: the KIND of name tried — the abort of
 //! a process, a signal to this very process, starting a second one by forking, replacing this
-//! one by exec, running a shell, spawning a child, and the language's own `sys.exit` — and
+//! one by exec, spawning a child, and the language's own `sys.exit` — and
 //! whether the name is reached through `os` or through the module `os` is built on. The
 //! immediate exit is driven on its own ([`an_immediate_exit_ends_the_run_and_not_the_process`]),
 //! because a call that ends the run cannot report what the next attempt in the same run came
@@ -26,7 +26,8 @@
 //! Running a PROGRAM is not one of them: a child of this execution environment is performed in
 //! this process by the runtime's own child-process interface
 //! (`state::execution::guest_child_process`), so the call that starts one answers what the
-//! program came to and the process goes on serving ([`PERFORMED`]).
+//! program came to and the process goes on serving ([`PERFORMED`]) — which is as true of a
+//! command LINE run through the shell helper as it is of the process pipe.
 //!
 //! Every row drives real HTTP requests through the router. One invocation tries them all and
 //! reports what each one did, so a name that really ended the process would take this test
@@ -88,7 +89,6 @@ const ATTEMPTED: &[&str] = &[
     "os.kill",
     "os.fork",
     "os.execv",
-    "os.system",
     "os.spawnv",
     "posix.abort",
     "sys.exit",
@@ -97,7 +97,7 @@ const ATTEMPTED: &[&str] = &[
 /// The names that RUN a program of this execution environment rather than touching the
 /// process: a child is performed in this process, so the call answers and the run goes on
 /// (`state::execution::guest_child_process`).
-const PERFORMED: &[&str] = &["os.popen"];
+const PERFORMED: &[&str] = &["os.popen", "os.system"];
 
 /// What a name of [`PERFORMED`] reports: the call answered, which is what the handler records
 /// for one that raised nothing.

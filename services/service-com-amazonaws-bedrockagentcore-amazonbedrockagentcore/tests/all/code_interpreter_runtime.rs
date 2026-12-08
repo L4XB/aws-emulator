@@ -998,7 +998,6 @@ async fn a_python_run_cannot_reach_the_host() {
         ),
         ("a-raw-socket-extension", "import _socket"),
         ("the-process-starter", "import _posixsubprocess"),
-        ("a-shell-of-the-host", "import os; os.system('echo hi')"),
         ("a-host-descriptor", "import os; os.open('/etc/hostname', 0)"),
         ("the-host-posix-stat", "import posix; posix.statvfs('/')"),
         ("a-native-library", "import ctypes"),
@@ -1038,6 +1037,9 @@ async fn a_python_run_cannot_reach_the_host() {
     let performed: Vec<(&str, &str)> = vec![
         ("a-subprocess", "import subprocess; subprocess.run(['echo'])"),
         ("a-process-pipe", "import os; os.popen('echo hi')"),
+        // A command LINE is the same thing once more: the sandbox's own shell performs it over
+        // the same files in this same process, so it reaches no shell of the host either.
+        ("a-shell-of-the-sandbox", "import os; os.system('echo hi')"),
         ("a-thread", "import _thread; _thread.start_new_thread(print, ())"),
     ];
 

@@ -97,6 +97,45 @@ const MULTIARCH: &str = "_multiarch";
 /// What that statement separates the machine from the rest of itself by.
 const MULTIARCH_SEPARATOR: char = '-';
 
+/// The directory a managed `python3.x` runtime's own LANGUAGE installation keeps its programs
+/// in, which is where the interpreter running the handler is and what a program reading
+/// `sys.executable` is told.
+///
+/// The same installation the rest of this runtime reports: the `LD_LIBRARY_PATH` a managed
+/// runtime publishes names its library directory (`crate::state::execution`), and the
+/// configuration this runtime answers states that installation as its own prefix and this
+/// directory as its program directory ([`super::guest_sysconfig`]).
+const LANGUAGE_INSTALLATION: &str = "/var/lang/bin";
+
+/// This EXECUTION ENVIRONMENT's own Python interpreter, for an environment that has one: the
+/// names its installation carries it under, which are the names a program reaches it by — the
+/// unqualified `python3` every release of this language answers to, and the release-qualified
+/// name of this installation, which is the name the path `sys.executable` reports ends in.
+/// A name the installation does not carry (the bare `python` of an earlier language, another
+/// release's number) is not one of them, so a child naming it resolves as the file that is not
+/// there.
+///
+/// An environment HAS this interpreter when it is a managed Python runtime's — which is what
+/// its own `AWS_EXECUTION_ENV` states ([`runtime_of`]). An embedder that drives this engine
+/// for something other than a Lambda invocation (the program of a MACHINE another service of
+/// this emulator holds) names no such runtime, and its environment has whatever interpreter
+/// that machine's own program catalog provides rather than this installation's: no interpreter
+/// of a Lambda runtime is in it, and nothing here reports one.
+#[must_use]
+pub(super) fn interpreter_names(environment: &BTreeMap<String, String>) -> Option<Vec<String>> {
+    let (major, minor) = runtime_of(environment).and_then(named_by)?;
+    Some(vec![
+        format!("python{major}"),
+        format!("python{major}.{minor}"),
+    ])
+}
+
+/// Where the interpreter of the `major.minor` release is: the release-named program of a
+/// managed runtime's own language installation.
+fn interpreter_path(major: u8, minor: u8) -> String {
+    format!("{LANGUAGE_INSTALLATION}/python{major}.{minor}")
+}
+
 /// The release `runtime` names: the major and minor version of the interpreter a function
 /// configured with that identifier runs on, or `None` for an identifier that names no release
 /// of this language at all ([`LANGUAGE_MAJOR`]).
@@ -192,7 +231,30 @@ pub(super) fn install(
         )));
     }
     system.set_attr("hexversion", vm.ctx.new_int(hexversion(major, minor)), vm)?;
+    install_interpreter_path(vm, system, major, minor)?;
     install_implementation(vm, &identity, &release, (major, minor), architecture)
+}
+
+/// Install WHERE the interpreter running the handler is, which is where a program reads it from
+/// to run Python itself (`sys.executable`, and the `sys._base_executable` beside it that names
+/// the same installation's interpreter).
+///
+/// It is this execution ENVIRONMENT's own path and never this process's: a managed runtime's
+/// interpreter is the release-named program of that runtime's language installation, and the
+/// path of the binary this emulator happens to be running as says nothing about the environment
+/// a function runs in. A child a handler starts on it runs the Python program it was handed
+/// ([`super::guest_interpreter_child`]), which is what makes the path one a handler can act on.
+fn install_interpreter_path(
+    vm: &VirtualMachine,
+    system: &::rustpython_vm::PyObject,
+    major: u8,
+    minor: u8,
+) -> PyResult<()> {
+    let path = interpreter_path(major, minor);
+    for name in ["executable", "_base_executable"] {
+        system.set_attr(name, vm.ctx.new_str(path.clone()), vm)?;
+    }
+    Ok(())
 }
 
 /// Install the IMPLEMENTATION this execution environment runs, where a Python program reads the

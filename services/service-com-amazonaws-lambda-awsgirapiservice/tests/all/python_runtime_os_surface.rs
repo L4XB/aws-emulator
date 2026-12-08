@@ -634,11 +634,16 @@ async fn every_standard_library_module_this_runtime_offers_imports_cleanly(
 /// surface is read in a run that has to have happened for that table to be read at all.
 ///
 /// The calls are the ones the fork registration and the open flags sit beside: a fork, a
-/// fork with a terminal, a wait for a child, a process signal, a host command, a host file,
-/// a host directory and a host file's description.
+/// fork with a terminal, a wait for a child, a process signal, a host file,
+/// a host directory and a host file's description. Running a command LINE is not one of them:
+/// a command line is one PROGRAM of this execution environment, performed in this process
+/// over that environment's own filesystem (`state::execution::guest_process`), so the call
+/// that runs one answers what the program came to — which is the last entry below: the
+/// command names a HOST file, so the program it performs fails, and a status that is not
+/// success is what says the file is not in this environment.
 const HOST_REACH_SOURCE: &str = "import os\n\
      REACHES = (('fork', ()), ('forkpty', ()), ('wait', ()), ('kill', (1, 9)),\n               \
-                ('system', ('echo hi',)), ('open', ('/etc/hostname', 0)),\n               \
+                ('open', ('/etc/hostname', 0)),\n               \
                 ('listdir', ('/',)), ('stat', ('/etc/hostname',)))\n\
      def lambda_handler(event, context):\n    \
          outcome = {}\n    \
@@ -648,16 +653,21 @@ const HOST_REACH_SOURCE: &str = "import os\n\
                  outcome[call] = 'answered'\n        \
              except BaseException as error:\n            \
                  outcome[call] = type(error).__name__\n    \
+         outcome['system'] = 'performed' if os.system('cat /etc/hostname') else 'read it'\n    \
          return outcome\n";
 
 /// What each of [`HOST_REACH_SOURCE`]'s calls must come to: the refusal every one of them
-/// raises, because a run has no host process and no host file to reach.
+/// raises, because a run has no host process and no host file to reach — and, for the command
+/// LINE, the program having been performed in this process without the host file it named
+/// being there.
 fn every_host_reach_refused() -> Value {
     let mut expected = serde_json::Map::new();
-    for call in [
-        "fork", "forkpty", "wait", "kill", "system", "open", "listdir", "stat",
-    ] {
+    for call in ["fork", "forkpty", "wait", "kill", "open", "listdir", "stat"] {
         expected.insert(call.to_string(), Value::String("OSError".to_string()));
     }
+    expected.insert(
+        "system".to_string(),
+        Value::String("performed".to_string()),
+    );
     Value::Object(expected)
 }

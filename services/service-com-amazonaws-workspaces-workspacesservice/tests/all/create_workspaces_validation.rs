@@ -13,10 +13,10 @@
 //! what could not be resolved (`ResourceNotFound.Directory` /
 //! `ResourceNotFound.Bundle`), never a top-level error and never a minted WorkSpace.
 //!
-//! A WorkSpace is created IN a directory and FROM a bundle, so the element's CONTAINER is
-//! resolved first: an element whose `DirectoryId` names no registered directory is
-//! reported against the DIRECTORY whatever its `BundleId` resolves to, and the bundle
-//! class is reported only for an element whose directory resolved. That ordering is
+//! A WorkSpace is created FROM a bundle and IN a directory, so the resource the element
+//! would be BUILT FROM is resolved first: an element whose `BundleId` names no stored
+//! bundle is reported against the BUNDLE whatever its `DirectoryId` resolves to, and the
+//! directory class is reported only for an element whose bundle resolved. That ordering is
 //! asserted over the full cross product of the two lookups below.
 //!
 //! The directory half of that state is written by `RegisterWorkspaceDirectory`, which is
@@ -247,15 +247,15 @@ async fn every_batch_element_is_judged_on_its_own_against_persisted_state() {
         ),
         (
             // Neither resolves: the entry has two failures to report and one
-            // `ErrorCode`, and the directory the WorkSpace would live in is resolved
-            // before the bundle it would be built from, so it is reported against the
-            // directory.
+            // `ErrorCode`, and the bundle the WorkSpace would be built from is
+            // resolved before the directory it would live in, so it is reported
+            // against the bundle.
             json!({
                 "DirectoryId": "wsd-unregistered1",
                 "UserName": "dan",
                 "BundleId": "wsb-00000000",
             }),
-            Expected::Refused("ResourceNotFound.Directory"),
+            Expected::Refused("ResourceNotFound.Bundle"),
         ),
         (
             // The same directory user as the first row (the model's `UserName` doc says
@@ -625,27 +625,28 @@ async fn registering_a_directory_is_what_makes_it_resolvable() {
     );
 }
 
-/// The per-item `(ErrorCode, ErrorMessage)` pair for an element whose directory does not
-/// resolve, written as LITERALS: this is the recorded wire contract for that class, and
-/// the sentence is fixed text that interpolates nothing from the request or from state.
+/// The per-item `(ErrorCode, ErrorMessage)` pair for an element whose bundle resolved and
+/// whose directory did not, written as LITERALS: this is the recorded wire contract for
+/// that class, and the sentence is fixed text that interpolates nothing from the request
+/// or from state.
 const REFUSAL_DIRECTORY: (&str, &str) = (
     "ResourceNotFound.Directory",
     "The specified directory could not be found in the specified region.",
 );
-/// The same pair for an element whose directory resolved and whose bundle did not.
+/// The same pair for an element whose bundle does not resolve.
 const REFUSAL_BUNDLE: (&str, &str) = (
     "ResourceNotFound.Bundle",
     "The specified bundle could not be found in the specified region.",
 );
 
 #[tokio::test]
-async fn a_refusal_names_the_directory_before_the_bundle() {
-    // The rule: a WorkSpace is created IN a directory and FROM a bundle, so the element's
-    // CONTAINER is resolved first — an element whose `DirectoryId` names no registered
-    // directory is reported against the directory whatever its `BundleId` resolves to, and
-    // the bundle class is reported only for an element whose directory resolved. The table
-    // is the full cross product of the two lookups, so the rule is asserted over every
-    // combination rather than over the one recorded element.
+async fn a_refusal_names_the_bundle_before_the_directory() {
+    // The rule: a WorkSpace is created FROM a bundle and IN a directory, so the resource
+    // the element would be BUILT FROM is resolved first — an element whose `BundleId`
+    // names no stored bundle is reported against the bundle whatever its `DirectoryId`
+    // resolves to, and the directory class is reported only for an element whose bundle
+    // resolved. The table is the full cross product of the two lookups, so the rule is
+    // asserted over every combination rather than over the one recorded element.
     let (router, engine) = emulator_with_engine();
     let catalog = amazon_bundle_ids(&router).await;
     assert!(
@@ -656,42 +657,52 @@ async fn a_refusal_names_the_directory_before_the_bundle() {
         register_directory(&router, directory_id).await;
     }
 
-    // (case, DirectoryId, does it resolve?). Both id forms the model's `DirectoryId`
-    // pattern `^(d-[0-9a-f]{8,63}$)|(wsd-[0-9a-z]{8,63}$)$` allows, registered and not,
-    // plus the longest id its `@length 10..65` admits.
-    let directories: [(&str, String, bool); 5] = [
-        ("registered d- form", "d-aaaaaaaa11".to_string(), true),
-        ("registered wsd- form", "wsd-abcdef0123".to_string(), true),
-        ("unregistered d- form", "d-ffffffff99".to_string(), false),
-        ("unregistered wsd- form", "wsd-unregistered1".to_string(), false),
+    // (case, DirectoryId, does it resolve?): the two registered directories above, both
+    // id forms the model's `DirectoryId` pattern allows, then every id nothing registered
+    // from [`unregistered_directory_ids`].
+    let mut directories: Vec<(String, String, bool)> = vec![
         (
-            "unregistered, longest id",
-            format!("wsd-{}", "z".repeat(61)),
-            false,
+            "registered d- form".to_string(),
+            "d-aaaaaaaa11".to_string(),
+            true,
+        ),
+        (
+            "registered wsd- form".to_string(),
+            "wsd-abcdef0123".to_string(),
+            true,
         ),
     ];
+    directories.extend(
+        unregistered_directory_ids()
+            .into_iter()
+            .map(|(case, id)| (format!("unregistered, {case}"), id, false)),
+    );
     // (case, BundleId, does it resolve?). The stocked ids come from the catalog the client
-    // lists with `DescribeWorkspaceBundles`; the unstocked ones sit on both bounds of the
-    // model's `BundleId` pattern `^wsb-[0-9a-z]{8,63}$`.
-    let bundles: [(&str, String, bool); 4] = [
-        ("first catalog bundle", catalog[0].clone(), true),
+    // lists with `DescribeWorkspaceBundles`; the unstocked ones are
+    // [`unstocked_bundle_ids`], which span the bounds of the model's `BundleId` pattern.
+    let mut bundles: Vec<(String, String, bool)> = vec![
         (
-            "last catalog bundle",
+            "first catalog bundle".to_string(),
+            catalog[0].clone(),
+            true,
+        ),
+        (
+            "last catalog bundle".to_string(),
             catalog[catalog.len() - 1].clone(),
             true,
         ),
-        ("unstocked, shortest id", "wsb-00000000".to_string(), false),
-        (
-            "unstocked, longest id",
-            format!("wsb-{}", "z".repeat(63)),
-            false,
-        ),
     ];
+    bundles.extend(
+        unstocked_bundle_ids()
+            .into_iter()
+            .map(|(case, id)| (format!("unstocked, {case}"), id, false)),
+    );
 
     // One element per combination, each with a user name of its own so no row is refused
-    // for a reason other than the two lookups under test. The model caps the batch at 25
-    // elements and this product is 20, so the whole table travels as ONE batch — which
-    // also varies the position every row sits at.
+    // for a reason other than the two lookups under test. The product is exactly the 25
+    // elements the model's `WorkspaceRequestList` `@length 1..25` admits, so the whole
+    // table travels as ONE batch — which also varies the position every row sits at and
+    // submits the largest batch the operation takes.
     let mut elements: Vec<Value> = Vec::new();
     let mut expectations: Vec<(String, Option<(&str, &str)>)> = Vec::new();
     for (directory_case, directory_id, directory_resolves) in &directories {
@@ -702,9 +713,9 @@ async fn a_refusal_names_the_directory_before_the_bundle() {
                 "UserName": user_name,
                 "BundleId": bundle_id,
             }));
-            let expected = match (directory_resolves, bundle_resolves) {
-                (false, _) => Some(REFUSAL_DIRECTORY),
-                (true, false) => Some(REFUSAL_BUNDLE),
+            let expected = match (bundle_resolves, directory_resolves) {
+                (false, _) => Some(REFUSAL_BUNDLE),
+                (true, false) => Some(REFUSAL_DIRECTORY),
                 (true, true) => None,
             };
             expectations.push((format!("{directory_case} / {bundle_case}"), expected));
@@ -778,6 +789,111 @@ async fn a_refusal_names_the_directory_before_the_bundle() {
         described, created_users,
         "DescribeWorkspaces must report exactly the satisfiable elements, got {described:?}"
     );
+}
+
+/// `DirectoryId`s no `RegisterWorkspaceDirectory` call registers, so an element naming
+/// one resolves no directory.
+///
+/// Both forms the model's `DirectoryId` pattern
+/// `^(d-[0-9a-f]{8,63}$)|(wsd-[0-9a-z]{8,63}$)$` admits, at the shortest and the longest
+/// id its `@length 10..65` allows, so no row is refused for the shape of the id.
+fn unregistered_directory_ids() -> Vec<(&'static str, String)> {
+    vec![
+        ("d- form, shortest id", "d-01234567".to_string()),
+        ("wsd- form", "wsd-notregistered".to_string()),
+        ("longest id the model admits", format!("d-{}", "f".repeat(63))),
+    ]
+}
+
+/// `BundleId`s this store holds no bundle for: the Amazon-provided catalog is what
+/// `DescribeWorkspaceBundles` reports and nothing else stocks one, so each of these
+/// resolves to nothing.
+///
+/// The ids span the model's `BundleId` pattern `^wsb-[0-9a-z]{8,63}$` at both published
+/// suffix bounds and in between.
+fn unstocked_bundle_ids() -> Vec<(&'static str, String)> {
+    vec![
+        ("shortest id the model admits", "wsb-00000000".to_string()),
+        ("digits and letters", "wsb-nosuchbundle9".to_string()),
+        ("longest id the model admits", format!("wsb-{}", "z".repeat(63))),
+    ]
+}
+
+#[tokio::test]
+async fn the_reported_class_is_the_repair_the_element_still_needs() {
+    // Why the precedence matters: a client repairs what the `ErrorCode` names and
+    // resubmits. An element that resolves neither resource is reported against the
+    // bundle, so registering its directory alone must NOT change the verdict — the same
+    // bundle class comes back — and naming a bundle the store holds is what finally
+    // satisfies it. One case per (directory form, bundle form) pair below.
+    let directories = unregistered_directory_ids();
+    let bundles = unstocked_bundle_ids();
+    for ((directory_case, directory_id), (bundle_case, unstocked)) in
+        directories.into_iter().zip(bundles)
+    {
+        let case = format!("{directory_case} / {bundle_case}");
+        let (router, engine) = emulator_with_engine();
+        let stocked = amazon_bundle_ids(&router).await[0].clone();
+        let element = json!({
+            "DirectoryId": directory_id,
+            "UserName": "convergence",
+            "BundleId": unstocked,
+        });
+
+        let (failed, pending) = create_batch(&router, std::slice::from_ref(&element)).await;
+        assert!(
+            pending.is_empty(),
+            "case {case}: nothing may be created for an element resolving neither resource, \
+             got {pending:?}"
+        );
+        assert_eq!(
+            (
+                failed.first().and_then(|entry| entry["ErrorCode"].as_str()),
+                failed
+                    .first()
+                    .and_then(|entry| entry["ErrorMessage"].as_str()),
+            ),
+            (Some(REFUSAL_BUNDLE.0), Some(REFUSAL_BUNDLE.1)),
+            "case {case}: an element resolving neither resource names the bundle, got {failed:?}"
+        );
+
+        // Repairing only the directory leaves the bundle unresolved, so the verdict is
+        // unchanged: the client learns the repair it has not made yet.
+        register_directory(&router, &directory_id).await;
+        let (failed, pending) = create_batch(&router, std::slice::from_ref(&element)).await;
+        assert!(
+            pending.is_empty(),
+            "case {case}: the element is still unsatisfiable after the directory exists, got \
+             {pending:?}"
+        );
+        assert_eq!(
+            failed.first().and_then(|entry| entry["ErrorCode"].as_str()),
+            Some(REFUSAL_BUNDLE.0),
+            "case {case}: the bundle is still what fails to resolve, got {failed:?}"
+        );
+
+        // Naming a bundle the store holds is what satisfies it.
+        let mut repaired = element.clone();
+        repaired["BundleId"] = json!(stocked);
+        let (failed, pending) = create_batch(&router, std::slice::from_ref(&repaired)).await;
+        assert!(
+            failed.is_empty(),
+            "case {case}: the repaired element must be satisfiable, got {failed:?}"
+        );
+        assert_eq!(
+            pending.len(),
+            1,
+            "case {case}: the repaired element creates the WorkSpace, got {pending:?}"
+        );
+
+        settle(&engine);
+        let described = described_user_names(&router).await;
+        assert_eq!(
+            described,
+            vec!["convergence".to_string()],
+            "case {case}: exactly the repaired element's WorkSpace is stored, got {described:?}"
+        );
+    }
 }
 
 /// Every `AgenticPersonaConfigurationId` the persona table submits, with what makes

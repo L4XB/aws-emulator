@@ -288,13 +288,37 @@ async fn a_stack_is_complete_only_once_its_environment_is_ready() {
              {environments}"
         );
 
-        // And it really holds its address: the prefix the published address names
-        // is taken for as long as the environment carries it. The prefix is read
-        // back out of that address the one way this service reads it, which is the
-        // documented route back to it.
+        // And it really holds its address: the published value is an address THIS
+        // EMULATOR answers at — its own `host:port`, then the plane path naming the
+        // Region and the prefix the environment took — and that prefix is taken for
+        // as long as the environment carries it. The prefix is the one the stack
+        // declared, or the environment's own name for a stack that declared none.
         let cname = element(&environments, "CNAME");
-        let (_region, prefix) = eb::state::environment_address_parts(&cname)
-            .unwrap_or_else(|| panic!("case {case:?}: no CNAME prefix in {environments}"));
+        let prefix = row.cname_prefix.unwrap_or(environment.as_str());
+        // The prefix as the plane path carries it: one path segment, lower-cased
+        // the way DNS compares a label (every prefix these rows declare is already
+        // a label, so nothing else of it is folded here).
+        let plane_path = eb::state::environment_plane_path(region, &prefix.to_ascii_lowercase());
+        let authority = cname.strip_suffix(&plane_path).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the published CNAME is an address of this emulator followed by \
+                 the plane path {plane_path:?}, got {cname:?}"
+            )
+        });
+        let dialable = authority.rsplit_once(':').is_some_and(|(host, port)| {
+            port.parse::<u16>().is_ok_and(|port| port > 0)
+                && (host.eq_ignore_ascii_case("localhost")
+                    || host
+                        .trim_start_matches('[')
+                        .trim_end_matches(']')
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|address| address.is_loopback()))
+        });
+        assert!(
+            dialable,
+            "case {case:?}: the published CNAME must be answered at a host of this machine, got \
+             {cname:?}"
+        );
         let checked = elasticbeanstalk(
             &router,
             case,
@@ -309,13 +333,6 @@ async fn a_stack_is_complete_only_once_its_environment_is_ready() {
             "case {case:?}: the prefix {prefix:?} the stack's environment holds must not be \
              available, got {checked}"
         );
-        if let Some(declared) = row.cname_prefix {
-            assert_eq!(
-                prefix, declared,
-                "case {case:?}: the published address must name the declared prefix, got \
-                 {cname:?}"
-            );
-        }
     }
 }
 

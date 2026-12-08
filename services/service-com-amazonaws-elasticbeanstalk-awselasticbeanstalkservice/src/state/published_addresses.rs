@@ -25,14 +25,13 @@
 //!   environment's own address goes on reaching its own application.
 //!
 //! The NAME a CNAME prefix forms in Elastic Beanstalk's own zone
-//! ([`environment_cname`]) is a different question from the address its traffic is
-//! answered at. It is what this service RESERVES for a prefix and REPORTS as
-//! reserved ([`fully_qualified_cname`],
-//! `CheckDNSAvailability$FullyQualifiedCNAME`), what each environment HOLDS
-//! ([`Environment::cname`]) and what a refusal of a prefix in use names; and the
-//! plane also serves a request that STATES such a name as its `Host`, for a client
-//! that resolved one to this emulator itself ([`published_host`] — the name a
-//! CNAME prefix carries, the host of a load balancer, or an instance's own
+//! ([`fully_qualified_cname`]) is a different question from the address its traffic
+//! is answered at. It is what this service RESERVES for a prefix and REPORTS as
+//! reserved (`CheckDNSAvailability$FullyQualifiedCNAME`), what each environment
+//! HOLDS ([`Environment::cname`]) and what a refusal of a prefix in use names; and
+//! the plane also serves a request that STATES such a name as its `Host`, for a
+//! client that resolved one to this emulator itself ([`published_host`] — the name
+//! a CNAME prefix carries, the host of a load balancer, or an instance's own
 //! address). What it is NOT is an address a client of this emulator can reach:
 //! nothing on the machine this emulator runs on resolves that name, so publishing
 //! it in the member a client dials hands that client an address that reaches
@@ -130,100 +129,43 @@ pub fn published_environment_address(
 /// The ONE zone this service's own names sit in: the name
 /// `CheckDNSAvailability` reports a prefix would reserve
 /// ([`fully_qualified_cname`]) and the name the environment that took that prefix
-/// publishes ([`environment_cname`]) are both in it, so a client that read the
-/// first and then the second is not told the prefix reserves a name in one zone
-/// and published in another.
+/// carries are one name, so a client that read the first and then created the
+/// environment is not told about two names.
 pub const CNAME_ZONE: &str = "elasticbeanstalk.com";
 
-/// The label an environment's own generated sub-domain carries, ahead of the
-/// server-assigned body that distinguishes it: `eba-<body>`, the sub-domain
-/// Elastic Beanstalk publishes an environment's CNAME under, between its CNAME
-/// prefix and its Region ([`environment_cname`]).
-pub const ENVIRONMENT_SUB_DOMAIN_PREFIX: &str = "eba-";
-
-/// How many characters the body of that sub-domain label carries.
-pub const ENVIRONMENT_SUB_DOMAIN_BODY_LENGTH: usize = 8;
-
-/// The SUB-DOMAIN label the environments of this account publish their CNAMEs
-/// under in `region`: `eba-<body>`, one label of the name
-/// ([`environment_cname`]).
-///
-/// Server-assigned and OPAQUE — nothing of the request is in it and nothing may
-/// authenticate on it — and the ACCOUNT's in its Region rather than one
-/// environment's: every environment an account launches in a Region publishes its
-/// name under the one sub-domain that account holds there, so two environments of
-/// one account differ in their CNAME PREFIX and in nothing else, and the same
-/// prefix in two Regions forms two names.
-///
-/// Derived from the account and the Region, so the label is the same on every read
-/// and for every environment of that pair, and mixed from the digest the workspace
-/// mints a server-assigned id with (`::service_common::minted_base36`), lower-cased
-/// because a DNS name is written in lower case.
-pub fn environment_sub_domain(region: &str) -> String {
-    format!(
-        "{ENVIRONMENT_SUB_DOMAIN_PREFIX}{}",
-        ::service_common::minted_base36(
-            &format!(
-                "{}:{}",
-                ::engine::emulator_account_id(),
-                published_region(region)
-            ),
-            ENVIRONMENT_SUB_DOMAIN_BODY_LENGTH
-        )
-        .to_ascii_lowercase()
-    )
-}
-
-/// The fully qualified DNS NAME the CNAME prefix `cname_prefix` forms in `region` —
-/// what `CheckDNSAvailability$FullyQualifiedCNAME` reports, "the fully qualified
+/// The fully qualified DNS NAME the CNAME prefix `cname_prefix` forms in `region`
+/// — what `CheckDNSAvailability$FullyQualifiedCNAME` reports, "the fully qualified
 /// CNAME to reserve when CreateEnvironment is called with the provided prefix".
 ///
-/// The name the environment that reserves that prefix PUBLISHES, which is what the
-/// member is about: a caller reads `Available` beside it, creates an environment
-/// under that prefix and then finds that environment reporting this very name as
-/// its `CNAME`. So it is [`environment_cname`] over this account's sub-domain in
-/// that Region and NOT a second composition of the name — the two reads of one
-/// prefix cannot contradict each other about the name it carries, whichever of
-/// them a client asks first, and a client that recovers a prefix from a published
-/// name and asks about it is told about the name it already holds.
+/// THREE parts, in this order: the PREFIX as the first label, the REGION as the
+/// second, and the zone this service's names sit in behind them
+/// ([`CNAME_ZONE`]) — `<prefix>.<region>.<zone>`, a name that repeats neither the
+/// prefix nor the Region anywhere else in it. Which is what the member is FOR: a
+/// caller learns, before `CreateEnvironment`, exactly which hostname the prefix
+/// takes, writes it into a DNS record or a certificate, or recovers the prefix
+/// back out of it by taking the label before the Region — none of which works if
+/// anything of this service's own sits between the two.
+///
+/// The prefix is folded into one DNS label ([`addressing::dns_label`]) first,
+/// since a `.`, a `:` or a `/` in it would add a label, a port or a path to the
+/// name: a caller-supplied prefix, or an `EnvironmentName` a generated prefix is
+/// derived from, cannot make the name name a host of the caller's choosing. DNS
+/// compares labels case-insensitively and this store does too, so the folded label
+/// still names the prefix an environment holds and `CheckDNSAvailability` still
+/// reports it taken.
 ///
 /// The same prefix in two Regions is two names, which is why the Region is part of
 /// the name and `CheckDNSAvailability` reports on the two separately.
-pub fn fully_qualified_cname(region: &str, cname_prefix: &str) -> String {
-    environment_cname(region, cname_prefix, &environment_sub_domain(region))
-}
-
-/// The NAME an ENVIRONMENT publishes as its `CNAME`, "the URL to the CNAME for
-/// this environment": the CNAME PREFIX it holds, the sub-domain its account
-/// publishes in that Region ([`environment_sub_domain`]), its Region, and the zone
-/// this service's names sit in ([`CNAME_ZONE`]) —
-/// `<prefix>.<sub-domain>.<region>.<zone>`.
 ///
-/// A fully qualified DNS name and nothing else: no scheme, no port and no path,
-/// because a name is what a client RESOLVES, writes into a DNS record or a
-/// certificate, and states as a request's `Host` — none of which a port or a path
-/// can appear in. WHERE this emulator answers the traffic sent to it is the
-/// socket the plane is served on, which is not part of the name (see the module
+/// It is a NAME and nothing else: no scheme, no port and no path, none of which a
+/// name a client resolves can carry. WHERE this emulator ANSWERS the traffic sent
+/// to that name is a different value — the address the environment holding the
+/// prefix publishes as its `CNAME` ([`published_environment_address`]) — because
+/// nothing on the machine this emulator runs on resolves this name (see the module
 /// docs).
-///
-/// The PREFIX is the first label, which is the documented route back to it: a
-/// client splits the first dot-label off the published name and hands it to
-/// `CheckDNSAvailability`, and the name reads back as that prefix in that Region
-/// ([`super::environment_address_parts`],
-/// [`super::environment_serving_cname_prefix`]). It is folded into one DNS label
-/// ([`addressing::dns_label`]) first, since a `.`, a `:` or a `/` in it would add
-/// a label, a port or a path to the name — a caller-supplied prefix, or an
-/// `EnvironmentName` the generated prefix is derived from, cannot make the
-/// published name name a host of the caller's choosing. DNS compares labels
-/// case-insensitively and this store does too, so the folded label still names the
-/// prefix the environment holds and `CheckDNSAvailability` still reports it taken.
-///
-/// A `SwapEnvironmentCNAMEs` exchanges these whole names between two
-/// environments: what moves is the name, and a request to it is served by the
-/// environment carrying that name now.
-pub fn environment_cname(region: &str, cname_prefix: &str, sub_domain: &str) -> String {
+pub fn fully_qualified_cname(region: &str, cname_prefix: &str) -> String {
     format!(
-        "{}.{sub_domain}.{}.{CNAME_ZONE}",
+        "{}.{}.{CNAME_ZONE}",
         addressing::dns_label(cname_prefix),
         published_region(region)
     )
@@ -299,7 +241,7 @@ fn published_region(region: &str) -> &str {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublishedHost<'r> {
     /// The name the CNAME prefix `cname_prefix` forms in `region`
-    /// ([`fully_qualified_cname`], [`environment_cname`]).
+    /// ([`fully_qualified_cname`]).
     Name {
         region: &'r str,
         cname_prefix: &'r str,
@@ -325,18 +267,16 @@ pub enum PublishedHost<'r> {
 /// a domain under it), the Region in front of it, and the resource the name is
 /// ABOUT as the leading label: the CNAME prefix, or the load balancer.
 ///
-/// Anchored that way because an environment's own `CNAME` carries one label the
-/// name that prefix reserves does not — the sub-domain its account publishes in
-/// that Region ([`environment_cname`]) — and both names name the same prefix in
-/// the same Region, so both read back the same and the plane serves either.
-/// Nothing else may sit between the two: a host carrying more labels than that
-/// names no published address of this service.
+/// Anchored that way because the DOMAIN a client wrote is not this service's to
+/// fix: what identifies the environment is the leading labels — the resource and
+/// its Region — so a client that pointed a name of its own at this emulator is
+/// served the same request. Nothing may sit between those two labels and the
+/// service's own: a host carrying more labels than that names no published address
+/// of this service.
 ///
 /// Any userinfo, the port and a trailing root dot are not part of the name and are
 /// dropped first, and the service label is compared ignoring case, the way DNS
-/// compares names. The DOMAIN behind that label is not compared at all: what
-/// identifies the environment is the leading labels, so a client that pointed a
-/// name of its own at this emulator is served the same request.
+/// compares names.
 ///
 /// A host that is an ADDRESS LITERAL rather than a name names an INSTANCE: the
 /// address an environment publishes for its own instance is such a literal, and a
@@ -350,10 +290,9 @@ pub fn published_host(host: &str) -> Option<PublishedHost<'_>> {
     if labels.iter().any(|label| label.is_empty()) {
         return None;
     }
-    // The service's label sits at least two labels in (the resource and its
-    // Region) and at least one label out (the domain), and the environment's own
-    // sub-domain is the ONE optional label between the resource and the Region.
-    let (kind, region) = [3usize, 2]
+    // The service's label sits exactly two labels in — the resource and its Region
+    // — and at least one label out, the domain the name sits in.
+    let (kind, region) = [2usize]
         .into_iter()
         .filter(|at| at + 1 < labels.len())
         .find_map(|at| {
@@ -579,9 +518,10 @@ mod tests {
 
     /// RULE: the name a CNAME prefix RESERVES — what `CheckDNSAvailability`
     /// reports and the environment that takes the prefix then holds — is a fully
-    /// qualified DNS name: the prefix, its account's generated sub-domain, its
-    /// Region and the zone this service's names sit in, carrying no scheme, no
-    /// port and no path, and it reads back as that prefix in that Region.
+    /// qualified DNS name with the PREFIX as its first label, the REGION as its
+    /// second and the zone this service's names sit in behind them, carrying no
+    /// scheme, no port and no path, and it reads back as that prefix in that
+    /// Region.
     #[test]
     fn a_reserved_cname_is_the_dns_name_the_prefix_forms() {
         // The rows span what the minting generalises over: the Region, the length
@@ -614,43 +554,43 @@ mod tests {
         for (case, region, prefix) in rows {
             // The name the prefix forms in Elastic Beanstalk's own zone, which the
             // service REPORTS a prefix would reserve.
-            let reported = fully_qualified_cname(region, prefix);
-            assert!(
-                reported.ends_with(&format!(".{CNAME_ZONE}")),
-                "case {case:?}: expected the reported name in the service's own zone, got \
-                 {reported:?}"
-            );
-            // And the name the ENVIRONMENT taking that prefix publishes, which
-            // carries the sub-domain its account publishes in that Region between
-            // the prefix and the Region: the SAME name, so the two reads of one
-            // prefix cannot contradict each other.
-            let sub_domain = environment_sub_domain(region);
-            let cname = environment_cname(region, prefix, &sub_domain);
+            let cname = fully_qualified_cname(region, prefix);
             let label = addressing::dns_label(prefix);
-            assert_eq!(
-                reported, cname,
-                "case {case:?}: expected the reported name to be the one the environment taking \
-                 the prefix publishes, got {reported:?} and {cname:?}"
+            assert!(
+                cname.ends_with(&format!(".{CNAME_ZONE}")),
+                "case {case:?}: expected the reported name in the service's own zone, got \
+                 {cname:?}"
             );
             assert_eq!(
                 cname,
-                format!(
-                    "{label}.{sub_domain}.{}.{CNAME_ZONE}",
-                    published_region(region)
-                ),
-                "case {case:?}: expected the prefix, the sub-domain, the Region and the zone"
+                format!("{label}.{}.{CNAME_ZONE}", published_region(region)),
+                "case {case:?}: expected the prefix, then the Region, then the zone"
+            );
+            // The prefix is the FIRST label and the Region the SECOND, which is
+            // what a client that pre-registers the name or recovers the prefix
+            // back out of it reads.
+            let labels: Vec<&str> = cname.split('.').collect();
+            assert_eq!(
+                labels.first().copied(),
+                Some(label.as_str()),
+                "case {case:?}: expected the prefix as the first label, got {cname:?}"
+            );
+            assert_eq!(
+                labels.get(1).copied(),
+                Some(published_region(region)),
+                "case {case:?}: expected the Region as the second label, got {cname:?}"
             );
             // A name and nothing else: no delimiter a request's value carried
             // reaches it, so a prefix cannot add a label, a port or a path.
             assert!(
                 !cname.contains(':') && !cname.contains('/'),
-                "case {case:?}: a published name carries no port and no path, got {cname:?}"
+                "case {case:?}: a name carries no port and no path, got {cname:?}"
             );
             assert_eq!(
-                cname.split('.').count(),
-                4 + CNAME_ZONE.split('.').count() - 1,
-                "case {case:?}: expected the prefix, the sub-domain, the Region and the zone's \
-                 own labels, got {cname:?}"
+                labels.len(),
+                2 + CNAME_ZONE.split('.').count(),
+                "case {case:?}: expected the prefix, the Region and the zone's own labels, got \
+                 {cname:?}"
             );
             // Which is the one reading the store answers a request to that name
             // by, and the documented route back to the prefix.
@@ -660,45 +600,6 @@ mod tests {
                 "case {case:?}: expected the Region and the prefix to read back, got {cname:?}"
             );
         }
-    }
-
-    /// RULE: the sub-domain label an environment publishes its name under is the
-    /// ACCOUNT's in that Region — one label of the form `eba-<body>`, the same on
-    /// every read and for every environment of that pair, and another Region's is
-    /// its own.
-    #[test]
-    fn an_environments_sub_domain_is_its_accounts_one_label() {
-        let regions = ["us-west-2", "eu-central-1", "ap-southeast-2"];
-        let mut minted: Vec<String> = Vec::new();
-        for region in regions {
-            let label = environment_sub_domain(region);
-            assert_eq!(
-                label,
-                environment_sub_domain(region),
-                "case {region:?}: expected one sub-domain however often it is read"
-            );
-            assert_eq!(
-                label,
-                addressing::dns_label(&label),
-                "case {region:?}: expected one DNS label, got {label:?}"
-            );
-            assert_eq!(
-                label.len(),
-                ENVIRONMENT_SUB_DOMAIN_PREFIX.len() + ENVIRONMENT_SUB_DOMAIN_BODY_LENGTH,
-                "case {region:?}: expected the published form `eba-<body>`, got {label:?}"
-            );
-            assert!(
-                label.starts_with(ENVIRONMENT_SUB_DOMAIN_PREFIX),
-                "case {region:?}: expected the published form `eba-<body>`, got {label:?}"
-            );
-            minted.push(label);
-        }
-        let distinct: ::std::collections::BTreeSet<&String> = minted.iter().collect();
-        assert_eq!(
-            distinct.len(),
-            minted.len(),
-            "expected one sub-domain per Region of the account, got {minted:?}"
-        );
     }
 
     /// RULE: the address an environment publishes for its own INSTANCE is an
@@ -847,8 +748,8 @@ mod tests {
             // More labels than a published name carries between its prefix and
             // its Region.
             (
-                "a name carrying more than one sub-domain",
-                "published-name.eba-abcdef12.extra.us-west-2.elasticbeanstalk.com",
+                "a name carrying a sub-domain of its own",
+                "published-name.eba-abcdef12.us-west-2.elasticbeanstalk.com",
             ),
         ];
         for (case, host) in rows {
@@ -874,8 +775,6 @@ mod tests {
             "published-name.us-west-2.elasticbeanstalk.com.",
             "published-name.us-west-2.ElasticBeanstalk.com",
             "published-name.us-west-2.elasticbeanstalk.localhost",
-            "published-name.eba-abcdef12.us-west-2.elasticbeanstalk.com",
-            "published-name.eba-abcdef12.us-west-2.elasticbeanstalk.com:8080",
         ] {
             assert_eq!(
                 published_host(host),

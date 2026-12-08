@@ -16,14 +16,14 @@
 //! them which application answers at each of them, while each environment's own
 //! `EndpointURL` goes on reaching its own.
 //!
-//! Every assertion here is made over a REAL connection stating the host the API
-//! published, with no credential of any kind, so a published host no environment
-//! answers at fails this suite — which is what publishing one is for. The table
-//! spans what the rule generalises over: which member published the host (the
-//! name, the environment's own address), which environment published it, whether
-//! it is dialled before or after a swap has moved the names, and whether the path
-//! the application is asked to read is one its OWN bundle's configuration wrote (so
-//! the answer says which instance answered) or one nothing wrote at all.
+//! Every assertion here is made over a REAL connection to the address the API
+//! published, with no credential of any kind, so a published address no
+//! environment answers at fails this suite — which is what publishing one is for.
+//! The table spans what the rule generalises over: which member published the
+//! address (the name's, the environment's own), which environment published it,
+//! whether it is dialled before or after a swap has moved the names, and whether
+//! the path the application is asked to read is one its OWN bundle's configuration
+//! wrote (so the answer says which instance answered) or one nothing wrote at all.
 //!
 //! The bundle, its probe server, the upload and the launch are
 //! `running_application_process.rs`'s, which owns one copy of each in this same
@@ -367,8 +367,8 @@ fn body_of(answered: &str) -> String {
         .map_or_else(String::new, |(_headers, body)| body.to_string())
 }
 
-/// Hold one table to the rule, at the hosts `addresses` names per environment
-/// and member, dialled on the plane's socket at `port`.
+/// Hold one table to the rule, at the addresses `addresses` names per environment
+/// and member, dialled on the port those addresses carry.
 async fn assert_rows(
     rows: &[ReadRow],
     addresses: &[((&str, Member), String)],
@@ -381,7 +381,7 @@ async fn assert_rows(
             .iter()
             .find(|((environment, member), _)| *environment == row.of && *member == row.member)
             .map(|(_, address)| address.clone())
-            .unwrap_or_else(|| panic!("case {case:?}: no published host for {}", row.of));
+            .unwrap_or_else(|| panic!("case {case:?}: no published address for {}", row.of));
         let (status, body) =
             dialled_read(&case, port, &address, &format!("/file?{}", row.path)).await;
         assert_eq!(
@@ -397,13 +397,13 @@ async fn assert_rows(
     }
 }
 
-/// RULE: a host this service publishes is reached exactly as published — stated as
-/// the request's `Host` on the socket this emulator serves the plane on — and what
-/// answers there is the application of the environment that host names now, on an
-/// instance carrying what that deployment's own `.ebextensions` wrote and ran; a
-/// `SwapEnvironmentCNAMEs` moves the names, so each name is then answered by the
-/// other environment's application, while each environment's own `EndpointURL`
-/// still reaches its own.
+/// RULE: an address this service publishes is reached exactly as published —
+/// dialled as the API handed it over — and what answers there is the application of
+/// the environment that address names now, on an instance carrying what that
+/// deployment's own `.ebextensions` wrote and ran; a `SwapEnvironmentCNAMEs` moves
+/// the names and the addresses they are answered at, so the address that was one
+/// environment's is then answered by the other environment's application, while
+/// each environment's own `EndpointURL` still reaches its own.
 #[tokio::test]
 async fn a_published_address_is_answered_by_the_environment_it_names_now() {
     let case = "a dialled published address";
@@ -451,11 +451,12 @@ async fn a_published_address_is_answered_by_the_environment_it_names_now() {
                 .iter()
                 .enumerate()
                 .all(|(other, beside)| other == at || beside != address),
-            "case {case:?}: every published host names one thing, got {published_values:?}"
+            "case {case:?}: every published address names one thing, got {published_values:?}"
         );
     }
-    // The socket a resolver pointed at this emulator answers every one of those
-    // hosts with, which is the only thing beside the published value the dials use.
+
+    // The socket every one of those addresses names, which is the only thing
+    // beside the published value the dials use.
     let authority = emulator.plane_authority();
     let port: u16 = authority
         .rsplit_once(':')

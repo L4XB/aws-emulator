@@ -55,19 +55,21 @@ fn manifest_with_cname(environment_name: &str, declared_cname: Option<&str>) -> 
     text
 }
 
-/// The prefix the published `CNAME` of `environment_name` names, read back the
-/// one way this service reads a published value.
+/// The prefix the environment `environment_name` RESERVES, beside the address its
+/// published `CNAME` carries — which has to be the address this emulator answers
+/// that prefix's traffic at.
 async fn published_prefix(emulator: &Emulator, case: &str, environment_name: &str) -> String {
     let described = wait_for_described_environment(emulator, case, environment_name).await;
     let cname = described.value("CNAME").unwrap_or_default().to_string();
-    let (region, prefix) = eb::state::environment_address_parts(&cname).unwrap_or_else(|| {
-        panic!("case {case:?}: expected the published CNAME to name a prefix, got {cname:?}")
+    let environment_id = described
+        .value("EnvironmentId")
+        .unwrap_or_default()
+        .to_string();
+    let prefix = emulator.reserved_prefix(&environment_id).unwrap_or_else(|| {
+        panic!("case {case:?}: expected the launch to reserve a CNAME prefix, got {cname:?}")
     });
-    assert_eq!(
-        region, TEST_REGION,
-        "case {case:?}: the published CNAME must name this Region, got {cname:?}"
-    );
-    prefix.to_string()
+    crate::lifecycle::assert_published_cname(case, &cname, TEST_REGION, &prefix);
+    service_common::data_plane_addressing::dns_label(&prefix)
 }
 
 /// RULE: `CreateEnvironment` publishes under the manifest's declared prefix when

@@ -284,8 +284,8 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
         assert_published_address(case, "CNAME", &cname);
 
         // And the properties a client reads it for, asserted on the value itself
-        // rather than on the form the assertion composed: a name within the
-        // member's modelled length, naming this prefix in this Region.
+        // rather than on the form the assertion composed: a value within the
+        // member's modelled length.
         assert!(
             DNS_CNAME_LENGTH.contains(&cname.len()),
             "case {case:?}: expected a CNAME within the modelled {DNS_CNAME_LENGTH:?}, got {} in \
@@ -296,22 +296,11 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
         // The documented way back to the prefix is a prefix
         // `CheckDNSAvailability` accepts (at least the 4 characters
         // `DNSCnamePrefix` admits) and reports as taken, because this environment
-        // holds it.
-        let recovered = eb::state::environment_address_parts(&cname)
-            .unwrap_or_else(|| {
-                panic!("case {case:?}: expected the Region and the prefix to read back from {cname:?}")
-            });
-        assert_eq!(
-            recovered,
-            (row.region, label.as_str()),
-            "case {case:?}: the name must read back as this prefix in this Region, got \
-             {cname:?}"
-        );
-        let recovered = recovered.1;
+        // reserves it.
+        let recovered = label.as_str();
         assert!(
             recovered.chars().count() >= 4 && eb::state::is_legal_cname_prefix(recovered),
-            "case {case:?}: the recovered prefix must be a usable CNAME prefix, got \
-             {recovered:?}"
+            "case {case:?}: the prefix must be a usable CNAME prefix, got {recovered:?}"
         );
         let checked = ok_in(
             &emulator,
@@ -363,7 +352,9 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
         );
         // A single-instance environment has no load balancer in front of it, and
         // an environment that leaves the documented default in force has one: what
-        // the environment IS is what its inventory reports.
+        // the environment IS is what its inventory reports — and the address it
+        // publishes answers for that environment either way, since what sits in
+        // front of its application is this emulator's own socket.
         let load_balancer = load_balancer_of(&emulator, case, row.region, row.environment_name).await;
         assert_eq!(
             load_balancer.is_none(),
@@ -447,17 +438,19 @@ async fn launched(
     .await;
 }
 
-/// The body the published host `host` serves for `/`, addressed exactly as the API
-/// reported it — the address a client was given, with no credential of any kind.
-async fn served(emulator: &Emulator, case: &str, host: &str) -> String {
-    let answer = emulator.get_url(&format!("http://{host}/")).await;
-    assert_eq!(
-        answer.status, 200,
-        "case {case:?}: expected http://{host}/ to be served by the deployed application, got \
-         {} and body {}",
-        answer.status, answer.body
+/// The body the published address `address` serves for `/`, dialled exactly as the
+/// API reported it — the address a client was given, with no credential of any
+/// kind.
+async fn served(emulator: &Emulator, case: &str, address: &str) -> String {
+    let answered = dialled(emulator, case, address).await;
+    assert!(
+        answered.starts_with("HTTP/1.1 200"),
+        "case {case:?}: expected http://{address}/ to be served by the deployed application, got \
+         {answered:?}"
     );
-    answer.body
+    answered
+        .split_once("\r\n\r\n")
+        .map_or_else(String::new, |(_headers, body)| body.to_string())
 }
 
 /// The port the environment plane's socket answers on, which every published
@@ -500,8 +493,12 @@ pub(crate) async fn dialled(emulator: &Emulator, case: &str, address: &str) -> S
 }
 
 /// One request written on a fresh connection to the plane socket at `port`,
-/// stating `host` and asking for `path`, and the whole answer it was given.
-async fn dialled_request(case: &str, port: u16, host: &str, path: &str) -> String {
+/// stating `host` and asking for `path`, and the whole answer it was given — the
+/// client that resolved a name of its OWN to this emulator.
+///
+/// `pub(crate)` for the sibling suites in this same binary that dial a published
+/// address for a path of their own, so one copy of the dial serves them all.
+pub(crate) async fn dialled_request(case: &str, port: u16, host: &str, path: &str) -> String {
     let request =
         format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: */*\r\nConnection: close\r\n\r\n");
     let mut connection = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
@@ -509,11 +506,20 @@ async fn dialled_request(case: &str, port: u16, host: &str, path: &str) -> Strin
         .unwrap_or_else(|error| {
             panic!("case {case:?}: expected {host} to be dialable, got {error}")
         });
-    tokio::io::AsyncWriteExt::write_all(&mut connection, request.as_bytes())
+    write_and_read(case, &mut connection, &request).await
+}
+
+/// Write `request` on `connection` and read the whole answer back.
+async fn write_and_read(
+    case: &str,
+    connection: &mut tokio::net::TcpStream,
+    request: &str,
+) -> String {
+    tokio::io::AsyncWriteExt::write_all(connection, request.as_bytes())
         .await
         .unwrap_or_else(|error| panic!("case {case:?}: the request must be sent, got {error}"));
     let mut answered = Vec::new();
-    tokio::io::AsyncReadExt::read_to_end(&mut connection, &mut answered)
+    tokio::io::AsyncReadExt::read_to_end(connection, &mut answered)
         .await
         .unwrap_or_else(|error| panic!("case {case:?}: the answer must be read, got {error}"));
     String::from_utf8_lossy(&answered).into_owned()

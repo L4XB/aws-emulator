@@ -251,17 +251,14 @@ async fn a_launch_publishes_the_cname_its_prefix_forms() {
         );
         let expected_prefix = row.cname_prefix.map(str::to_string).unwrap_or_else(|| {
             // A launch that named no prefix is published under the environment's
-            // own name; what makes the name unique is the environment's own
-            // sub-domain label inside it.
+            // own name.
             row.environment.to_string()
         });
-        let carried = eb::state::environment_address_parts(&cname).unwrap_or_else(|| {
-            panic!("case {case:?}: expected the published name to carry a prefix, got {cname:?}")
-        });
-        assert_eq!(
-            carried.1, expected_prefix,
-            "case {case:?}: the published CNAME must carry the prefix the launch took \
-             ({expected_prefix:?}), got {cname:?}"
+        crate::lifecycle::assert_published_cname(
+            case,
+            &cname,
+            crate::lifecycle::TEST_REGION,
+            &expected_prefix,
         );
     }
 }

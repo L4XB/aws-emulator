@@ -98,6 +98,8 @@ pub mod stated_cname_prefix;
 pub mod version_deployment;
 pub mod version_processing;
 mod environment_info;
+mod cname_reservation;
+pub use cname_reservation::*;
 pub use environment_info::*;
 
 pub use application_runtime::*;
@@ -975,11 +977,10 @@ pub fn addressed_environment_path(path: &str) -> Option<(AddressedEnvironment<'_
 /// names, or `None` for a value that names no published environment name of this
 /// service.
 ///
-/// The leading LABELS of a name an environment publishes or a client resolved here
-/// itself ([`environment_address_labels`], [`environment_cname`],
-/// [`fully_qualified_cname`]), and the same two parts of a plane PATH
-/// ([`environment_plane_path`]) — so either form reads back as the same prefix in
-/// the same Region.
+/// The leading LABELS of a name a client resolved here itself
+/// ([`environment_address_labels`], [`fully_qualified_cname`]), and the same two
+/// parts of a plane PATH ([`environment_plane_path`]) — so either form reads back
+/// as the same prefix in the same Region.
 pub fn environment_address_parts(address: &str) -> Option<(&str, &str)> {
     match address.find('/') {
         Some(start) => match addressed_environment_path(&address[start..])? {
@@ -1000,12 +1001,13 @@ pub fn environment_address_parts(address: &str) -> Option<(&str, &str)> {
 /// a host that names no CNAME of this service.
 ///
 /// The name half of [`published_host`], which is the one reading of the hosts this
-/// service publishes: a client RESOLVES the DNS name an environment publishes
-/// ([`environment_cname`]) and sends it as the request's `Host`, and its leading
-/// labels are what name the environment. A load balancer's host and an instance's
-/// address are the OTHER published values and are no CNAME, so neither is an
-/// answer here ([`environment_behind_load_balancer`] and
-/// [`environment_at_instance_address`] are the questions they answer).
+/// service publishes: a client RESOLVES the DNS name a CNAME prefix forms
+/// ([`fully_qualified_cname`]) and sends it as the request's `Host`, and its
+/// leading labels are what name the environment. A load balancer's host and an
+/// instance's address are the OTHER hosts Amazon Web Services names an environment
+/// by and are no CNAME, so neither is an answer here
+/// ([`environment_behind_load_balancer`] and [`environment_at_instance_address`]
+/// are the questions they answer).
 pub fn environment_address_labels(host: &str) -> Option<(&str, &str)> {
     match published_host(host)? {
         PublishedHost::Name {
@@ -2367,23 +2369,28 @@ pub struct Environment {
     pub platform_arn: Option<String>,
     pub template_name: Option<String>,
     pub description: Option<String>,
-    /// The NAME this environment publishes as its `CNAME` — "the URL to the CNAME
-    /// for this environment" — which its LAUNCH resolved from the CNAME prefix it
-    /// took and the sub-domain minted for it, and which a `SwapEnvironmentCNAMEs`
-    /// then moves between two environments
-    /// ([`published_addresses::environment_cname`]).
+    /// The NAME this environment CARRIES: the one its CNAME prefix forms in its
+    /// Region ([`fully_qualified_cname`]), which a `SwapEnvironmentCNAMEs` then
+    /// moves between two environments.
     ///
-    /// Carried from the launch onwards, so the call that launched the
-    /// environment answers with it and every later read reports the same value:
-    /// taking the prefix and publishing the name it forms are one act, which is
-    /// why that name is unavailable to a second launch from the same moment
-    /// ([`environment_holding_cname_prefix`]). EMPTY only for a record no launch
+    /// Carried from the launch onwards, and what a request to that name is served
+    /// by ([`environment_serving_cname_prefix`]). It is the name AWS would publish
+    /// and not an address on this machine, so no member carries it: what the
+    /// environment publishes as its `CNAME` is the address this emulator answers
+    /// that name's traffic at, composed over this value
+    /// ([`Environment::published_cname`]). EMPTY only for a record no launch
     /// resolved a name for.
-    ///
-    /// The name is what the environment HOLDS; what it PUBLISHES as its `CNAME` is
-    /// the address this emulator answers that name's traffic at, composed over this
-    /// value ([`Environment::published_cname`]).
     pub cname: String,
+    /// The CNAME PREFIX this environment RESERVES, which is what
+    /// `CheckDNSAvailability` reports as unavailable and what a launch asking for
+    /// the same prefix is refused for ([`environment_holding_cname_prefix`]).
+    ///
+    /// The prefix its own launch took. `None` for an environment that reserves
+    /// none: a `SwapEnvironmentCNAMEs` exchanges the two environments' NAMES
+    /// without transferring either prefix's reservation, so after one neither side
+    /// reserves a prefix and both prefixes are available again, while each goes on
+    /// serving the name it now carries.
+    pub reserved_cname_prefix: Option<String>,
     pub tier: Option<EnvironmentTier>,
     /// "A list of links to other environments in the same group", which an
     /// environment composed from a manifest declaring links carries and every
@@ -4759,205 +4766,3 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 // `CheckDNSAvailability` reports on exactly the claim `CreateEnvironment`
 // enforces, and the two must not disagree.
 // ---------------------------------------------------------------------------
-
-/// Whether `prefix` can be the leftmost label of an environment CNAME at all.
-///
-/// A CNAME prefix is a host name label, so it carries the label syntax every
-/// host name obeys (RFC 1123 2.1): ASCII letters, digits and hyphens only, and
-/// no leading or trailing hyphen. The model's own `CreateEnvironment$
-/// EnvironmentName` doc states the same rule for the value that becomes the
-/// prefix when the caller supplies none — "The name can contain only letters,
-/// numbers, and hyphens. It can't start or end with a hyphen." The 4..63 length
-/// bound is the `DNSCnamePrefix` length trait, which the boundary validator
-/// refuses a request's own prefix outside of and
-/// [`stated_cname_prefix_refusal`] holds a prefix a manifest declared to, so it
-/// is not re-checked here.
-pub fn is_legal_cname_prefix(prefix: &str) -> bool {
-    !prefix.is_empty()
-        && !prefix.starts_with('-')
-        && !prefix.ends_with('-')
-        && prefix
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-}
-
-/// The CNAME PREFIX a launch takes: the one the request supplied, and otherwise
-/// the one generated for a launch that named none.
-///
-/// "If not specified, the CNAME is generated automatically by appending a random
-/// alphanumeric string to the environment name"
-/// (`CreateEnvironmentMessage$CNAMEPrefix`) — and the PREFIX such a launch ends up
-/// holding is the environment's own NAME: the label Elastic Beanstalk appends its
-/// generated string to is the sub-domain of the name it publishes, which sits
-/// BEHIND the prefix, so the first label of a published name is the environment's
-/// name alone. That prefix is what a client reads back out of the published value
-/// and what `CheckDNSAvailability` then reports as taken, so nothing of this
-/// service's own may be appended to it.
-///
-/// Two live environments can neither reserve nor answer at one name
-/// ([`environment_holding_cname_prefix`]), so a launch whose environment name is a
-/// prefix another one already holds takes that name with its own id body appended
-/// — the one case where the generated prefix is not the environment name alone.
-///
-/// A name the caller never chose as a prefix is held to the prefix SYNTAX where it
-/// is used rather than here: the published value carries it folded into one DNS
-/// label (`::service_common::data_plane_addressing::dns_label`, which
-/// [`environment_cname`] applies), and that label is what the store compares and
-/// `CheckDNSAvailability` reports on, so a name no host label could carry still
-/// names one prefix and one environment.
-pub fn launch_cname_prefix(
-    store: &ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
-    region: &str,
-    environment_name: &str,
-    environment_id: &str,
-    supplied: Option<&str>,
-) -> String {
-    if let Some(supplied) = supplied {
-        return supplied.to_string();
-    }
-    // Compared as the LABEL a published value carries the prefix as, which is what
-    // the store holds a prefix as ([`environment_cname`] folds it).
-    let label = ::service_common::data_plane_addressing::dns_label(environment_name);
-    if environment_holding_cname_prefix(store, region, &label).is_none() {
-        return environment_name.to_string();
-    }
-    format!(
-        "{environment_name}-{}",
-        environment_id.trim_start_matches(ENVIRONMENT_ID_PREFIX)
-    )
-}
-
-/// The live environment in `store` that HOLDS the CNAME the prefix
-/// `cname_prefix` forms in `region` — the one RESERVING that DNS name, or the one
-/// ANSWERING at it now. Either one makes the name in use, which is both what a
-/// launch asking for that prefix is refused for and what `CheckDNSAvailability`
-/// reports the prefix as unavailable for: two environments can neither reserve
-/// nor answer at one host name. The name is held from the LAUNCH that took the
-/// prefix — the call that accepted it answers with the name it formed — and a
-/// `SwapEnvironmentCNAMEs` carries the hold across with the name it moves, so a
-/// name an environment took in a swap is held exactly as one it took at its own
-/// launch. A terminated environment holds nothing, so a name it held is free
-/// again.
-///
-/// The name it holds is the one to name in a refusal: the address it answers at.
-pub fn environment_holding_cname_prefix<'store>(
-    store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
-    region: &str,
-    cname_prefix: &str,
-) -> Option<(&'store Environment, &'store str)> {
-    store.environments.values().find_map(|environment| {
-        if environment.is_terminated() {
-            return None;
-        }
-        addresses(&environment.cname, region, cname_prefix)
-            .then_some((environment, environment.cname.as_str()))
-    })
-}
-
-/// The live environment in `store` whose URL IS `cname` — the one answering at
-/// that DNS name, whether it reserved the name itself or took it in a swap. Two
-/// environments cannot answer at one host name, which is what `CreateEnvironment`
-/// refuses a prefix already in use for. DNS names are case-insensitive, so the
-/// comparison is too.
-pub fn environment_serving_cname<'store>(
-    store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
-    cname: &str,
-) -> Option<&'store Environment> {
-    store.environments.values().find(|environment| {
-        !environment.is_terminated() && environment.cname.eq_ignore_ascii_case(cname)
-    })
-}
-
-/// The live environment in `store` whose address carries the CNAME prefix
-/// `cname_prefix` in `region` — the one a request to that address is served by.
-///
-/// The PREFIX inside its Region is what identifies the address
-/// ([`fully_qualified_cname`]): it is the first label of the name the environment
-/// publishes and the Region is the second, so this is the same question
-/// [`environment_serving_cname`] answers, asked by a request rather than by a
-/// whole name.
-pub fn environment_serving_cname_prefix<'store>(
-    store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
-    region: &str,
-    cname_prefix: &str,
-) -> Option<&'store Environment> {
-    store.environments.values().find(|environment| {
-        !environment.is_terminated() && addresses(&environment.cname, region, cname_prefix)
-    })
-}
-
-/// The live environment in `store` the plane path that names an ENVIRONMENT
-/// addresses ([`environment_own_plane_path`]), which names it by its
-/// `EnvironmentId`.
-///
-/// DELIBERATELY not the question [`environment_serving_cname_prefix`] answers: a
-/// `SwapEnvironmentCNAMEs` moves the NAMES between two environments and moves
-/// neither environment, so after a swap the name is answered by the environment
-/// that received it while each environment's own address goes on reaching its own
-/// application. Keep the two predicates apart.
-pub fn environment_at_own_address<'store>(
-    store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
-    region: &str,
-    environment_id: &str,
-) -> Option<&'store Environment> {
-    store
-        .environments
-        .get(environment_id)
-        .filter(|environment| {
-            !environment.is_terminated()
-                && ::service_common::arn::region_label(&environment.region)
-                    .unwrap_or(DEFAULT_REGION)
-                    .eq_ignore_ascii_case(
-                        ::service_common::arn::region_label(region).unwrap_or(DEFAULT_REGION),
-                    )
-        })
-}
-
-/// Whether the published address `cname` is the one the prefix `cname_prefix`
-/// forms in `region`: the Region and the prefix it carries
-/// ([`environment_address_parts`]), compared the way DNS compares names —
-/// case-insensitively, since a CNAME prefix is a host name label and
-/// `TAKEN-PREFIX` names the name `taken-prefix` names.
-///
-/// The Region is read through the same label grammar the address was built with,
-/// so a request's Region and the stored name cannot disagree about which Region
-/// the name sits in.
-fn addresses(cname: &str, region: &str, cname_prefix: &str) -> bool {
-    let region = ::service_common::arn::region_label(region).unwrap_or(DEFAULT_REGION);
-    environment_address_parts(cname).is_some_and(|(named_region, named_prefix)| {
-        named_region.eq_ignore_ascii_case(region) && named_prefix.eq_ignore_ascii_case(cname_prefix)
-    })
-}
-
-/// The live environment in `store` the load balancer `load_balancer` in `region`
-/// fronts — the one a request naming that load balancer's host
-/// ([`load_balancer_host`], the form Amazon Web Services publishes one in) is
-/// served by, for a client that resolved such a name to this emulator.
-///
-/// An environment's own address, not a name: a `SwapEnvironmentCNAMEs` moves the
-/// NAMES and moves neither environment, so a load balancer goes on reaching the
-/// environment it fronts — the same question [`environment_at_own_address`]
-/// answers for the plane path, asked by a host instead. The comparison is against
-/// the published LABEL of the load balancer in the environment's own stored
-/// inventory, so nothing but a load balancer this service provisioned answers
-/// here.
-pub fn environment_behind_load_balancer<'store>(
-    store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
-    region: &str,
-    load_balancer: &str,
-) -> Option<&'store Environment> {
-    let region = ::service_common::arn::region_label(region).unwrap_or(DEFAULT_REGION);
-    store.environments.values().find(|environment| {
-        !environment.is_terminated()
-            && ::service_common::arn::region_label(&environment.region).unwrap_or(DEFAULT_REGION)
-                .eq_ignore_ascii_case(region)
-            && environment
-                .resources
-                .as_ref()
-                .and_then(|resources| resources.load_balancer.as_deref())
-                .is_some_and(|provisioned| {
-                    ::service_common::data_plane_addressing::dns_label(provisioned)
-                        .eq_ignore_ascii_case(load_balancer)
-                })
-    })
-}

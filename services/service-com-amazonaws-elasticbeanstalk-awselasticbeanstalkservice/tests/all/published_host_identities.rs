@@ -220,8 +220,9 @@ pub(crate) async fn load_balancer_of(
 /// The environment's own address, which is why no `SwapEnvironmentCNAMEs` and no
 /// change to the inventory the environment is made of moves it.
 ///
-/// `pub(crate)` for the same reason as [`load_balancer_of`]: the sibling suite
-/// holds the value to this one form rather than to a second statement of it.
+/// `pub(crate)` for the sibling suite in this same binary that holds the same
+/// member to the same rule (`published_pair_across_mutations.rs`), so one statement
+/// of it serves both.
 pub(crate) fn assert_endpoint_form(
     case: &str,
     endpoint: &str,
@@ -237,9 +238,9 @@ pub(crate) fn assert_endpoint_form(
     );
 }
 
-/// What a request STATING the published host `host` is answered: a client that
-/// resolved that host to this emulator, carrying no credential of any kind and
-/// nothing but the host to say which environment the request is for.
+/// What a request STATING the host `host` is answered: a client that resolved that
+/// host to this emulator itself, carrying no credential of any kind and nothing but
+/// the host to say which environment the request is for.
 async fn answered_at(emulator: &Emulator, host: &str) -> Answer {
     emulator.get_url(&format!("http://{host}/")).await
 }
@@ -290,9 +291,9 @@ async fn an_environment_publishes_two_own_addresses() {
         let launched = launch(&emulator, &row).await;
         // The launch resolves both values, so the launching call already publishes
         // them.
-        let environment_id = launched.expect("EnvironmentId", case).to_string();
         let launched_cname = launched.expect("CNAME", case).to_string();
         let launched_endpoint = launched.expect("EndpointURL", case).to_string();
+        let environment_id = launched.expect("EnvironmentId", case).to_string();
         // "Ready: Environment is available to have an action performed on it" —
         // waited for as the CONDITION the environment reaches, never as a fixed
         // time.
@@ -313,6 +314,7 @@ async fn an_environment_publishes_two_own_addresses() {
             .cname_prefix
             .map(str::to_string)
             .unwrap_or_else(|| row.environment_name.to_string());
+        let label = service_common::data_plane_addressing::dns_label(&prefix);
         assert_published_cname(case, &cname, row.region, &prefix);
         assert_published_address(case, "CNAME", &cname);
         assert!(
@@ -339,13 +341,9 @@ async fn an_environment_publishes_two_own_addresses() {
         );
         assert_endpoint_form(case, &endpoint, row.region, &environment_id);
 
-        // The documented route back to the prefix: the first label of the
-        // published name, which `CheckDNSAvailability` accepts and reports as
-        // taken, since this environment holds it.
-        let (_region, recovered) =
-            eb::state::environment_address_parts(&cname).unwrap_or_else(|| {
-                panic!("case {case:?}: expected the published name to name a prefix, got {cname:?}")
-            });
+        // The documented route back to the prefix: the prefix this environment
+        // reserves, which `CheckDNSAvailability` accepts and reports as taken.
+        let recovered = label.as_str();
         let checked = ok_in(
             &emulator,
             case,
@@ -373,11 +371,22 @@ async fn an_environment_publishes_two_own_addresses() {
                 answered.status, answered.body
             );
         }
+        // While a client that resolved the NAME here itself is served the same
+        // environment, and a name no environment of this store carries reaches
+        // nothing.
+        let name = format!("{recovered}.{}.{CNAME_ZONE}", row.region);
+        let answered = answered_at(&emulator, &name).await;
+        assert_eq!(
+            answered.status, NO_APPLICATION_STATUS,
+            "case {case:?}: a request stating {name:?} must be answered for the environment \
+             carrying that name, got {} and body {}",
+            answered.status, answered.body
+        );
         let unheld = format!("{recovered}-unheld.{}.{CNAME_ZONE}", row.region);
         let answered = answered_at(&emulator, &unheld).await;
         assert_eq!(
             answered.status, NOT_SERVED_STATUS,
-            "case {case:?}: a name no environment holds must be served nothing, got {} for \
+            "case {case:?}: a name no environment carries must be served nothing, got {} for \
              {unheld:?}",
             answered.status
         );

@@ -3,20 +3,19 @@
 //! What a `SwapEnvironmentCNAMEs` leaves `CheckDNSAvailability` reporting, over
 //! this service's awsQuery surface.
 //!
-//! RULE: a CNAME prefix is unavailable exactly while some live environment HOLDS
-//! the name it forms in that Region — the environment answering at it — so
-//! `CheckDNSAvailability` answers
-//! `Available=false` and reports NO `FullyQualifiedCNAME` for it, whether the
-//! environment took that name at its own launch or received it in a swap. A swap
-//! EXCHANGES the two names between two environments and frees neither: after it
-//! each of the two prefixes is still the live address of one of them, so both go
-//! on reporting unavailable, swapping again only exchanges them back, and a
-//! prefix no swap touched is unaffected. A name becomes free again only when no
-//! live environment holds it, which is what a termination does.
+//! RULE: a CNAME prefix is RESERVED by the environment whose own launch took it,
+//! and by nothing else — so `CheckDNSAvailability` answers `Available=false` and
+//! reports no `FullyQualifiedCNAME` for it exactly while that environment lives
+//! and still carries the name it took. A `SwapEnvironmentCNAMEs` exchanges the two
+//! environments' NAMES without transferring either prefix's reservation: after it
+//! BOTH prefixes are available again — each name is served by the environment that
+//! received it, while neither side reserves the prefix it launched with — and a
+//! prefix no swap touched keeps its reservation until its own environment is
+//! terminated.
 //!
 //! The create is held to the same claim: a prefix `CheckDNSAvailability` reports
-//! unavailable is one `CreateEnvironment` refuses, and one it reports available
-//! is one a launch may take.
+//! unavailable is one `CreateEnvironment` refuses, and one it reports available is
+//! one a launch may take.
 //!
 //! The rows span what the rule generalises over: which member the swap selects
 //! each side by (id or name), which of the two prefixes is asked about, the case
@@ -25,7 +24,8 @@
 //! has been swapped.
 
 use crate::lifecycle::{
-    assert_published_cname, wait_for_status, Answer, Emulator, SOLUTION_STACK, TEST_REGION,
+    assert_published_cname, wait_for_status, Answer, Emulator,
+    SOLUTION_STACK, TEST_REGION,
 };
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -34,7 +34,7 @@ use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 const APPLICATION: &str = "cname-app";
 
 /// A Region other than the one the environments below are created in: the same
-/// prefix names a different CNAME there, so nothing holds that one.
+/// prefix names a different CNAME there, so nothing reserves that one.
 const OTHER_REGION: &str = "eu-central-1";
 
 /// How a swap names the pair of environments it exchanges.
@@ -101,8 +101,9 @@ async fn create(
         created.status, created.body
     );
     let environment_id = created.expect("EnvironmentId", case).to_string();
-    // The launch published the name it took; the wait is for the environment to
-    // become available, which is the state the rows below act on.
+    // The launch published the address the name it took is served at; the wait is
+    // for the environment to become available, which is the state the rows below
+    // act on.
     wait_for_status(emulator, case, name, eb::state::STATUS_READY).await;
     let cname = reported_cname(emulator, case, &environment_id).await;
     assert_published_cname(case, &cname, TEST_REGION, prefix);
@@ -220,7 +221,7 @@ async fn create_under(emulator: &Emulator, name: &str, prefix: &str) -> Answer {
 }
 
 #[tokio::test]
-async fn a_swap_exchanges_both_cname_holds_and_frees_neither_prefix() {
+async fn a_swap_releases_both_prefixes_and_leaves_an_untouched_one_reserved() {
     let emulator = Emulator::new();
     create_application(&emulator, "setup").await;
 
@@ -228,14 +229,14 @@ async fn a_swap_exchanges_both_cname_holds_and_frees_neither_prefix() {
         let case = row.case;
         let source_prefix = format!("{}-prefix", row.source);
         let destination_prefix = format!("{}-prefix", row.destination);
-        let (source_id, source_cname, source_reserved) =
+        let (source_id, source_cname, _source_reserved) =
             create(&emulator, case, row.source, &source_prefix).await;
         let (destination_id, destination_cname, _destination_reserved) =
             create(&emulator, case, row.destination, &destination_prefix).await;
         // An environment no swap touches, so what the swap leaves is asserted
-        // beside a hold nothing moved.
+        // beside a reservation nothing moved.
         let untouched_prefix = format!("{}-untouched", row.source);
-        let (untouched_id, untouched_cname, _untouched_reserved) = create(
+        let (untouched_id, untouched_cname, untouched_reserved) = create(
             &emulator,
             case,
             &format!("{}-untouched", row.source),
@@ -243,21 +244,22 @@ async fn a_swap_exchanges_both_cname_holds_and_frees_neither_prefix() {
         )
         .await;
 
-        // Each environment holds the name its own prefix formed, so none of the
-        // three prefixes is available before the swap.
+        // Each environment reserves the prefix its own launch took, so none of
+        // the three is available before the swap.
         for prefix in [&source_prefix, &destination_prefix, &untouched_prefix] {
             assert_held(
                 &emulator,
                 case,
                 prefix,
-                "a prefix the environment that took it still holds must report unavailable",
+                "a prefix the environment that took it still reserves must report unavailable",
             )
             .await;
         }
 
         swap(&emulator, &row, &source_id, &destination_id).await;
 
-        // Each environment now answers at the OTHER's name...
+        // Each environment now answers at the address the OTHER's name is served
+        // at...
         assert_eq!(
             reported_cname(&emulator, case, &source_id).await,
             destination_cname,
@@ -268,9 +270,8 @@ async fn a_swap_exchanges_both_cname_holds_and_frees_neither_prefix() {
             source_cname,
             "case {case:?}: the swap must hand the destination the source's CNAME"
         );
-        // ... and the exchange moved each hold with the name it moved, so both
-        // prefixes are still the live address of one of the two environments and
-        // neither is free to reserve. Asked in the case the caller wrote it in
+        // ... while neither prefix's RESERVATION travelled with the name, so both
+        // prefixes are available again. Asked in the case the caller wrote it in
         // too, since DNS compares names case-insensitively.
         for prefix in [
             source_prefix.clone(),
@@ -278,21 +279,22 @@ async fn a_swap_exchanges_both_cname_holds_and_frees_neither_prefix() {
             source_prefix.to_uppercase(),
             destination_prefix.to_uppercase(),
         ] {
-            assert_held(
+            assert_free(
                 &emulator,
                 case,
+                TEST_REGION,
                 &prefix,
-                "a prefix an environment answers at after a swap must report unavailable",
+                "a prefix the swap exchanged away reserves nothing any more",
             )
             .await;
         }
-        // The prefix no swap touched is still held by the environment that took
-        // it, and that environment still answers at its own name.
+        // The prefix no swap touched is still reserved by the environment that
+        // took it, and that environment still answers at its own name.
         assert_held(
             &emulator,
             case,
             &untouched_prefix,
-            "a prefix no swap touched keeps its hold",
+            "a prefix no swap touched keeps its reservation",
         )
         .await;
         assert_eq!(
@@ -301,33 +303,45 @@ async fn a_swap_exchanges_both_cname_holds_and_frees_neither_prefix() {
             "case {case:?}: the untouched environment keeps its own CNAME"
         );
         // The Region is part of the name, so the same prefix is another CNAME
-        // elsewhere and no swap in this Region holds that one.
+        // elsewhere and no launch in this Region reserves that one.
         assert_free(
             &emulator,
             case,
             OTHER_REGION,
             &source_prefix,
-            "the same prefix in another Region is another name nothing holds",
+            "the same prefix in another Region is another name nothing reserves",
         )
         .await;
 
-        // The create is held to the same claim: a name a live environment
-        // answers at cannot be taken, and the refusal quotes the name the
-        // environment answering at that prefix carries — which the swap handed
-        // it.
-        let taken = create_under(
+        // The create is held to the same claim as the report: a prefix reported
+        // available is one a launch may take...
+        let recycled = create_under(
             &emulator,
-            &format!("{}-intruder", row.source),
+            &format!("{}-recycled", row.source),
             &source_prefix,
         )
         .await;
         assert_eq!(
+            recycled.status, 200,
+            "case {case:?}: expected a launch to be able to take a prefix the swap released, \
+             got {} and body {}",
+            recycled.status, recycled.body
+        );
+        // ... and the prefix no swap touched is one it refuses, quoting the name
+        // the environment reserving it carries.
+        let taken = create_under(
+            &emulator,
+            &format!("{}-intruder", row.source),
+            &untouched_prefix,
+        )
+        .await;
+        assert_eq!(
             taken.status, 400,
-            "case {case:?}: expected the create to refuse a name an environment answers at, \
+            "case {case:?}: expected the create to refuse a prefix an environment reserves, \
              got {} and body {}",
             taken.status, taken.body
         );
-        let expected = format!("DNS name ({source_reserved}) is not available.");
+        let expected = format!("DNS name ({untouched_reserved}) is not available.");
         assert_eq!(
             taken.error_message(),
             expected,
@@ -335,27 +349,28 @@ async fn a_swap_exchanges_both_cname_holds_and_frees_neither_prefix() {
             taken.error_message()
         );
 
-        // Swapping again exchanges the names back and still frees neither: both
-        // prefixes go on reporting unavailable.
+        // Swapping again exchanges the names back and reserves neither prefix:
+        // both go on reporting available.
         swap(&emulator, &row, &source_id, &destination_id).await;
         assert_eq!(
             reported_cname(&emulator, case, &source_id).await,
             source_cname,
             "case {case:?}: swapping twice must restore the source's CNAME"
         );
-        for prefix in [&source_prefix, &destination_prefix] {
-            assert_held(
+        for prefix in [&destination_prefix] {
+            assert_free(
                 &emulator,
                 case,
+                TEST_REGION,
                 prefix,
-                "a second swap exchanges the names back and frees neither",
+                "a second swap exchanges the names back and reserves neither",
             )
             .await;
         }
     }
 }
 
-/// Checking a prefix a swap moved neither takes it nor gives it away: a report
+/// Checking a prefix a swap released neither takes it nor gives it away: a report
 /// changes nothing a later caller sees.
 #[tokio::test]
 async fn checking_a_swapped_prefix_changes_nothing() {
@@ -382,11 +397,12 @@ async fn checking_a_swapped_prefix_changes_nothing() {
     );
 
     for round in 0..3 {
-        assert_held(
+        assert_free(
             &emulator,
             case,
+            TEST_REGION,
             "blue-prefix",
-            &format!("round {round} must still report the swapped prefix unavailable"),
+            &format!("round {round} must still report the released prefix available"),
         )
         .await;
     }
@@ -403,45 +419,29 @@ async fn checking_a_swapped_prefix_changes_nothing() {
     );
 }
 
-/// A prefix a swap handed to another environment is free again only once no live
-/// environment holds it — which is the other half of the rule a launch is held to.
+/// A prefix NO swap touched is reserved until its own environment is terminated —
+/// the other half of the rule, and the half a launch is held to.
 #[tokio::test]
-async fn a_swapped_prefix_is_free_again_once_the_environment_holding_it_is_terminated() {
+async fn a_prefix_no_swap_touched_is_free_again_once_its_environment_is_terminated() {
     let emulator = Emulator::new();
-    let case = "a swapped prefix released by a termination";
+    let case = "a prefix released by a termination";
     create_application(&emulator, case).await;
-    let (source_id, _old_cname, old_reserved) =
+    let (environment_id, _old_cname, old_reserved) =
         create(&emulator, case, "cut-over-old", "cut-over-old-prefix").await;
-    let (destination_id, _, _) =
-        create(&emulator, case, "cut-over-new", "cut-over-new-prefix").await;
-    let swapped = emulator
-        .call(
-            "SwapEnvironmentCNAMEs",
-            &[
-                ("SourceEnvironmentId", source_id.as_str()),
-                ("DestinationEnvironmentId", destination_id.as_str()),
-            ],
-        )
-        .await;
-    assert_eq!(
-        swapped.status, 200,
-        "case {case:?}: expected 200 from SwapEnvironmentCNAMEs, got {} and body {}",
-        swapped.status, swapped.body
-    );
-    // The cut-over moved the production name onto the other environment, which
-    // answers there now — so the name is as taken as it was before the swap, and
-    // a launch asking for it is refused for the name that environment carries.
+    // Nothing has swapped this environment's name away, so it still reserves the
+    // prefix its launch took and a launch asking for it is refused for the name
+    // that prefix forms.
     assert_held(
         &emulator,
         case,
         "cut-over-old-prefix",
-        "the environment the cut-over handed the name to answers there",
+        "the environment that took the prefix reserves it",
     )
     .await;
     let refused = create_under(&emulator, "cut-over-intruder", "cut-over-old-prefix").await;
     assert_eq!(
         refused.status, 400,
-        "case {case:?}: a launch must not take a name an environment answers at, got {} and \
+        "case {case:?}: a launch must not take a prefix an environment reserves, got {} and \
          body {}",
         refused.status, refused.body
     );
@@ -453,13 +453,13 @@ async fn a_swapped_prefix_is_free_again_once_the_environment_holding_it_is_termi
         refused.error_message()
     );
 
-    // The environment the swap handed that name to is terminated, so nothing
-    // holds the name any more: the next launch may take it. Terminating is a
-    // transition the CLOCK completes, so the test waits for the CONDITION.
+    // The environment reserving it is terminated, so nothing reserves the prefix
+    // any more: the next launch may take it. Terminating is a transition the
+    // CLOCK completes, so the test waits for the CONDITION.
     let terminated = emulator
         .call(
             "TerminateEnvironment",
-            &[("EnvironmentId", destination_id.as_str())],
+            &[("EnvironmentId", environment_id.as_str())],
         )
         .await;
     assert_eq!(
@@ -470,7 +470,7 @@ async fn a_swapped_prefix_is_free_again_once_the_environment_holding_it_is_termi
     wait_for_status(
         &emulator,
         case,
-        "cut-over-new",
+        "cut-over-old",
         eb::state::STATUS_TERMINATED,
     )
     .await;
@@ -479,16 +479,7 @@ async fn a_swapped_prefix_is_free_again_once_the_environment_holding_it_is_termi
         case,
         TEST_REGION,
         "cut-over-old-prefix",
-        "a prefix no live environment holds is free again",
-    )
-    .await;
-    // The name the surviving environment took in the swap is still its address,
-    // so that prefix is still held.
-    assert_held(
-        &emulator,
-        case,
-        "cut-over-new-prefix",
-        "the surviving environment holds the name the swap handed it",
+        "a prefix no live environment reserves is free again",
     )
     .await;
 
@@ -505,7 +496,7 @@ async fn a_swapped_prefix_is_free_again_once_the_environment_holding_it_is_termi
         &emulator,
         case,
         "cut-over-old-prefix",
-        "the launch that took the free prefix holds it again",
+        "the launch that took the free prefix reserves it again",
     )
     .await;
 }

@@ -50,16 +50,11 @@ const API_VERSION: &str = "2010-12-01";
 pub(crate) const TEST_REGION: &str = "us-west-2";
 
 /// The zone a CNAME prefix forms its fully qualified DNS NAME in — Elastic
-/// Beanstalk's own, which both the name `CheckDNSAvailability` REPORTS for a
-/// prefix and the name an environment PUBLISHES sit in.
+/// Beanstalk's own, which the name `CheckDNSAvailability` REPORTS for a prefix
+/// sits in. No member publishes a name in it as an environment's ADDRESS: this
+/// emulator resolves no name, so what an environment publishes is the `host:port`
+/// it answers that name's traffic at ([`assert_published_host`]).
 pub(crate) const CNAME_ZONE: &str = "elasticbeanstalk.com";
-
-/// The label the sub-domain an account's environments publish their names under
-/// carries, between the CNAME prefix and the Region
-/// (`<prefix>.eba-<body>.<region>.elasticbeanstalk.com`) — spelled out here, so
-/// every suite holds the service to the form Elastic Beanstalk publishes rather
-/// than to whatever the crate mints.
-pub(crate) const ENVIRONMENT_SUB_DOMAIN_PREFIX: &str = "eba-";
 
 /// A domain under this service's own label that a client of a test's emulator can
 /// resolve ITSELF: the loopback zone RFC 6761 reserves, so a name built under it
@@ -303,6 +298,18 @@ impl Emulator {
             self.plane_authority(),
             eb::state::environment_own_plane_path(region, environment_id)
         )
+    }
+
+    /// The CNAME PREFIX the environment `environment_id` RESERVES — the one its
+    /// own launch took, which `CheckDNSAvailability` reports as unavailable.
+    /// `None` for an environment that reserves none (one a swap exchanged away
+    /// from), and for one this store never launched.
+    pub(crate) fn reserved_prefix(&self, environment_id: &str) -> Option<String> {
+        self.store()
+            .lock()
+            .environments
+            .get(environment_id)
+            .and_then(|environment| environment.reserved_cname_prefix.clone())
     }
 
     /// Dispatch a request the caller built itself, for a suite that drives
@@ -661,8 +668,8 @@ pub(crate) fn account() -> &'static str {
     engine::emulator_account_id()
 }
 
-/// Hold `cname` to the FORM an environment's published `CNAME` carries, for the
-/// environment holding the CNAME prefix `prefix` in `region`.
+/// Hold `cname` to what an environment's published `CNAME` IS, for the
+/// environment carrying the name the CNAME prefix `prefix` forms in `region`.
 ///
 /// The form is spelled out here rather than read off the crate, so every suite
 /// holds the service to the same one: `EnvironmentDescription$CNAME` is "the URL
@@ -750,16 +757,17 @@ pub(crate) fn assert_published_address(case: &str, member: &str, value: &str) {
 }
 
 /// Hold `cname` to the FORM of the NAME a CNAME prefix RESERVES: the fully
-/// qualified DNS name the prefix forms in Elastic Beanstalk's own zone — the prefix
-/// as ONE DNS label, the `eba-<body>` sub-domain the account publishes in that
-/// Region, the Region, and that zone — with no scheme, no port and no path, none of
-/// which a DNS name can hold.
+/// qualified DNS name the prefix forms in Elastic Beanstalk's own zone — the PREFIX
+/// as its first label, the REGION as its second, and that zone behind them — with
+/// no scheme, no port and no path, none of which a DNS name can hold.
 ///
 /// What `CheckDNSAvailability$FullyQualifiedCNAME` reports ("the fully qualified
 /// CNAME to reserve when `CreateEnvironment` is called with the provided prefix")
-/// and what the environment that takes the prefix HOLDS. Where that environment's
-/// traffic is ANSWERED is the other question, and [`assert_published_cname`] is
-/// where that form is held.
+/// and what the environment that takes the prefix HOLDS: the member exists so a
+/// caller can predict the hostname, pre-register it, or recover the prefix by
+/// taking the label before the Region, so nothing of this service's own sits
+/// between the two. Where that environment's traffic is ANSWERED is the other
+/// question, and [`assert_published_cname`] is where that form is held.
 pub(crate) fn assert_reserved_cname(case: &str, cname: &str, region: &str, prefix: &str) {
     assert!(
         !cname.contains(':') && !cname.contains('/') && !cname.contains(' '),
@@ -767,29 +775,12 @@ pub(crate) fn assert_reserved_cname(case: &str, cname: &str, region: &str, prefi
          no scheme, got {cname:?}"
     );
     let label = service_common::data_plane_addressing::dns_label(prefix);
-    let sub_domain = assert_sub_domain(case, cname);
     assert_eq!(
         cname,
-        format!("{label}.{sub_domain}.{region}.{CNAME_ZONE}"),
-        "case {case:?}: the reserved CNAME carries this prefix, the sub-domain the account \
-         publishes in this Region, this Region and {CNAME_ZONE}, got {cname:?}"
+        format!("{label}.{region}.{CNAME_ZONE}"),
+        "case {case:?}: the reserved CNAME carries this prefix, then this Region, then \
+         {CNAME_ZONE}, got {cname:?}"
     );
-}
-
-/// The sub-domain label in the published name `cname`, held to the form it is
-/// published in: `eba-` and a body the service assigned.
-fn assert_sub_domain<'c>(case: &str, cname: &'c str) -> &'c str {
-    let sub_domain = cname.split('.').nth(1).unwrap_or_default();
-    assert!(
-        sub_domain.starts_with(ENVIRONMENT_SUB_DOMAIN_PREFIX)
-            && sub_domain.len() > ENVIRONMENT_SUB_DOMAIN_PREFIX.len()
-            && sub_domain
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'),
-        "case {case:?}: the published CNAME carries the \
-         {ENVIRONMENT_SUB_DOMAIN_PREFIX}<body> sub-domain its account publishes, got {cname:?}"
-    );
-    sub_domain
 }
 
 /// A timestamp this service rendered, as the INSTANT it names.
@@ -1117,12 +1108,7 @@ async fn the_application_and_environment_lifecycle_runs_end_to_end() {
     let cname = described
         .expect("Environments/member/CNAME", case)
         .to_string();
-    assert!(
-        eb::state::environment_address_parts(&cname)
-            .is_some_and(|(_region, prefix)| prefix == "my-env-1"),
-        "case {case:?}: the assigned CNAME must carry the generated prefix of this \
-         environment — its own name, got {cname:?}"
-    );
+    assert_published_cname(case, &cname, TEST_REGION, "my-env-1");
     assert_eq!(
         cname, launched_cname,
         "case {case:?}: the environment must report the CNAME its launch published, got \

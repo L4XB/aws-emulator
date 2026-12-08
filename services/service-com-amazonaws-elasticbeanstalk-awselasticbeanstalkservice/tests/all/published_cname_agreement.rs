@@ -6,25 +6,29 @@
 //!
 //! RULE: `CheckDNSAvailability$FullyQualifiedCNAME` is "the fully qualified CNAME
 //! to reserve when CreateEnvironment is called with the provided prefix"
-//! (`smithy_query(operation="CheckDNSAvailability")`), so it is the name the
-//! environment that reserves that prefix then answers at —
-//! `EnvironmentDescription$CNAME`, "the URL to the CNAME for this environment",
-//! which this emulator publishes as the ADDRESS it answers that name's traffic at.
-//! One prefix in one Region is one reservation, so the two reads cannot disagree
-//! about WHICH prefix they are about: a client that reads the report, creates the
-//! environment and reads its description back recovers the same prefix in the same
-//! Region from both, and a client that reads the report after the environment has
-//! been TERMINATED and its prefix freed is told the name that prefix reserves
-//! again.
+//! (`smithy_query(operation="CheckDNSAvailability")`), so it is the NAME the
+//! environment that reserves that prefix then answers at, and
+//! `EnvironmentDescription$CNAME` is the ADDRESS this emulator answers that name's
+//! traffic at. One prefix in one Region is one reservation, so the two reads cannot
+//! disagree about WHICH prefix they are about: a client that reads the report,
+//! creates the environment and reads its description back recovers the same prefix
+//! in the same Region from both, the name that prefix forms is served for the
+//! environment holding it, and a client that reads the report after the environment
+//! has been TERMINATED and its prefix freed is told the same name again.
 //!
 //! The table spans what the rule generalises over: a prefix a caller supplies and
 //! one the launch derives for itself, a prefix read back before the environment
 //! exists and after it is gone, the Region the prefix is asked about in, and a
-//! prefix that passes between two environments through `SwapEnvironmentCNAMEs`.
+//! prefix that passes between two environments through `SwapEnvironmentCNAMEs` —
+//! which exchanges the names and RELEASES both reservations.
+//!
 //! What each value's own FORM is holds in `fully_qualified_cname_form.rs` and
 //! `published_environment_name.rs`; this suite is about the two reads AGREEING.
 
-use crate::lifecycle::{wait_for_status, Emulator, SOLUTION_STACK, TEST_REGION};
+use crate::lifecycle::{
+    assert_published_cname, assert_reserved_cname, wait_for_status, Emulator, SOLUTION_STACK,
+    TEST_REGION,
+};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
@@ -63,6 +67,15 @@ const ROWS: &[Row] = &[
         region: "eu-central-1",
     },
 ];
+
+/// The status this emulator answers a request it serves an environment at whose
+/// environment runs no application: the status a proxy answers for a request it has
+/// no upstream for (`src/service/environment_plane.rs`, `NO_APPLICATION_STATUS`).
+const NO_APPLICATION_STATUS: u16 = 502;
+
+/// And the status a name no live environment of this store carries is answered with
+/// (same module, `NOT_SERVED_STATUS`).
+const NOT_SERVED_STATUS: u16 = 404;
 
 /// The `FullyQualifiedCNAME` `CheckDNSAvailability` reports for `prefix` in
 /// `region`, beside the `Available` it reports with it.
@@ -108,20 +121,11 @@ async fn published_cname(emulator: &Emulator, case: &str, region: &str, environm
         .to_string()
 }
 
-/// The CNAME PREFIX a published value carries, beside the Region it names: the
-/// leading labels of the name a prefix reserves, or the plane path of the address
-/// the environment holding it publishes — the documented route back to the prefix a
-/// client hands to `CheckDNSAvailability`, read the one way the service reads it
-/// back.
-fn prefix_of(case: &str, published: &str) -> (String, String) {
-    let (region, prefix) =
-        eb::state::environment_address_parts(published).unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: expected a published value that names a prefix in a Region, got \
-                 {published:?}"
-            )
-        });
-    (region.to_string(), prefix.to_string())
+/// What a request STATING the host `host` is answered with: a client that resolved
+/// that name to this emulator itself, carrying nothing but the name to say which
+/// environment the request is for.
+async fn answered_at(emulator: &Emulator, host: &str) -> u16 {
+    emulator.get_url(&format!("http://{host}/")).await.status
 }
 
 /// Create the fixture application.
@@ -137,9 +141,19 @@ async fn application(emulator: &Emulator, case: &str, region: &str) {
     );
 }
 
+/// The NAME the CNAME prefix `prefix` forms in `region`, as every suite spells it.
+fn name_of(region: &str, prefix: &str) -> String {
+    format!(
+        "{}.{region}.{}",
+        service_common::data_plane_addressing::dns_label(prefix),
+        crate::lifecycle::CNAME_ZONE
+    )
+}
+
 /// RULE: the name `CheckDNSAvailability` reports for a prefix is the name the
-/// environment holding that prefix publishes — before that environment exists,
-/// and again once it has been terminated and the prefix is free.
+/// environment taking that prefix is served at, and that environment publishes the
+/// address this emulator answers that name at — before the environment exists, and
+/// again once it has been terminated and the prefix is free.
 #[tokio::test]
 async fn one_prefix_names_one_cname_in_both_reads() {
     let emulator = Emulator::new();
@@ -180,41 +194,50 @@ async fn one_prefix_names_one_cname_in_both_reads() {
             row.case, launched.status, launched.body
         );
         let cname = launched.expect("CNAME", row.case).to_string();
+        let environment_id = launched.expect("EnvironmentId", row.case).to_string();
         // The launch the clock owes is waited out before the environment is
         // acted on: an environment still in its initial launch takes no action.
         wait_for_status_in(&emulator, row, eb::state::STATUS_READY).await;
 
-        // The launching call, every later read and the report made before the
-        // launch all name the SAME hostname.
+        // The launching call and every later read name the SAME address.
         assert_eq!(
             published_cname(&emulator, row.case, row.region, row.environment).await,
             cname,
-            "case {:?}: every read of the environment reports the name it holds",
+            "case {:?}: every read of the environment reports the address it is reached at",
             row.case
         );
+
+        // The prefix this environment RESERVES, and the one name it forms.
+        let prefix = emulator
+            .reserved_prefix(&environment_id)
+            .unwrap_or_else(|| panic!("case {:?}: expected the launch to reserve a prefix", row.case));
+        let name = name_of(row.region, &prefix);
+        assert_reserved_cname(row.case, &name, row.region, &prefix);
         if let Some(before) = before.as_deref() {
             assert_eq!(
-                prefix_of(row.case, before),
-                prefix_of(row.case, &cname),
-                "case {:?}: the prefix the report said would be reserved is the prefix the \
-                 environment that took it publishes an address for",
+                before, name,
+                "case {:?}: the name the prefix was reported to reserve is the name the \
+                 environment that took it is served at",
                 row.case
             );
         }
-
-        // The prefix the published address carries is the one a client recovers
-        // from it, and asking about it now says the environment holds it.
-        let (region, prefix) = prefix_of(row.case, &cname);
+        // And the two reads AGREE about where that name's traffic goes: the
+        // address the environment publishes is the one this emulator answers that
+        // prefix at, and a client stating the name is served that environment.
+        assert_published_cname(row.case, &cname, row.region, &prefix);
         assert_eq!(
-            region,
-            row.region,
-            "case {:?}: the published value names the Region the environment was launched in",
+            answered_at(&emulator, &name).await,
+            NO_APPLICATION_STATUS,
+            "case {:?}: a request stating {name:?} must be answered for the environment taking \
+             that prefix",
             row.case
         );
+
+        // Asking about the prefix now says this environment reserves it.
         let (available, named) = checked(&emulator, row.case, row.region, &prefix).await;
         assert_eq!(
             available, "false",
-            "case {:?}: the launched environment holds {prefix}, got {available}",
+            "case {:?}: the launched environment reserves {prefix}, got {available}",
             row.case
         );
         assert_eq!(
@@ -224,8 +247,8 @@ async fn one_prefix_names_one_cname_in_both_reads() {
             row.case
         );
 
-        // And once the environment is gone the prefix is free again, and the
-        // name it reserves is the name it reserved all along.
+        // And once the environment is gone the prefix is free again, the name it
+        // reserves is the same name as before, and nothing is served there.
         let terminated = emulator
             .call_in_region(
                 row.region,
@@ -245,26 +268,18 @@ async fn one_prefix_names_one_cname_in_both_reads() {
             "case {:?}: the terminated environment freed {prefix}, got {freed}",
             row.case
         );
-        let named = named.unwrap_or_else(|| {
-            panic!(
-                "case {:?}: a free prefix names the CNAME it would reserve",
-                row.case
-            )
-        });
         assert_eq!(
-            prefix_of(row.case, &named),
-            (region, prefix),
-            "case {:?}: the freed prefix reserves the name of that very prefix in that Region",
+            named.as_deref(),
+            Some(name.as_str()),
+            "case {:?}: the freed prefix reserves the same name it did before",
             row.case
         );
-        if let Some(before) = before.as_deref() {
-            assert_eq!(
-                named, before,
-                "case {:?}: the name a prefix reserves is the same name before and after an \
-                 environment held it",
-                row.case
-            );
-        }
+        assert_eq!(
+            answered_at(&emulator, &name).await,
+            NOT_SERVED_STATUS,
+            "case {:?}: a name no live environment carries must be served nothing",
+            row.case
+        );
     }
 }
 
@@ -302,10 +317,11 @@ async fn wait_for_status_in(emulator: &Emulator, row: &Row, expected: &str) {
     }
 }
 
-/// RULE: the name follows the PREFIX and not the environment, so after a
-/// `SwapEnvironmentCNAMEs` each environment publishes the name of the prefix it
-/// now holds — and `CheckDNSAvailability` reports each of those prefixes taken,
-/// by the environment answering at it.
+/// RULE: the address follows the NAME and not the environment, so after a
+/// `SwapEnvironmentCNAMEs` each environment publishes the address the other was
+/// reached at — and neither prefix's reservation travels with the name, so both
+/// prefixes report available while each name goes on being served by whichever
+/// environment carries it now.
 #[tokio::test]
 async fn a_swapped_prefix_is_published_by_the_environment_holding_it() {
     let case = "a swapped prefix";
@@ -335,7 +351,9 @@ async fn a_swapped_prefix_is_published_by_the_environment_holding_it() {
              body {}",
             launched.status, launched.body
         );
-        published.push(launched.expect("CNAME", case).to_string());
+        let cname = launched.expect("CNAME", case).to_string();
+        assert_published_cname(case, &cname, TEST_REGION, prefix);
+        published.push(cname);
         wait_for_status(&emulator, case, environment, eb::state::STATUS_READY).await;
     }
 
@@ -354,25 +372,32 @@ async fn a_swapped_prefix_is_published_by_the_environment_holding_it() {
         swapped.status, swapped.body
     );
 
-    // Each environment now publishes the address of the name the other held, and
-    // the prefix in each of those is still reported as taken.
-    for (at, (environment, _)) in environments.iter().enumerate() {
+    // Each environment now publishes the address the other was reached at, and
+    // each name is served by the environment carrying it now.
+    for (at, (environment, prefix)) in environments.iter().enumerate() {
         let now_held = published_cname(&emulator, case, TEST_REGION, environment).await;
         let was_the_others = published[1 - at].clone();
         assert_eq!(
             now_held, was_the_others,
-            "case {case:?}: the swap gives {environment} the name the other environment held"
+            "case {case:?}: the swap gives {environment} the address the other was reached at"
         );
-        let (_, prefix) = prefix_of(case, &now_held);
-        let (available, named) = checked(&emulator, case, TEST_REGION, &prefix).await;
+        // Neither prefix's RESERVATION travelled with the name: the swap released
+        // both, so both report available while the names go on being served.
+        let (available, named) = checked(&emulator, case, TEST_REGION, prefix).await;
         assert_eq!(
-            available, "false",
-            "case {case:?}: {environment} answers at {prefix}, so it is not available, got \
-             {available}"
+            available, "true",
+            "case {case:?}: the swap released {prefix}, got {available}"
+        );
+        let name = name_of(TEST_REGION, prefix);
+        assert_eq!(
+            named.as_deref(),
+            Some(name.as_str()),
+            "case {case:?}: a released prefix reserves the name it forms, got {named:?}"
         );
         assert_eq!(
-            named, None,
-            "case {case:?}: a prefix that is not available reserves no name, got {named:?}"
+            answered_at(&emulator, &name).await,
+            NO_APPLICATION_STATUS,
+            "case {case:?}: {name:?} must still be served by the environment carrying it"
         );
     }
 }

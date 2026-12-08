@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SwapEnvironmentCNAMEs
-//! Implemented: exchanges the stored `CNAME` of the two environments the request names,
-//! so the hold on each name travels with the name it moves, and answers with this
+//! Implemented: exchanges the NAME the two environments the request names carry,
+//! and with it the address this emulator answers that name's traffic at, so the
+//! other environment's application answers at the address a client holds; neither
+//! prefix RESERVATION travels, so the swap releases both. Answers with this
 //! operation's empty result. This is
 //! the ONLY file to touch for this operation.
 //!
@@ -235,11 +237,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .environments
                 .get_mut(environment_id)
                 .expect("resolved from the store above");
-            // The HOLD on a name travels with the name: each side takes over the
-            // address the other answered at, so the exchange leaves each of the
-            // two names held by exactly one of the two environments and frees
-            // neither of them. Nothing but a termination releases a hold.
+            // Each side takes over the NAME the other carried, and with it the
+            // address this emulator answers that name's traffic at (composed over
+            // the name, [`crate::state::Environment::published_cname`]): a client
+            // holding either address goes on reaching the name it dialled, which
+            // is now served by the other environment's application — the whole
+            // point of the operation.
             environment.cname = hold;
+            // The names move WITHOUT either prefix's RESERVATION: neither
+            // environment carries the prefix its own launch took any more, so
+            // both prefixes are available to a later launch and
+            // `CheckDNSAvailability` reports both as available
+            // ([`crate::state::environment_holding_cname_prefix`]). A prefix no
+            // swap moved stays reserved by the environment that took it.
+            environment.reserved_cname_prefix = None;
             environment.date_updated = at;
         }
 
@@ -299,10 +310,14 @@ fn resolve(
         })
 }
 
-/// What the stored environment `environment_id` hands over — the address it
-/// answers at ([`crate::state::Environment::cname`]), which carries the hold on
-/// that name with it — if that environment
-/// can take part in a swap.
+/// What the stored environment `environment_id` hands over — the NAME it carries
+/// ([`crate::state::Environment::cname`]), and with it the address this emulator
+/// answers that name's traffic at, which is composed over the name
+/// ([`crate::state::Environment::published_cname`]) — if that environment can take
+/// part in a swap.
+///
+/// What does NOT travel with it is the prefix RESERVATION, which the swap releases
+/// on both sides.
 ///
 /// "Ready: Environment is available to have an action performed on it, such as
 /// update or terminate" — an environment still launching, shutting down or

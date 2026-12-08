@@ -3,11 +3,11 @@
 //! `SwapEnvironmentCNAMEs`, driven end to end over the service's awsQuery HTTP
 //! surface with the shared harness in `crate::harness`.
 //!
-//! The rule under test: the operation exchanges the `CNAME` of the two stored
-//! environments the request selects — either side selected by `EnvironmentId`,
-//! by `EnvironmentName` or by both — and changes nothing else; it refuses with
-//! `MissingRequiredParameter` when a side is unnamed or the two sides are named
-//! by different members, and with `InvalidParameterValue` when a selector
+//! The rule under test: the operation exchanges the published `CNAME` of the two
+//! stored environments the request selects — either side selected by
+//! `EnvironmentId`, by `EnvironmentName` or by both — and changes nothing else; it
+//! refuses with `MissingRequiredParameter` when a side is unnamed or the two sides
+//! are named by different members, and with `InvalidParameterValue` when a selector
 //! matches no stored environment or matches one that is not `Ready`.
 //!
 //! Every assertion goes through `DescribeEnvironments`, so a swap that answers
@@ -201,7 +201,7 @@ async fn the_two_selected_environments_exchange_their_cnames() {
 
         let source_before = stored_cname(&emulator, &source_id, &case).await;
         let destination_before = stored_cname(&emulator, &destination_id, &case).await;
-        // Both CNAMEs are this service's own published form, so the swap is
+        // Both values are addresses this emulator answers on, so the swap is
         // asserted against values the emulator derived rather than values typed
         // here.
         for (label, cname, prefix) in [

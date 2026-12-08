@@ -6,7 +6,8 @@
 //! RULE: a launch resolves the CNAME its prefix forms — the `CNAMEPrefix` the
 //! request stated, or the one generated from the environment's own name for a
 //! request that stated none — in the call that accepts it, so the
-//! `EnvironmentDescription` that call answers with CARRIES that `CNAME`
+//! `EnvironmentDescription` that call answers with CARRIES the address this
+//! emulator answers that name's traffic at
 //! (`EnvironmentDescription$CNAME`, "the URL to the CNAME for this environment",
 //! target `DNSCname` @length 1..255) and every later read of the environment
 //! reports the same value. One name is held by one live environment, so the prefix
@@ -210,21 +211,6 @@ async fn the_launching_call_answers_with_the_cname_its_prefix_formed() {
         let prefix = row.held_prefix();
         assert_published_cname(case, &cname, row.region, &prefix);
 
-        // The prefix reads back out of the published value, which is what a
-        // client recovers the name it was granted from.
-        let carried = eb::state::environment_address_parts(&cname).unwrap_or_else(|| {
-            panic!("case {case:?}: expected the published value to name a prefix, got {cname:?}")
-        });
-        assert_eq!(
-            carried,
-            (
-                row.region,
-                service_common::data_plane_addressing::dns_label(&prefix).as_str()
-            ),
-            "case {case:?}: the published CNAME must name this prefix in this Region, got \
-             {cname:?}"
-        );
-
         // A read of the environment while it is still launching reports the same
         // value the launch answered with.
         assert_eq!(
@@ -287,15 +273,10 @@ async fn the_cname_the_launch_published_is_the_name_it_holds() {
         )
         .await;
         let cname = created.expect("CNAME", case).to_string();
-        // The prefix a client recovers from the published value is the one the
-        // check reports on, and it is taken from this call onwards — the launch
-        // is not waited for.
-        let prefix = eb::state::environment_address_parts(&cname)
-            .unwrap_or_else(|| {
-                panic!("case {case:?}: expected the published value to name a prefix, got {cname:?}")
-            })
-            .1
-            .to_string();
+        assert_published_cname(case, &cname, row.region, &row.held_prefix());
+        // The prefix the launch TOOK is the one the check reports on, and it is
+        // taken from this call onwards — the launch is not waited for.
+        let prefix = service_common::data_plane_addressing::dns_label(&row.held_prefix());
         let checked = ok_in(
             &emulator,
             case,

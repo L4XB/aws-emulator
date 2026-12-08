@@ -140,13 +140,12 @@ fn published_value(case: &str, member: &str, value: &str) {
     );
 }
 
-/// The whole HTTP/1.1 answer a client gets for the published host `host`, named
-/// for the `member` that published it.
+/// The whole HTTP/1.1 answer a client gets for the published address `address`,
+/// named for the `member` that published it.
 ///
 /// One dial for the whole target: `published_environment_name::dialled` opens the
-/// connection to the socket this emulator serves the environment plane on and
-/// states the published host, which is what a client whose resolver points that
-/// host here does, so nothing but the published value decides which environment
+/// connection to the published address itself, which is all a client that read the
+/// member has, so nothing but the published value decides which environment
 /// answers; [`published_value`] is what holds that value to the form the member
 /// publishes.
 async fn answer_at(emulator: &Emulator, case: &str, member: &str, host: &str) -> String {
@@ -267,7 +266,11 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
             "case {case:?}: the launched environment holds that prefix, got body {}",
             checked.body
         );
-        let reported_name = format!("{prefix}.{}.{PUBLISHED_CNAME_ZONE}", row.region);
+        let reported_name = format!(
+            "{}.{}.{PUBLISHED_CNAME_ZONE}",
+            service_common::data_plane_addressing::dns_label(&prefix),
+            row.region
+        );
         assert_ne!(
             cname, reported_name,
             "case {case:?}: the value a client dials is an address this emulator answers on, not \

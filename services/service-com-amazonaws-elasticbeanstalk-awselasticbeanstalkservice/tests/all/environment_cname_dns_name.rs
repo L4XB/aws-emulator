@@ -5,12 +5,12 @@
 //!
 //! The rule under test: `EnvironmentDescription$CNAME` ("the URL to the CNAME for
 //! this environment", target `DNSCname` @length 1..255, from
-//! `smithy_query(query="operation", operation="DescribeEnvironments")`) names
-//! EXACTLY the CNAME prefix the environment holds — the one the launch supplied,
-//! or, for a launch that supplied none, the environment's own NAME, with no
-//! further generated segment of its own. That prefix is the documented route back
-//! to the environment: a client reads it out of the published value, hands it to
-//! `CheckDNSAvailability` ("the fully qualified CNAME to reserve when
+//! `smithy_query(query="operation", operation="DescribeEnvironments")`) is the
+//! address this emulator answers the name EXACTLY the CNAME prefix the environment
+//! holds forms at — the prefix the launch supplied, or, for a launch that supplied
+//! none, the environment's own NAME, with no further generated segment of its own.
+//! That prefix is the documented route back to the environment: a client hands it
+//! to `CheckDNSAvailability` ("the fully qualified CNAME to reserve when
 //! CreateEnvironment is called with the provided prefix") and is told the name is
 //! taken, and the DNS name that prefix forms in the environment's Region —
 //! `<prefix>.<region>.elasticbeanstalk.com` — is a name this emulator serves that
@@ -228,26 +228,15 @@ async fn the_published_cname_names_the_prefix_the_environment_holds() {
         );
         assert_published_cname(case, &cname, row.region, &prefix);
 
-        // And what it NAMES: exactly that prefix, read back the one way this
-        // service reads a published value, with nothing appended to it.
-        let (named_region, named_prefix) =
-            eb::state::environment_address_parts(&cname).unwrap_or_else(|| {
-                panic!("case {case:?}: expected the published value to name a prefix, got {cname:?}")
-            });
-        assert_eq!(
-            (named_region, named_prefix),
-            (row.region, label.as_str()),
-            "case {case:?}: the published value must name this prefix in this Region, got \
-             {cname:?}"
-        );
-
-        // The documented route back: the prefix is one `CheckDNSAvailability`
-        // accepts, and this environment holds it, so the report says the name is
-        // not available and reserves none for this caller.
+        // The documented route back: the prefix this environment holds is one
+        // `CheckDNSAvailability` accepts, and this environment reserves it, so
+        // the report says the name is not available and reserves none for this
+        // caller.
+        let named_prefix = label.as_str();
         assert!(
             named_prefix.chars().count() >= SHORTEST_PREFIX.len()
                 && eb::state::is_legal_cname_prefix(named_prefix),
-            "case {case:?}: expected a usable CNAME prefix to recover, got {named_prefix:?}"
+            "case {case:?}: expected a usable CNAME prefix, got {named_prefix:?}"
         );
         let checked = ok_in(
             &emulator,
@@ -359,33 +348,46 @@ async fn a_generated_prefix_another_environment_holds_is_not_taken_twice() {
     .await;
     wait_for_status(&emulator, case, contested, eb::state::STATUS_READY).await;
     let generated = published_cname(&emulator, case, TEST_REGION, contested).await;
-    let (_region, generated_prefix) = eb::state::environment_address_parts(&generated)
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: expected the second launch to name a prefix, got {generated:?}")
-        });
+    let generated_id = ok_in(
+        &emulator,
+        case,
+        TEST_REGION,
+        "DescribeEnvironments",
+        &[("EnvironmentNames.member.1", contested)],
+    )
+    .await
+    .expect("Environments/member/EnvironmentId", case)
+    .to_string();
+    let generated_prefix = emulator
+        .reserved_prefix(&generated_id)
+        .unwrap_or_else(|| panic!("case {case:?}: expected the second launch to reserve a prefix"));
     assert_ne!(
         generated_prefix, contested,
         "case {case:?}: the prefix another environment holds must not be taken twice, got \
-         {generated:?}"
+         {generated_prefix:?}"
     );
     assert_eq!(
         published_cname(&emulator, case, TEST_REGION, "cname-prefix-holder").await,
         held,
         "case {case:?}: the holder's own value must stay where it was"
     );
-    // Both prefixes are held, each by the environment that took it, and each is
-    // answered for that environment.
-    for (which, value) in [("the holder", &held), ("the second launch", &generated)] {
-        let (_region, prefix) =
-            eb::state::environment_address_parts(value).unwrap_or_else(|| {
-                panic!("case {case:?}: expected {which} to name a prefix, got {value:?}")
-            });
+    assert_ne!(
+        generated, held,
+        "case {case:?}: two environments must not publish one address, got {generated:?}"
+    );
+    // Both prefixes are reserved, each by the environment that took it, and each
+    // is answered for that environment.
+    for (which, prefix) in [
+        ("the holder", contested.to_string()),
+        ("the second launch", generated_prefix.clone()),
+    ] {
+        let label = service_common::data_plane_addressing::dns_label(&prefix);
         let checked = ok_in(
             &emulator,
             case,
             TEST_REGION,
             "CheckDNSAvailability",
-            &[("CNAMEPrefix", prefix)],
+            &[("CNAMEPrefix", label.as_str())],
         )
         .await;
         assert_eq!(
@@ -394,7 +396,7 @@ async fn a_generated_prefix_another_environment_holds_is_not_taken_twice() {
             "case {case:?}: the prefix {which} holds must not be available, got body {}",
             checked.body
         );
-        let answered = answered_at(&emulator, &format!("{prefix}.{TEST_REGION}.{CNAME_ZONE}")).await;
+        let answered = answered_at(&emulator, &format!("{label}.{TEST_REGION}.{CNAME_ZONE}")).await;
         assert_eq!(
             answered.status, NO_APPLICATION_STATUS,
             "case {case:?}: the name {which}'s prefix forms must be answered for its own \

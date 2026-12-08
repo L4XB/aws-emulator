@@ -167,12 +167,20 @@ async fn a_composition_creates_the_group_and_takes_its_names() {
             described.body
         );
         // … and it is published under the prefix the manifest declared, which it
-        // now HOLDS.
+        // now HOLDS — as the ADDRESS this emulator answers that prefix's traffic
+        // at, the same value `CreateEnvironment` publishes (the composition
+        // launches through the one launch this service performs).
         let cname = described
             .elements_at("Environments/member")
             .first()
             .and_then(|environment| environment.value("CNAME").map(str::to_string))
             .unwrap_or_default();
+        crate::lifecycle::assert_published_cname(
+            case,
+            &cname,
+            crate::lifecycle::TEST_REGION,
+            row.requested_prefix,
+        );
         let (_, published) = eb::state::environment_address_parts(&cname).unwrap_or_else(|| {
             panic!("case {case:?}: expected the published CNAME to name a prefix, got {cname:?}")
         });

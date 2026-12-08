@@ -255,8 +255,11 @@ impl EnvironmentPlaneSocket {
                 // with it.
                 let facts = ::emulator_server::RequestFacts::from_request(&request);
                 Ok::<_, ::std::convert::Infallible>(
-                    ::emulator_server::contain_panics(facts, answer(callback, store, request))
-                        .await,
+                    ::emulator_server::contain_panics(
+                        facts,
+                        answer(callback, store, request),
+                    )
+                    .await,
                 )
             }
         });
@@ -354,6 +357,11 @@ fn forwarded(
     store: &::engine::ServiceState<ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState>,
 ) -> Option<RtRequest> {
     let path = parts.uri.path();
+    let query = parts
+        .uri
+        .query()
+        .map(|query| format!("?{query}"))
+        .unwrap_or_default();
     let stated_host = parts
         .headers
         .get(::http::header::HOST)
@@ -370,13 +378,21 @@ fn forwarded(
     {
         return None;
     }
-    let addressed_to = addressed_to.unwrap_or(SERVICE_ENDPOINT);
-    let query = parts
-        .uri
-        .query()
-        .map(|query| format!("?{query}"))
-        .unwrap_or_default();
+    let addressed_to = addressed_to.unwrap_or(SERVICE_ENDPOINT).to_string();
     let uri = format!("https://{addressed_to}{path}{query}");
+    relayed(parts, body, &addressed_to, &uri)
+}
+
+/// The relayed request itself: `uri`, addressed to `addressed_to`, carrying the
+/// client's own method, headers and body — minus the client's `Host` and its
+/// credential and signing headers (see [`HEADERS_NOT_FORWARDED`]), which are the
+/// connection's and the client's rather than the request's.
+fn relayed(
+    parts: ::http::request::Parts,
+    body: Bytes,
+    addressed_to: &str,
+    uri: &str,
+) -> Option<RtRequest> {
     let mut builder = ::http::Request::builder()
         .method(parts.method.clone())
         .uri(uri)

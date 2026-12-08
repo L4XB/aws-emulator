@@ -28,14 +28,15 @@
 
 use ec2::state::{
     DRY_RUN_OPERATION, DRY_RUN_OPERATION_MESSAGE, DRY_RUN_OPERATION_STATUS,
-    INVALID_PARAMETER_COMBINATION, INVALID_TRAFFIC_MIRROR_FILTER_RULE_ID_NOT_FOUND,
-    TRAFFIC_DIRECTION_EGRESS, TRAFFIC_DIRECTION_INGRESS,
-    TRAFFIC_MIRROR_FILTER_RULE_ALREADY_EXISTS,
+    INVALID_PARAMETER_COMBINATION, INVALID_PARAMETER_VALUE,
+    INVALID_TRAFFIC_MIRROR_FILTER_RULE_ID_NOT_FOUND, TRAFFIC_DIRECTION_EGRESS,
+    TRAFFIC_DIRECTION_INGRESS, TRAFFIC_MIRROR_FILTER_RULE_ALREADY_EXISTS,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{call, error_code, error_message};
+use super::traffic_mirror_filter_rule_cidr_families::CIDR_FAMILY_MISMATCH_MESSAGE;
 use super::wire::{child, child_text, document, param, set_items, Param};
 
 /// The Region every call here is signed for. A Traffic Mirror filter rule's modelled shape
@@ -625,12 +626,8 @@ async fn a_refused_mutation_leaves_the_rule_as_it_was() {
             None,
             vec![param("DestinationCidrBlock", "2001:db8::/64")],
             400,
-            INVALID_PARAMETER_COMBINATION,
-            Some(
-                "DestinationCidrBlock and SourceCidrBlock must both be an IPv4 range or an \
-                 IPv6 range"
-                    .to_string(),
-            ),
+            INVALID_PARAMETER_VALUE,
+            Some(CIDR_FAMILY_MISMATCH_MESSAGE.to_string()),
         ),
         (
             "a probe of a modification that would have worked",

@@ -296,6 +296,36 @@ pub fn require_traffic_mirror_cidr_block<E>(
     )))
 }
 
+/// The two address ranges a Traffic Mirror filter rule would hold read for their ADDRESS
+/// FAMILY, or EC2's `InvalidParameterValue` for a pair that straddles the two families.
+///
+/// "DestinationCidrBlock and SourceCidrBlock must both be an IPv4 range or an IPv6 range"
+/// (`ModifyTrafficMirrorFilterRule`): a rule matches traffic of ONE address family, so the
+/// pair is a fact of the rule rather than of one call, and whichever call would leave the
+/// rule holding blocks of two families is refused. The fault is a single member's VALUE —
+/// the block that does not belong to the rule's family — and not two members that cannot be
+/// sent together, so the class is the parameter-value one, with the sentence EC2 words this
+/// refusal with and no value of the request in it.
+///
+/// The ONE site of that question, so the create and the modify of a rule refuse the same pair
+/// in the same words; which family a block belongs to is the one decision this crate makes
+/// about that ([`super::AddressFamily::of_cidr`]). A pair with a block missing is no pair to
+/// compare, and holds nothing back.
+pub fn require_traffic_mirror_cidr_block_families<E>(
+    destination_cidr_block: Option<&str>,
+    source_cidr_block: Option<&str>,
+) -> Result<(), Scaffolded<E>> {
+    let (Some(destination), Some(source)) = (destination_cidr_block, source_cidr_block) else {
+        return Ok(());
+    };
+    if super::AddressFamily::of_cidr(destination) == super::AddressFamily::of_cidr(source) {
+        return Ok(());
+    }
+    Err(invalid_parameter_value(
+        "SourceCidrBlock and DestinationCidrBlock must both be IPv4 or both be IPv6 CIDR blocks",
+    ))
+}
+
 /// `requested` as the port range a Traffic Mirror rule stores, or the refusal the request
 /// earns: `None` when the request named no range at all, which is a rule over every port.
 ///

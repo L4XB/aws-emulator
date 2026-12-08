@@ -223,6 +223,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let source_cidr_block =
             requested_cidr_block(input.source_cidr_block.as_str(), "sourceCidrBlock")?;
 
+        // "DestinationCidrBlock and SourceCidrBlock must both be an IPv4 range or an IPv6
+        // range" (`ModifyTrafficMirrorFilterRule`): a rule matches traffic of ONE address
+        // family, so that is a fact of the RULE rather than of the call that writes it — a
+        // create that asks for one block of each family is refused the same pair in the same
+        // words as a modification that would leave the rule holding one, through the one site
+        // of that question.
+        state::require_traffic_mirror_cidr_block_families(
+            Some(destination_cidr_block),
+            Some(source_cidr_block),
+        )?;
+
         // "The protocol, for example UDP, to assign to the Traffic Mirror rule. For
         // information about the protocol value, see Protocol Numbers on the Internet Assigned
         // Numbers Authority (IANA) website" (`$Protocol`) — a NUMBER, so a value outside the

@@ -9,8 +9,10 @@
 //! then holds — so the next read of the filter reports exactly what this call answered. A rule
 //! id this account holds no rule for is refused `InvalidTrafficMirrorFilterRuleId.NotFound`, a
 //! number already taken in the direction the rule would sit in is refused
-//! `TrafficMirrorFilterRuleAlreadyExists`, and a property the request both sets and removes is
-//! refused `InvalidParameterCombination`. This is the ONLY file to touch for this operation.
+//! `TrafficMirrorFilterRuleAlreadyExists`, a modification that would leave the rule's source
+//! and destination ranges in different address families is refused `InvalidParameterValue`,
+//! and a property the request both sets and removes is refused
+//! `InvalidParameterCombination`. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -343,20 +345,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "DestinationCidrBlock and SourceCidrBlock must both be an IPv4 range or an IPv6
         // range" (`ModifyTrafficMirrorFilterRule`): a rule matches traffic of ONE address
         // family, so the pair is asked about the RESULT rather than about the request — a
-        // request that assigns one block is answered against the block the rule already holds.
-        // Which family a block belongs to is the one decision this crate makes about that
-        // (`crate::state::AddressFamily::of_cidr`).
-        let family = |block: Option<&str>| {
-            state::AddressFamily::of_cidr(block.unwrap_or_default()).wire_name()
-        };
-        if family(applied.destination_cidr_block.as_deref())
-            != family(applied.source_cidr_block.as_deref())
-        {
-            return Err(state::invalid_parameter_combination(
-                "DestinationCidrBlock and SourceCidrBlock must both be an IPv4 range or an \
-                 IPv6 range",
-            ));
-        }
+        // request that assigns one block is answered against the block the rule already holds —
+        // and it is asked through the one site of that question, which the create of a rule
+        // asks it by too, BEFORE anything is written, so a refused modification leaves the
+        // stored rule exactly as it was.
+        state::require_traffic_mirror_cidr_block_families(
+            applied.destination_cidr_block.as_deref(),
+            applied.source_cidr_block.as_deref(),
+        )?;
 
         // "This number must be unique for each Traffic Mirror rule in a given direction"
         // (`$RuleNumber`): one number in one direction of one filter names one rule, so a

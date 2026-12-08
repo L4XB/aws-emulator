@@ -402,13 +402,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configuration cannot be served is refused for that configuration whatever state
         // the nodes it was addressed to are in, so the caller is told what to correct.
         if let Some(config) = input.notification_config.as_ref() {
-            let arn = non_empty(config.notification_arn.as_deref());
+            let named = non_empty(config.notification_arn.as_deref());
             let asks_for_notifications = config
                 .notification_events
                 .as_deref()
                 .is_some_and(|events| !events.is_empty())
                 || non_empty(config.notification_type.as_deref()).is_some();
-            if arn.is_none() && asks_for_notifications {
+            if named.is_none() && asks_for_notifications {
                 return Err(SendCommandErrorModeled::InvalidNotificationConfig(
                     InvalidNotificationConfig {
                         message: Some(NOTIFICATION_ARN_IS_REQUIRED.to_string()),
@@ -416,10 +416,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            if let Some(arn) = arn.filter(|arn| !SNS_TOPIC.admits(arn)) {
+            // An `ARN` of anything but Amazon Simple Notification Service names no topic to
+            // publish to, so the block configures no notification whatever else it carries.
+            if named.is_some_and(|arn| !SNS_TOPIC.admits(arn)) {
                 return Err(SendCommandErrorModeled::InvalidNotificationConfig(
                     InvalidNotificationConfig {
-                        message: Some(format!("NotificationArn '{arn}' {}", SNS_TOPIC.phrase())),
+                        message: Some(NOTIFICATION_CONFIG_IS_NOT_VALID.to_string()),
                     },
                 )
                 .into());
@@ -483,13 +485,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let requested_version = non_empty(input.document_version.as_deref())
             .unwrap_or(crate::state::DOCUMENT_VERSION_DEFAULT);
         let Some(version) = document.select(requested_version) else {
+            // Refused with the error code ALONE, the way this operation refuses a document name
+            // it cannot resolve: a send's document-resolution refusals carry no `Message`
+            // member at all, unlike the ones it words about a document it DID resolve (a hash
+            // its content does not produce, below).
             return Err(SendCommandErrorModeled::InvalidDocumentVersion(
-                InvalidDocumentVersion {
-                    message: Some(format!(
-                        "Document {} has no version '{requested_version}'",
-                        document.name
-                    )),
-                },
+                InvalidDocumentVersion { message: None },
             )
             .into());
         };
@@ -550,12 +551,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for (position, id) in named.iter().enumerate() {
             if named[..position].contains(id) {
                 // The modelled `DuplicateInstanceId` declares no message member, and the
-                // service does word this refusal with the id that was repeated, so it travels
-                // through the channel that carries such a sentence — the same sentence the
-                // cancel of a command words it with
+                // service does word this refusal, so it travels through the channel that
+                // carries such a sentence. The SEND's sentence is fixed text naming no id
+                // (`crate::state::commands::DUPLICATE_INSTANCE_IDS_NOT_ALLOWED`); the cancel of
+                // a command words the same class with the id that was repeated
                 // (`crate::state::commands::duplicate_instance_id`).
                 return Err(crate::scaffolded::Scaffolded::duplicate_instance_id(
-                    crate::state::commands::duplicate_instance_id(id),
+                    crate::state::commands::DUPLICATE_INSTANCE_IDS_NOT_ALLOWED,
                 ));
             }
         }
@@ -644,6 +646,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 resolved.push(id);
             }
         }
+        // The command is DELIVERED in the order every read REPORTS these invocations in — by
+        // node id, which is how one command's invocations are ordered
+        // (`crate::ops::list_command_invocations`) — so which targets the command's own error
+        // budget stops it reaching is the order a client reads the outcome in rather than the
+        // order the request happened to write its nodes in.
+        resolved.sort();
         let invocations: ::std::collections::BTreeMap<
             String,
             crate::state::commands::CommandInvocationRecord,
@@ -815,6 +823,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // when it reached it — armed below for the instants the clock owes them at
         // (`crate::state::command_deliveries::arm_owed_deliveries`).
         let mut armed: Vec<crate::state::command_deliveries::ArmedDelivery> = Vec::new();
+        // The command's own ERROR BUDGET: "the maximum number of errors allowed without the
+        // command failing. When the command fails one more time beyond the value of MaxErrors,
+        // the systems stops sending the command to additional targets"
+        // (`SendCommandRequest$MaxErrors`). Counted as the deliveries go, so a send that spends
+        // it stops delivering there, and the node whose failure spent it is remembered: the
+        // targets after it in the delivery order are the ones the command was never sent to
+        // ([`crate::state::commands::InvocationOutcome::withheld_at`]).
+        let errors_allowed =
+            crate::state::commands::errors_allowed(&record.max_errors, invocations.len());
+        let mut failures: usize = 0;
+        let mut stopped_after: Option<String> = None;
         for (id, step) in scripts
             .into_iter()
             .take(crate::state::commands::MAX_GUEST_DELIVERIES_PER_SEND)
@@ -906,7 +925,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // (`crate::state::commands::run_finishes_at`): a script that waits is an
                 // invocation that is still running until that wait is out.
                 due_at: crate::state::commands::run_finishes_at(now, run.took),
+                // The agent took the command as this send went through.
+                taken_at: now,
                 delivered: true,
+                // The agent took the command and ran it, so nothing about this node was
+                // withheld.
+                withheld: false,
             };
             // What the plugin wrote is streamed into the log group the send asked for, each
             // of its two streams on its own — delivered with NO guard of this store held,
@@ -923,12 +947,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .await;
             }
             if let Some(invocation) = invocations.get_mut(&id) {
+                // Whether this node's run COUNTS against the command's error budget: "invocation
+                // failures count against the MaxErrors limit of the parent command"
+                // (`CommandInvocation$StatusDetails`), which is the invocation whose step ended
+                // on a non-zero exit code.
+                let failed = outcome.status() == crate::state::commands::INVOCATION_STATUS_FAILED;
                 invocation.delivered(outcome);
-                ran_on.push(id);
+                ran_on.push(id.clone());
+                if failed {
+                    failures += 1;
+                }
+                if failures > errors_allowed {
+                    stopped_after = Some(id);
+                    break;
+                }
             }
         }
         for (id, invocation) in invocations.iter_mut() {
             if ran_on.contains(id) {
+                continue;
+            }
+            // A target the command was never SENT to because its error budget was spent before
+            // the delivery order reached it: "the parent command exceeded its MaxErrors limit and
+            // subsequent command invocations were canceled by the system"
+            // (`CommandInvocation$StatusDetails`). It is not a node the command timed out
+            // reaching — nothing was ever on its way there.
+            if stopped_after.as_ref().is_some_and(|last| id > last) {
+                invocation.delivered(crate::state::commands::InvocationOutcome::withheld_at(
+                    due_at,
+                ));
                 continue;
             }
             invocation.delivered(crate::state::commands::InvocationOutcome {
@@ -940,7 +987,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 errors_end_with_newline: false,
                 response_code: crate::state::commands::NO_RESPONSE_CODE,
                 due_at: undelivered_at,
+                // No agent took this command, so there is no instant it was taken at; the
+                // invocation waits out the send's own delivery timeout.
+                taken_at: undelivered_at,
                 delivered: false,
+                // The command WAS on its way to this node; nothing of it was withheld.
+                withheld: false,
             });
         }
 
@@ -978,6 +1030,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nodes it reached, and a node it could not report for is left as the delivery above
         // left it.
         for (id, run, operating_system, database) in &patch_baseline_runs {
+            // A target the command was never sent to is a target nothing is performed on,
+            // whichever step this document declares for it.
+            if stopped_after.as_ref().is_some_and(|last| id > last) {
+                continue;
+            }
             if !crate::state::patch_runs::perform(
                 &mut store,
                 &region,
@@ -1011,7 +1068,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     errors_end_with_newline: false,
                     response_code: crate::state::commands::SUCCESSFUL_RESPONSE_CODE,
                     due_at: finished_at,
+                    // This service performed the step itself, so it was taken and finished at
+                    // the one instant.
+                    taken_at: finished_at,
                     delivered: true,
+                    // This service performed the step itself, so nothing was withheld.
+                    withheld: false,
                 });
             }
         }
@@ -1053,6 +1115,16 @@ const SNS_TOPIC: ::service_common::arn::Requirement = ::service_common::arn::Req
 /// to enable what it asked for, with nothing of the request in it.
 const NOTIFICATION_ARN_IS_REQUIRED: &str =
     "NotificationArn is a required parameter to enable notification.";
+
+/// How Run Command words a notification configuration whose `NotificationArn` names something
+/// other than a topic of Amazon Simple Notification Service: the sentence the MODELLED error
+/// states for that class, verbatim
+/// (`smithy_query(query="shape",shape="InvalidNotificationConfig")`), which is advice to the
+/// caller rather than a description of the shape — fixed text carrying nothing of the request,
+/// the way the sibling refusal above is worded.
+const NOTIFICATION_CONFIG_IS_NOT_VALID: &str =
+    "One or more configuration items isn't valid. Verify that a valid Amazon Resource Name \
+     (ARN) was provided for an Amazon Simple Notification Service topic.";
 
 /// How Run Command words a send whose `DocumentHash` is not the hash of the document it
 /// resolved: fixed text for that error class, which names neither the document nor the hash.

@@ -252,14 +252,56 @@ pub struct InvocationOutcome {
     pub response_code: i32,
     /// When the invocation's move off `Pending` falls due.
     pub due_at: SystemTime,
+    /// When the node's agent TOOK this command, for an outcome something was delivered for.
+    ///
+    /// What the move off `Pending` is measured from: an invocation the agent has taken and
+    /// whose step has not finished is "In Progress: The command has been sent to the managed
+    /// node but hasn't reached a terminal state" (`CommandInvocation$StatusDetails`), from the
+    /// span this emulator gives that move ([`INVOCATION_COMPLETES_AFTER`]) until the run ends at
+    /// [`Self::due_at`] — so a script that waits is an invocation a client sees RUNNING for as
+    /// long as it waits, instead of one that is `Pending` until it is over.
+    pub taken_at: SystemTime,
     /// Whether a guest took the command at all. `false` for a node nothing could deliver
     /// to — one whose instance this emulator holds no running, booted guest for — whose
     /// invocation times out at the send's own delivery timeout instead of reporting an exit
     /// code no plugin produced.
     pub delivered: bool,
+    /// Whether the SYSTEM withheld this invocation because the command had already spent its
+    /// error budget: "Terminated: The parent command exceeded its MaxErrors limit and
+    /// subsequent command invocations were canceled by the system"
+    /// (`CommandInvocation$StatusDetails`).
+    ///
+    /// Nothing was delivered to such a node and nothing ran on it, so it reports no exit code
+    /// and no plugin output — it is not the node that TIMED OUT either, because the command was
+    /// never on its way there.
+    pub withheld: bool,
 }
 
 impl InvocationOutcome {
+    /// The outcome of a node the system WITHHELD the command from, with the invocation's move
+    /// off `Pending` owed at `due_at`.
+    ///
+    /// "When the command fails one more time beyond the value of `MaxErrors`, the systems stops
+    /// sending the command to additional targets" (`SendCommandRequest$MaxErrors`): a target the
+    /// command was never sent to ran no step, so there is no step to name, no exit code to
+    /// report and nothing written on either stream.
+    #[must_use]
+    pub fn withheld_at(due_at: SystemTime) -> Self {
+        Self {
+            plugin_name: String::new(),
+            output: Vec::new(),
+            errors: Vec::new(),
+            output_ends_with_newline: false,
+            errors_end_with_newline: false,
+            response_code: NO_RESPONSE_CODE,
+            due_at,
+            // Nothing took this command, so nothing is measured from the agent having taken
+            // it: the status is read off `withheld` alone.
+            taken_at: due_at,
+            delivered: false,
+            withheld: true,
+        }
+    }
     /// The `CommandInvocationStatus` this outcome leaves the invocation in: "Success: The
     /// command … was received by the SSM Agent and … returned an exit code of zero",
     /// against "Failed: The command … was not successful on the managed node. For a plugin,
@@ -267,7 +309,13 @@ impl InvocationOutcome {
     /// — and "Delivery Timed Out: The command wasn't delivered to the managed node before
     /// the delivery timeout expired" for one no guest took.
     pub fn status(&self) -> &'static str {
-        if !self.delivered {
+        if self.withheld {
+            // The modelled `CommandInvocationStatus` has no `Terminated` member
+            // (`crate::ops::types::COMMAND_INVOCATION_STATUS_VALUES`), and what the system did
+            // to such an invocation is what the status that IS modelled says: the subsequent
+            // invocations "were canceled by the system".
+            STATUS_CANCELLED
+        } else if !self.delivered {
             INVOCATION_STATUS_TIMED_OUT
         } else if self.response_code == 0 {
             INVOCATION_STATUS_SUCCESS
@@ -278,7 +326,9 @@ impl InvocationOutcome {
 
     /// The detailed status, in the spelling `CommandInvocation$StatusDetails` documents.
     pub fn status_details(&self) -> &'static str {
-        if self.delivered {
+        if self.withheld {
+            STATUS_DETAILS_TERMINATED
+        } else if self.delivered {
             self.status()
         } else {
             DELIVERY_TIMED_OUT_STATUS_DETAILS
@@ -438,6 +488,13 @@ pub const INVOCATION_STATUS_FAILED: &str = "Failed";
 /// detailed status is [`DELIVERY_TIMED_OUT_STATUS_DETAILS`].
 pub const INVOCATION_STATUS_TIMED_OUT: &str = "TimedOut";
 
+/// The `StatusDetails` of an invocation the SYSTEM withheld the command from: "Terminated: The
+/// parent command exceeded its MaxErrors limit and subsequent command invocations were canceled
+/// by the system. This is a terminal state" (`CommandInvocation$StatusDetails`). One of the
+/// detailed statuses a `Status` filter of an invocation listing may name
+/// ([`LIST_COMMAND_INVOCATIONS_STATUS_FILTER_VALUES`]).
+pub const STATUS_DETAILS_TERMINATED: &str = "Terminated";
+
 /// The `CommandInvocationStatus` a cancel is being carried out under: "Cancelling" from
 /// the modelled enum (`crate::ops::types::COMMAND_INVOCATION_STATUS_VALUES`), which a
 /// command carries too (`COMMAND_STATUS_VALUES`) — the cancel has been accepted and the
@@ -464,6 +521,18 @@ pub const CANCEL_SETTLES_AFTER: Duration = INVOCATION_COMPLETES_AFTER;
 /// The command has been sent to at least one managed node but hasn't reached a final state
 /// on all managed nodes" (`Command$StatusDetails`).
 pub const COMMAND_STATUS_IN_PROGRESS: &str = "InProgress";
+
+/// The `CommandInvocationStatus` of one node's copy of a command that is RUNNING: the same
+/// `InProgress` member of the modelled enum
+/// (`crate::ops::types::COMMAND_INVOCATION_STATUS_VALUES`).
+pub const INVOCATION_STATUS_IN_PROGRESS: &str = COMMAND_STATUS_IN_PROGRESS;
+
+/// The `StatusDetails` that status carries, which `CommandInvocation$StatusDetails` spells in
+/// words: "In Progress: The command has been sent to the managed node but hasn't reached a
+/// terminal state". The documented `Status` FILTER values carry no spaces, which is why a
+/// filter value selects an invocation by either reading of its status
+/// ([`CommandInvocationRecord::matches_status_filter`]).
+pub const IN_PROGRESS_STATUS_DETAILS: &str = "In Progress";
 
 /// The `StatusDetails` of a command whose criteria selected no managed node at all: there
 /// was no node for Run Command to send it to, so the command is finished with nothing run.
@@ -515,6 +584,25 @@ pub fn run_finishes_at(taken_at: SystemTime, took: Duration) -> SystemTime {
 /// machine. A node past it is reported as one the command was not delivered to, the same
 /// way a node with no guest to run in is, rather than as one whose script ran.
 pub const MAX_GUEST_DELIVERIES_PER_SEND: usize = 64;
+
+/// How many failed invocations a command whose `MaxErrors` is `max_errors` and which resolved
+/// `targets` nodes may have before delivery STOPS.
+///
+/// "The maximum number of errors allowed without the command failing. When the command fails
+/// one more time beyond the value of `MaxErrors`, the systems stops sending the command to
+/// additional targets" (`SendCommandRequest$MaxErrors`): so the command is still being
+/// delivered while the failures it has seen are within this number, and the targets it had not
+/// reached when one more failed are the ones the system withholds it from
+/// ([`InvocationOutcome::withheld_at`]). A value of `0` therefore stops delivery after the
+/// first failed invocation.
+///
+/// The value names "either an absolute number of errors … or a percentage of the target set",
+/// read by the one reader of such a rate this service has
+/// ([`super::automation::rate_count`]).
+#[must_use]
+pub fn errors_allowed(max_errors: &str, targets: usize) -> usize {
+    super::automation::rate_count(max_errors, targets)
+}
 
 impl CommandInvocationRecord {
     /// The invocation a send creates for `node`: nothing has been delivered to the node
@@ -573,7 +661,8 @@ impl CommandInvocationRecord {
     }
 
     /// Materialise the move the clock owes this invocation at `now`: an invocation whose
-    /// run had finished by then carries the status the plugin's exit code gives it.
+    /// run had finished by then carries the status the plugin's exit code gives it, and one
+    /// whose agent has TAKEN the command and whose run has not finished is in progress.
     pub fn materialize_due(&mut self, now: SystemTime) {
         // A cancelled invocation was terminated before it was completed, so what a step did
         // no longer decides its status: it is being cancelled until the cancel settles and
@@ -588,11 +677,31 @@ impl CommandInvocationRecord {
             self.status_details = status.to_string();
             return;
         }
-        let Some(outcome) = self.outcome.as_ref().filter(|held| now >= held.due_at) else {
+        let Some(outcome) = self.outcome.as_ref() else {
             return;
         };
-        self.status = outcome.status().to_string();
-        self.status_details = outcome.status_details().to_string();
+        if now >= outcome.due_at {
+            self.status = outcome.status().to_string();
+            self.status_details = outcome.status_details().to_string();
+            return;
+        }
+        // The agent has TAKEN the command and the step it is running has not finished:
+        // "In Progress: The command has been sent to the managed node but hasn't reached a
+        // terminal state" (`CommandInvocation$StatusDetails`). The move off `Pending` is the
+        // one the clock owes at the span this emulator gives every such transition
+        // ([`INVOCATION_COMPLETES_AFTER`], measured from the instant the agent took it), so a
+        // caller reading straight after the send still sees the `Pending` the send answered —
+        // and a script that WAITS is an invocation reported as running for as long as its wait
+        // lasts rather than one that is `Pending` until it is over.
+        if outcome.delivered
+            && outcome
+                .taken_at
+                .checked_add(INVOCATION_COMPLETES_AFTER)
+                .is_some_and(|moves_at| now >= moves_at)
+        {
+            self.status = INVOCATION_STATUS_IN_PROGRESS.to_string();
+            self.status_details = IN_PROGRESS_STATUS_DETAILS.to_string();
+        }
     }
 
     /// What the node's agent RAN for this invocation, once the clock has made its move off
@@ -867,7 +976,14 @@ impl CommandRecord {
             // is what the command is doing.
             STATUS_CANCELLING
         } else if terminal < self.target_count() {
-            if terminal == 0 {
+            // "Pending: The command hasn't been sent to any managed nodes" against
+            // "InProgress: The command has been sent to at least one managed node but hasn't
+            // reached a final state on all managed nodes" (`Command$StatusDetails`): a command
+            // one of whose invocations has moved off `Pending` at all — one that is running on
+            // its node, or one that has finished — has been sent somewhere.
+            let running =
+                self.count_invocations(|invocation| invocation.status == INVOCATION_STATUS_IN_PROGRESS);
+            if terminal == 0 && running == 0 {
                 COMMAND_STATUS_PENDING
             } else {
                 COMMAND_STATUS_IN_PROGRESS
@@ -1806,14 +1922,25 @@ pub const NODES_NOT_IN_A_VALID_STATE: &str = "Instances not in a valid state for
 /// How Run Command words a call naming the same managed node more than once.
 ///
 /// `DuplicateInstanceId` states the rule in prose — "you can't specify a managed node ID in
-/// more than one association" — and the service words the refusal with the id that was
-/// repeated, taken from the request. The modelled shape declares no message member, so this
-/// travels through [`crate::scaffolded::Scaffolded::duplicate_instance_id`]; every operation
-/// that resolves a list of node ids words it the same way, because the refusal is about the
-/// repeated id and not about what was being asked of the nodes.
+/// more than one association" — and the CANCEL words the refusal with the id that was
+/// repeated, taken from the request (recorded behaviour, corpus `simparity-wire-aws-v1`,
+/// fixture `ssm-cancel-command-repeated-instance-id-refused` step `task#2`). The modelled
+/// shape declares no message member, so this travels through
+/// [`crate::scaffolded::Scaffolded::duplicate_instance_id`].
+///
+/// The SEND words the same refusal with fixed text and no id at all
+/// ([`DUPLICATE_INSTANCE_IDS_NOT_ALLOWED`]): each operation is worded the way the service
+/// words it for that operation.
 pub fn duplicate_instance_id(instance_id: &str) -> String {
     format!("Duplicate instanceIds {instance_id} not allowed.")
 }
+
+/// How Run Command words a SEND naming the same managed node more than once: fixed text for
+/// that error class, which names neither the id that was repeated nor how often it was named.
+///
+/// The sibling of [`duplicate_instance_id`], which is the sentence the CANCEL of a command
+/// carries for the same `DuplicateInstanceId` class.
+pub const DUPLICATE_INSTANCE_IDS_NOT_ALLOWED: &str = "Duplicate instanceIds not allowed.";
 
 /// How Run Command words a call naming a command id its endpoint holds no command for.
 ///

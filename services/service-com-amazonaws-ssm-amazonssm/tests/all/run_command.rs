@@ -868,7 +868,10 @@ async fn a_document_the_region_holds_none_of_or_a_version_it_lacks_is_refused() 
         (
             "a version the document doesn't carry",
             json!({"DocumentName": AGENT, "DocumentVersion": "7", "InstanceIds": [LINUX]}),
-            Some(("InvalidDocumentVersion", true)),
+            // Refused with the error code ALONE, the way this operation refuses a document
+            // name it resolves nothing for: a send's document-resolution refusals carry no
+            // message member (`tests/all/send_command_refusal_messages.rs`).
+            Some(("InvalidDocumentVersion", false)),
         ),
         (
             "the Sha256 hash of the document's own content",

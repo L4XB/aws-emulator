@@ -90,6 +90,11 @@
 //!   `brush-parser` reads one with), whose operators, precedence and integer semantics are the
 //!   ones this language has at its own default scale ("scale … initial value … 0"), and whose
 //!   variables are the ones the input itself assigns.
+//! * `rev` — "reverse lines characterwise": each line of its input written with its characters
+//!   in the opposite order, one output line per input line. From util-linux's `rev(1)` rather
+//!   than coreutils, which is what an image's own `rev` is; the PLAIN form alone, since every
+//!   option it takes (`-z`, and the ones that write its version or its usage instead of reading
+//!   anything) asks for something other than that computation.
 //! * `sed [-n] [-E] [-e SCRIPT] SCRIPT` — "a stream editor … used to perform basic text
 //!   transformations on an input stream": each line of its input as the script's commands leave
 //!   it. Which commands those are, which addresses select them and what a substitution's
@@ -171,6 +176,7 @@ pub const TEXT_FILTER_COMMANDS: &[&str] = &[
     CALCULATOR_COMMAND,
     DUMP_COMMAND,
     EDITOR_COMMAND,
+    REVERSE_COMMAND,
 ];
 
 /// The utility of [`TEXT_FILTER_COMMANDS`] that EDITS each line of its input — the stream
@@ -212,6 +218,11 @@ const TRANSLATE_COMMAND: &str = "tr";
 /// The utility of [`TEXT_FILTER_COMMANDS`] whose STATUS is the selection it made, which is
 /// the one a program's `if` branches on.
 const GREP_COMMAND: &str = "grep";
+
+/// The utility of [`TEXT_FILTER_COMMANDS`] that writes each line of its input BACKWARDS: "rev —
+/// reverse lines characterwise" (util-linux). What a pipeline reaches for where the end of each
+/// line is what it needs to read first.
+const REVERSE_COMMAND: &str = "rev";
 
 /// Which count a `wc` invocation asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -383,6 +394,8 @@ enum Work {
     Calculate,
     /// `od`, writing the bytes of its input as numbers.
     Dump(DumpWork),
+    /// `rev`, writing each line of its input with its characters in the opposite order.
+    Reverse,
     /// `sed`, writing each line of its input as the script's commands leave it.
     Edit(super::posix_shell_stream_editor::Script),
 }
@@ -587,6 +600,14 @@ impl Filter {
                 Work::Calculate
             }
             DUMP_COMMAND => Work::Dump(dump_work(&options)?),
+            // `rev` computes one thing — each line backwards — and every option it takes asks
+            // for something else, so the plain form is the one performed.
+            REVERSE_COMMAND => {
+                if !options.is_empty() {
+                    return None;
+                }
+                Work::Reverse
+            }
             // The message-digest utilities, which differ only in the algorithm each is named
             // for. Every one of them is performed in the ONE form whose output follows from its
             // input alone: the plain digest of what it read. An invocation carrying an option —
@@ -642,6 +663,7 @@ impl Filter {
             Work::Paste(work) => Selection::wrote(pasted(work, input)),
             Work::Calculate => Selection::wrote(calculated(label, input)?),
             Work::Dump(work) => Selection::wrote(dumped(*work, input.as_bytes())),
+            Work::Reverse => Selection::wrote(reversed_lines(input)),
             Work::Edit(script) => Selection::wrote(script.performed(input)?),
         })
     }
@@ -2030,6 +2052,30 @@ fn uniq_lines(work: UniqWork, input: &str) -> String {
     written
 }
 
+/// Each line of `input` with its CHARACTERS in the opposite order — "reverse lines
+/// characterwise" — one output line per input line.
+///
+/// Reversed by character rather than by byte, because what the utility reverses is the text's
+/// characters: a line whose characters are outside the ASCII range reads back as those same
+/// characters in the opposite order.
+///
+/// A last line its input never TERMINATED is written unterminated too: the utility writes back
+/// the line it was given, and a stage fed by one that wrote no closing newline
+/// (`tr -d '\n'`, `printf`) has none to write.
+fn reversed_lines(input: &str) -> String {
+    let terminated = input.ends_with('\n');
+    let lines = lines_of(input);
+    let last = lines.len().saturating_sub(1);
+    let mut written = String::new();
+    for (at, line) in lines.iter().enumerate() {
+        written.extend(line.chars().rev());
+        if at < last || terminated {
+            written.push('\n');
+        }
+    }
+    written
+}
+
 /// Whether `uniq` reads `left` and `right` as the same line: the same characters, folded
 /// where `-i` ("ignore differences in case when comparing") folds them.
 fn uniq_equal(work: UniqWork, left: &str, right: &str) -> bool {
@@ -2384,6 +2430,113 @@ mod tests {
                     Some(Work::Digest(_))
                 ),
                 "case {name:?}: expected a digest invocation to be read, got {read:?}"
+            );
+        }
+    }
+
+    /// RULE: `rev` writes each line of its ONE input with that line's characters in the
+    /// opposite order — "reverse lines characterwise" (util-linux `rev(1)`) — one output line
+    /// per input line, writing back the line TERMINATOR its input gave it, and performs no
+    /// invocation that asks for anything else.
+    ///
+    /// The rows differ along what the rule generalises over: how many lines the input holds,
+    /// which characters they hold, whether a line is empty, whether the input ends with a
+    /// newline, whether it was read from a file or from standard input, and whether reversing
+    /// it twice is the input again.
+    #[test]
+    fn the_reversing_filter_writes_each_line_backwards() {
+        // (case, the arguments, the label, the input, what it writes)
+        let rows: Vec<(&str, Vec<String>, &str, &str, &str)> = vec![
+            (
+                "one line of standard input",
+                words(&[]),
+                STANDARD_INPUT_LABEL,
+                "abcdef\n",
+                "fedcba\n",
+            ),
+            (
+                "several lines, each reversed on its own",
+                words(&[]),
+                STANDARD_INPUT_LABEL,
+                "abc\nde\nf\n",
+                "cba\ned\nf\n",
+            ),
+            (
+                "a last line the input never ended",
+                words(&[]),
+                STANDARD_INPUT_LABEL,
+                "abc",
+                "cba",
+            ),
+            (
+                "a last line the input never ended, after one it did",
+                words(&[]),
+                STANDARD_INPUT_LABEL,
+                "ab\ncd",
+                "ba\ndc",
+            ),
+            (
+                "an empty line between two others",
+                words(&[]),
+                STANDARD_INPUT_LABEL,
+                "ab\n\ncd\n",
+                "ba\n\ndc\n",
+            ),
+            (
+                "no input at all",
+                words(&[]),
+                STANDARD_INPUT_LABEL,
+                "",
+                "",
+            ),
+            (
+                "characters outside the ASCII range, reversed as characters",
+                words(&[]),
+                STANDARD_INPUT_LABEL,
+                "héllo\n",
+                "olléh\n",
+            ),
+            (
+                "a line of digits read from a file operand",
+                words(&["values.txt"]),
+                "values.txt",
+                "12345\n",
+                "54321\n",
+            ),
+        ];
+        for (case, arguments, label, input, expected) in rows {
+            let filter = Filter::read(REVERSE_COMMAND, &arguments)
+                .unwrap_or_else(|| panic!("case {case:?}: the invocation must be read"));
+            let performed = filter
+                .perform(label, input)
+                .unwrap_or_else(|_| panic!("case {case:?}: the utility must compute over it"));
+            assert_eq!(
+                performed.written, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                performed.written
+            );
+            // Reversing what it wrote is the input again, line by line: the computation is its
+            // own inverse over the lines it writes.
+            let twice = filter
+                .perform(label, &performed.written)
+                .unwrap_or_else(|_| panic!("case {case:?}: the utility must compute over it"));
+            let lines = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
+            assert_eq!(
+                lines(&twice.written),
+                lines(input),
+                "case {case:?}: expected reversing twice to give the input's lines, got {:?}",
+                twice.written
+            );
+        }
+
+        // An invocation asking for anything other than that computation is not one this module
+        // performs: `rev`'s own options write its version or its usage, or end its lines with a
+        // zero byte, none of which is each line backwards.
+        for arguments in [words(&["-z"]), words(&["-V"]), words(&["--help"])] {
+            let read = Filter::read(REVERSE_COMMAND, &arguments);
+            assert!(
+                read.is_none(),
+                "case {arguments:?}: expected no filter to be read, got {read:?}"
             );
         }
     }

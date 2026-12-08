@@ -369,9 +369,10 @@ async fn a_command_that_resolved_no_node_settles_with_nothing_but_the_clock_runn
     );
 }
 
-/// RULE 2: a refusal naming the same managed node twice states which id was repeated — the
-/// same sentence in every operation that resolves a list of node ids, whatever the shape of
-/// the repetition.
+/// RULE 2: a refusal naming the same managed node twice states it in the sentence the service
+/// words that class with on the operation that was called — the CANCEL of a command naming the
+/// id that was repeated, whatever the shape of the repetition (the SEND's own fixed sentence is
+/// tabled in `tests/all/send_command_refusal_messages.rs`).
 #[tokio::test]
 async fn a_repeated_node_id_is_refused_naming_the_id_that_was_repeated() {
     let (router, engine) = service();
@@ -414,18 +415,6 @@ async fn a_repeated_node_id_is_refused_naming_the_id_that_was_repeated() {
             "CancelCommand",
             json!({"CommandId": command_id, "InstanceIds": [UNREGISTERED, UNREGISTERED]}),
             UNREGISTERED,
-        ),
-        (
-            "a send naming one node twice",
-            "SendCommand",
-            json!({"DocumentName": AGENT, "InstanceIds": [LINUX, LINUX]}),
-            LINUX,
-        ),
-        (
-            "a send whose repeat sits beside another node",
-            "SendCommand",
-            json!({"DocumentName": AGENT, "InstanceIds": [OTHER, LINUX, OTHER]}),
-            OTHER,
         ),
     ];
 

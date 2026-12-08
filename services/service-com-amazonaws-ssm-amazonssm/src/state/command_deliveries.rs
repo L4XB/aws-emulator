@@ -176,7 +176,12 @@ async fn settle_one<Eng: Send + Sync + 'static>(
             due_at: owed
                 .due_at
                 .max(super::commands::run_finishes_at(SystemTime::now(), run.took)),
+            // The agent picked the script up now, which is what its move off `Pending` is
+            // measured from.
+            taken_at: SystemTime::now(),
             delivered: true,
+            // The agent picked the script up and ran it, so nothing of this node was withheld.
+            withheld: false,
         };
         // The run this call performed is the one whose output is streamed, so the records
         // to deliver are read off the outcome THIS call recorded — a delivery another

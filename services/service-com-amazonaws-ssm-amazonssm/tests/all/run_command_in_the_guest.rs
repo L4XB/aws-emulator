@@ -143,6 +143,14 @@ fn due_at(emulator: &Emulator, command_id: &str, at: SystemTime, hold_delivery: 
     for invocation in command.invocations.values_mut() {
         if let Some(outcome) = invocation.outcome.as_mut() {
             outcome.due_at = at;
+            if hold_delivery {
+                // An invocation held BEFORE its move off `Pending` is held before BOTH the
+                // instants that move is read from: the end of its run, and the span the clock
+                // owes the move after the agent took the command. Otherwise a case about what a
+                // caller reads while the invocation has not run yet would read it as running
+                // once that span had passed on the host's own clock.
+                outcome.taken_at = at;
+            }
         }
         if hold_delivery {
             if let Some(awaited) = invocation.awaiting.as_mut() {
@@ -176,6 +184,28 @@ pub(crate) fn hold_pending(emulator: &Emulator, command_id: &str) {
         SystemTime::now() + HELD_BEFORE_DUE,
         true,
     );
+}
+
+/// Move the instant `command_id`'s invocations were TAKEN at into the past, so the move off
+/// `Pending` the clock owes a span after that instant is already due — leaving the end of each
+/// run where it stands, which is what a case about an invocation that is still RUNNING needs.
+///
+/// `pub(crate)` for the same reason [`finish_due`] is: every clock knob of this slice's
+/// invocations belongs in one place.
+pub(crate) fn start_due(emulator: &Emulator, command_id: &str) {
+    let state = emulator.ssm_state();
+    let mut store = state.lock();
+    let command = store
+        .commands
+        .get_mut(&(REGION.to_string(), command_id.to_string()))
+        .unwrap_or_else(|| panic!("the store must hold the command {command_id}"));
+    for invocation in command.invocations.values_mut() {
+        if let Some(outcome) = invocation.outcome.as_mut() {
+            // As far back as [`hold_pending`] holds an instant forward, and for the same
+            // reason: the case is decided by the store rather than by how fast the host runs.
+            outcome.taken_at = SystemTime::now() - HELD_BEFORE_DUE;
+        }
+    }
 }
 
 /// Look at the invocation until it reaches a terminal status, up to a deadline far longer

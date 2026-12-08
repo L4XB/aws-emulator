@@ -1,0 +1,31 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cloudwatch__ec2__ecs.managed-scaling-target-capacity-above-100-rejected-and-tracking-alarm-unchanged
+Issue-Key: cloudwatch__ec2__ecs.managed-scaling-target-capacity-above-100-rejected-and-tracking-alarm-unchanged|run#39|Timeout|w = _wiring()
+Issue-Commit: 4102c95dee59db8f4520e7e96d294fa84f1ccdd7
+
+# cloudwatch__ec2__ecs: a managed-scaling capacity provider wires no target-tracking policy and no CapacityProviderReservation alarms, so the targetCapacity>100 rejection scenario reaches no verdict
+
+> _Note: this issue was identified against the code base at commit `4102c95dee59db8f4520e7e96d294fa84f1ccdd7`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateCapacityProvider
+
+## Description
+Cause 1 of 1: enabling managed scaling on an EC2_AUTOSCALING capacity provider creates none of the ECS-owned scaling wiring (no target-tracking policy on the Auto Scaling group, hence no AlarmHigh/AlarmLow CloudWatch alarms), so the check's calibration step never observes the pipeline it must watch and the scenario is cut off at the suite's 60 s budget.
+AWS: Smithy — ecs CreateCapacityProvider/UpdateCapacityProvider take autoScalingGroupProvider.managedScaling whose status may be ENABLED with a targetCapacity, and UpdateCapacityProvider declares ClientException (client error, HTTP 400). Recorded behavior: with managedScaling ENABLED, ECS itself creates exactly one TargetTrackingScaling policy on the referenced Auto Scaling group, and that policy owns a GreaterThanThreshold 'AlarmHigh' CloudWatch alarm on Namespace 'AWS/ECS/ManagedScaling', MetricName 'CapacityProviderReservation', with dimensions {CapacityProviderName: <capacity provider>, ClusterName: <cluster>}; the policy's TargetValue and that alarm's Threshold both track the capacity provider's targetCapacity, so a valid update (100 -> 80 -> 90) propagates to both, while UpdateCapacityProvider with targetCapacity=101 is refused with ClientException 'The managed scaling target capacity value is invalid. Specify an integer greater than 0 and less than or equal to 100 and try again.' (fixed text; no per-run values) and leaves the provider at its previous targetCapacity with updateStatus UPDATE_COMPLETE.
+Emulator: the scenario produces no observable step — the check runs to the 60 s budget and is killed ('Check timed out after 60.0s'). Its first graded read polls autoscaling DescribePolicies for exactly one TargetTrackingScaling policy on the capacity provider's ASG and then CloudWatch DescribeAlarms for that policy's GreaterThanThreshold alarm at threshold 100; neither ever appears, so the out-of-range refusal, the held targetCapacity, the AlarmHigh namespace/metric/dimensions and the post-refusal repair are all ungraded. The same missing-policy root cause is recorded for OTHER check sets by the open issues 20261115T073242Z-cloudformation-ecs-2-net-new-causes-managed-scaling.md and 20261111T064629Z-cloudwatch-ec2-ecs-ecs-managed-scaling-never-creates-the-target-tracking.md; neither carries this check's replay key, so this check needs its own work item.
+Why: a managed-scaling capacity provider never scales its ASG and publishes no CapacityProviderReservation alarm, so cluster capacity never grows and every client that inspects the ECS-owned scaling policy or its alarms (to verify a target change landed, or to alarm on reservation) sees nothing at all.
+Fix: the ECS CreateCapacityProvider/UpdateCapacityProvider handler — on managedScaling.status ENABLED create (and on update retarget, on disable remove) the ECS-managed target-tracking policy on the referenced Auto Scaling group together with its AWS/ECS/ManagedScaling CapacityProviderReservation alarms dimensioned by CapacityProviderName and ClusterName; and the same handler's validation, which must refuse targetCapacity outside 1-100 with ClientException and the message above while leaving the provider's stored targetCapacity and updateStatus untouched.
+Traces: cloudwatch__ec2__ecs.managed-scaling-target-capacity-above-100-rejected-and-tracking-alarm-unchanged.
+
+## Evidence
+Expected: after CreateCapacityProvider(managedScaling={status: ENABLED, targetCapacity: 100}) and association with the cluster, autoscaling DescribePolicies on the ASG returns exactly one TargetTrackingScaling policy with TargetValue 100.0 whose named alarms include one GreaterThanThreshold alarm at Threshold 100.0 on ('AWS/ECS/ManagedScaling', 'CapacityProviderReservation') with dimensions {CapacityProviderName: <cp>, ClusterName: <cluster>}; UpdateCapacityProvider(targetCapacity=101) then fails ClientException 'The managed scaling target capacity value is invalid. Specify an integer greater than 0 and less than or equal to 100 and try again.' with the provider still reporting targetCapacity 80 and updateStatus UPDATE_COMPLETE.
+Actual: 'Check timed out after 60.0s' — the wiring poll (DescribePolicies + DescribeAlarms) never satisfies, so no policy, no alarm, no refusal code and no refusal message were ever observed.
+
+## Steps to Reproduce
+1. Replay the behavioral suite and re-run the check in trace_ids.
+2. Create an ECS cluster, a launch template and an Auto Scaling group, then ecs CreateCapacityProvider(name=<cp>, autoScalingGroupProvider={autoScalingGroupArn: <asg arn>, managedScaling: {status: ENABLED, targetCapacity: 100}, managedTerminationProtection: DISABLED}) and associate it with the cluster.
+3. Call autoscaling DescribePolicies(AutoScalingGroupName=<asg>): exactly one TargetTrackingScaling policy must exist with TargetValue 100.0, and cloudwatch DescribeAlarms on its Alarms must return a GreaterThanThreshold alarm at Threshold 100.0 on AWS/ECS/ManagedScaling / CapacityProviderReservation with dimensions CapacityProviderName and ClusterName.
+4. Call ecs UpdateCapacityProvider with managedScaling.targetCapacity=80 (must propagate to policy and alarm), then with 101 (must be refused ClientException with the range message, leaving targetCapacity 80 and updateStatus UPDATE_COMPLETE), then with 90 (must propagate again).

@@ -281,7 +281,9 @@ pub struct Scope {
     pub region: String,
     /// `status`.
     pub status: ScopeStatus,
-    /// `targets` — exactly the Region/account pairs the create request carried.
+    /// `targets` — the Region/account pairs this scope covers, as a SET
+    /// keyed by [`target_identity`] ([`deduped_targets`], [`merged_targets`]): a
+    /// pair is held once whether the create named it twice or an update added it.
     pub targets: Vec<TargetResource>,
     /// The tags the create request carried.
     pub tags: BTreeMap<String, String>,
@@ -313,8 +315,12 @@ impl Scope {
     /// `clientToken` reused with DIFFERENT parameters conflicts instead of quietly
     /// answering with the first call's scope ("Don't reuse the same client token
     /// for other API requests").
+    /// The request's `targets` are compared in the form a create STORES them
+    /// (deduped, the way [`Monitor::matches_create`] compares a monitor's lists), so
+    /// a replay of a request naming one pair twice still matches the scope it minted.
     pub fn matches_create(&self, input: &CreateScopeInput) -> bool {
-        same_targets(&self.targets, &input.targets) && self.tags == tags_of(input.tags.as_ref())
+        same_targets(&self.targets, &deduped_targets(&input.targets))
+            && self.tags == tags_of(input.tags.as_ref())
     }
 }
 
@@ -995,6 +1001,14 @@ pub fn merged_targets(
         }
     }
     merged
+}
+
+/// The `targets` list a create stores for the list a request carried: the target
+/// counterpart of [`deduped_resources`], as a set keyed by [`target_identity`], so
+/// a target named twice is held once and a scope holds the same `targets` whether
+/// a pair was named by the create or added later by an update.
+pub fn deduped_targets(list: &[TargetResource]) -> Vec<TargetResource> {
+    merged_targets(&[], &[], list)
 }
 
 /// Per-service state for com-amazonaws-networkflowmonitor-networkflowmonitor. A handler reaches it through [`service_state`].

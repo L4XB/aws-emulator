@@ -233,6 +233,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A scope's `targets` is a set keyed by (Region, target type, account), so
+        // a create stores the request's list as a set too: a Region/account pair
+        // named twice is stored once, and the record holds the same targets whether
+        // a pair was named here or added later by `UpdateScope`.
+        let targets = crate::state::deduped_targets(&input.targets);
+
         let sequence = state.next_sequence();
         let scope_id = crate::state::scope_id(sequence);
         let scope_arn =
@@ -245,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // is discovered — so the create answers with the model's non-terminal
             // IN_PROGRESS.
             status: crate::state::ScopeStatus::InProgress,
-            targets: input.targets,
+            targets,
             tags: crate::state::tags_of(input.tags.as_ref()),
             created_at: now,
             // Setting the scope up is done by the time this create returns, so the

@@ -26,7 +26,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::emulator::{call, emulator, error_code, message, ok};
+use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
 /// The refusal AWS states for a starting key that is not a key of the schema being
 /// paged, as this crate records it: the invalid-token sentence, which is the whole message.
@@ -39,13 +39,11 @@ fn start_key_invalid() -> String {
 const KEY_SCHEMA_MISMATCH: &str =
     service_com_amazonaws_dynamodb_dynamodb_20120810::state::KEY_SCHEMA_MISMATCH_MESSAGE;
 
-/// Wait out one transient span, so whatever the clock owes a table is due.
-async fn settle() {
-    tokio::time::sleep(
-        service_com_amazonaws_dynamodb_dynamodb_20120810::state::STATUS_TRANSITION
-            + std::time::Duration::from_millis(150),
-    )
-    .await;
+/// Wait for the CONDITION whatever the clock owes a table leaves behind: poll
+/// `DescribeTable` until it reports the table `ACTIVE`, the waiter loop every suite of this
+/// crate shares, so no row depends on how fast the host runs.
+async fn settle(router: &MultiServiceRouter, name: &str) {
+    describe_when_active(router, "seed the paging table", name).await;
 }
 
 /// A table with ONE key attribute, holding `count` items in one partition.
@@ -61,7 +59,7 @@ async fn simple_table(router: &MultiServiceRouter, name: &str, count: usize) {
         }),
     )
     .await;
-    settle().await;
+    settle(router, name).await;
     for position in 0..count {
         ok(
             router,
@@ -91,7 +89,7 @@ async fn composite_table(router: &MultiServiceRouter, name: &str, count: usize) 
         }),
     )
     .await;
-    settle().await;
+    settle(router, name).await;
     for position in 0..count {
         ok(
             router,

@@ -4,23 +4,15 @@
 //! written here from the REQUEST the suites send — so a suite asserts the whole message AWS
 //! states rather than a transcribed one.
 //!
-//! A clause of AWS's request validator quotes the value that broke the constraint, and for a
-//! member carrying request OBJECTS (a transaction's action list, a batched write's request
-//! map) that value is the service's own rendering of those objects: every structure member
-//! spelled out in the order the model declares it, every member the request left out rendered
-//! `null`, and every attribute value written over the whole frame of the service's attribute
-//! value object. A suite builds the rendering of what it SENT and compares the refusal with
-//! it, so no row carries a value transcribed from one recorded run. What one clause quotes is
-//! bounded ([`quoted`]), so a rendering past that bound is quoted as far as it goes.
+//! A clause of AWS's request validator quotes the value that broke the constraint, and for the
+//! one member carrying request OBJECTS whose clause states them — a batched write's request
+//! map — that value is the service's own rendering of those objects: every attribute value
+//! written over the whole frame of the service's attribute value object, and every map's
+//! entries in name order. A suite builds the rendering of what it SENT and compares the
+//! refusal with it, so no row carries a value transcribed from one recorded run.
 //!
-//! The field names and their order are the model's own
-//! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactWriteItem")` gives
-//! `ConditionCheck Put Delete Update`; `…#Put` gives `Item TableName ConditionExpression
-//! ExpressionAttributeNames ExpressionAttributeValues ReturnValuesOnConditionCheckFailure`;
-//! `…#Delete` and `…#ConditionCheck` the same with `Key` first; `…#Update` the same with `Key
-//! UpdateExpression TableName` first; and `…#Get` gives `Key TableName ProjectionExpression
-//! ExpressionAttributeNames`), with the workload-profile field the service's own request
-//! objects carry beside them, which no request can set.
+//! A clause about a capped LIST member states no value at all (the member path and the bound
+//! alone), so nothing here renders one.
 
 use serde_json::Value;
 
@@ -115,16 +107,6 @@ pub(crate) fn value_map(map: &Value) -> String {
     format!("{{{}}}", entries.join(", "))
 }
 
-/// A map of NAMES — an `ExpressionAttributeNames` table — as the rendering states it, in name
-/// order for the same reason.
-fn name_map(map: &Value) -> String {
-    let entries: Vec<String> = ordered(map)
-        .into_iter()
-        .map(|(token, name)| format!("{token}={}", name.as_str().unwrap_or_default()))
-        .collect();
-    format!("{{{}}}", entries.join(", "))
-}
-
 /// One map's entries in name order.
 fn ordered(map: &Value) -> Vec<(&String, &Value)> {
     let mut entries: Vec<(&String, &Value)> = map
@@ -134,128 +116,4 @@ fn ordered(map: &Value) -> Vec<(&String, &Value)> {
         .collect();
     entries.sort_by(|one, two| one.0.cmp(two.0));
     entries
-}
-
-/// One field of a structure frame carrying text, or the unset field for a member the request
-/// left out.
-fn text_field(name: &str, carried: Option<&Value>) -> String {
-    match carried.and_then(Value::as_str) {
-        Some(text) => format!(", {name}={text}"),
-        None => format!(", {name}={NULL}"),
-    }
-}
-
-/// One field carrying a map of attribute values, or the unset field.
-fn value_map_field(name: &str, carried: Option<&Value>) -> String {
-    match carried {
-        Some(map) => format!(", {name}={}", value_map(map)),
-        None => format!(", {name}={NULL}"),
-    }
-}
-
-/// One field carrying a map of names, or the unset field.
-fn name_map_field(name: &str, carried: Option<&Value>) -> String {
-    match carried {
-        Some(map) => format!(", {name}={}", name_map(map)),
-        None => format!(", {name}={NULL}"),
-    }
-}
-
-/// The members every action of a transactional WRITE carries after the item or key it
-/// addresses and the table it named, closing that action's frame.
-fn action_tail(action: &Value) -> String {
-    format!(
-        "{}{}{}{}, workloadProfileName={NULL})",
-        text_field("conditionExpression", action.get("ConditionExpression")),
-        name_map_field(
-            "expressionAttributeNames",
-            action.get("ExpressionAttributeNames")
-        ),
-        value_map_field(
-            "expressionAttributeValues",
-            action.get("ExpressionAttributeValues")
-        ),
-        text_field(
-            "returnValuesOnConditionCheckFailure",
-            action.get("ReturnValuesOnConditionCheckFailure")
-        ),
-    )
-}
-
-/// One `TransactWriteItems` element as the rendering states it: all four action members, the
-/// one it carries rendered and the others unset.
-fn transact_write_item(element: &Value) -> String {
-    let rendered = |member: &str| -> String {
-        let Some(action) = element.get(member) else {
-            return NULL.to_string();
-        };
-        let opening = match member {
-            "Put" => format!("Put(item={}", value_map(&action["Item"])),
-            "Delete" => format!("Delete(key={}", value_map(&action["Key"])),
-            "ConditionCheck" => format!("ConditionCheck(key={}", value_map(&action["Key"])),
-            "Update" => format!(
-                "Update(key={}{}",
-                value_map(&action["Key"]),
-                text_field("updateExpression", action.get("UpdateExpression"))
-            ),
-            other => panic!("{other} is no TransactWriteItem member"),
-        };
-        format!(
-            "{opening}{}{}",
-            text_field("tableName", action.get("TableName")),
-            action_tail(action)
-        )
-    };
-    format!(
-        "TransactWriteItem(conditionCheck={}, put={}, delete={}, update={})",
-        rendered("ConditionCheck"),
-        rendered("Put"),
-        rendered("Delete"),
-        rendered("Update"),
-    )
-}
-
-/// One `TransactGetItems` element as the rendering states it.
-fn transact_get_item(element: &Value) -> String {
-    let get = &element["Get"];
-    format!(
-        "TransactGetItem(get=Get(key={}{}{}{}, workloadProfileName={NULL}))",
-        value_map(&get["Key"]),
-        text_field("tableName", get.get("TableName")),
-        text_field("projectionExpression", get.get("ProjectionExpression")),
-        name_map_field(
-            "expressionAttributeNames",
-            get.get("ExpressionAttributeNames")
-        ),
-    )
-}
-
-/// The whole `TransactItems` list of a transactional WRITE, as the clause refusing that
-/// member quotes it.
-pub(crate) fn transact_write_items(elements: &[Value]) -> String {
-    let rendered: Vec<String> = elements.iter().map(transact_write_item).collect();
-    quoted(format!("[{}]", rendered.join(", ")))
-}
-
-/// The same for a transactional READ.
-pub(crate) fn transact_get_items(elements: &[Value]) -> String {
-    let rendered: Vec<String> = elements.iter().map(transact_get_item).collect();
-    quoted(format!("[{}]", rendered.join(", ")))
-}
-
-/// `rendered` as much as ONE clause quotes of it: every byte of the service's rendering goes
-/// through a buffer that stops at the ceiling which bounds what one request can make a refusal
-/// carry, so a longer rendering is quoted as far as it goes. The ceiling is read off the crate
-/// under test rather than transcribed here.
-fn quoted(rendered: String) -> String {
-    let ceiling =
-        service_com_amazonaws_dynamodb_dynamodb_20120810::state::MAX_RENDERED_VALUE_BYTES;
-    if rendered.len() <= ceiling {
-        return rendered;
-    }
-    let mut end = ceiling;
-    while !rendered.is_char_boundary(end) {
-        end -= 1;
-    }
-    rendered[..end].to_string()
 }

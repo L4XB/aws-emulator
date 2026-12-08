@@ -164,15 +164,20 @@ async fn a_back_to_back_run_is_served_what_the_rate_holds_and_the_excess_is_shed
             "case {case:?}: expected the excess of the run shed {}, got {statuses:?}",
             row.sheds
         );
-        // What was served is the run's PREFIX, and every answer is either the integration's or
-        // the gateway's own sentence with nothing of the integration in it.
+        // Every answer is either the integration's or the gateway's own sentence with nothing
+        // of the integration in it, and the capacity the route owes covers the run's own
+        // LEADING requests. Which later request a refill serves is not pinned: a run that
+        // takes longer can only be served more of its requests — the rate refills while it is
+        // in flight — so the served ones are the leading ones plus whatever the refill added,
+        // and requiring them to be one unbroken prefix would make the row depend on how fast
+        // the host runs.
         for (position, answer) in answers.iter().enumerate() {
-            if position < served {
+            if answer.status == SERVED {
                 assert_eq!(
-                    (answer.status, answer.text.as_str()),
-                    (SERVED, SERVED_BODY),
-                    "case {case:?}: request {position} of the run must be answered by the \
-                     route's integration, got {}",
+                    answer.text.as_str(),
+                    SERVED_BODY,
+                    "case {case:?}: request {position} the route served must carry what the \
+                     integration returned, got {}",
                     answer.summary()
                 );
                 continue;
@@ -193,6 +198,15 @@ async fn a_back_to_back_run_is_served_what_the_rate_holds_and_the_excess_is_shed
                 answer.text.as_str(),
                 SERVED_BODY,
                 "case {case:?}: a shed request never reaches the route's integration, got {}",
+                answer.summary()
+            );
+        }
+        for (position, answer) in answers.iter().take(row.owed).enumerate() {
+            assert_eq!(
+                (answer.status, answer.text.as_str()),
+                (SERVED, SERVED_BODY),
+                "case {case:?}: request {position} of the run, inside the capacity the pair \
+                 owes, must be answered by the route's integration, got {}",
                 answer.summary()
             );
         }

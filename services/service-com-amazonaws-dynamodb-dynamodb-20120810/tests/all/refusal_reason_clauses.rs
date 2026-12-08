@@ -14,10 +14,8 @@
 //! it. The rows span HOW the token
 //! fails to be that key, the schema being paged and the read carrying it.
 //!
-//! RULE B — a constraint clause about a capped list of request OBJECTS quotes the rejected
-//! list, in the object rendering this service renders a refused structure value in
-//! ([`crate::coral_value_rendering`] builds it from the request), beside the member path the
-//! request validator reports and the bound from the model
+//! RULE B — a constraint clause about a capped list of request OBJECTS states the member AWS
+//! names it by and the bound from the model, and quotes NOTHING of the rejected list
 //! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactWriteItemList")` is
 //! `@length{min:1,max:100}`). The rows span the four actions a transactional write carries
 //! and the members each of them states.
@@ -36,11 +34,10 @@
 //! with and the type pairs the list mixes, with a single-type list as the control that does
 //! reach the operator rule.
 //!
-//! RULE E — the documented nesting quota is stated with its detail clause wherever it is
+//! RULE E — the documented nesting quota is stated as its fixed sentence wherever it is
 //! raised, the per-statement `Error` of a PartiQL batch included: "Nesting Levels have
-//! exceeded supported limits: Attributes in the item have nested levels beyond supported
-//! limit". The rows span the surface (a batch slot, a single statement, an item write) and
-//! how the value reached it.
+//! exceeded supported limits". The rows span the surface (a batch slot, a single statement,
+//! an item write) and how the value reached it.
 //!
 //! Every call goes over the wire (`POST /` with
 //! `X-Amz-Target: DynamoDB_20120810.<Operation>`) through the same `MultiServiceRouter` the
@@ -49,7 +46,6 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::coral_value_rendering::transact_write_items;
 use crate::emulator::{call, emulator, error_code, message, ok};
 
 /// The table the rows address: a string partition key and a number sort key, so a token can
@@ -73,10 +69,14 @@ const INVALID_PARAMETER: &str = "One or more parameter values were invalid";
 /// which is the WHOLE message for a token that is no key of the schema being paged.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
+/// The member path AWS names the transactional action list by.
+const TRANSACT_ITEMS_MEMBER: &str = "TransactItems";
+
 /// The clause the schema states for a key member that is not the table's primary key, which
 /// a resume token's refusal never carries: the token names no key, so there is no mismatch
 /// to report.
 const NOT_THE_SCHEMA: &str = "The provided key element does not match the schema";
+
 
 /// An emulator holding that table, with the index above and one stored item.
 async fn seeded() -> MultiServiceRouter {
@@ -224,7 +224,7 @@ async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
 }
 
 // ===========================================================================
-// RULE B. A capped action list is quoted back as the objects it carried
+// RULE B. A capped action list names the member and the bound, and no value
 // ===========================================================================
 
 /// One `TransactWriteItems` element per action the model declares, each stating every member
@@ -263,7 +263,7 @@ fn one_of_each_action(index: usize) -> Value {
 type CappedRow = (&'static str, usize, fn(usize) -> Value);
 
 #[tokio::test]
-async fn a_capped_action_list_is_quoted_back_as_the_objects_the_request_carried() {
+async fn a_capped_action_list_is_reported_by_its_member_and_bound_alone() {
     let router = seeded().await;
 
     // The rows differ along how far past the cap the list went and along the actions it
@@ -284,17 +284,16 @@ async fn a_capped_action_list_is_quoted_back_as_the_objects_the_request_carried(
             &router,
             case,
             "TransactWriteItems",
-            json!({"TransactItems": Value::Array(actions.clone())}),
+            json!({"TransactItems": Value::Array(actions)}),
         )
         .await;
         let expected = format!(
-            "{ONE_VIOLATION}Value '{}' at 'transactItems' failed to satisfy constraint: Member \
-             must have length less than or equal to {CAP}",
-            transact_write_items(&actions)
+            "{ONE_VIOLATION}Value at '{TRANSACT_ITEMS_MEMBER}' failed to satisfy constraint: \
+             Member must have length less than or equal to {CAP}"
         );
         assert_eq!(
             stated, expected,
-            "case {case:?}: expected the rejected list quoted, got {stated:?}"
+            "case {case:?}: expected the member and the bound alone, got {stated:?}"
         );
     }
 
@@ -487,10 +486,9 @@ async fn a_mixed_operand_list_is_diagnosed_before_the_comparison_it_names() {
 /// levels deep" (the Developer Guide's limits page).
 const MAX_NESTING_LEVELS: usize = 32;
 
-/// AWS's sentence for a value past that quota: the quota and the clause that says what about
-/// the item was too deeply nested.
-const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in \
-                                the item have nested levels beyond supported limit";
+/// AWS's sentence for a value past that quota: the quota named, whole, with nothing about
+/// which attribute reached it.
+const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits";
 
 /// A value nesting `levels` levels deep: `levels - 1` wrapping maps around one scalar leaf.
 fn nested(levels: usize) -> Value {

@@ -337,9 +337,9 @@ async fn a_null_attribute_value_must_state_true() {
 const MAX_ATTRIBUTE_DEPTH: usize =
     service_com_amazonaws_dynamodb_dynamodb_20120810::state::MAX_ATTRIBUTE_DEPTH;
 
-/// The clause a value nesting past that depth earns.
-const NESTING_CLAUSE: &str = "Nesting Levels have exceeded supported limits: Attributes in the \
-                              item have nested levels beyond supported limit";
+/// The clause a value nesting past that depth earns: AWS's fixed sentence for that quota,
+/// whole, with no detail clause after it.
+const NESTING_CLAUSE: &str = "Nesting Levels have exceeded supported limits";
 
 /// A value nesting `levels` deep, counting the value itself: `levels - 1` containers of
 /// `container` (`L` or `M`) around one scalar.

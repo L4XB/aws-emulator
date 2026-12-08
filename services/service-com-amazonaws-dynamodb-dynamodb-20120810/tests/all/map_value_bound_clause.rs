@@ -31,6 +31,7 @@
 
 use serde_json::{json, Value};
 
+use crate::coral_value_rendering::attribute_value;
 use crate::emulator::{call, emulator, error_code, message, ok};
 use crate::table_items::create_active_table;
 
@@ -66,42 +67,24 @@ impl Write {
     /// This write request as the clause about the map quotes it: both members of the
     /// `WriteRequest`, the one it carries rendered and the other unset, each request
     /// structure carrying the workload-profile field the service's own request objects have.
+    ///
+    /// The attribute value inside it is rendered by the one renderer every suite of this
+    /// crate quotes a refused structure value with ([`crate::coral_value_rendering`]), so no
+    /// suite carries a second copy of that frame.
     fn rendered(&self) -> String {
         match self {
             Self::Put(key) => format!(
                 "WriteRequest(putRequest=PutRequest(item={{pk={}}}, \
                  workloadProfileName=null), deleteRequest=null)",
-                frame("s", key)
+                attribute_value(&json!({"S": key}))
             ),
             Self::Delete(key) => format!(
                 "WriteRequest(putRequest=null, deleteRequest=DeleteRequest(key={{pk={}}}, \
                  workloadProfileName=null))",
-                frame("s", key)
+                attribute_value(&json!({"S": key}))
             ),
         }
     }
-}
-
-/// The attribute-value frame a clause renders a value in: every field of the service's own
-/// attribute value object, in its order, `field` carrying `value` and every other unset.
-/// Written out here rather than read off the crate under test, so the RENDERING is what
-/// these rows are held to.
-fn frame(field: &str, value: &str) -> String {
-    const FIELDS: [&str; 16] = [
-        "s", "n", "b", "iNT", "dECIMAL", "dOUBLE", "sS", "nS", "bS", "iNTSET", "dECIMALSET",
-        "dOUBLESET", "m", "l", "nULL", "bOOL",
-    ];
-    let rendered: Vec<String> = FIELDS
-        .iter()
-        .map(|declared| {
-            if *declared == field {
-                format!("{declared}={value}")
-            } else {
-                format!("{declared}=null")
-            }
-        })
-        .collect();
-    format!("AttributeValue({})", rendered.join(", "))
 }
 
 /// The map one row sends: the tables it addresses and the write requests each was given.

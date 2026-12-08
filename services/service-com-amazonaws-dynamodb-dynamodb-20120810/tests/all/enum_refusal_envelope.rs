@@ -8,9 +8,10 @@
 //! * a value outside an enumerated member's set is refused `ValidationException` with the
 //!   clause naming the member path and the rejected value, and the clause is stated BARE —
 //!   outside the `<N> validation error(s) detected: ` counting envelope — for the comparator
-//!   of a legacy KEY CONDITION on the query that reads one,
-//!   while every other member — a member of the input ITSELF, the comparator of a legacy
-//!   FILTER map, and the
+//!   of a legacy CONDITION MAP a paged READ narrows its result with (the key condition a
+//!   query reads, and the filter map either reader states its filter in),
+//!   while every other member — a member of the input ITSELF, the comparator of the
+//!   `Expected` map a single-item write states its intent through, and the
 //!   members a TABLE DECLARATION carries inside one of its index declarations — is counted in
 //!   that envelope;
 //! * the admissible set the clause ends with is stated in the order THIS SERVICE states it
@@ -62,24 +63,54 @@ fn create_body(name: &str, extra: Value) -> Value {
     body
 }
 
-/// The rows: the members stated BARE — the comparator of a legacy KEY CONDITION on the query
-/// that reads one — with the members of an input itself, the members an index declaration
-/// carries, the comparator of a legacy FILTER map, and the comparator on the single-item
+/// The rows: the members stated BARE — the comparator of a legacy CONDITION MAP a paged READ
+/// narrows its result with — with the members of an input itself, the members an index
+/// declaration carries, and the comparator on the single-item
 /// writes, counted in the envelope beside them ([`enveloped_rows`]).
 fn rows() -> Vec<Row> {
-    vec![Row {
-        case: "the comparator of a legacy key condition, misspelled",
-        operation: "Query",
-        request: || {
-            json!({"TableName": TABLE,
-                   "KeyConditions": {"pk": {"ComparisonOperator": "EQUALS",
-                                            "AttributeValueList": [{"S": "a"}]}}})
+    vec![
+        Row {
+            case: "the comparator of a legacy key condition, misspelled",
+            operation: "Query",
+            request: || {
+                json!({"TableName": TABLE,
+                       "KeyConditions": {"pk": {"ComparisonOperator": "EQUALS",
+                                                "AttributeValueList": [{"S": "a"}]}}})
+            },
+            expected: "Value 'EQUALS' at 'keyConditions.pk.member.comparisonOperator' failed \
+                       to satisfy constraint: Member must satisfy enum value set: [IN, NULL, \
+                       BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, \
+                       CONTAINS]",
         },
-        expected: "Value 'EQUALS' at 'keyConditions.pk.member.comparisonOperator' failed \
-                   to satisfy constraint: Member must satisfy enum value set: [IN, NULL, \
-                   BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, \
-                   CONTAINS]",
-    }]
+        Row {
+            case: "the comparator of a legacy scan filter, in the wrong case",
+            operation: "Scan",
+            request: || {
+                json!({"TableName": TABLE,
+                       "ScanFilter": {"tag": {"ComparisonOperator": "eq",
+                                              "AttributeValueList": [{"S": "a"}]}}})
+            },
+            expected: "Value 'eq' at 'scanFilter.tag.member.comparisonOperator' failed to \
+                       satisfy constraint: Member must satisfy enum value set: [IN, NULL, \
+                       BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, \
+                       CONTAINS]",
+        },
+        Row {
+            case: "the comparator of a legacy query filter, outside the set",
+            operation: "Query",
+            request: || {
+                json!({"TableName": TABLE,
+                       "KeyConditionExpression": "pk = :p",
+                       "ExpressionAttributeValues": {":p": {"S": "one"}},
+                       "QueryFilter": {"tag": {"ComparisonOperator": "STARTS_WITH",
+                                               "AttributeValueList": [{"S": "a"}]}}})
+            },
+            expected: "Value 'STARTS_WITH' at 'queryFilter.tag.member.comparisonOperator' \
+                       failed to satisfy constraint: Member must satisfy enum value set: \
+                       [IN, NULL, BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, \
+                       BEGINS_WITH, GE, CONTAINS]",
+        },
+    ]
 }
 
 /// The rows the envelope COUNTS — the input's own members, the members an index declaration
@@ -161,19 +192,6 @@ fn enveloped_rows() -> Vec<Row> {
                                             "AttributeValueList": [{"S": "a"}]}}})
             },
             expected: "Value 'LIKE' at 'expected.tag.member.comparisonOperator' failed to \
-                       satisfy constraint: Member must satisfy enum value set: [IN, NULL, \
-                       BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, \
-                       CONTAINS]",
-        },
-        Row {
-            case: "the comparator of a legacy scan filter, in the wrong case",
-            operation: "Scan",
-            request: || {
-                json!({"TableName": TABLE,
-                       "ScanFilter": {"tag": {"ComparisonOperator": "eq",
-                                              "AttributeValueList": [{"S": "a"}]}}})
-            },
-            expected: "Value 'eq' at 'scanFilter.tag.member.comparisonOperator' failed to \
                        satisfy constraint: Member must satisfy enum value set: [IN, NULL, \
                        BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, \
                        CONTAINS]",

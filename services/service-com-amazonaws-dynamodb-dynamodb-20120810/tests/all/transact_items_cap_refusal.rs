@@ -3,19 +3,18 @@
 //! What a TRANSACTION whose `TransactItems` list is past the 100-action cap is refused
 //! with, driven end to end.
 //!
-//! RULE under test: a list member carrying more elements than the `@length` maximum the
-//! model declares for it is refused 400 `ValidationException` whose message is the
-//! framework's constraint envelope over ONE clause that QUOTES the rejected list — the
-//! object rendering this service states a refused structure value in, built from the request
-//! itself ([`crate::coral_value_rendering`]) — beside the member path the request validator
-//! reports it under (`transactItems`) and the bound that was broken. Both transaction
+//! RULE under test: a list member outside the `@length` bound the model declares for it is
+//! refused 400 `ValidationException` whose message is the framework's constraint envelope
+//! over ONE clause naming the member and the bound it broke and quoting NOTHING of the
+//! submitted list — for a collection member AWS states no value clause at all, so neither the
+//! elements nor a count of them reaches the message. Both transaction
 //! operations declare that bound on the same
 //! member (`smithy_query(query="operation",
 //! operation="TransactGetItems,TransactWriteItems")`: `TransactItems` is `@required`, and
 //! `smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactGetItemList")` and
 //! `TransactWriteItemList` are both `@length{min:1,max:100}`), so both state the same member
 //! and the same bound over their own actions, and neither writes anything. The EMPTY case is
-//! the other end of that bound and quotes nothing at all
+//! the other end of that bound and states the same form
 //! (`tests/all/collection_cap_constraint_reports.rs` pins both ends).
 //!
 //! The rows differ along what the rule generalises over: the operation (the transactional
@@ -32,7 +31,6 @@
 
 use serde_json::{json, Value};
 
-use crate::coral_value_rendering::{transact_get_items, transact_write_items};
 use crate::emulator::{call, emulator, error_code, message, ok};
 use crate::table_items::create_active_table;
 
@@ -49,11 +47,12 @@ const KEY: &str = "pk";
 const CAP: usize = 100;
 
 /// The WHOLE message a `TransactItems` list past that cap earns, on either transaction
-/// operation: the envelope over one clause quoting the rejected list, naming the member as
-/// the request validator spells it and stating the bound it broke.
-fn expected_message(rendered: &str) -> String {
+/// operation: the envelope over one clause naming the member as the API spells it and
+/// stating the bound it broke, with no value clause — the form AWS states for a collection
+/// member.
+fn expected_message() -> String {
     format!(
-        "1 validation error detected: Value '{rendered}' at 'transactItems' failed to satisfy \
+        "1 validation error detected: Value at 'TransactItems' failed to satisfy \
          constraint: Member must have length less than or equal to {CAP}"
     )
 }
@@ -163,7 +162,7 @@ fn rows() -> Vec<(String, Action, usize)> {
 }
 
 #[tokio::test]
-async fn a_transaction_past_the_action_cap_is_refused_quoting_the_rejected_list() {
+async fn a_transaction_past_the_action_cap_is_refused_naming_the_member_and_the_bound() {
     let router = emulator();
     for table in [TABLE, OTHER] {
         create_active_table(&router, table, &[(KEY, "HASH", "S")]).await;
@@ -185,11 +184,7 @@ async fn a_transaction_past_the_action_cap_is_refused_quoting_the_rejected_list(
              {answered}"
         );
         let stated = message(&answered);
-        let rendered = match action {
-            Action::Get => transact_get_items(&elements),
-            _ => transact_write_items(&elements),
-        };
-        let expected = expected_message(&rendered);
+        let expected = expected_message();
         assert_eq!(
             stated, expected,
             "case {case:?} ({operation}): expected the message {expected:?}, got {stated:?}"
@@ -198,14 +193,16 @@ async fn a_transaction_past_the_action_cap_is_refused_quoting_the_rejected_list(
 }
 
 #[tokio::test]
-async fn the_refusal_states_nothing_the_emulator_computed_about_the_request() {
+async fn the_refusal_states_nothing_the_emulator_computed_or_the_request_carried() {
     let router = emulator();
     for table in [TABLE, OTHER] {
         create_active_table(&router, table, &[(KEY, "HASH", "S")]).await;
     }
 
     // Nothing the emulator computed about the request may reach the message — not the count
-    // of elements, not a byte total, not the operation that refused it.
+    // of elements, not a byte total, not the operation that refused it — and neither may
+    // anything the request CARRIED: a collection member's clause states no value, so no key,
+    // item attribute, table name or internal field name appears in it.
     let computed = [
         "101 items",
         "150 items",
@@ -213,6 +210,12 @@ async fn the_refusal_states_nothing_the_emulator_computed_about_the_request() {
         "emulator",
         "TransactGetItems",
         "TransactWriteItems",
+        "TransactWriteItem(",
+        "TransactGetItem(",
+        "AttributeValue",
+        TABLE,
+        OTHER,
+        "note",
     ];
     for (case, action, count) in rows() {
         let operation = operation_for(action);

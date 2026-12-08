@@ -157,13 +157,15 @@ pub const EXPRESSION_ATTRIBUTE_VALUES_TOO_LARGE_MESSAGE: &str =
 pub const ITEM_SIZE_EXCEEDED_MESSAGE: &str = "Item size has exceeded the maximum allowed size";
 
 /// How a write of an item whose attributes nest deeper than [`MAX_ATTRIBUTE_DEPTH`] is
-/// refused: AWS's FIXED sentence for that quota, naming the quota and nothing of which
-/// attribute reached it. Stated here, beside the other quota sentences this store refuses
+/// refused: AWS's FIXED sentence for that quota, the whole message, naming neither the
+/// attribute that reached it nor the limit itself and carrying no trailing detail clause.
+/// Stated here, beside the other quota sentences this store refuses
 /// with, rather than among the types rendered from the model: a wording is this emulator's
 /// own and a rendered file is rewritten by the next model update.
-pub const NESTING_LEVELS_EXCEEDED_MESSAGE: &str =
-    "Nesting Levels have exceeded supported limits: Attributes in the item have nested levels \
-     beyond supported limit";
+///
+/// Every surface that holds a value to that depth states it: the item writers, the batched
+/// and transactional writes, and the statement surface binding a `Parameters` entry.
+pub const NESTING_LEVELS_EXCEEDED_MESSAGE: &str = "Nesting Levels have exceeded supported limits";
 
 /// How a write that GROWS a stored item past [`MAX_ITEM_SIZE_BYTES`] is refused.
 ///
@@ -3828,14 +3830,56 @@ pub use streams_seam::{
 /// (non-empty, distinct members), at every depth.
 ///
 /// The rules belong to the value's TYPE, so they hold wherever a request carries a
-/// value and not only where one is stored. The check runs over a copy because the rules
-/// are enforced by the canonicalizing walk ([`canonicalize_attribute_value`]) — one walk
-/// states each rule once, and a value this only reads must come out of it unchanged. The
-/// copy is bounded: the caller sizes the value against the documented item ceiling first.
+/// value and not only where one is stored. Each rule is stated by the one helper the
+/// canonicalizing walk states it with ([`canonical_number_text`],
+/// [`check_set_not_empty`], [`members_up_to_the_duplicate`], [`check_null_is_true`]), so
+/// a value this only READS is held to exactly what a value being stored is held to.
 ///
+/// The walk is ITERATIVE, over an explicit stack, and reads the value through a shared
+/// reference — it neither copies the value nor drops a copy of it — for the reason
+/// [`check_collection_rules`]'s walk is: how deeply a value nests is the caller's choice,
+/// so neither the walk's stack use nor a derived `Clone`/`Drop` of the value may be a
+/// function of the request.
 pub(crate) fn check_value_rules_in(value: &AttributeValue) -> Result<(), RequestError> {
-    let mut probe = value.clone();
-    canonicalize_attribute_value(&mut probe)
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            AttributeValue::N(text) => {
+                canonical_number_text(text)?;
+            }
+            AttributeValue::Ns(members) => {
+                check_set_not_empty(SetType::Number, members.len())?;
+                // Distinctness is decided on the NUMBERS and not on their texts, so the
+                // members are compared as the canonical texts a stored set would hold —
+                // exactly as the canonicalizing walk compares them after rewriting them.
+                let mut canonical = Vec::with_capacity(members.len());
+                for member in members {
+                    canonical.push(canonical_number_text(member)?);
+                }
+                if has_duplicate(&canonical) {
+                    // The number-set wording names no members at all.
+                    return Err(duplicate_set_member(String::new()));
+                }
+            }
+            AttributeValue::Ss(members) => {
+                check_set_not_empty(SetType::String, members.len())?;
+                if let Some(named) = members_up_to_the_duplicate(members) {
+                    return Err(duplicate_set_member(echoed_strings(&named)));
+                }
+            }
+            AttributeValue::Bs(members) => {
+                check_set_not_empty(SetType::Binary, members.len())?;
+                if let Some(named) = members_up_to_the_duplicate(members) {
+                    return Err(duplicate_set_member(echoed_blobs(&named)));
+                }
+            }
+            AttributeValue::L(members) => pending.extend(members.iter()),
+            AttributeValue::M(entries) => pending.extend(entries.values()),
+            AttributeValue::Null(stated) => check_null_is_true(*stated)?,
+            AttributeValue::S(_) | AttributeValue::B(_) | AttributeValue::Bool(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// What a refused tagging write would have done to the resource, as

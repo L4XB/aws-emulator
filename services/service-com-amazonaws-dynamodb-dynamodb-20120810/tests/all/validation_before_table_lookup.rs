@@ -37,8 +37,7 @@ const ITEM_TOO_BIG: &str = "Item size has exceeded the maximum allowed size";
 
 /// AWS's fixed sentence for the documented nesting ceiling, stated on its own because the
 /// item of one `RequestItems` entry is a member of that entry.
-const NESTING: &str = "Nesting Levels have exceeded supported limits: Attributes in the item \
-                       have nested levels beyond supported limit";
+const NESTING: &str = "Nesting Levels have exceeded supported limits";
 
 fn key(pk: &str) -> Value {
     json!({"pk": {"S": pk}})

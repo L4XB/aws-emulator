@@ -587,13 +587,13 @@ fn states_sentence_in_the_envelope(operation: &str) -> bool {
 ///
 /// What the rows hold, so the shape of the recorded evidence is visible:
 ///
-/// * the comparator of a legacy KEY CONDITION, recorded bare on the query that reads one —
-///   the one legacy map DynamoDB's own key-condition code reads, which is also where it
-///   words the comparisons a key can be read through in its own sentence. A comparator
-///   inside a legacy FILTER map is NOT among them: its recorded refusal carries the counting
-///   envelope on the read that narrows its result with one, as a member of an input itself
-///   does, and so does the comparator of the `Expected` map a single-item WRITE states its
-///   intent through;
+/// * the comparator of a legacy CONDITION MAP a paged READ narrows its result with, recorded
+///   bare on the two readers that carry one: the key condition a query reads, and the filter
+///   map each reader states its filter in. DynamoDB's own condition code words those
+///   comparisons, and it words them outside the counting envelope whichever of the read's
+///   condition maps carried them. The comparator of the `Expected` map a single-item WRITE
+///   states its intent through is NOT among them: its recorded refusal carries the counting
+///   envelope, as a member of an input itself does;
 /// * the operator that COMBINES the entries of such a map, recorded bare on the two reads and
 ///   inside the envelope on the single-item writes, which is the same split this service
 ///   states everywhere else about the two generations of condition members
@@ -613,10 +613,12 @@ fn states_sentence_in_the_envelope(operation: &str) -> bool {
 /// difference is visible rather than silent.
 const BARE_ENUM_MEMBERS: &[(&str, &[&str])] = &[
     ("conditionalOperator", &["Query", "Scan"]),
-    // Named by the WHOLE path the walk reports it under, so the comparator of a legacy key
-    // condition is told apart from the comparator of a legacy filter map, which the same
-    // operation counts in the envelope.
+    // Named by the WHOLE path the walk reports each of them under, so the comparator of a
+    // read's legacy condition map is told apart from the comparator of the `Expected` map a
+    // single-item write states its intent through, which that write counts in the envelope.
     ("keyConditions.*.member.comparisonOperator", &["Query"]),
+    ("queryFilter.*.member.comparisonOperator", &["Query"]),
+    ("scanFilter.*.member.comparisonOperator", &["Scan"]),
     // The member a request names the capacity report it wants under, stated bare by the
     // single-item UPDATE and by the VECTOR search, while the single-item PUT and DELETE, the
     // reads, the batched surfaces and the transactional ones state it inside the envelope
@@ -2193,28 +2195,27 @@ fn region_refusal<Eng: Send + Sync + 'static>(
 ///   walk reports it under (`Value null at 'streamArn' …`), which is the path the
 ///   recorded refusals of this service state, whichever member it is;
 ///
-/// A COLLECTION member past its cap is a clause like any other: in the item-request
+/// A COLLECTION member outside its bound is a clause like any other: in the item-request
 /// form the member and the bound, with nothing echoed — which is what the two transactional
-/// `TransactItems` lists state for the EMPTY case of the same member.
-/// The recorded refusals of a capped list of REQUEST OBJECTS — the PartiQL
-/// transaction's `TransactStatements` and the two `TransactItems` lists past their maximum —
-/// instead
-/// echo the rejected list as the service's OWN object rendering of it
+/// `TransactItems` lists state at BOTH ends of their bound, and what the batched read's key
+/// list past the same cap states. AWS states no value clause for a collection member, so
+/// nothing of the rejected list reaches the message.
+/// The one recorded refusal of a capped list that DOES echo its value is the PartiQL
+/// transaction's `TransactStatements` past its maximum, which
+/// echoes the rejected list as the service's OWN object rendering of it
 /// (`[ParameterizedStatement(statement=…, parameters=null,
-/// returnValuesOnConditionCheckFailure=null)]`). Those clauses are not rendered BY THIS
+/// returnValuesOnConditionCheckFailure=null)]`). That clause is not rendered BY THIS
 /// FUNCTION, for a reason about this seam rather than about the rendering: the framework
 /// hands it a count (`<n> items`) rather than the collection, so there is nothing here to
-/// render FROM. They are rendered where the REQUEST still is and substituted for this
+/// render FROM. It is rendered where the REQUEST still is and substituted for this
 /// function's clause about that member
 /// (`request_constraints::capped_list_clause`), exactly as the one member whose
 /// refusal the HANDLER quotes is rendered where that handler has the request
 /// (`crate::state::rendered_batch_write_request_items`, the frame that rendering belongs
 /// to).
-/// Two recorded refusals of the SAME violation class (a `BatchGetItem` key list past the
-/// same 100 cap, and a transactional list below its minimum) state the
-/// no-value form this function builds, so a clause raised here states what it has: the member
-/// and the bound it broke. `tests/all/collection_cap_constraint_reports.rs` pins that over the
-/// capped collections of the batched and transactional operations.
+/// `tests/all/collection_cap_constraint_reports.rs` pins the no-value form this function
+/// builds over the capped collections of the batched and transactional operations, at both
+/// ends of each bound.
 fn violation_clause(
     violation: &Violation,
     forms: ClauseForms,

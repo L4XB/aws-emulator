@@ -60,12 +60,16 @@ const BARE: &str = "";
 /// alone where it is stated bare wherever the input nests it, beside the operations that state
 /// it that way.
 ///
-/// The comparator of a legacy KEY CONDITION is stated bare by the query that reads one, while
-/// the comparator of a legacy FILTER map is counted in the envelope by the read that narrows
-/// its result with one, as the single-item WRITES that state their intent through such a map
-/// count theirs; an empty operation list is a member stated bare whichever operation carried
-/// it.
-const BARE_MEMBERS: &[(&str, &[&str])] = &[("keyConditions.*.member.comparisonOperator", &["Query"])];
+/// The comparator of a legacy condition map a paged READ narrows its result with is stated
+/// bare by that reader — the key condition a query reads and the filter map either reader
+/// states its filter in — while the single-item WRITES that state their intent through such a
+/// map count theirs in the envelope; an empty operation list is a member stated bare whichever
+/// operation carried it.
+const BARE_MEMBERS: &[(&str, &[&str])] = &[
+    ("keyConditions.*.member.comparisonOperator", &["Query"]),
+    ("queryFilter.*.member.comparisonOperator", &["Query"]),
+    ("scanFilter.*.member.comparisonOperator", &["Scan"]),
+];
 
 /// The envelope the refusal of the member at `path` carries on `operation`.
 ///

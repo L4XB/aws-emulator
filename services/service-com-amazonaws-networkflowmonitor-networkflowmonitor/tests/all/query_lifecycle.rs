@@ -266,8 +266,15 @@ fn accepted_windows() -> Vec<WindowRow> {
             end: sub_second(&start, ".123456790"),
         },
         WindowRow {
-            case: "the first instant inside the look-back",
-            start: json!(seconds_ago(Duration::from_secs(7 * 24 * 60 * 60 - 1))),
+            // Far down the look-back rather than one second inside its edge: what
+            // this row is about is the FORM of a window whose start is old, and the
+            // EDGE itself is a rule of its own (`query_window_bounds.rs` drives both
+            // sides of it, from the same hour of slack). A start computed a second
+            // inside the edge would be outside it by the time the calls ahead of this
+            // row had been served on a loaded host, so the row would be decided by
+            // how fast the host runs rather than by the window it sends.
+            case: "an instant far down the look-back",
+            start: json!(seconds_ago(Duration::from_secs(7 * 24 * 60 * 60 - 60 * 60))),
             end: json!(end.clone()),
         },
         WindowRow {

@@ -19,8 +19,9 @@
 //!   and tokens that are no code, on the expression surface and the statement surface.
 //! * `an_index_a_request_adds_declares_its_key_attributes` — the key attributes of a new
 //!   index, declared and left out.
-//! * `a_statement_clause_states_one_action` — the repeated clause keyword that states a
-//!   further action, beside the comma that states none.
+//! * `a_statement_clause_states_one_action` — the comma list one clause keyword states,
+//!   beside the repeated keyword that states a further list and the text that states no
+//!   action where one belongs.
 //! * `a_substitution_table_defines_something` — an empty table and an empty name, over
 //!   every operation that takes them.
 //! * `a_time_range_runs_forwards` — the two bounds in every order, and either alone.
@@ -546,12 +547,18 @@ async fn an_index_a_request_adds_declares_its_key_attributes() {
 }
 
 // ===========================================================================
-// 5. A statement clause states one action
+// 5. A statement clause states a list of actions
 // ===========================================================================
 
 /// AWS's fixed sentence for one token past a complete statement.
 const UNEXPECTED_TOKEN: &str =
     "Statement wasn't well formed, can't be processed: Unexpected token after expression";
+
+/// AWS's fixed sentence for one of the dialect's KEYWORDS standing where the grammar admits
+/// none — which is what a clause list whose comma is followed by a keyword rather than by the
+/// next action states.
+const UNEXPECTED_KEYWORD: &str =
+    "Statement wasn't well formed, can't be processed: Unexpected keyword";
 
 #[tokio::test]
 async fn a_statement_clause_states_one_action() {
@@ -566,9 +573,11 @@ async fn a_statement_clause_states_one_action() {
     .await;
 
     // Each row: the case, the statement, and the sentence it earns — `None` for a spelling
-    // the dialect states, which is served. ONE clause states ONE action and the keyword is
-    // repeated to state a further one, so text carrying on where an action is complete — a
-    // comma, whatever follows it — is a token past an expression the grammar reads no further.
+    // the dialect states, which is served. ONE clause states a comma-separated LIST of
+    // actions and the keyword is repeated to state a further list, so text that states no
+    // action where the next member of a list belongs earns that position's own defect, and
+    // text carrying on where the whole list is complete is a token past an expression the
+    // grammar reads no further.
     let rows: Vec<(&str, &str, Option<&str>)> = vec![
         (
             "one assignment per SET clause",
@@ -588,22 +597,22 @@ async fn a_statement_clause_states_one_action() {
         (
             "two assignments separated by a comma",
             "UPDATE Clauses SET c = 7, d = 8 WHERE pk = 'one'",
-            Some(UNEXPECTED_TOKEN),
+            None,
         ),
         (
             "two removals separated by a comma",
-            "UPDATE Clauses REMOVE e, f WHERE pk = 'one'",
-            Some(UNEXPECTED_TOKEN),
+            "UPDATE Clauses REMOVE c, d WHERE pk = 'one'",
+            None,
         ),
         (
             "a comma standing before the predicate",
             "UPDATE Clauses SET c = 7, WHERE pk = 'one'",
-            Some(UNEXPECTED_TOKEN),
+            Some(UNEXPECTED_KEYWORD),
         ),
         (
             "a comma standing before the predicate of a removal",
             "UPDATE Clauses REMOVE e, WHERE pk = 'one'",
-            Some(UNEXPECTED_TOKEN),
+            Some(UNEXPECTED_KEYWORD),
         ),
         (
             "a surplus word after a complete select",
@@ -631,8 +640,8 @@ async fn a_statement_clause_states_one_action() {
     }
 
     // Every action a served row stated is APPLIED and nothing a refused one stated is: the
-    // item carries what the repeated clause keywords left — the assignments and the removals —
-    // and no attribute a refused comma-separated statement named.
+    // item carries what the clause lists left — the assignments and the removals — and no
+    // attribute a refused statement named.
     let read = ok(
         &router,
         "GetItem",

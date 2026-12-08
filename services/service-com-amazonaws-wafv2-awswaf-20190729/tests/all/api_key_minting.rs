@@ -58,7 +58,23 @@ const MAX_TOKEN_DOMAIN_LENGTH: usize = 253;
 pub(crate) fn well_formed_unknown_key() -> String {
     use base64::Engine as _;
 
-    base64::engine::general_purpose::STANDARD.encode(vec![0_u8; MIN_API_KEY_ENVELOPE_LEN])
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(vec![0_u8; MIN_API_KEY_ENVELOPE_LEN])
+}
+
+/// A value of a width a key IS rendered at, written over the padded STANDARD base64
+/// alphabet: the rendering `+`, `/` and `=` live in.
+///
+/// A key is handed out in the URL-safe alphabet with no padding, because the value is
+/// copied verbatim into a JavaScript CAPTCHA integration and travels on from there in a
+/// URL, a script attribute and a request parameter. So this is not the form this service
+/// mints a key in and no reader of a key accepts it, however well-formed a standard-base64
+/// value looks. Checked against [`is_api_key_shaped`] wherever it is used.
+pub(crate) fn standard_base64_rendered_value() -> String {
+    use base64::Engine as _;
+
+    // One byte past a whole three-byte group, so the rendering also carries the padding
+    // the standard alphabet completes its last group with.
+    base64::engine::general_purpose::STANDARD.encode(vec![0xfb_u8; MIN_API_KEY_ENVELOPE_LEN + 1])
 }
 
 /// The awsJson error code of a refusal, as its `__type` carries it.
@@ -499,8 +515,9 @@ async fn decrypting_a_key_the_service_did_not_mint_is_refused() {
     .await;
 
     // Not the form a minted key takes — the wrong alphabet, a length no envelope is
-    // rendered at, an envelope too small to carry a key, or such a value as long as
-    // the model allows a key to be — so no key WAF could decode.
+    // rendered at, an envelope too small to carry a key, a rendering over the padded
+    // standard alphabet rather than the URL-safe one a key is handed out in, or such a
+    // value as long as the model allows a key to be — so no key WAF could decode.
     for value in [
         "not-a-key",
         "k",
@@ -508,6 +525,7 @@ async fn decrypting_a_key_the_service_did_not_mint_is_refused() {
         "abcdef0123456789",
         "key_with_underscores",
         &"0".repeat(63),
+        &standard_base64_rendered_value(),
         &"k".repeat(MAX_API_KEY_LENGTH - 3),
     ] {
         let case = format!("APIKey={value:.32?}");

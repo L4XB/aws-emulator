@@ -54,7 +54,7 @@
 //! [`logs`] is what it DELIVERS about each request to the destination the web ACL's
 //! `LoggingConfiguration` names, which is the other channel a web ACL reports on itself
 //! through. [`captcha_integration`] is the plane that serves the CAPTCHA and challenge
-//! JavaScript integration at the address `ApplicationIntegrationURL` publishes, which is
+//! JavaScript integration at the path `ApplicationIntegrationURL` publishes, which is
 //! what makes that published address one a client can load the integration from.
 
 /// What WAF's API SECURITY analysis makes of the traffic a web ACL inspected: the
@@ -275,11 +275,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return true;
         }
         // A fetch of the account's CAPTCHA application integration is this service's too:
-        // that address is the one `ApplicationIntegrationURL` told a client to load the
+        // that path is the one `ApplicationIntegrationURL` told a client to load the
         // integration from, it carries no credential and names no modelled operation, so
         // nothing else would claim it. The path is the one this service publishes, under a
-        // segment that is the ACCOUNT's own integration id, and only a read of it is
-        // claimed. See [`captcha_integration`].
+        // segment that is the ACCOUNT's own integration id, claimed at whatever authority
+        // the fetch arrived at — the published integration host, or this emulator's own
+        // endpoint — and only a read of it is claimed. See [`captcha_integration`].
         captcha_integration::claimed(parts)
     }
 

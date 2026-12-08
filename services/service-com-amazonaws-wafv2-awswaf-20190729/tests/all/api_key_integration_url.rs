@@ -10,12 +10,13 @@
 //! the URL from this listing BEFORE it has a key to use with it, so an empty listing
 //! carries it too.
 //!
-//! WHERE that URL is published, and that the integration is served there, is the
-//! sibling suite `crate::captcha_integration_endpoint`'s subject; this one asserts the
-//! published FORM through that suite's own reading of it, so the two cannot disagree:
-//! the authority this emulator answered the request on, then the account's
-//! TWELVE-character lowercase hex integration id as the single path segment with its
-//! trailing slash.
+//! WHERE that URL is answered, and that the integration is served at the path it
+//! names, is the sibling suite `crate::captcha_integration_endpoint`'s subject; this
+//! one asserts the published FORM through that suite's own reading of it, so the two
+//! cannot disagree: the account's TWELVE-character lowercase hex integration id as the
+//! authority's leading label, the Region of the endpoint the call was signed for behind
+//! it, the integration domain behind that, and the same id as the single path segment
+//! with its trailing slash.
 //!
 //! Each suite asserts that over a TABLE spanning the class: both scopes (and so both
 //! endpoint regions), a scope with no keys, with one and with several, and every way
@@ -24,9 +25,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{SCOPE_CLOUDFRONT, SCOPE_REGIONAL};
-use smithy_server_runtime::UNSERVED_URL_BASE;
 
-use crate::captcha_integration_endpoint::{asserted_published_form, authority_of};
+use crate::captcha_integration_endpoint::asserted_published_form;
 use crate::web_acl_lifecycle::{Waf, CLOUDFRONT_ENDPOINT_REGION, TEST_REGION};
 
 /// How many lowercase hex characters the integration id WAF publishes the CAPTCHA
@@ -45,8 +45,8 @@ const MAX_PAGE_LIMIT: i64 = 100;
 /// The region the endpoint a call for `scope` goes to is in: the CLOUDFRONT scope is
 /// served from `us-east-1` ("To work with CloudFront, you must also specify the
 /// Region US East (N. Virginia)" — `Scope`'s own doc), every other from the test
-/// region. Kept as a row label: the URL is the account's, so a call's own endpoint
-/// region does not change it.
+/// region. It is the Region label the published URL carries, since the URL names the
+/// integration of the endpoint the call reached.
 fn endpoint_region(scope: &str) -> &'static str {
     if scope == SCOPE_CLOUDFRONT {
         CLOUDFRONT_ENDPOINT_REGION
@@ -78,10 +78,9 @@ fn integration_url(page: &Value, case: &str) -> String {
 }
 
 /// The integration id a URL of the published form carries, asserting that form through
-/// the sibling suite's reading of it: a call of this suite is answered by an emulator
-/// served on no port, so the authority the URL names is the one that unserved base names.
-fn asserted_integration_id(url: &str, case: &str) -> String {
-    let id = asserted_published_form(url, "https", authority_of(UNSERVED_URL_BASE), case);
+/// the sibling suite's reading of it for a call signed for the endpoint of `region`.
+fn asserted_integration_id(url: &str, region: &str, case: &str) -> String {
+    let id = asserted_published_form(url, region, case);
     assert_eq!(
         id.chars().count(),
         INTEGRATION_ID_LENGTH,
@@ -121,11 +120,12 @@ async fn every_listing_reports_the_integration_url() {
                 "case {case:?}: the listing must report the scope's keys, got {page}"
             );
             let url = integration_url(&page, &case);
-            let id = asserted_integration_id(&url, &case);
+            let id = asserted_integration_id(&url, region, &case);
 
             // The URL is the account's, not the listing's: the same value on every
             // call to the same endpoint, and the same integration id on the listing of
-            // the other scope's own endpoint region.
+            // the other scope's own endpoint region, whose URL names that endpoint's
+            // Region instead.
             let again = integration_url(&list(&waf, scope, None, None).await, &case);
             assert_eq!(
                 again, url,
@@ -138,7 +138,8 @@ async fn every_listing_reports_the_integration_url() {
                 SCOPE_REGIONAL
             };
             let other_url = integration_url(&list(&waf, other, None, None).await, &case);
-            let other_id = asserted_integration_id(&other_url, &case);
+            let other_id =
+                asserted_integration_id(&other_url, endpoint_region(other), &case);
             assert_eq!(
                 other_id, id,
                 "case {case:?}: the integration id is the account's, so both scopes \
@@ -171,7 +172,7 @@ async fn every_page_of_a_listing_reports_the_integration_url() {
                 expected,
                 "case {case:?}: every page must carry the account's integration URL"
             );
-            asserted_integration_id(&expected, &case);
+            asserted_integration_id(&expected, TEST_REGION, &case);
             pages += 1;
             assert!(
                 pages <= 5,

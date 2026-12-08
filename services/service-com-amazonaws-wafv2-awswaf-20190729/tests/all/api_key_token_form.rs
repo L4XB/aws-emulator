@@ -13,8 +13,10 @@
 //!
 //! * the value satisfies `APIKey`'s own modelled form (`length 1..2048`,
 //!   `pattern \S`) and the form this service mints a key in;
-//! * it is rendered in the standard base64 alphabet (`A-Za-z0-9+/`) with that
-//!   alphabet's `=` padding, and carries no character outside it;
+//! * it is rendered in the URL-safe base64 alphabet (`A-Za-z0-9-_`) with no padding,
+//!   and carries no character outside it — nothing a URL, a script attribute or a
+//!   request parameter reads as anything but itself, which is what "you can copy this
+//!   for use in your JavaScript CAPTCHA integration" asks of the value;
 //! * its WIDTH follows the definition it encodes: one byte of key per byte of token
 //!   domain, and a wider key for every further domain — so a key minted over one short
 //!   domain is narrower than one minted over the documented maximum of five long ones,
@@ -49,7 +51,12 @@ const MAX_API_KEY_LENGTH: usize = 2048;
 /// `^[\w\.\-/]+$`).
 const MAX_TOKEN_DOMAIN_LENGTH: usize = 253;
 
-/// The padding character base64 completes a rendering with.
+/// The characters an unpadded URL-safe rendering substitutes for the standard alphabet's
+/// `+` and `/`, and the padding character it never writes
+/// (RFC 4648 section 5, "base64url").
+const URL_SAFE_SUBSTITUTES: [char; 2] = ['-', '_'];
+
+/// See [`URL_SAFE_SUBSTITUTES`].
 const BASE64_PAD: char = '=';
 
 /// The `ErrorReason` WAF carries for a parameter whose text is not in the form that
@@ -217,27 +224,27 @@ async fn decrypted_domains(waf: &Waf, scope: &str, api_key: &str) -> Vec<String>
         .collect()
 }
 
-/// How many bytes a key's value carries, decoded by the padded standard-alphabet
-/// coder a key is rendered with: the size of the token itself rather than of its
-/// rendering. That coder requires canonical padding, so a value it decodes at all is
-/// a padded standard-base64 rendering.
+/// How many bytes a key's value carries, decoded by the unpadded URL-safe coder a key is
+/// rendered with: the size of the token itself rather than of its rendering. That coder
+/// rejects padding and the standard alphabet's own `+` and `/`, so a value it decodes at
+/// all is an unpadded URL-safe rendering.
 fn carried_bytes(api_key: &str, case: &str) -> usize {
     use base64::Engine as _;
 
-    base64::engine::general_purpose::STANDARD
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(api_key)
         .unwrap_or_else(|error| {
             panic!(
-                "case {case:?}: a key must be a padded standard-base64 token, got \
+                "case {case:?}: a key must be an unpadded URL-safe base64 token, got \
                  {api_key:?} ({error})"
             )
         })
         .len()
 }
 
-/// Every minted key satisfies `APIKey`'s modelled form, is rendered in the standard
-/// base64 alphabet with that alphabet's padding, and carries the form this service
-/// mints a key in — whatever definition it was minted over.
+/// Every minted key satisfies `APIKey`'s modelled form, is rendered in the URL-safe
+/// base64 alphabet with no padding, and carries the form this service mints a key in —
+/// whatever definition it was minted over.
 #[tokio::test]
 async fn a_minted_key_has_the_modelled_form() {
     let waf = Waf::new();
@@ -260,32 +267,46 @@ async fn a_minted_key_has_the_modelled_form() {
              {api_key:?}"
         );
 
-        // The standard alphabet, and nothing outside it: no URL-safe substitute
-        // characters, and the padding only where padding goes.
-        let body = api_key.trim_end_matches(BASE64_PAD);
+        // The URL-safe alphabet, and nothing outside it: no character a URL, a script
+        // attribute or a request parameter would read as something else — so no `+`, no
+        // `/` and no `=` padding anywhere in the value.
         assert!(
-            body.chars().all(|character| {
-                character.is_ascii_alphanumeric() || character == '+' || character == '/'
+            api_key.chars().all(|character| {
+                character.is_ascii_alphanumeric() || URL_SAFE_SUBSTITUTES.contains(&character)
             }),
-            "case {case:?}: the key must be rendered over A-Za-z0-9+/, got {api_key:?}"
+            "case {case:?}: the key must be rendered over A-Za-z0-9{}{}, got {api_key:?}",
+            URL_SAFE_SUBSTITUTES[0],
+            URL_SAFE_SUBSTITUTES[1]
         );
+        for reserved in ['+', '/', BASE64_PAD] {
+            assert!(
+                !api_key.contains(reserved),
+                "case {case:?}: a key is copied verbatim into a URL and a script \
+                 attribute, so it must carry no {reserved:?}, got {api_key:?}"
+            );
+        }
+
+        // The whole point of that alphabet: a client copies the key verbatim into a URL
+        // and whatever reads it back there decodes it. Through this tree's one reading of
+        // a URL-carried value, the key comes back exactly as it was handed out.
+        let through_a_url = ::smithy_server_runtime::percent_decode(&api_key);
         assert_eq!(
-            api_key.len() % 4,
-            0,
-            "case {case:?}: a padded rendering must be a multiple of four characters, \
-             got {} in {api_key:?}",
-            api_key.len()
+            through_a_url, api_key,
+            "case {case:?}: a key carried in a URL must decode back to itself, got \
+             {through_a_url:?} from {api_key:?}"
         );
 
-        // The padding a rendering of this many bytes takes, which is what makes the
-        // value the padded standard form rather than the unpadded one.
+        // The width an UNPADDED rendering of this many bytes takes: four characters per
+        // whole group of three bytes, and only the characters a trailing partial group
+        // needs — two for one byte over, three for two.
         let carried = carried_bytes(&api_key, &case);
-        let expected_padding = (3 - carried % 3) % 3;
+        let expected_width = carried / 3 * 4 + [0, 2, 3][carried % 3];
         assert_eq!(
-            api_key.len() - body.len(),
-            expected_padding,
-            "case {case:?}: a rendering of {carried} bytes must carry \
-             {expected_padding} padding characters, got {api_key:?}"
+            api_key.len(),
+            expected_width,
+            "case {case:?}: a rendering of {carried} bytes must be {expected_width} \
+             characters wide, got {} in {api_key:?}",
+            api_key.len()
         );
     }
 }

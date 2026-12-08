@@ -3,21 +3,23 @@
 //! The ROUTE that answers at the account's published CAPTCHA integration URL.
 //!
 //! `ListAPIKeys` and `GetWebACL` report `ApplicationIntegrationURL` for a client to LOAD the
-//! CAPTCHA and challenge JavaScript integration from, and this emulator publishes that
-//! address on its own endpoint ([`crate::state::application_integration_url`]) because AWS
-//! serves its own integration on a host this emulator neither owns nor answers on. This
-//! module is the other half of that address: the claim that says a fetch of it is this
-//! service's to answer, and the answer itself — the document of the entry point the path
-//! names ([`crate::state::integration_asset`]), and a document saying there is none for an
+//! CAPTCHA and challenge JavaScript integration from, in the form WAF publishes it
+//! ([`crate::state::application_integration_url`]). This module is the other half of that
+//! address: the claim that says a fetch of it is this service's to answer, and the answer
+//! itself — the document of the entry point the path names
+//! ([`crate::state::integration_asset`]), and a document saying there is none for an
 //! entry point this integration does not publish.
 //!
-//! The fetch carries no credential and names no modelled operation: an integration URL is
+//! The claim is on the PATH this service publishes, at whatever authority the fetch reached
+//! this process at: the published integration host for a client whose resolver points that
+//! name here, and this emulator's own endpoint for a client that resolves nothing else. The
+//! fetch carries no credential and names no modelled operation: an integration URL is
 //! loaded by whatever browser, build step or probe holds it — a page embeds it in a script
 //! element, which sends no signature — exactly as AWS serves its own integration host. So the
-//! claim is on the PATH this service itself publishes, and the answer is a web document rather
-//! than a modelled API envelope. What is served is the same static document for every caller:
-//! it carries nothing of the account's own state, no key and no value from the request, so a
-//! reader of it learns only what WAF publishes for a page to load.
+//! answer is a web document rather than a modelled API envelope. What is served is the same
+//! static document for every caller: it carries nothing of the account's own state, no key
+//! and no value from the request, so a reader of it learns only what WAF publishes for a page
+//! to load.
 //!
 //! Only a READ is claimed and only a read is answered ([`claimed`]): the integration is a
 //! document a client fetches, so a request with any other method is left to the answer it

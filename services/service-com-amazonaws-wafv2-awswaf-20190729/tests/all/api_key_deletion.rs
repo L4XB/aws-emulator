@@ -276,8 +276,9 @@ async fn deleting_a_key_the_service_did_not_mint_is_refused() {
     let before = listed_keys(&waf, SCOPE_REGIONAL).await;
 
     // Not the form a minted key takes — the wrong alphabet, a length no envelope is
-    // rendered at, an envelope too small to carry a key, or such a value as long as
-    // the model allows a key to be — so no key WAF could decode.
+    // rendered at, an envelope too small to carry a key, a rendering over the padded
+    // standard alphabet rather than the URL-safe one a key is handed out in, or such a
+    // value as long as the model allows a key to be — so no key WAF could decode.
     for value in [
         "sim2real-never-issued-api-key-token-000000000000",
         "not-a-key",
@@ -286,6 +287,7 @@ async fn deleting_a_key_the_service_did_not_mint_is_refused() {
         "key_with_underscores",
         &"0".repeat(63),
         &"0".repeat(65),
+        &crate::api_key_minting::standard_base64_rendered_value(),
         &"k".repeat(MAX_API_KEY_LENGTH - 3),
     ] {
         let case = format!("APIKey={value:.32?}");

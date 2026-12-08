@@ -18,7 +18,17 @@
 //! definition from the value itself, which is what "in decrypted form" names and what
 //! lets a caller check the token domains defined for a key by holding the key.
 //!
-//! Two consequences this module keeps:
+//! The value is also one a client COPIES — "you can copy this for use in your JavaScript
+//! CAPTCHA integration" — and what it is copied into carries it onward: a script
+//! attribute, a request parameter, a URL. So the rendering uses only characters that mean
+//! themselves everywhere such a value travels: the base64 alphabet written with `-` and `_`
+//! in place of `+` and `/`, and no `=` padding ([`api_key_coder`]), every one of which is an
+//! unreserved character of a URI (RFC 3986 section 2.3) and needs no escaping in a script
+//! attribute. A rendering carrying `+`, `/` or `=` does not survive that trip: `+` decodes
+//! back as a space, `/` ends a path segment and `=` is padding a strict reader rejects, so a
+//! key would stop round-tripping as soon as anything percent-decoded or re-encoded it.
+//!
+//! Three consequences this module keeps:
 //!
 //! * a key's WIDTH follows the definition it encodes, because the sealed document
 //!   carries the token domains themselves — a key minted over one short domain is
@@ -29,7 +39,12 @@
 //! * a key is still UNPREDICTABLE and unforgeable: every document carries the key's
 //!   own fresh identifier, so two mints over one definition are two different values,
 //!   and the authentication tag over the whole document is what says a value handed
-//!   back is one this service sealed rather than one a client wrote itself.
+//!   back is one this service sealed rather than one a client wrote itself;
+//! * the rendering is both the WRITER and the READER of a key, so the form a key is
+//!   accepted in ([`is_api_key_shaped`], [`api_key_envelope`]) and the widths it is
+//!   measured at ([`api_key_rendered_len`]) are the ones this alphabet renders — a key
+//!   handed back to `DeleteAPIKey` or `GetDecryptedAPIKey` is read exactly as it was
+//!   minted, and no key renders past `APIKey`'s own `@length` ceiling.
 //!
 //! The key's record beside it ([`ApiKeyEntry`]) holds the same definition as stored
 //! state, which is what `ListAPIKeys` enumerates and what says which scope HOLDS a
@@ -101,9 +116,11 @@ pub const MIN_API_KEY_ENVELOPE_LEN: usize =
     API_KEY_ENVELOPE_OVERHEAD_LEN + API_KEY_IDENTIFIER_LEN;
 
 /// How many characters an envelope of `bytes` bytes renders as: base64 carries four
-/// characters per three bytes, with its padding completing the last group.
+/// characters per three bytes, and an UNPADDED rendering ([`api_key_coder`]) writes only
+/// the characters the last, partial group needs — two for one trailing byte and three for
+/// two — rather than completing it with padding.
 const fn api_key_rendered_len(bytes: usize) -> usize {
-    bytes.div_ceil(3) * 4
+    (bytes * 4).div_ceil(3)
 }
 
 /// The longest value `APIKey` allows
@@ -112,7 +129,8 @@ const MAX_API_KEY_LENGTH: usize = 2048;
 
 /// The WIDEST envelope a key can be: the widest one the model's own ceiling on an
 /// `APIKey` can RENDER — base64 carries three bytes per four characters, so that
-/// ceiling in characters is a ceiling in bytes.
+/// ceiling in characters is a ceiling in bytes, whole groups of which is the most an
+/// unpadded rendering fits inside it.
 ///
 /// The bound is read off the member rather than off the definition a key encodes,
 /// because what a key may not exceed is what the model says a key may be. Every
@@ -152,12 +170,21 @@ fn api_key_cipher() -> &'static ::aes_gcm::Aes256Gcm {
     })
 }
 
-/// The coder an API key's envelope is written with: base64 over the standard
-/// alphabet (`A-Za-z0-9+/`) with its `=` padding — the rendering a generated,
-/// encrypted key is handed out in, and every character of it non-whitespace, which
-/// is `APIKey`'s own `pattern(\S)`.
+/// The coder an API key's envelope is written with: base64 over the URL-safe alphabet
+/// (`A-Za-z0-9-_`) with no padding — the rendering a generated, encrypted key is handed
+/// out in.
+///
+/// Every character of it is non-whitespace, which is `APIKey`'s own `pattern(\S)`, and
+/// every one is an unreserved URI character (RFC 3986 section 2.3), which is what the
+/// key's documented use asks of it: the value is copied verbatim into a JavaScript CAPTCHA
+/// integration and travels on from there in a script attribute, a request parameter and a
+/// URL, where `+`, `/` and `=` would each be read as something other than themselves.
+///
+/// The one coder for both directions: a key is MINTED with it ([`new_api_key`]) and a key
+/// handed back is READ with it ([`api_key_envelope`]), so the form this service accepts is
+/// the form it hands out.
 fn api_key_coder() -> &'static ::base64::engine::general_purpose::GeneralPurpose {
-    &::base64::engine::general_purpose::STANDARD
+    &::base64::engine::general_purpose::URL_SAFE_NO_PAD
 }
 
 /// The canonical `Scope` word `scope` names, or `None` for a value that names no scope
@@ -283,13 +310,14 @@ pub struct DecryptedApiKey {
     pub created_at_millis: i64,
 }
 
-/// The envelope `value` decodes to, or `None` when it is not one at all: not padded
-/// base64 over the key alphabet, or not inside the widths an envelope can have
-/// ([`MIN_API_KEY_ENVELOPE_LEN`]..=[`MAX_API_KEY_ENVELOPE_LEN`]).
+/// The envelope `value` decodes to, or `None` when it is not one at all: not unpadded
+/// base64 over the key alphabet ([`api_key_coder`]), or not inside the widths an envelope
+/// can have ([`MIN_API_KEY_ENVELOPE_LEN`]..=[`MAX_API_KEY_ENVELOPE_LEN`]).
 ///
 /// The rendered length is read first, so a value the model would not even allow as a
 /// key, or one that could not be an envelope at any width, is answered without
-/// decoding it.
+/// decoding it, and so is a width an unpadded rendering never takes
+/// ([`LAST_GROUP_WITH_ONE_CHARACTER`]).
 fn api_key_envelope(value: &str) -> Option<Vec<u8>> {
     use ::base64::Engine as _;
 
@@ -297,7 +325,7 @@ fn api_key_envelope(value: &str) -> Option<Vec<u8>> {
     if !(api_key_rendered_len(MIN_API_KEY_ENVELOPE_LEN)
         ..=api_key_rendered_len(MAX_API_KEY_ENVELOPE_LEN))
         .contains(&rendered)
-        || !rendered.is_multiple_of(4)
+        || rendered % BASE64_GROUP_CHARACTERS == LAST_GROUP_WITH_ONE_CHARACTER
     {
         return None;
     }
@@ -307,8 +335,16 @@ fn api_key_envelope(value: &str) -> Option<Vec<u8>> {
         .then_some(decoded)
 }
 
-/// `true` when `value` has the form this service mints an API key in: a padded
-/// standard-base64 envelope of a width a sealed definition can take, as
+/// How many characters base64 writes one whole group of three bytes as.
+const BASE64_GROUP_CHARACTERS: usize = 4;
+
+/// The one remainder an unpadded base64 rendering never leaves over its whole groups: a
+/// single character carries six bits, which is no byte, so a width this far past a whole
+/// group is no rendering of any envelope.
+const LAST_GROUP_WITH_ONE_CHARACTER: usize = 1;
+
+/// `true` when `value` has the form this service mints an API key in: an unpadded
+/// URL-safe-base64 envelope of a width a sealed definition can take, as
 /// [`new_api_key`] renders it.
 ///
 /// A key is "the generated, encrypted API key", so a value that does not even

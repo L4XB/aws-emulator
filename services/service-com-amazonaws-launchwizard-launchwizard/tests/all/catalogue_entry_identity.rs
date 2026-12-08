@@ -476,12 +476,16 @@ async fn an_entry_is_published_under_its_own_display_text_wherever_the_catalogue
             "case {workload:?}: an entry's description must be published text rather than \
              its own name, got {description:?}"
         );
-        let document = text(&workload, &data, "documentationUrl");
-        assert!(
-            document.starts_with("https://"),
-            "case {workload:?}: an entry must document itself with an absolute URL, got \
-             {document:?}"
-        );
+        // A document is published per entry and the catalogue publishes one for some
+        // entries only, so an entry that carries one carries an absolute address and an
+        // entry that carries none leaves the member out.
+        if let Some(document) = data.get("documentationUrl").and_then(Value::as_str) {
+            assert!(
+                document.starts_with("https://"),
+                "case {workload:?}: an entry must document itself with an absolute URL, got \
+                 {document:?}"
+            );
+        }
     }
 
     // Every entry carries its own display text, so no two entries render alike.

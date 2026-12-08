@@ -7,8 +7,9 @@
 //!
 //! The rule under test is not about one entry: a reporting operation answers every
 //! member of its output shape that the catalogue entry it projects holds a value for,
-//! and a catalogue entry holds the document and the icon the service publishes for it.
-//! So each of those members is reported for EVERY entry, as an absolute URL that is the
+//! and a catalogue entry holds the icon the service publishes for it and the document its
+//! publisher documents it at, where there is one. So the icon is reported for EVERY entry
+//! and the document for every entry that publishes one, as an absolute URL that is the
 //! entry's own and that addresses the same artifact on every read — and a member the
 //! entry holds NO value for is left out rather than filled from another record, which is
 //! why a deployment pattern VERSION publishes no document of its own: the catalogue
@@ -124,17 +125,27 @@ async fn every_catalogue_entry_reports_its_own_document_and_icon_url() {
     // declares, so the rule is asserted over the whole catalogue rather than one entry.
     let mut documents: BTreeSet<String> = BTreeSet::new();
     let mut icons: BTreeSet<String> = BTreeSet::new();
+    let mut documented: Vec<String> = Vec::new();
     for name in &names {
         let workload = get_workload(&harness, name, name).await;
-        for member in ["documentationUrl", "iconUrl"] {
-            let url = url_member(&workload, name, member);
+        // The icon is published for every entry; the document for the entries whose
+        // publisher documents them, and an entry that publishes none leaves the member
+        // out rather than carrying an address built from its name.
+        let icon = url_member(&workload, name, "iconUrl");
+        assert!(
+            absolute_https_url(&icon),
+            "case {name:?}: iconUrl must be an absolute https URL, got {icon:?}"
+        );
+        icons.insert(icon);
+        if let Some(document) = workload.get("documentationUrl").and_then(Value::as_str) {
             assert!(
-                absolute_https_url(&url),
-                "case {name:?}: {member} must be an absolute https URL, got {url:?}"
+                absolute_https_url(document),
+                "case {name:?}: documentationUrl must be an absolute https URL, got \
+                 {document:?}"
             );
+            documents.insert(document.to_string());
+            documented.push(name.clone());
         }
-        documents.insert(url_member(&workload, name, "documentationUrl"));
-        icons.insert(url_member(&workload, name, "iconUrl"));
 
         // Reading an entry changes nothing a later caller sees: the same request
         // answers the same record, URLs included — the icon's address down to the
@@ -155,12 +166,19 @@ async fn every_catalogue_entry_reports_its_own_document_and_icon_url() {
         );
     }
 
-    // Each entry publishes ITS OWN document and icon, so the catalogue tells its
-    // entries apart rather than answering every one with a single canned URL.
+    // Each entry that publishes a document publishes ITS OWN, and every entry its own
+    // icon, so the catalogue tells its entries apart rather than answering every one with
+    // a single canned URL.
     assert_eq!(
         documents.len(),
-        names.len(),
-        "every catalogue entry must report a documentationUrl of its own, got {documents:?}"
+        documented.len(),
+        "every documented catalogue entry must report a documentationUrl of its own, got \
+         {documents:?} for {documented:?}"
+    );
+    assert!(
+        documented.len() >= 2,
+        "the rows must span entries documented in different guides, got {documented:?} of \
+         {names:?}"
     );
     assert_eq!(
         icons.len(),
@@ -189,21 +207,20 @@ async fn the_listing_reports_the_url_members_its_summary_shape_declares_and_no_o
     );
     for summary in &summaries {
         let name = summary["workloadName"].as_str().unwrap_or_default();
-        let document = url_member(summary, name, "documentationUrl");
-        assert!(
-            absolute_https_url(&document),
-            "case {name:?}: the listing's documentationUrl must be an absolute https URL, \
-             got {document:?}"
-        );
+        let document = summary.get("documentationUrl").and_then(Value::as_str);
+        if let Some(document) = document {
+            assert!(
+                absolute_https_url(document),
+                "case {name:?}: the listing's documentationUrl must be an absolute https \
+                 URL, got {document:?}"
+            );
+        }
         // One record behind both views: the document the listing reports is the one the
-        // entry's own read reports.
+        // entry's own read reports, down to being left out where the entry publishes none.
+        let read = get_workload(&harness, name, name).await;
         assert_eq!(
             document,
-            url_member(
-                &get_workload(&harness, name, name).await,
-                name,
-                "documentationUrl"
-            ),
+            read.get("documentationUrl").and_then(Value::as_str),
             "case {name:?}: the listing's documentationUrl must be the entry read's"
         );
         assert!(
@@ -227,13 +244,13 @@ async fn no_published_version_reports_a_document_of_its_own() {
             "case {workload:?}: the entry must publish enough versions per pattern to span \
              the rule, got {published:?}"
         );
-        // The document the catalogue DOES publish for the application, which the
-        // workload's own view reports.
-        let document = url_member(
-            &get_workload(&harness, &workload, &workload).await,
-            &workload,
-            "documentationUrl",
-        );
+        // The document the catalogue DOES publish for the application, where it publishes
+        // one, which the workload's own view reports.
+        let document = get_workload(&harness, &workload, &workload)
+            .await
+            .get("documentationUrl")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         for version in published {
             let case = format!("{workload}/{pattern}@{version}");
             let summary = get_version(&harness, &case, &workload, &pattern, version).await;
@@ -246,11 +263,13 @@ async fn no_published_version_reports_a_document_of_its_own() {
                  be left out, got {}",
                 summary["documentationUrl"]
             );
-            assert!(
-                !summary.to_string().contains(&document),
-                "case {case:?}: a version must not report the application's document \
-                 {document:?} as its own, got {summary}"
-            );
+            if let Some(document) = document.as_deref() {
+                assert!(
+                    !summary.to_string().contains(document),
+                    "case {case:?}: a version must not report the application's document \
+                     {document:?} as its own, got {summary}"
+                );
+            }
         }
     }
 }

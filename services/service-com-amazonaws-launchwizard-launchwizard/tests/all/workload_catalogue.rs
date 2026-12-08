@@ -70,9 +70,10 @@ async fn a_reported_workload_carries_only_members_read_off_the_stored_entry() {
         );
 
         // The members the stored entry carries beyond the catalogue key: the display
-        // name and description, and the document and icon the catalogue publishes for
-        // the entry (whose own rule is `catalogue_published_urls.rs`).
-        for member in ["displayName", "description", "documentationUrl", "iconUrl"] {
+        // name and description, and the icon the catalogue publishes for every entry
+        // (whose own rule is `catalogue_published_urls.rs`). The document is published
+        // for some entries only, so it is asserted there rather than demanded here.
+        for member in ["displayName", "description", "iconUrl"] {
             assert!(
                 workload[member]
                     .as_str()

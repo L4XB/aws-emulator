@@ -7,7 +7,8 @@
 //! RULE: the document a catalogue entry reports is the address published WITH that entry —
 //! stored on the entry's record and reported verbatim by every view of it — never an
 //! address built from the entry's name or from the page name another entry is documented
-//! at. The publishers' addresses follow no one template (one application entry of the
+//! at, and never an address at all for an entry the catalogue publishes no document for.
+//! The publishers' addresses follow no one template (one application entry of the
 //! Launch Wizard user guide is documented at `launch-wizard-sap.html`, another at
 //! `launch-wizard-active-directory-landing.html`, a solution at the `solution-overview`
 //! page of its own implementation guide), so a document derived from an entry's name
@@ -20,7 +21,7 @@
 //! the rows differ in who publishes the entry (Launch Wizard itself and the AWS Solutions
 //! Library), in which guide documents it, and in the form of the address inside that guide.
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::catalogue_published_metadata::PUBLISHED_CATALOGUE;
 use crate::harness::Harness;
@@ -39,22 +40,21 @@ const USER_GUIDE: &str = "https://docs.aws.amazon.com/launchwizard/latest/usergu
 /// The guide an AWS Solutions Library solution is documented in.
 const SOLUTIONS_GUIDE: &str = "https://docs.aws.amazon.com/solutions/latest/";
 
-/// The `documentationUrl` of the record `GetWorkload` reports for `name`.
-async fn document_of_entry(harness: &Harness, name: &str) -> String {
+/// The `documentationUrl` of the record `GetWorkload` reports for `name`, or `None` when
+/// the entry publishes no document and the member is therefore left out.
+async fn document_of_entry(harness: &Harness, name: &str) -> Option<String> {
     let body = harness
         .ok(name, WORKLOAD_PATH, json!({"workloadName": name}))
         .await;
-    body["workload"]["documentationUrl"]
-        .as_str()
-        .unwrap_or_else(|| {
-            panic!("case {name:?}: GetWorkload must report a documentationUrl, got {body}")
-        })
-        .to_string()
+    body["workload"]
+        .get("documentationUrl")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// The `documentationUrl` each entry of the catalogue listing reports, keyed by
-/// `workloadName`.
-async fn documents_of_listing(harness: &Harness) -> Vec<(String, String)> {
+/// `workloadName` — `None` for an entry that publishes none.
+async fn documents_of_listing(harness: &Harness) -> Vec<(String, Option<String>)> {
     let body = harness.ok("listWorkloads", WORKLOADS_PATH, json!({})).await;
     body["workloads"]
         .as_array()
@@ -65,14 +65,10 @@ async fn documents_of_listing(harness: &Harness) -> Vec<(String, String)> {
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
-            let document = summary["documentationUrl"]
-                .as_str()
-                .unwrap_or_else(|| {
-                    panic!(
-                        "case {name:?}: the listing must report a documentationUrl, got {summary}"
-                    )
-                })
-                .to_string();
+            let document = summary
+                .get("documentationUrl")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             (name, document)
         })
         .collect()
@@ -81,7 +77,7 @@ async fn documents_of_listing(harness: &Harness) -> Vec<(String, String)> {
 #[tokio::test]
 async fn every_entry_publishes_the_address_its_publisher_publishes_rather_than_a_name_template() {
     let harness = Harness::new();
-    let listed: Vec<(String, String)> = documents_of_listing(&harness).await;
+    let listed: Vec<(String, Option<String>)> = documents_of_listing(&harness).await;
 
     // One row per published entry — the applications Launch Wizard deploys itself and the
     // solutions it deploys for their owners — so the rule is asserted over the whole
@@ -92,23 +88,29 @@ async fn every_entry_publishes_the_address_its_publisher_publishes_rather_than_a
          got {}",
         PUBLISHED_CATALOGUE.len()
     );
+    let mut documented = 0usize;
     for entry in PUBLISHED_CATALOGUE {
         let case = entry.workload;
         let published = entry.documentation_url;
 
         // The address a publisher serves: absolute, on the documentation host, naming a
-        // page of a guide.
-        assert!(
-            published.starts_with(DOCUMENTATION_HOST)
-                && published.ends_with(".html")
-                && !published.contains(char::is_whitespace),
-            "case {case:?}: a published document must be an absolute page of \
-             {DOCUMENTATION_HOST:?}, got {published:?}"
-        );
+        // page of a guide. An entry the catalogue publishes no document for has no
+        // address to judge, and reports the member by leaving it out.
+        if let Some(published) = published {
+            documented += 1;
+            assert!(
+                published.starts_with(DOCUMENTATION_HOST)
+                    && published.ends_with(".html")
+                    && !published.contains(char::is_whitespace),
+                "case {case:?}: a published document must be an absolute page of \
+                 {DOCUMENTATION_HOST:?}, got {published:?}"
+            );
+        }
 
         let reported = document_of_entry(&harness, entry.workload).await;
         assert_eq!(
-            reported, published,
+            reported.as_deref(),
+            published,
             "case {case:?}: expected the document published with the entry {published:?}, \
              got {reported:?}"
         );
@@ -123,10 +125,17 @@ async fn every_entry_publishes_the_address_its_publisher_publishes_rather_than_a
                 panic!("case {case:?}: the listing must report this published entry, got {listed:?}")
             });
         assert_eq!(
-            listing, published,
+            listing.as_deref(),
+            published,
             "case {case:?}: expected the listing to report {published:?}, got {listing:?}"
         );
     }
+    assert!(
+        documented >= 2,
+        "the rows must span entries documented in different guides, got {documented} \
+         documented of {}",
+        PUBLISHED_CATALOGUE.len()
+    );
 
     // And no address the catalogue reports is one a client could have COMPUTED from the
     // entry's name: for each page-name template a reader might take the catalogue to
@@ -139,7 +148,11 @@ async fn every_entry_publishes_the_address_its_publisher_publishes_rather_than_a
     ] {
         let derived: Vec<(String, String)> = listed
             .iter()
-            .map(|(name, document)| (document.clone(), template(&kebab_case(name))))
+            .filter_map(|(name, document)| {
+                document
+                    .clone()
+                    .map(|document| (document, template(&kebab_case(name))))
+            })
             .filter(|(document, candidate)| document == candidate)
             .collect();
         assert!(

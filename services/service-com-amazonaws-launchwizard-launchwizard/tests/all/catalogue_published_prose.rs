@@ -84,6 +84,13 @@ async fn patterns_of(harness: &Harness, workload: &str) -> Vec<Value> {
 ///
 /// A row whose description is one of these conveys nothing the caller cannot already read
 /// off its display name, which is exactly what a catalogue's description is for.
+///
+/// A publisher's OWN sentence of the form "<label> for <entry>." is not in this list: the
+/// catalogue publishes exactly that for the architecture rows of one solution entry, so a
+/// row carrying it is carrying published text rather than text composed here — which is
+/// why the published text of every row is asserted value by value in
+/// `tests/all/catalogue_published_metadata.rs` and this suite only rules out the
+/// restatements no publisher serves.
 fn composed_forms(display_name: &str, entry_display_name: &str) -> Vec<String> {
     vec![
         display_name.to_string(),
@@ -91,7 +98,6 @@ fn composed_forms(display_name: &str, entry_display_name: &str) -> Vec<String> {
         format!("{display_name} deployment for {entry_display_name}."),
         format!("{display_name} deployment."),
         format!("{entry_display_name} deployment."),
-        format!("{display_name} for {entry_display_name}."),
         format!("{display_name} deployment for {entry_display_name} on AWS."),
     ]
 }

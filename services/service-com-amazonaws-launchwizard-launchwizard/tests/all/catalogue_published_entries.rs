@@ -251,10 +251,11 @@ const RECORDED_WORKLOAD_MEMBERS: [&str; 3] = [
     "workloadOwnerDisplayName",
 ];
 
-/// The one member of [`RECORDED_WORKLOAD_MEMBERS`] the catalogue publishes PER ENTRY and
-/// names for some entries only, so an entry it names no owner for reports it by leaving it
-/// out — like `statusMessage`, and unlike every other member below.
-const OPTIONAL_WORKLOAD_MEMBER: &str = "workloadOwnerDisplayName";
+/// The members of [`RECORDED_WORKLOAD_MEMBERS`] the catalogue publishes PER ENTRY and
+/// carries for some entries only, so an entry it publishes no owner — or no document —
+/// for reports that member by leaving it out, like `statusMessage` and unlike every other
+/// member below.
+const OPTIONAL_WORKLOAD_MEMBERS: [&str; 2] = ["workloadOwnerDisplayName", "documentationUrl"];
 
 #[tokio::test]
 async fn every_catalogue_summary_carries_the_members_its_projection_models() {
@@ -284,10 +285,10 @@ async fn every_catalogue_summary_carries_the_members_its_projection_models() {
 
     for summary in &workloads {
         let case = summary["workloadName"].as_str().unwrap_or_default().to_string();
-        // Every member of the projection is carried, except the two reported by being
+        // Every member of the projection is carried, except the ones reported by being
         // left out when the entry has nothing to put in them: `statusMessage` for an
-        // entry in a steady status, and the owner for an entry the catalogue publishes
-        // none for.
+        // entry in a steady status, and the owner and the document for an entry the
+        // catalogue publishes none for.
         let reported = reported_members(&case, summary);
         let declared: BTreeSet<String> = workload_members
             .difference(&status_message)
@@ -295,7 +296,7 @@ async fn every_catalogue_summary_carries_the_members_its_projection_models() {
             .collect();
         let required: BTreeSet<String> = declared
             .iter()
-            .filter(|member| member.as_str() != OPTIONAL_WORKLOAD_MEMBER)
+            .filter(|member| !OPTIONAL_WORKLOAD_MEMBERS.contains(&member.as_str()))
             .cloned()
             .collect();
         assert!(

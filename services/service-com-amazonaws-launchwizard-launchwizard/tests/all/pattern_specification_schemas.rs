@@ -108,14 +108,19 @@ async fn every_pattern_of_a_workload_publishes_its_own_specification_schema() {
         workloads.len() >= 2,
         "the catalogue must hold enough workloads to span the rule, got {workloads:?}"
     );
+    // The entries this rule is observable through: the ones publishing more than one
+    // deployment pattern.
+    let mut spanned: Vec<String> = Vec::new();
 
     for workload in workloads {
         let patterns = patterns_of(&harness, &workload).await;
-        assert!(
-            patterns.len() >= 2,
-            "case {workload:?}: the rule is about telling two patterns of one workload \
-             apart, so the catalogue must offer at least two, got {patterns:?}"
-        );
+        if patterns.len() < 2 {
+            // An entry the catalogue publishes a SINGLE deployment pattern for (a solution
+            // offering one architecture) has no pair of patterns to tell apart, so it is
+            // not a row of this rule; `spanned` below keeps the table from emptying.
+            continue;
+        }
+        spanned.push(workload.clone());
 
         // One row per pattern: the schema it publishes, with the two sets the rule is
         // about read off it.
@@ -164,6 +169,12 @@ async fn every_pattern_of_a_workload_publishes_its_own_specification_schema() {
             }
         }
     }
+
+    assert!(
+        spanned.len() >= 2,
+        "the rule compares two patterns of one entry, so the catalogue must publish \
+         several entries offering more than one, got {spanned:?}"
+    );
 }
 
 #[tokio::test]
@@ -171,6 +182,10 @@ async fn a_setting_one_pattern_publishes_is_refused_for_the_sibling_that_does_no
     let harness = Harness::new();
     for workload in catalogue(&harness).await {
         let patterns = patterns_of(&harness, &workload).await;
+        if patterns.len() < 2 {
+            // No sibling to contrast with: see the skip in the suite's first test.
+            continue;
+        }
 
         // The first (pattern, sibling, setting) of this workload where one pattern reads
         // a setting the other does not — the pair the rule is observable through.

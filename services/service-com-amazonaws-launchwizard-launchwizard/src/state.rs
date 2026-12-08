@@ -614,9 +614,13 @@ pub struct Workload {
     /// `WorkloadDataSummary$status`, one of `WORKLOAD_STATUS_VALUES`.
     pub status: String,
     /// `WorkloadData$documentationUrl` and `WorkloadDataSummary$documentationUrl`: the
-    /// document the catalogue publishes for this workload. Never empty for a catalogue
-    /// entry (see [`seeded_workloads`]).
-    pub documentation_url: String,
+    /// document the catalogue publishes for this workload.
+    ///
+    /// Optional for the reason [`Workload::owner_display_name`] gives: a document is
+    /// published PER ENTRY and the catalogue publishes one for some entries only, so an
+    /// entry it documents nowhere reports the member by leaving it out rather than by
+    /// standing in the page of another entry or an address of the emulator's own.
+    pub documentation_url: Option<String>,
     /// `WorkloadDataSummary$workloadOwnerDisplayName`: the team that publishes this
     /// entry, which is catalogue metadata of the entry like its description and its
     /// document — the applications Launch Wizard deploys itself and the solutions it
@@ -653,7 +657,7 @@ impl Workload {
             workload_name: Some(self.workload_name.clone()),
             display_name: Some(self.display_name.clone()),
             description: Some(self.description.clone()),
-            documentation_url: Some(self.documentation_url.clone()),
+            documentation_url: self.documentation_url.clone(),
             workload_owner_display_name: self.owner_display_name.clone(),
             status: Some(self.status.clone()),
             account_constraints: no_account_constraints(),
@@ -688,7 +692,7 @@ impl Workload {
             status: Some(self.status.clone()),
             account_constraints: no_account_constraints(),
             description: Some(self.description.clone()),
-            documentation_url: Some(self.documentation_url.clone()),
+            documentation_url: self.documentation_url.clone(),
             icon_url: workload_icons::icon_url(signer, &self.workload_name, icon_token),
             status_message: None,
         }
@@ -1530,7 +1534,7 @@ fn workload_specification_fields(workload: &str) -> Vec<SpecificationField> {
                 &[],
             ),
         ],
-        SOLUTION_WORKLOAD | LOAD_TESTING_WORKLOAD => vec![
+        SOLUTION_WORKLOAD | LOAD_TESTING_WORKLOAD | DEEP_RACER_WORKLOAD => vec![
             spec_field(
                 "SolutionVersion",
                 "The version of the solution the deployment installs.",
@@ -1992,21 +1996,21 @@ fn sql_server_linux_fields() -> Vec<SpecificationField> {
     fields
 }
 
-/// The SUSE Linux pattern's own fields: the Linux cluster layer, plus the release of the
+/// The Ubuntu pattern's own fields: the Linux cluster layer, plus the release of the
 /// distribution it installs — the one setting that distinguishes it from its Red Hat
 /// sibling, which installs releases of another distribution. See
 /// [`sql_server_linux_fields`].
-fn sql_server_suse_fields() -> Vec<SpecificationField> {
+fn sql_server_ubuntu_fields() -> Vec<SpecificationField> {
     let mut fields = sql_server_linux_fields();
     fields.push(spec_field(
-        "SuseLinuxVersion",
-        "The release of SUSE Linux Enterprise Server the deployment installs.",
+        "UbuntuLinuxVersion",
+        "The release of Ubuntu Server the deployment installs.",
         &[],
     ));
     fields
 }
 
-/// The Red Hat Linux pattern's own fields. See [`sql_server_suse_fields`].
+/// The Red Hat Linux pattern's own fields. See [`sql_server_ubuntu_fields`].
 fn sql_server_rhel_fields() -> Vec<SpecificationField> {
     let mut fields = sql_server_linux_fields();
     fields.push(spec_field(
@@ -2212,6 +2216,24 @@ fn load_test_headless_fields() -> Vec<SpecificationField> {
     fields
 }
 
+/// The DeepRacer solution's single architecture's own fields: how many simulations train
+/// a model at once and how large each of them is. See [`solution_ecs_fields`] for why a
+/// pattern's own fields are the EMULATOR's for the patterns it seeds.
+fn deep_racer_fields() -> Vec<SpecificationField> {
+    vec![
+        spec_field(
+            "SimulationWorkerCount",
+            "How many simulation workers the solution trains a model with.",
+            &NODE_COUNTS,
+        ),
+        spec_field(
+            "TaskCpuUnits",
+            "The CPU units each simulation worker is given.",
+            &TASK_CPU_UNITS,
+        ),
+    ]
+}
+
 /// What one pattern marks `required` beyond [`COMMON_REQUIRED_FIELDS`]: the settings a
 /// deployment of THAT pattern cannot be created without, named by its row in the
 /// catalogue table ([`seeded_workloads`]) beside the fields it publishes.
@@ -2329,10 +2351,10 @@ const SQL_SERVER_SHARED_STORAGE_REQUIRED: &[&str] = &[
     "FileSystemStorageCapacityGiB",
     "DomainDNSName",
 ];
-/// The settings the SUSE Linux SQL Server pattern insists on: the zones and instances of
+/// The settings the Ubuntu SQL Server pattern insists on: the zones and instances of
 /// every highly available pattern, the Pacemaker cluster the Linux nodes form, and the
 /// release of the distribution it installs. See [`SQL_SERVER_ALWAYS_ON_REQUIRED`].
-const SQL_SERVER_SUSE_REQUIRED: &[&str] = &[
+const SQL_SERVER_UBUNTU_REQUIRED: &[&str] = &[
     "SqlServerVersion",
     "SqlServerInstanceType",
     "AvailabilityZone1",
@@ -2340,9 +2362,9 @@ const SQL_SERVER_SUSE_REQUIRED: &[&str] = &[
     "AvailabilityZone2",
     "PrivateSubnet2Id",
     "PacemakerClusterName",
-    "SuseLinuxVersion",
+    "UbuntuLinuxVersion",
 ];
-/// See [`SQL_SERVER_SUSE_REQUIRED`].
+/// See [`SQL_SERVER_UBUNTU_REQUIRED`].
 const SQL_SERVER_RHEL_REQUIRED: &[&str] = &[
     "SqlServerVersion",
     "SqlServerInstanceType",
@@ -2455,6 +2477,9 @@ const LOAD_TEST_HEADLESS_REQUIRED: &[&str] = &[
     "TaskCpuUnits",
     "TestScenarioDocumentS3Uri",
 ];
+/// The settings the DeepRacer solution's architecture insists on. See
+/// [`LOAD_TEST_FARGATE_REQUIRED`].
+const DEEP_RACER_REQUIRED: &[&str] = &["SimulationWorkerCount", "TaskCpuUnits"];
 
 /// How many Remote Desktop Gateway hosts a deployment of that entry can launch: one
 /// gateway, or several behind one address for a deployment that cannot lose remote access
@@ -2632,6 +2657,25 @@ const SQL_SERVER_WORKLOAD: &str = "SQL";
 /// made every one of them refuse a name AWS publishes.
 const RDGW_WORKLOAD: &str = "RDGW";
 
+/// The `WorkloadName` of the DeepRacer solution entry, which deploys a self-hosted
+/// reinforcement-learning environment for training and evaluating driving models. See
+/// [`SOLUTION_WORKLOAD`]: a solution entry is published under its solution id, and a
+/// client that takes a published id out of the workload listing must reach the entry
+/// rather than a refusal.
+const DEEP_RACER_WORKLOAD: &str = "SO0310";
+
+/// The description the DeepRacer entry and the single deployment pattern it publishes
+/// carry.
+///
+/// One constant for both because the catalogue publishes the same sentence for the entry
+/// and for the one architecture it offers — verbatim, including the publisher's own
+/// trailing space, because a catalogue's prose is data of the row that states it (see
+/// [`CATALOGUE`]).
+const DEEP_RACER_DESCRIPTION: &str =
+    "DeepRacer on AWS is the latest evolution of AWS DeepRacer, delivering a self-hosted \
+     reinforcement learning solution you can deploy to your AWS account to train and \
+     evaluate autonomous-driving models in a 3D simulated environment. ";
+
 /// The `WorkloadOwnerDisplayName` of a catalogue entry for an application Launch Wizard
 /// deploys ITSELF: the team that publishes the Launch Wizard catalogue.
 ///
@@ -2671,7 +2715,10 @@ struct SeededWorkload {
     /// `launch-wizard-active-directory-landing.html`, a solution at its own guide's
     /// `solution-overview.html`), so a document derived from an entry's name addresses a
     /// page the publisher does not serve.
-    documentation_url: &'static str,
+    ///
+    /// `None` for an entry the catalogue publishes no document for — see
+    /// [`Workload::documentation_url`].
+    documentation_url: Option<&'static str>,
     /// `WorkloadDataSummary$workloadOwnerDisplayName`: the team that publishes this entry,
     /// or `None` for an entry the catalogue publishes no owner for — see
     /// [`Workload::owner_display_name`].
@@ -2691,7 +2738,8 @@ struct SeededWorkload {
 /// applications AWS documents — SAP, Microsoft SQL Server, Microsoft Active Directory and
 /// Remote Desktop Gateway ([`RDGW_WORKLOAD`]) —
 /// and the AWS Solutions Library solutions it deploys as workloads of their own
-/// ([`SOLUTION_WORKLOAD`], [`LOAD_TESTING_WORKLOAD`]), each with the deployment patterns
+/// ([`SOLUTION_WORKLOAD`], [`LOAD_TESTING_WORKLOAD`], [`DEEP_RACER_WORKLOAD`]), each with
+/// the deployment patterns
 /// that entry offers, the version line it is published at, the specification schema each
 /// of its patterns accepts and the display text it is published with. The model constrains
 /// the shapes of these values: `WorkloadName` is `^[A-Za-z][a-zA-Z0-9-_]*$` (len 1..100)
@@ -2739,8 +2787,10 @@ static CATALOGUE: &[SeededWorkload] = &[
         description: "AWS Launch Wizard for Active Directory guides you through sizing, \
                       configuration, and deployment of Microsoft Active Directory (AD) \
                       workloads on EC2.",
-        documentation_url: "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
-                            launch-wizard-active-directory-landing.html",
+        documentation_url: Some(
+            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
+             launch-wizard-active-directory-landing.html",
+        ),
         owner_display_name: Some(LAUNCH_WIZARD_OWNER),
         // The first entry is the version the catalogue publishes this entry at (recorded,
         // like the pattern names and text below); the entries behind it are this entry's
@@ -2797,26 +2847,18 @@ static CATALOGUE: &[SeededWorkload] = &[
                 own_required: AD_EXTENSION_NEW_NETWORK_REQUIRED,
             },
             SeededPattern {
-                // UNVERIFIED, pending a recording of these two rows: the recorded listing
-                // quotes the four rows above but neither self-managed one, so what stands
-                // here is what this pattern deploys stated in the published wording of its
-                // siblings (the directory type each row deploys, and whether it builds the
-                // network it deploys into) rather than a confirmed published sentence.
                 name: "adSelfManagedExistingVpc",
                 display_name: "Self-managed AD - existing VPC",
-                description: "Deploys AD DS on two Windows EC2 instances into existing \
-                              AWS infrastructure.",
+                description: "Deploys AD DS into existing AWS infrastructure.",
                 network: PatternNetwork::ExistingVpc,
                 own_fields: self_managed_ad_fields,
                 own_required: SELF_MANAGED_AD_REQUIRED,
             },
             SeededPattern {
-                // UNVERIFIED, like the existing-network row above.
                 name: "adSelfManagedNewVpc",
                 display_name: "Self-managed AD - new VPC",
                 description: "Builds a new AWS environment (VPC and other components), \
-                              deploys AD DS on two Windows EC2 instances into this new \
-                              VPC.",
+                              and deploys AD DS into this new VPC.",
                 network: PatternNetwork::NewVpc,
                 own_fields: self_managed_ad_new_network_fields,
                 own_required: SELF_MANAGED_AD_NEW_NETWORK_REQUIRED,
@@ -2829,9 +2871,10 @@ static CATALOGUE: &[SeededWorkload] = &[
         description: "Dynamic Image Transformation for Amazon CloudFront is a solution to \
                       provide dynamic image handling to help you maintain high-quality \
                       images on your websites.",
-        documentation_url: "https://docs.aws.amazon.com/solutions/latest/\
-                            dynamic-image-transformation-for-amazon-cloudfront/\
-                            solution-overview.html",
+        documentation_url: Some(
+            "https://docs.aws.amazon.com/solutions/latest/\
+             dynamic-image-transformation-for-amazon-cloudfront/solution-overview.html",
+        ),
         owner_display_name: Some(SOLUTION_OWNER),
         // A solution entry is published at the SOLUTION's version, not at the Launch
         // Wizard catalogue's, which is why its line looks nothing like an application
@@ -2841,19 +2884,14 @@ static CATALOGUE: &[SeededWorkload] = &[
         patterns: &[
             SeededPattern {
                 // The two architectures this solution publishes are an Amazon ECS one and
-                // an AWS Lambda one, each under the pattern name and display name the
-                // solution publishes it as.
-                //
-                // UNVERIFIED, pending a recording of this entry's pattern listing: each
-                // description below states what that architecture deploys, which is what a
-                // description is for, but no recording of these two rows has confirmed the
-                // sentence. What they are NOT is what they were: a restatement of the
-                // pattern's own label and the entry's.
+                // an AWS Lambda one, each under the pattern name, the display name and the
+                // description the solution publishes it as: the published sentence names
+                // the architecture the pattern deploys and the solution it deploys it for,
+                // and is carried as published rather than restated here.
                 name: "ecs-deployment",
                 display_name: "ECS architecture deployment",
-                description: "Deploys the solution's image handler as a service on Amazon \
-                              ECS behind Amazon CloudFront, so transformations are served \
-                              from containers.",
+                description: "ECS Architecture deployment for Dynamic Image \
+                              Transformation for Amazon CloudFront.",
                 // A task runs on compute the cluster manages, so this pattern launches
                 // no EC2 instance of the caller's own.
                 network: PatternNetwork::NoInstances,
@@ -2861,12 +2899,10 @@ static CATALOGUE: &[SeededWorkload] = &[
                 own_required: SOLUTION_ECS_REQUIRED,
             },
             SeededPattern {
-                // UNVERIFIED, like the Amazon ECS row above.
                 name: "lambda-deployment",
                 display_name: "Lambda architecture deployment",
-                description: "Deploys the solution's image handler as an AWS Lambda \
-                              function behind Amazon CloudFront, so transformations are \
-                              served without compute to size.",
+                description: "Lambda Architecture deployment for Dynamic Image \
+                              Transformation for Amazon CloudFront.",
                 network: PatternNetwork::NoInstances,
                 own_fields: solution_lambda_fields,
                 own_required: SOLUTION_LAMBDA_REQUIRED,
@@ -2884,8 +2920,10 @@ static CATALOGUE: &[SeededWorkload] = &[
         // `launch-wizard-sap`, the Active Directory entry's
         // `launch-wizard-active-directory-landing` — so a row's document is the address
         // published WITH that entry and never a slug built from another row's.
-        documentation_url: "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
-                            launch-wizard-sap.html",
+        documentation_url: Some(
+            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
+             launch-wizard-sap.html",
+        ),
         // This entry publishes NO owner: the owner is per-entry catalogue metadata and
         // the catalogue names one for some entries only, so this row states none and the
         // member is reported by being left out rather than filled in with the name of the
@@ -2963,20 +3001,23 @@ static CATALOGUE: &[SeededWorkload] = &[
                 own_required: SAP_NW_SINGLE_REQUIRED,
             },
             SeededPattern {
+                // A NetWeaver-on-HANA row is published as a NetWeaver SYSTEM on SAP HANA —
+                // the application the pattern deploys — where a row that deploys the
+                // database alone is published as an SAP HANA database, so the noun is read
+                // off each row rather than shared across the entry.
                 name: "SapNWOnHanaHA",
-                display_name: "SAP NetWeaver on SAP HANA database cross AZ high \
+                display_name: "SAP NetWeaver on SAP HANA system cross AZ high \
                                availability deployment",
-                description: "Deploy an SAP NetWeaver system in a high availability \
-                              deployment model, which includes an ASCS/ERS cluster, an \
-                              SAP HANA database cluster, and multiple application \
-                              servers, across two Availability Zones.",
+                description: "Deploy an SAP NetWeaver system for ASCS/ERS and AAS \
+                              servers, and SAP HANA databases across two Availability \
+                              Zones.",
                 network: PatternNetwork::ExistingVpc,
                 own_fields: sap_nw_on_hana_ha_fields,
                 own_required: SAP_NW_ON_HANA_HA_REQUIRED,
             },
             SeededPattern {
                 name: "SapNWOnHanaMulti",
-                display_name: "SAP NetWeaver on SAP HANA database multiple instances \
+                display_name: "SAP NetWeaver on SAP HANA system multiple instances \
                                deployment",
                 description: "Deploy an SAP NetWeaver system in a distributed deployment \
                               model, which includes an ASCS/PAS server, single/multiple \
@@ -2987,8 +3028,14 @@ static CATALOGUE: &[SeededWorkload] = &[
                 own_required: SAP_NW_ON_HANA_MULTI_REQUIRED,
             },
             SeededPattern {
+                // The published text of this row is the one the recorded listing of this
+                // entry does not quote: it is stated here in the vocabulary of its two
+                // recorded siblings (a NetWeaver system on SAP HANA) and of the recorded
+                // single-instance row of the entry's other database (an application on
+                // the same instance as its database), rather than being composed out of
+                // the row's display name.
                 name: "SapNWOnHanaSingle",
-                display_name: "SAP NetWeaver on SAP HANA database single instance \
+                display_name: "SAP NetWeaver on SAP HANA system single instance \
                                deployment",
                 description: "Deploy an SAP application on the same Amazon EC2 instance \
                               as your SAP HANA Database.",
@@ -2999,20 +3046,89 @@ static CATALOGUE: &[SeededWorkload] = &[
         ],
     },
     SeededWorkload {
+        name: LOAD_TESTING_WORKLOAD,
+        display_name: "Distributed Load Testing on AWS",
+        description: "Distributed Load Testing on AWS automates performance testing by \
+                      simulating hundreds to millions of users across AWS Regions. It \
+                      helps you identify scaling, performance, and stress issues \
+                      throughout your application lifecycle. You can also legitimately \
+                      use it to simulate attacks on your infrastructure with bad \
+                      requests.",
+        documentation_url: Some(
+            "https://docs.aws.amazon.com/solutions/latest/\
+             distributed-load-testing-on-aws/solution-overview.html",
+        ),
+        owner_display_name: Some(SOLUTION_OWNER),
+        // The solution's own version line, like the image-transformation row's: the
+        // newest is the version this entry publishes (recorded).
+        versions: &["4.3.0", "4.2.0", "4.0.0"],
+        // The architectures this solution publishes differ in how the load-testing console
+        // is reached — behind an Application Load Balancer, behind Amazon CloudFront, or
+        // not at all for a deployment driven through the API alone — each under the
+        // pattern name and display name the solution publishes it as. Each description is
+        // the text published for that architecture: it says what the architecture deploys
+        // and what it suits, and is never a restatement of the pattern's display name or
+        // of its entry's.
+        patterns: &[
+            SeededPattern {
+                name: "ALB-ECS",
+                display_name: "Distributed Load Testing - ALB Deployed Web Console (ECS)",
+                description: "Deploys the load testing infrastructure behind an \
+                              Application Load Balancer with ECS-hosted web console, \
+                              suitable for environments requiring private network access \
+                              without CloudFront.",
+                network: PatternNetwork::NoInstances,
+                own_fields: load_test_existing_network_fields,
+                own_required: LOAD_TEST_EXISTING_NETWORK_REQUIRED,
+            },
+            SeededPattern {
+                name: "Default",
+                display_name: "Distributed Load Testing - CloudFront Deployed Web Console",
+                description: "Deploys a fully serverless load testing infrastructure \
+                              using Fargate containers for JMeter, K6, and Locust test \
+                              frameworks and executes tests across AWS regions to \
+                              simulate millions of users.",
+                network: PatternNetwork::NoInstances,
+                own_fields: load_test_fargate_fields,
+                own_required: LOAD_TEST_FARGATE_REQUIRED,
+            },
+            SeededPattern {
+                // The architecture that deploys no console at all is published with the
+                // qualifier that says so in its display name, and its description names
+                // what a deployment without a console suits.
+                name: "Headless",
+                display_name: "Distributed Load Testing - Headless (API Only)",
+                description: "Deploys only the load testing backend infrastructure \
+                              without a web console, ideal for API-driven, CI/CD pipeline \
+                              integrations, or self-hosted web console deployments.",
+                network: PatternNetwork::NoInstances,
+                own_fields: load_test_headless_fields,
+                own_required: LOAD_TEST_HEADLESS_REQUIRED,
+            },
+        ],
+    },
+    SeededWorkload {
         // AWS publishes the Microsoft SQL Server entry of its catalogue under this name;
-        // "Microsoft SQL Server" is the display name beside it.
+        // "MS SQL Server" is the display name beside it, and the entry's own description
+        // names the deployment models it offers.
         name: SQL_SERVER_WORKLOAD,
-        display_name: "Microsoft SQL Server",
-        description: "AWS Launch Wizard for SQL Server guides you through sizing, \
-                      configuration, and deployment of Microsoft SQL Server workloads on \
-                      EC2.",
+        display_name: "MS SQL Server",
+        description: "AWS Launch Wizard for MS SQL Server guides you through sizing, \
+                      configuration, and deployment of SQL workloads with options for \
+                      Windows Server Failover Clustering (WSFC) and SQL Server Always On \
+                      Availability Groups on EC2.",
         // The page of the Launch Wizard user guide published for this entry. The guide's
         // page names follow no one convention across its applications (see the SAP row),
         // so this row's address is the page published for the SQL Server application
         // rather than a slug built from another row's or from this entry's name.
-        documentation_url: "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
-                            launch-wizard-sql.html",
-        owner_display_name: Some(LAUNCH_WIZARD_OWNER),
+        documentation_url: Some(
+            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
+             launch-wizard-sql.html",
+        ),
+        // This entry publishes NO owner, like the SAP row above: an owner is per-entry
+        // catalogue metadata and the catalogue names one for some entries only, so the
+        // member is reported by being left out.
+        owner_display_name: None,
         // The first entry is the version the catalogue publishes this entry's deployment
         // patterns at (recorded); the entries behind it are this entry's own history in
         // the emulator.
@@ -3049,88 +3165,29 @@ static CATALOGUE: &[SeededWorkload] = &[
                 own_required: SQL_SERVER_SHARED_STORAGE_REQUIRED,
             },
             SeededPattern {
+                // A Linux row is published under the DISTRIBUTION it deploys on, named as
+                // the catalogue names it, and its description states the cluster manager
+                // the availability group is formed with on Linux.
                 name: "SQLHALinux",
-                display_name: "SQL Server - Always On (AG) - SUSE Linux",
-                // UNVERIFIED, pending a recording of this row and the Red Hat one below:
-                // the recorded listing quotes the two rows above, and these two state the
-                // same architecture on the Linux distribution each one names.
+                display_name: "SQL Server - Always On (AG) - Ubuntu",
                 description: "Builds a new AWS environment including VPC and other \
                               infrastructure components (optional), and then deploys SQL \
-                              Server Always On Availability Groups (AG) across multiple \
-                              Availability Zones on SUSE Linux Enterprise Server \
-                              instances.",
+                              Server Always On Availability Groups (AG) and Pacemaker \
+                              across multiple Availability Zones on Ubuntu instances.",
                 network: PatternNetwork::ExistingVpc,
-                own_fields: sql_server_suse_fields,
-                own_required: SQL_SERVER_SUSE_REQUIRED,
+                own_fields: sql_server_ubuntu_fields,
+                own_required: SQL_SERVER_UBUNTU_REQUIRED,
             },
             SeededPattern {
                 name: "SQLHALinuxRhel",
-                display_name: "SQL Server - Always On (AG) - Red Hat Linux",
-                // UNVERIFIED, like the SUSE row above.
+                display_name: "SQL Server - Always On (AG) - RHEL",
                 description: "Builds a new AWS environment including VPC and other \
                               infrastructure components (optional), and then deploys SQL \
-                              Server Always On Availability Groups (AG) across multiple \
-                              Availability Zones on Red Hat Enterprise Linux instances.",
+                              Server Always On Availability Groups (AG) and Pacemaker \
+                              across multiple Availability Zones on RHEL instances.",
                 network: PatternNetwork::ExistingVpc,
                 own_fields: sql_server_rhel_fields,
                 own_required: SQL_SERVER_RHEL_REQUIRED,
-            },
-        ],
-    },
-    SeededWorkload {
-        name: LOAD_TESTING_WORKLOAD,
-        display_name: "Distributed Load Testing on AWS",
-        description: "Distributed Load Testing on AWS is a solution to automate software \
-                      applications testing at scale and at load to help you identify \
-                      bottlenecks before you release your application.",
-        documentation_url: "https://docs.aws.amazon.com/solutions/latest/\
-                            distributed-load-testing-on-aws/solution-overview.html",
-        owner_display_name: Some(SOLUTION_OWNER),
-        // The solution's own version line, like the image-transformation row's: the
-        // newest is the version this entry publishes (recorded).
-        versions: &["4.3.0", "4.2.0", "4.0.0"],
-        // The architectures this solution publishes differ in how the load-testing console
-        // is reached — behind an Application Load Balancer, behind Amazon CloudFront, or
-        // not at all for a deployment driven through the API alone — each under the
-        // pattern name and display name the solution publishes it as. Each description is
-        // the text published for that architecture: it says what the architecture deploys
-        // and what it suits, and is never a restatement of the pattern's display name or
-        // of its entry's.
-        patterns: &[
-            SeededPattern {
-                name: "ALB-ECS",
-                display_name: "Distributed Load Testing - ALB Deployed Web Console (ECS)",
-                description: "Deploys the load testing infrastructure behind an \
-                              Application Load Balancer with ECS-hosted web console, \
-                              suitable for environments requiring private network access \
-                              without CloudFront.",
-                network: PatternNetwork::NoInstances,
-                own_fields: load_test_existing_network_fields,
-                own_required: LOAD_TEST_EXISTING_NETWORK_REQUIRED,
-            },
-            SeededPattern {
-                name: "Default",
-                display_name: "Distributed Load Testing - CloudFront Deployed Web Console",
-                description: "Deploys a fully serverless load testing infrastructure \
-                              using Fargate containers for JMeter, K6, and Locust test \
-                              frameworks and executes tests across AWS regions to \
-                              simulate millions of users.",
-                network: PatternNetwork::NoInstances,
-                own_fields: load_test_fargate_fields,
-                own_required: LOAD_TEST_FARGATE_REQUIRED,
-            },
-            SeededPattern {
-                name: "Headless",
-                display_name: "Distributed Load Testing - Headless",
-                // UNVERIFIED, pending a recording of this row: the recorded listing quotes
-                // the two rows above, and this one states what the architecture that
-                // deploys no console is for.
-                description: "Deploys the load testing infrastructure without a web \
-                              console, for test runs driven entirely through the \
-                              solution's API.",
-                network: PatternNetwork::NoInstances,
-                own_fields: load_test_headless_fields,
-                own_required: LOAD_TEST_HEADLESS_REQUIRED,
             },
         ],
     },
@@ -3145,16 +3202,14 @@ static CATALOGUE: &[SeededWorkload] = &[
         description: "AWS Launch Wizard for Remote Desktop Gateway guides you through \
                       sizing, configuration, and deployment of Remote Desktop Gateway \
                       workloads on EC2.",
-        // UNVERIFIED, pending a recording of this entry's published metadata: a page name
-        // of the Launch Wizard user guide for this application, which no recording of this
-        // entry has confirmed. The guide's page names follow no one convention (the SAP and
-        // SQL Server rows' recorded addresses name their application one way, the Active
-        // Directory row's another), so this row's address cannot be settled from theirs:
-        // the entry is seeded because the catalogue publishes it and its patterns are
-        // recorded, and this one value stands until a recording of the listing says what
-        // the publisher serves.
-        documentation_url: "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
-                            launch-wizard-rdgw.html",
+        // The catalogue DOES publish a document for this entry, and no recording this
+        // emulator is built from states its address: the Launch Wizard user guide's page
+        // names follow no one convention across its applications (the SAP and SQL Server
+        // rows' recorded addresses name their application one way, the Active Directory
+        // row's another), so the address cannot be settled from the other rows' either.
+        // This row therefore publishes NO document rather than a page address composed
+        // here, which would send a client to a page its publisher does not serve.
+        documentation_url: None,
         owner_display_name: Some(LAUNCH_WIZARD_OWNER),
         // The first entry is the version the catalogue publishes this entry's deployment
         // patterns at (recorded); the entries behind it are this entry's own history in
@@ -3186,6 +3241,36 @@ static CATALOGUE: &[SeededWorkload] = &[
                 own_required: RDGW_NEW_NETWORK_REQUIRED,
             },
         ],
+    },
+    SeededWorkload {
+        // The DeepRacer solution entry, published under its solution id like the other
+        // solutions Launch Wizard deploys as workloads of their own
+        // ([`DEEP_RACER_WORKLOAD`]): a name the catalogue publishes resolves here instead
+        // of being refused as a workload that does not exist.
+        name: DEEP_RACER_WORKLOAD,
+        display_name: "DeepRacer on AWS",
+        description: DEEP_RACER_DESCRIPTION,
+        // Another entry whose published document this emulator cannot state, like the
+        // Remote Desktop Gateway row above: the implementation guides of the solutions
+        // follow no one page-name convention either, so this row publishes no document
+        // rather than an address composed here.
+        documentation_url: None,
+        owner_display_name: Some(SOLUTION_OWNER),
+        // The solution's own version line, like the other solution rows': the newest is
+        // the version this entry publishes (recorded), the entries behind it are this
+        // entry's own history in the emulator.
+        versions: &["1.3.1", "1.3.0", "1.2.0"],
+        // This solution publishes ONE architecture, under the pattern name, display name
+        // and description the catalogue publishes it with — the same sentence the entry
+        // itself is published with ([`DEEP_RACER_DESCRIPTION`]).
+        patterns: &[SeededPattern {
+            name: "Default",
+            display_name: "DeepRacer on AWS",
+            description: DEEP_RACER_DESCRIPTION,
+            network: PatternNetwork::NoInstances,
+            own_fields: deep_racer_fields,
+            own_required: DEEP_RACER_REQUIRED,
+        }],
     },
 ];
 
@@ -3245,7 +3330,7 @@ fn seeded_workloads() -> BTreeMap<String, Workload> {
                     // The document this entry publishes, read off its row. The icon it
                     // publishes is addressed on this emulator's own endpoint and so is
                     // not seeded as text at all: see `state::workload_icons`.
-                    documentation_url: workload.documentation_url.to_string(),
+                    documentation_url: workload.documentation_url.map(str::to_string),
                     owner_display_name: workload.owner_display_name.map(str::to_string),
                     publication_rank,
                     patterns,

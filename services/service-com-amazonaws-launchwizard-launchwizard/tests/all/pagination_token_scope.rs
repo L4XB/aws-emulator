@@ -19,13 +19,16 @@
 //!   so a replay across two patterns of ONE workload and a replay across two workloads
 //!   are both rows (and the catalogue publishes the same version names under every
 //!   pattern, so the version's own name tells no two of them apart);
-//! * `ListWorkloadDeploymentPatterns` — narrowed by `workloadName`, over every workload;
+//! * `ListWorkloadDeploymentPatterns` — narrowed by `workloadName`, over every workload
+//!   that publishes more than one deployment pattern (a token is only issued over a set
+//!   with a second page in it);
 //!   * `ListDeploymentEvents` — narrowed by `deploymentId`, over two deployments.
 //!
 //! Each row also pins the other half of the rule: the token IS accepted by the set that
 //! issued it, resuming at the very next item, and after the cross-scope refusal a walk of
 //! the other set still reports every item it holds.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -120,13 +123,21 @@ async fn narrowed_operations(harness: &Harness) -> Vec<Paged> {
             })
             .collect(),
     };
-    // A pattern is named only within its workload.
+    // A pattern is named only within its workload. A token is issued only over a set
+    // holding more than one item, so the scopes are the entries publishing SEVERAL
+    // patterns: an entry that publishes a single architecture has no second page to
+    // resume at.
+    let mut pattern_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (workload, _) in every_pattern(harness).await {
+        *pattern_counts.entry(workload).or_default() += 1;
+    }
     let patterns = Paged {
         path: "/listWorkloadDeploymentPatterns",
         items: "workloadDeploymentPatterns",
         scopes: catalogue(harness)
             .await
             .into_iter()
+            .filter(|workload| pattern_counts.get(workload).is_some_and(|count| *count > 1))
             .map(|workload| Scope {
                 label: workload.clone(),
                 body: json!({"workloadName": workload}),

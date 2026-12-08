@@ -21,17 +21,16 @@
 //! reports the figures.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_costoptimizationhub_costoptimizationhubservice::ops::types::shared_types::{
-    ACTION_TYPE_VALUES, SAVINGS_ESTIMATION_MODE_VALUES,
-};
+use service_com_amazonaws_costoptimizationhub_costoptimizationhubservice::ops::types::shared_types::SAVINGS_ESTIMATION_MODE_VALUES;
 use service_com_amazonaws_costoptimizationhub_costoptimizationhubservice::state::{
     Pricing, ResourceConfig, AFTER_DISCOUNTS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cost_optimization_hub::{
-    enable_member_account_discount_visibility, enrolled, enrolled_router_with_discounts_visible,
-    management_account_router_with_store, ok, Store,
+    commitment_purchase_actions, enable_member_account_discount_visibility, enrolled,
+    enrolled_router_with_discounts_visible, management_account_router_with_store, money, ok, Store,
+    HOURS_PER_MONTH,
 };
 
 /// Two money figures are the same figure: every reader rounds to cents, so
@@ -44,17 +43,10 @@ fn same_money(actual: f64, expected: f64) -> bool {
 /// saving over a lookback period measured in days.
 const DAYS_PER_MONTH: f64 = 30.0;
 
-/// The `ActionType` values whose action is buying a COMMITMENT rather than
-/// changing a resource: the two `Purchase…` values of the model's `ActionType`
-/// enum (`ACTION_TYPE_VALUES`, read from the service so this list cannot drift
-/// from the model's).
-fn commitment_purchase_actions() -> Vec<&'static str> {
-    ACTION_TYPE_VALUES
-        .iter()
-        .copied()
-        .filter(|action| action.starts_with("Purchase"))
-        .collect()
-}
+// The `ActionType` values whose action is buying a COMMITMENT rather than
+// changing a resource come from the shared harness
+// (`commitment_purchase_actions`), so this suite and its siblings read one list
+// off the model.
 
 /// Every state of the `savingsEstimationMode` preference, in the order an
 /// account moves through them: no preference at all first — read under the
@@ -77,13 +69,6 @@ async fn store_mode(router: &MultiServiceRouter, mode: Option<&str>) {
         )
         .await;
     }
-}
-
-/// One money member of an answer.
-fn money(payload: &Value, member: &str) -> f64 {
-    payload[member]
-        .as_f64()
-        .unwrap_or_else(|| panic!("expected a number in {member}, got {payload}"))
 }
 
 /// The `costCalculation.pricing` of one half of a detail answer. The
@@ -336,10 +321,10 @@ async fn a_commitment_purchase_saves_what_its_commitment_takes_off_in_every_mode
 /// the one the resource has today and the one the recommendation proposes.
 const PLAN_HALVES_PER_ANSWER: usize = 2;
 
-/// The hours of a month an hourly Savings Plans commitment is charged over:
-/// an 8_760-hour year spread evenly, which is the rate the catalog's own
-/// Savings Plans row prices its hourly commitment at.
-const HOURS_PER_MONTH: f64 = 8_760.0 / 12.0;
+// The hours of a month an hourly Savings Plans commitment is charged over come
+// from the shared harness (`HOURS_PER_MONTH`): an 8_760-hour year spread
+// evenly, which is the rate the catalog's own Savings Plans row prices its
+// hourly commitment at.
 
 /// How many rows of the catalog price a Savings Plans configuration, so the
 /// coverage check below counts the rows the catalog holds rather than assuming

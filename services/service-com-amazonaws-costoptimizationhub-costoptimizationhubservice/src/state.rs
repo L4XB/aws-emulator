@@ -15,7 +15,10 @@
 //! * `preferences` — one [`Preferences`] per account id, written by
 //!   `UpdatePreferences` and read by `GetPreferences` (and by the recommendation
 //!   readers, because `savingsEstimationMode` decides whether the figures they
-//!   report are before or after discounts). A member the account never set reads
+//!   report are before or after discounts, and `preferredCommitment` decides the
+//!   term and payment option a commitment-purchase recommendation is presented
+//!   and priced on — see [`under_preferred_commitment`]). A member the account
+//!   never set reads
 //!   back as the default the service applies for it, where it has one —
 //!   `memberAccountDiscountVisibility` has none, so it is reported only once it
 //!   has been set. That one member is a preference of the ORGANIZATION rather
@@ -40,9 +43,11 @@
 //! Optimizer, and is read from its store through
 //! [`opted_into_compute_optimizer`].
 
+mod commitment;
 mod compute_optimizer;
 mod page_scope;
 
+pub use commitment::under_preferred_commitment;
 pub use compute_optimizer::opted_into_compute_optimizer;
 pub use page_scope::ListScope;
 
@@ -1462,10 +1467,14 @@ impl ComAmazonawsCostoptimizationhubCostoptimizationhubserviceState {
     /// The view every recommendation reader is served, given the accounts that
     /// reader's own rule addresses: the rows those accounts may be read for
     /// ([`Self::visible_recommendations_for`]) narrowed by every member the
-    /// filter sets, reported under the caller's effective
-    /// `savingsEstimationMode` ([`Self::effective_preferences`]).
+    /// filter sets, reported under the caller's effective preferences
+    /// ([`Self::effective_preferences`]) — its `savingsEstimationMode`, which
+    /// decides whether the figures are reported before or after the discounts a
+    /// resource already carries, and its `preferredCommitment`, which decides
+    /// the term and payment option a commitment-purchase row recommends and so
+    /// what that commitment costs and saves ([`under_preferred_commitment`]).
     ///
-    /// Written once here so the mode a reader reports its money members under,
+    /// Written once here so the preferences a reader presents its rows under,
     /// and the narrowing it applies to the rows it selects, cannot be changed
     /// for one reader and left behind in another: which accounts a reader
     /// addresses is the only thing that differs between them, and it is what
@@ -1476,13 +1485,14 @@ impl ComAmazonawsCostoptimizationhubCostoptimizationhubserviceState {
         accounts: &[String],
         filter: Option<&Filter>,
     ) -> RecommendationView {
+        let preferences = self.effective_preferences(account_id);
+        let preferred_commitment = preferences.preferred_commitment;
         RecommendationView {
-            savings_estimation_mode: self
-                .effective_preferences(account_id)
-                .savings_estimation_mode,
+            savings_estimation_mode: preferences.savings_estimation_mode,
             rows: self
                 .visible_recommendations_for(accounts)
                 .into_iter()
+                .map(|row| under_preferred_commitment(row, preferred_commitment.as_ref()))
                 .filter(|row| filter.is_none_or(|filter| row.matches_filter(filter)))
                 .collect(),
         }
@@ -1499,7 +1509,9 @@ pub struct RecommendationView {
     /// whether the figures are reported before or after discounts.
     pub savings_estimation_mode: Option<String>,
     /// The rows this caller may read, narrowed by the request's filter, in
-    /// catalog order.
+    /// catalog order — every commitment-purchase row among them priced and
+    /// presented on the caller's effective `preferredCommitment`
+    /// ([`under_preferred_commitment`]).
     pub rows: Vec<StoredRecommendation>,
 }
 
@@ -1723,15 +1735,24 @@ fn seed_recommendations() -> Vec<StoredRecommendation> {
             current_resource_type: "ComputeSavingsPlans".to_string(),
             recommended_resource_type: "ComputeSavingsPlans".to_string(),
             current_resource_summary: "No commitment".to_string(),
-            recommended_resource_summary: "ThreeYears, AllUpfront, 1.20 USD/hour".to_string(),
+            // The commitment this row RECOMMENDS is the one the reading
+            // account's `preferredCommitment` asks for, so its term, payment
+            // option, hourly commitment and summary are resolved where every
+            // reader is served its rows (`under_preferred_commitment`). What is
+            // seeded here is the commitment the DEFAULT preference buys — the
+            // longest term, fully prepaid, which the model documents as the
+            // highest-savings choice.
+            recommended_resource_summary: format!(
+                "{DEFAULT_COMMITMENT_TERM}, {DEFAULT_COMMITMENT_PAYMENT_OPTION}, 1.20 USD/hour"
+            ),
             current_resource_config: ResourceConfig::ComputeSavingsPlans {
-                term: "ThreeYears".to_string(),
-                payment_option: "AllUpfront".to_string(),
+                term: DEFAULT_COMMITMENT_TERM.to_string(),
+                payment_option: DEFAULT_COMMITMENT_PAYMENT_OPTION.to_string(),
                 hourly_commitment: "0.00".to_string(),
             },
             recommended_resource_config: ResourceConfig::ComputeSavingsPlans {
-                term: "ThreeYears".to_string(),
-                payment_option: "AllUpfront".to_string(),
+                term: DEFAULT_COMMITMENT_TERM.to_string(),
+                payment_option: DEFAULT_COMMITMENT_PAYMENT_OPTION.to_string(),
                 hourly_commitment: "1.20".to_string(),
             },
             action_type: "PurchaseSavingsPlans".to_string(),
@@ -1740,9 +1761,11 @@ fn seed_recommendations() -> Vec<StoredRecommendation> {
             rollback_possible: false,
             // Buying the recommended commitment is what creates this row's
             // discount: the eligible usage costs 1_314.00 a month on demand and
-            // the commitment covers it for 876.00, so adopting the
-            // recommendation saves the difference under every savings
-            // estimation mode.
+            // the commitment covers it for less, so adopting the recommendation
+            // saves the difference under every savings estimation mode. How
+            // much less depends on the commitment the reading account prefers
+            // (`under_preferred_commitment` re-prices it), and the seeded
+            // discount is the one the default preference earns.
             current_pricing: Pricing::list(1_314.0),
             recommended_pricing: Pricing::purchased_commitment(1_314.0, 438.0),
             recommendation_lookback_period_in_days: 60,

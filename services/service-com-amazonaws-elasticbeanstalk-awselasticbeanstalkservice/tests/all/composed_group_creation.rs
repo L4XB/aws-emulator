@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A `ComposeEnvironments` call creates NO group: every name and every published
-//! CNAME prefix its manifests ask for is still free afterwards.
+//! A `ComposeEnvironments` call CREATES the group: every name and every published
+//! CNAME prefix its manifests ask for is taken by the environment composed for it.
 //!
-//! The rule under test: the grouped-environment compose is no longer served, so
-//! the call reserves nothing. The environment names the manifests
-//! (`env.yaml`) declare — a plain name as written, and a name ending in the `+`
-//! a `GroupName` would complete — name no environment after the call, not even a
-//! terminated one, and the CNAME prefixes those manifests declare are still
-//! AVAILABLE. What proves they were never reserved is that the very names and
-//! prefixes the manifests asked for can then be taken: `CreateEnvironment` is
-//! served for them, and only THEN does `CheckDNSAvailability` report the prefix
-//! taken.
+//! The rule under test: the composition launches one environment per version label
+//! through the one launch this service performs, so each takes the name its manifest
+//! declares — a plain name as written, and a name ending in the `+` a `GroupName`
+//! completes — and is published under the prefix its manifest declares in `CName`,
+//! completed by the same group. Taking a prefix is what makes the name it forms
+//! UNAVAILABLE: `CheckDNSAvailability` reports it free before the call and taken
+//! after it, and a later `CreateEnvironment` asking for the same name is refused
+//! because the composed environment already holds it.
 //!
-//! The rows span what the manifests can ask for: a plain environment name and one
-//! a group completes, a declared prefix as written and one the group completes.
+//! The rows span what the manifests can ask for: a plain environment name and one a
+//! group completes, a declared prefix as written and one the group completes.
 //!
 //! The manifest writer, the version upload and the composition call are the ones
 //! the `composed_environments` suite owns; the harness (the router, the form
@@ -89,8 +88,7 @@ async fn dns_availability(emulator: &Emulator, case: &str, prefix: &str) -> Answ
 }
 
 /// The environments `DescribeEnvironments` reports under `name`, deleted ones
-/// included — so an environment the call created and the clock then terminated
-/// would be reported too.
+/// included.
 async fn described_by_name(emulator: &Emulator, case: &str, name: &str) -> Answer {
     let described = emulator
         .call(
@@ -109,10 +107,10 @@ async fn described_by_name(emulator: &Emulator, case: &str, name: &str) -> Answe
     described
 }
 
-/// RULE: the call creates no environment of the group and reserves none of the
-/// prefixes its manifests declare — and the names it left free can then be taken.
+/// RULE: the call creates every environment of the group and takes the prefixes
+/// its manifests declare — and the names it took are no longer free.
 #[tokio::test]
-async fn a_composition_creates_no_environment_and_leaves_its_names_free() {
+async fn a_composition_creates_the_group_and_takes_its_names() {
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, "setup").await;
     let manifests = manifests();
@@ -145,61 +143,82 @@ async fn a_composition_creates_no_environment_and_leaves_its_names_free() {
         "case \"the group\": expected HTTP 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
-    assert!(
-        composed_environment_names(&composed).is_empty(),
-        "case \"the group\": expected no environment description, got body {}",
+    let expected: Vec<String> = manifests
+        .iter()
+        .map(|row| row.requested_name.to_string())
+        .collect();
+    assert_eq!(
+        composed_environment_names(&composed),
+        expected,
+        "case \"the group\": expected the group's environments {expected:?}, got body {}",
         composed.body
     );
 
     for row in &manifests {
         let case = row.case;
+        // The environment exists under the name the manifest asked for …
+        wait_for_status(&emulator, case, row.requested_name, eb::state::STATUS_READY).await;
         let described = described_by_name(&emulator, case, row.requested_name).await;
-        assert!(
-            composed_environment_names(&described).is_empty(),
-            "case {case:?}: no environment may exist under {:?}, got body {}",
+        assert_eq!(
+            composed_environment_names(&described),
+            vec![row.requested_name.to_string()],
+            "case {case:?}: expected an environment under {:?}, got body {}",
             row.requested_name,
             described.body
+        );
+        // … and it is published under the prefix the manifest declared, which it
+        // now HOLDS.
+        let cname = described
+            .elements_at("Environments/member")
+            .first()
+            .and_then(|environment| environment.value("CNAME").map(str::to_string))
+            .unwrap_or_default();
+        let (_, published) = eb::state::environment_address_parts(&cname).unwrap_or_else(|| {
+            panic!("case {case:?}: expected the published CNAME to name a prefix, got {cname:?}")
+        });
+        assert_eq!(
+            published,
+            service_common::data_plane_addressing::dns_label(row.requested_prefix),
+            "case {case:?}: expected the manifest's prefix {:?} to be published, got {cname:?}",
+            row.requested_prefix
         );
         let after = dns_availability(&emulator, case, row.requested_prefix).await;
         assert_eq!(
             after.value("Available"),
-            Some("true"),
-            "case {case:?}: the declared prefix must still be free after the call, got body {}",
+            Some("false"),
+            "case {case:?}: the prefix the composition took must be held, got body {}",
             after.body
         );
     }
 
-    // What says the call reserved nothing: the names and the prefixes its
-    // manifests asked for can be taken by the launch this service does perform,
-    // and only then is the prefix reported as held.
+    // What says the composition really took those names: a launch asking for one
+    // of them is refused, because the environment the composition created holds
+    // it.
     for row in &manifests {
         let case = row.case;
-        let launched = emulator
+        let refused = emulator
             .call(
                 "CreateEnvironment",
                 &[
                     ("ApplicationName", APPLICATION),
                     ("EnvironmentName", row.requested_name),
                     ("SolutionStackName", SOLUTION_STACK.as_str()),
-                    ("CNAMEPrefix", row.requested_prefix),
                 ],
             )
             .await;
         assert_eq!(
-            launched.status, 200,
-            "case {case:?}: the name {:?} the manifest asked for must still be free, got {} and \
+            refused.status, 400,
+            "case {case:?}: the name {:?} the composition took must not be free, got {} and \
              body {}",
             row.requested_name,
-            launched.status,
-            launched.body
+            refused.status,
+            refused.body
         );
-        wait_for_status(&emulator, case, row.requested_name, eb::state::STATUS_READY).await;
-        let held = dns_availability(&emulator, case, row.requested_prefix).await;
         assert_eq!(
-            held.value("Available"),
-            Some("false"),
-            "case {case:?}: the launch that took the prefix must hold it, got body {}",
-            held.body
+            refused.error_code(),
+            "InvalidParameterValue",
+            "case {case:?}: expected InvalidParameterValue, got body {}",
+            refused.body
         );
     }
 }

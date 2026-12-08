@@ -808,75 +808,108 @@ async fn describe_instances_health_reports_the_instances_an_environment_has() {
 // ComposeEnvironments
 // ---------------------------------------------------------------------------
 
-/// RULE: the grouped-environment compose this operation once performed is no
-/// longer served, so every request the model admits that names an application of
-/// this account is ACCEPTED as a no-op: HTTP 200 carrying an empty environment
-/// list, whatever its version labels name, and the account's environments are
-/// exactly what they were before the call. The one thing the call still resolves
-/// is that application: a request naming none of this account's is refused for
-/// the parameter, which `crate::composed_application_lookup` owns.
+/// RULE: a version label describes the environment to compose through the
+/// environment manifest (`env.yaml`) in that version's source bundle, so a label
+/// that names no version the composition could read one from is REFUSED with the
+/// absent-parameter code — a label no version of the named application carries, a
+/// label of a version of another application, and an application the account does
+/// not hold — while a label of a version whose PRE-PROCESSING has not succeeded
+/// is refused as the configuration failure it is. A request carrying no version
+/// label at all names no source bundle, so it composes nothing and is served.
+/// Either way the account's environments are exactly what they were.
+///
+/// What a composition that DOES describe environments creates is the
+/// `composed_environments` suite's subject, which uploads the manifests this one
+/// has none of.
 #[tokio::test]
-async fn compose_environments_is_served_and_composes_nothing() {
+async fn a_composition_that_describes_no_environment_composes_nothing() {
     let emulator = Emulator::new();
     fixture(&emulator, "compose-app", None).await;
     fixture(&emulator, "other-app", None).await;
 
-    // The rows span what a composition used to be decided by: how many version
-    // labels the request carries and whether it carries any, whether a label
-    // names a version of the application it names, of another application or of
-    // none, and whether the request names a group.
-    let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
-        ("no version labels", vec![("ApplicationName", "compose-app")]),
+    // A request carrying no version label names no source bundle: nothing is
+    // described and nothing is composed.
+    let served = emulator
+        .call(
+            "ComposeEnvironments",
+            &[("ApplicationName", "compose-app")],
+        )
+        .await;
+    assert_eq!(
+        served.status, 200,
+        "case \"no version labels\": expected HTTP 200, got {} and body {}",
+        served.status, served.body
+    );
+    assert!(
+        served
+            .values_at("Environments/member/EnvironmentName")
+            .is_empty(),
+        "case \"no version labels\": the composition must report no environment, got {}",
+        served.body
+    );
+    assert!(
+        !reports(&served.body, "NextToken"),
+        "case \"no version labels\": there is no page to continue from, got {}",
+        served.body
+    );
+
+    // The rows span how a label can name no version a manifest could be read
+    // from: a label no version of the application carries, a label of a version
+    // of ANOTHER application, and an application the account does not hold — each
+    // the absent-parameter refusal — beside the fixture's own `v1`, a version
+    // nothing pre-processed, which is the configuration refusal.
+    //
+    // One refused composition: the case it stands for, the error code it is
+    // refused with, and the request's parameters.
+    type Refusal<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>);
+    let cases: Vec<Refusal<'_>> = vec![
         (
             "a label no version of the application carries",
+            "MissingParameter",
             vec![
                 ("ApplicationName", "compose-app"),
                 ("VersionLabels.member.1", "v-never"),
             ],
         ),
         (
-            "a version of the named application",
+            "a version of the named application that nothing pre-processed",
+            "ConfigurationValidationException",
             vec![
                 ("ApplicationName", "compose-app"),
                 ("VersionLabels.member.1", "v1"),
             ],
         ),
         (
-            "a version of another application, under a group",
+            "a label of a version of another application, under a group",
+            "MissingParameter",
             vec![
                 ("ApplicationName", "other-app"),
-                ("VersionLabels.member.1", "v1"),
+                ("VersionLabels.member.1", "v2"),
                 ("GroupName", "group-1"),
             ],
         ),
         (
-            "several version labels",
+            "an application nothing exists under",
+            "MissingParameter",
             vec![
-                ("ApplicationName", "compose-app"),
+                ("ApplicationName", "no-such-app"),
                 ("VersionLabels.member.1", "v1"),
-                ("VersionLabels.member.2", "v2"),
             ],
         ),
     ];
 
-    for (name, params) in cases {
-        let composed = emulator.call("ComposeEnvironments", &params).await;
+    for (name, code, params) in cases {
+        let refused = emulator.call("ComposeEnvironments", &params).await;
         assert_eq!(
-            composed.status, 200,
-            "case {name:?}: expected HTTP 200, got {} and body {}",
-            composed.status, composed.body
+            refused.status, 400,
+            "case {name:?}: expected HTTP 400, got {} and body {}",
+            refused.status, refused.body
         );
-        assert!(
-            composed
-                .values_at("Environments/member/EnvironmentName")
-                .is_empty(),
-            "case {name:?}: the composition must report no environment, got {}",
-            composed.body
-        );
-        assert!(
-            !reports(&composed.body, "NextToken"),
-            "case {name:?}: there is no page to continue from, got {}",
-            composed.body
+        assert_eq!(
+            refused.error_code(),
+            code,
+            "case {name:?}: expected {code}, got {}",
+            refused.body
         );
     }
 
@@ -885,7 +918,7 @@ async fn compose_environments_is_served_and_composes_nothing() {
         environments
             .values_at("Environments/member/EnvironmentId")
             .is_empty(),
-        "case \"no environment composed\": the call creates nothing, got {}",
+        "case \"no environment composed\": a composition that describes none creates none, got {}",
         environments.body
     );
 }

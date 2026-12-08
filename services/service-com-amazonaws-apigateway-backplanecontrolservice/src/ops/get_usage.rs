@@ -189,7 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it has usage data to show under it: a key with none narrows the report to nothing.
         let metered = metered_key_ids(&store, &input.usage_plan_id);
         let selected = match input.key_id.as_deref() {
-            None => metered,
+            None => metered.clone(),
             Some(key_id) if metered.iter().any(|metered| metered == key_id) => {
                 vec![key_id.to_string()]
             }

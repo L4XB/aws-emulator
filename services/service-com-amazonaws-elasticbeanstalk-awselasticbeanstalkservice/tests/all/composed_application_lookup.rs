@@ -10,8 +10,10 @@
 //! one that is not there or names none at all, is refused `400` with the query error code
 //! `MissingParameter` and the whole `Message` `Application could not be found`, before anything
 //! else of the request is looked at and without touching this account's environments. A request
-//! naming an application that IS there is served `200` with an empty `Environments` list and no
-//! `NextToken`, since the grouped-environment compose itself is withdrawn.**
+//! naming an application that IS there resolves it, and whatever its version labels then
+//! describe is the composition's own business (`crate::composed_environments`) — one carrying no
+//! version label names no source bundle at all, so it is served `200` with an empty
+//! `Environments` list and no `NextToken`.**
 //!
 //! That the refusal is the query family's absent-parameter code rather than the
 //! `InvalidParameterValue` / `No Application named '<name>' found.` every operation addressing a
@@ -28,7 +30,9 @@
 //! application that WAS there and has since been deleted, so the lookup is of live state and
 //! not of a name the request shapes; and, orthogonally, whatever else the request carries — no
 //! version label, one, several, and a group name — so the application decides the call ahead of
-//! all of it. The complement is a row per case against an application that IS there.
+//! all of it. The complement is a row per case against an application that IS there: the one
+//! carrying no version label is served, and each of the others is shown to have got PAST this
+//! refusal.
 //!
 //! Everything is read off the awsQuery wire through the harness `lifecycle.rs` owns. Nothing
 //! here waits on the wall clock: the one wait is for a deleted application to STOP being
@@ -155,8 +159,8 @@ fn assert_refused(case: &str, answer: &Answer) {
     );
 }
 
-/// Assert `answer` is the served no-op compose: an empty environment list and no page to
-/// continue from.
+/// Assert `answer` is the served compose of a request that named no source bundle: an empty
+/// environment list and no page to continue from.
 fn assert_served(case: &str, answer: &Answer) {
     assert_eq!(
         answer.status, 200,
@@ -216,11 +220,24 @@ async fn a_compose_naming_no_application_of_the_account_is_refused_for_the_param
         }
     }
 
-    // The complement, on the very same payloads: the application that IS there is served.
+    // The complement, on the very same payloads: the application that IS there resolves. The
+    // payload that names no version label composes nothing and is served; each of the others
+    // names labels this application holds no version of, which the composition refuses on its
+    // own — and that refusal is NOT this one, which is what says the application resolved.
     for (carries, extra) in payloads() {
         let case = format!("an application of the account, carrying {carries}");
         let answer = compose(&emulator, Some(APPLICATION), &extra).await;
-        assert_served(&case, &answer);
+        if extra.is_empty() {
+            assert_served(&case, &answer);
+        } else {
+            assert_ne!(
+                answer.error_message(),
+                APPLICATION_COULD_NOT_BE_FOUND,
+                "case {case:?}: the application resolved, so the call must not be refused for \
+                 it, got body {}",
+                answer.body
+            );
+        }
     }
 
     // Neither answer created anything: the account holds the one application it was given and

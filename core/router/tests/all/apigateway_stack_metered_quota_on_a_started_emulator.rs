@@ -269,8 +269,9 @@ fn a_stack_declared_quota_meters_the_keyed_calls_of_the_emulator_a_client_starts
         }
     }
 
-    // And the report counts exactly what the stage counted: today's requests against the
-    // budget they left, with yesterday's own period untouched.
+    // And the report counts exactly what the stage counted: the key is indexed from its first
+    // served request on, with today's requests against the budget they left and yesterday's
+    // own period untouched.
     let spent = usage_of(&emulator, case, &plan, &key, &yesterday, &today);
     assert_eq!(
         spent["values"][&key],

@@ -1,38 +1,41 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! After a `ComposeEnvironments` call there is NO group to tear down.
+//! After a `ComposeEnvironments` call there IS a group to tear down.
 //!
-//! The rule under test: the call creates no environment, so the teardown a client
-//! runs after it finds nothing — `TerminateEnvironment` for a name one of the
-//! manifests asked for is refused as a name no environment answers to, with the
-//! service's own not-found statement for the member the request named, and
-//! `DescribeEnvironments` reports nothing under those names even with
-//! `IncludeDeleted`, since there is no terminated record either.
+//! The rule under test: the composition creates one environment per version label,
+//! so the teardown a client runs after it finds each of them —
+//! `TerminateEnvironment` for a name one of the manifests asked for is served and
+//! the environment it names reaches its terminal status, and the same call for a
+//! name the composition never created, or for an environment id this service never
+//! issued, is refused with the service's own not-found statement for the member the
+//! request named.
 //!
-//! The rows span how the teardown addresses what it believes the composition
-//! created: a plain environment name a manifest declared, a name the request's
-//! `GroupName` completed, and an environment id of the shape this service issues
-//! — and, for the first two, a termination that also asks for the resources to go
-//! and one that forces it.
+//! The rows span how the teardown addresses what the composition created: a plain
+//! environment name a manifest declared, a name the request's `GroupName`
+//! completed, and the environment id the composition itself answered with — plus a
+//! termination that also asks for the resources to go.
 //!
 //! The manifest writer, the version upload and the composition call are the ones
 //! the `composed_environments` suite owns; the harness (the router, the form
-//! encoder and the XML reader) is `lifecycle`'s.
+//! encoder, the XML reader and the polls) is `lifecycle`'s.
 
 use crate::composed_environments::{
     compose, composed_environment_names, given_application, given_version, manifest,
 };
-use crate::harness::{Emulator, SOLUTION_STACK};
+use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
+
+use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
 /// The group the composition names.
 const GROUP_NAME: &str = "ops";
 
-/// The two manifests the composition names, and the environment each one asks
+/// The three manifests the composition names, and the environment each one asks
 /// for once the group has completed its name — written out rather than
 /// recomputed.
-const MANIFESTS: [(&str, &str, &str); 2] = [
+const MANIFESTS: [(&str, &str, &str); 3] = [
     ("cgt-v-front", "cgt-front", "cgt-front"),
     ("cgt-v-worker", "cgt-worker+", "cgt-worker-ops"),
+    ("cgt-v-cache", "cgt-cache+", "cgt-cache-ops"),
 ];
 
 /// The service's statement for an identifier no environment answers to, in the
@@ -47,51 +50,16 @@ fn no_environment_found(member: &str, value: &str) -> String {
     )
 }
 
-/// One teardown attempt: how it addresses the environment and what else it asks
-/// for.
-struct Teardown {
-    case: &'static str,
-    member: &'static str,
-    value: &'static str,
-    extra: &'static [(&'static str, &'static str)],
-}
+/// One teardown attempt: the case it stands for, the member the request
+/// addresses the environment by, the value of that member, and whatever else the
+/// request asks for.
+type Teardown<'a> = (&'a str, &'a str, &'a str, &'a [(&'a str, &'a str)]);
 
-fn teardowns() -> Vec<Teardown> {
-    vec![
-        Teardown {
-            case: "the plain name a manifest declared",
-            member: "EnvironmentName",
-            value: MANIFESTS[0].2,
-            extra: &[],
-        },
-        Teardown {
-            case: "the name the group completed",
-            member: "EnvironmentName",
-            value: MANIFESTS[1].2,
-            extra: &[("TerminateResources", "true")],
-        },
-        Teardown {
-            case: "the name the group completed, forced",
-            member: "EnvironmentName",
-            value: MANIFESTS[1].2,
-            extra: &[("ForceTerminate", "true")],
-        },
-        Teardown {
-            // An id of the shape this service issues, which it never issued:
-            // the composition minted no environment to carry one.
-            case: "an environment id of this service's own shape",
-            member: "EnvironmentId",
-            value: "e-cgtexample1",
-            extra: &[],
-        },
-    ]
-}
-
-/// RULE: nothing of the group the manifests describe can be terminated, because
-/// the composition created none of it.
+/// RULE: every environment the composition created can be terminated, and
+/// nothing it did not create can be.
 #[tokio::test]
-async fn a_composition_leaves_nothing_to_terminate() {
-    let case = "a two-component group";
+async fn a_composition_leaves_the_group_it_created_to_terminate() {
+    let case = "a three-component group";
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, case).await;
     let stack = SOLUTION_STACK.as_str().to_string();
@@ -118,58 +86,110 @@ async fn a_composition_leaves_nothing_to_terminate() {
         "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
-    assert!(
-        composed_environment_names(&composed).is_empty(),
-        "case {case:?}: expected no environment description, got body {}",
+    let expected: Vec<String> = MANIFESTS
+        .iter()
+        .map(|(_, _, requested_name)| (*requested_name).to_string())
+        .collect();
+    assert_eq!(
+        composed_environment_names(&composed),
+        expected,
+        "case {case:?}: expected the group's environments {expected:?}, got body {}",
         composed.body
     );
+    // The id the composition answered with for the last component, which the
+    // teardown addresses that one by: an identifier this service really issued.
+    let composed_id = composed
+        .elements_at("Environments/member")
+        .last()
+        .and_then(|environment| environment.value("EnvironmentId").map(str::to_string))
+        .unwrap_or_default();
+    assert!(
+        crate::lifecycle::is_environment_id(&composed_id),
+        "case {case:?}: expected the composition to answer an environment id, got \
+         {composed_id:?} and body {}",
+        composed.body
+    );
+    for (_, _, requested_name) in MANIFESTS {
+        wait_for_status(&emulator, case, requested_name, eb::state::STATUS_READY).await;
+    }
 
-    for row in teardowns() {
-        let case = row.case;
-        let mut params: Vec<(&str, &str)> = vec![(row.member, row.value)];
-        params.extend(row.extra.iter().copied());
-        let refused = emulator.call("TerminateEnvironment", &params).await;
+    // Each component of the group is terminated through the identifier the client
+    // holds for it: the plain name, the name the group completed, and the id the
+    // composition answered with.
+    let teardowns: [Teardown<'_>; 3] = [
+        (
+            "the plain name a manifest declared",
+            "EnvironmentName",
+            MANIFESTS[0].2,
+            &[],
+        ),
+        (
+            "the name the group completed",
+            "EnvironmentName",
+            MANIFESTS[1].2,
+            &[("TerminateResources", "true")],
+        ),
+        (
+            "the id the composition answered with",
+            "EnvironmentId",
+            composed_id.as_str(),
+            &[],
+        ),
+    ];
+    for (row, member, value, extra) in teardowns {
+        let mut params: Vec<(&str, &str)> = vec![(member, value)];
+        params.extend(extra.iter().copied());
+        let terminated = emulator.call("TerminateEnvironment", &params).await;
+        assert_eq!(
+            terminated.status, 200,
+            "case {row:?}: expected the composed environment to be terminable, got {} and body \
+             {}",
+            terminated.status, terminated.body
+        );
+    }
+    for (_, _, requested_name) in MANIFESTS {
+        wait_for_status(
+            &emulator,
+            case,
+            requested_name,
+            eb::state::STATUS_TERMINATED,
+        )
+        .await;
+    }
+
+    // And nothing the composition did NOT create can be torn down: a name none of
+    // its manifests asked for, and an id of the shape this service issues that it
+    // never issued.
+    for (row, member, value) in [
+        (
+            "a name no manifest asked for",
+            "EnvironmentName",
+            "cgt-never-composed",
+        ),
+        (
+            "an environment id of this service's own shape",
+            "EnvironmentId",
+            "e-cgtexample1",
+        ),
+    ] {
+        let refused = emulator.call("TerminateEnvironment", &[(member, value)]).await;
         assert_eq!(
             refused.status, 400,
-            "case {case:?}: expected HTTP 400, got {} and body {}",
+            "case {row:?}: expected HTTP 400, got {} and body {}",
             refused.status, refused.body
         );
         assert_eq!(
             refused.error_code(),
             "InvalidParameterValue",
-            "case {case:?}: expected InvalidParameterValue, got body {}",
+            "case {row:?}: expected InvalidParameterValue, got body {}",
             refused.body
         );
-        let expected = no_environment_found(row.member, row.value);
+        let expected = no_environment_found(member, value);
         assert_eq!(
             refused.error_message(),
             expected,
-            "case {case:?}: expected {expected:?}, got {:?}",
+            "case {row:?}: expected {expected:?}, got {:?}",
             refused.error_message()
-        );
-    }
-
-    // Not even a terminated record exists under the names the manifests asked
-    // for: there was never an environment to terminate.
-    for (_, _, requested_name) in MANIFESTS {
-        let described = emulator
-            .call(
-                "DescribeEnvironments",
-                &[
-                    ("EnvironmentNames.member.1", requested_name),
-                    ("IncludeDeleted", "true"),
-                ],
-            )
-            .await;
-        assert_eq!(
-            described.status, 200,
-            "case {requested_name:?}: expected 200 from DescribeEnvironments, got {} and body {}",
-            described.status, described.body
-        );
-        assert!(
-            composed_environment_names(&described).is_empty(),
-            "case {requested_name:?}: no record may exist under the name, got body {}",
-            described.body
         );
     }
 }

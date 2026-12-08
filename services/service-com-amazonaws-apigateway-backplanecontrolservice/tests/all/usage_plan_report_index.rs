@@ -263,7 +263,7 @@ async fn the_index_follows_the_record_the_interval_the_named_key_and_the_page() 
     let gateway = Gateway::new();
     let api = metered_api(&gateway, "usage-index-records").await;
     let day = date(today());
-    let budget = 7;
+    let budget = 9;
 
     let (sender, sender_value) = api_key(&gateway, case, 400).await;
     let (granted, _) = api_key(&gateway, case, 401).await;

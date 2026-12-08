@@ -5,12 +5,12 @@
 //!
 //! The rule under test: `HostedZone$Features` carries the zone's features
 //! configuration, so every response that projects a zone opens the CONTAINER and fills it
-//! with the status of each feature of it that APPLIES to that zone — which means a zone
-//! none of them applies to is projected with the container EMPTY rather than without it.
+//! with the status of each feature of it the zone HOLDS state for — which means a zone
+//! that holds none is projected with the container EMPTY rather than without it.
 //! Which statuses it carries is the zone's own state: the accelerated-recovery status of a
-//! zone the feature applies to — the OFF posture until an accepted
-//! `UpdateHostedZoneFeatures` (the one operation this API version configures a feature
-//! with) moves it — and the public-DNS fallback posture every zone is in, which the
+//! zone an accepted `UpdateHostedZoneFeatures` (the one operation this API version
+//! configures a feature with) configured, and no status for that feature until one does,
+//! and the public-DNS fallback posture every zone is in, which the
 //! ACCOUNT-WIDE listing reports for every zone it projects while the single-zone
 //! projections report the fallback status only for a zone the feature was turned on for.
 //! A private hosted zone is answered only inside its VPCs, so neither recovery feature
@@ -301,7 +301,9 @@ fn zone_features(case: &str, body: &str) -> Vec<(String, Option<String>)> {
 
 /// The form Route 53 reports a hosted zone's name in: the fully qualified name,
 /// so a name given without the trailing dot is reported with one.
-fn canonical_name(requested: &str) -> String {
+///
+/// `pub(crate)` for the same reason [`update_features`] is.
+pub(crate) fn canonical_name(requested: &str) -> String {
     if requested.ends_with('.') {
         requested.to_string()
     } else {
@@ -398,7 +400,14 @@ pub(crate) async fn update_comment(
 }
 
 /// `UpdateHostedZoneFeatures` for one zone.
-async fn update_features(router: &MultiServiceRouter, zone_id: &str, enable: bool) -> Reply {
+///
+/// `pub(crate)` so the sibling hosted-zone suites ask for a feature setting through the
+/// SAME request body rather than growing another copy of it.
+pub(crate) async fn update_features(
+    router: &MultiServiceRouter,
+    zone_id: &str,
+    enable: bool,
+) -> Reply {
     call(
         router,
         "POST",
@@ -435,15 +444,14 @@ impl ZoneRow {
     }
 
     /// The `AcceleratedRecoveryStatus` a SINGLE-ZONE projection of this zone must report
-    /// while nothing has configured the feature on it: the OFF status for a zone the
-    /// feature APPLIES to — a public zone has the feature off until an accepted update
-    /// turns it on, so its own read reports that posture from the moment it exists — and
-    /// NOTHING for a private zone, which the feature cannot be configured on at all.
+    /// while nothing has configured the feature on it: NOTHING — the status reports the
+    /// state the zone HOLDS for the feature, and a zone nothing configured holds none,
+    /// public or private.
     ///
     /// Kept a row accessor, like [`ZoneRow::expected_fallback`] beside it, so a table row
     /// names what the projection of THAT row must carry in one place.
     fn expected_accelerated(&self) -> Option<&'static str> {
-        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
+        None
     }
 
     /// The public-DNS fallback status the ACCOUNT-WIDE listing must report for
@@ -511,9 +519,9 @@ fn zone_rows() -> [ZoneRow; 6] {
 #[tokio::test]
 async fn every_projection_of_an_unconfigured_zone_reports_the_statuses_that_apply_to_it() {
     // The rule: the container is there for every zone a response projects, carrying the
-    // status of each feature that applies to that zone — so a zone no features update has
-    // configured still reports the off status of the feature that applies to it, and a
-    // zone none of them applies to is projected with the container EMPTY. The rows span
+    // status of each feature the zone HOLDS state for — so a zone no features update has
+    // configured reports no status for the feature it configures, and a zone that holds
+    // none of them at all is projected with the container EMPTY. The rows span
     // the zones; each one is asserted on the create, the single read and the comment
     // update, and the listings are asserted over all of them at once.
     let router = router();
@@ -534,9 +542,8 @@ async fn every_projection_of_an_unconfigured_zone_reports_the_statuses_that_appl
             row.case, created.status, created.body
         );
         // A zone is created with no accelerated-recovery setting whatever its config
-        // block says, so every PUBLIC row reports the OFF posture of the feature that
-        // applies to it, while a private zone the feature does not apply to reports no
-        // status at all; the fallback status is reported by neither.
+        // block says, so no row reports a status for that feature; the fallback status is
+        // reported by no single-zone projection either.
         assert_one_zone_features(
             row.case,
             &created,
@@ -778,9 +785,8 @@ struct FeatureState {
     /// the zone only reaches once the propagation span is up.
     settled: Option<&'static str>,
     /// The `AcceleratedRecoveryStatus` the `Features` container must report, and
-    /// `None` for a state the row's own posture decides — where a public zone reports the
-    /// OFF posture of the feature and a private zone, which it does not apply to, reports
-    /// nothing.
+    /// `None` for a zone whose features nothing configured, which holds no state for the
+    /// feature to report.
     expected: Option<&'static str>,
 }
 
@@ -827,9 +833,9 @@ async fn every_state_of_the_feature_is_reported_in_the_zones_own_container() {
     // configuration serialises its `Features` container on every projection, and the
     // accelerated-recovery status inside it is the state the zone is in — the moving status
     // while an accepted `UpdateHostedZoneFeatures` is still propagating, the settled one
-    // after that — while a zone nothing configured opens no container. The rows cross every
-    // zone of the table (label count, public/private, commented or not) with every state
-    // the configuration can be in: none at all, both settings while they are
+    // after that — while a zone nothing configured reports no status for it. The rows cross
+    // every zone of the table (label count, public/private, commented or not) with every
+    // state the configuration can be in: none at all, both settings while they are
     // still moving and both once they have settled. A private zone cannot have
     // the feature configured, so for it every row is the no-configuration row
     // and the update is refused.
@@ -868,14 +874,9 @@ async fn every_state_of_the_feature_is_reported_in_the_zones_own_container() {
             }
 
             // A private zone's update was refused, so it is still a zone with no
-            // features configuration whatever the row asked for — and the feature does not
-            // apply to it at all, so its container reports no status for it; a public zone
-            // with nothing configured reports the OFF posture of the feature instead.
-            let expected = if row.private {
-                None
-            } else {
-                state.expected.or(row.expected_accelerated())
-            };
+            // features configuration whatever the row asked for; a public zone reports the
+            // state the updates of its row left, and nothing while they left none.
+            let expected = if row.private { None } else { state.expected };
             if let (false, Some(want)) = (row.private, state.settled) {
                 let (status, body) = poll_until_status(&router, &zone_id, want).await;
                 assert_eq!(
@@ -1478,18 +1479,10 @@ impl PostureRow {
     }
 
     /// The `AcceleratedRecoveryStatus` a SINGLE-ZONE read of this zone must report: the
-    /// settled ON status for a zone an accepted update configured, the OFF posture for a
-    /// public zone nothing configured the feature on, and nothing for a private zone the
-    /// feature does not apply to.
+    /// settled ON status for a zone an accepted update configured, and nothing for a zone
+    /// nothing configured the feature on — which holds no state for it to report.
     fn read_accelerated(&self) -> Option<&'static str> {
-        if self.private {
-            return None;
-        }
-        Some(if self.configure {
-            ACCELERATED_RECOVERY_ENABLED
-        } else {
-            ACCELERATED_RECOVERY_DISABLED
-        })
+        (!self.private && self.configure).then_some(ACCELERATED_RECOVERY_ENABLED)
     }
 }
 

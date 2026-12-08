@@ -1167,9 +1167,9 @@ impl StoredZone {
     ///   member the `HostedZone$Config` documentation ("the Config and Comment elements
     ///   don't appear in the response") is about. Beside them it carries the zone's TIER
     ///   ([`StoredZone::hosted_zone_tier`]).
-    /// * `Features` is ALWAYS present too, carrying the status of each feature that
-    ///   applies to the zone ([`StoredZone::to_hosted_zone_features`]) — so a zone none of
-    ///   them applies to carries the container EMPTY rather than not at all.
+    /// * `Features` is ALWAYS present too, carrying the status of each feature the zone
+    ///   HOLDS state for ([`StoredZone::to_hosted_zone_features`]) — so a zone that holds
+    ///   none carries the container EMPTY rather than not at all.
     pub fn to_hosted_zone(&self) -> HostedZone {
         HostedZone {
             id: format!("{HOSTED_ZONE_PREFIX}{}", self.id),
@@ -1198,7 +1198,8 @@ impl StoredZone {
     /// account reads each zone's posture off the listing instead of having to tell "the
     /// feature is off for this zone" from "this row reports no feature state at all"
     /// ([`StoredZone::listed_features`]). The single-zone readers keep the projection they
-    /// answer with, which carries every feature status and the tier the zone itself has.
+    /// answer with, which carries every feature status the zone holds, the guardrail set
+    /// and the tier the zone itself has.
     pub fn to_listed_hosted_zone(&self) -> HostedZone {
         HostedZone {
             config: Some(self.to_listed_hosted_zone_config()),
@@ -1249,20 +1250,17 @@ impl StoredZone {
     /// ([`StoredZone::public_dns_fallback_posture`]), so every listed zone carries the
     /// container and no listed zone carries it empty. The accelerated-recovery status
     /// comes from the ONE helper every projection reads it through
-    /// ([`StoredZone::configured_accelerated_recovery_status`]), so the listing reports the
-    /// status of a zone something configured the feature on and reports none for the rest —
-    /// which is less than a zone's OWN read reports
-    /// ([`StoredZone::accelerated_recovery_status`]), the same way a listed row's `Config`
-    /// reports less than the zone's own. What the listing is OBSERVED to report is a row
-    /// whose container carries the fallback posture and no accelerated-recovery status, for
-    /// an account none of whose zones had the feature configured; that a row of a
-    /// CONFIGURED zone reports its status is this store's reading of the same rule — the
-    /// row reports the zone's own state — so a listing of a configured zone decides it.
+    /// ([`StoredZone::accelerated_recovery_status`]), so a row reports the status of a zone
+    /// something configured the feature on and reports none for the rest — exactly what
+    /// the zone's OWN read reports, because both report the state the zone HOLDS. What the
+    /// listing is OBSERVED to report is a row whose container carries the fallback posture
+    /// and no accelerated-recovery status, for an account none of whose zones had the
+    /// feature configured; that a row of a CONFIGURED zone reports its status is this
+    /// store's reading of the same rule — the row reports the zone's own state — so a
+    /// listing of a configured zone decides it.
     pub fn listed_features(&self) -> Option<HostedZoneFeatures> {
         Some(HostedZoneFeatures {
-            accelerated_recovery_status: self
-                .configured_accelerated_recovery_status()
-                .map(str::to_string),
+            accelerated_recovery_status: self.accelerated_recovery_status().map(str::to_string),
             failure_reasons: None,
             public_dns_fallback_status: Some(self.public_dns_fallback_posture().to_string()),
             change_history: None,
@@ -1271,13 +1269,13 @@ impl StoredZone {
     }
 
     /// The `Features` container's CONTENTS for a single-zone projection of this zone: the
-    /// status of every feature of the container that APPLIES to the zone.
+    /// status of every feature of the container the zone HOLDS state for.
     ///
     /// `HostedZone$Features` carries "the features configuration for the hosted zone,
-    /// including accelerated recovery settings and status information", and which of them
+    /// including accelerated recovery settings and status information", and which statuses
     /// a zone has is what the zone's own state decides: the accelerated-recovery status of
-    /// a zone the feature applies to ([`StoredZone::accelerated_recovery_status`]),
-    /// the status of each
+    /// a zone something configured the feature on
+    /// ([`StoredZone::accelerated_recovery_status`]), the status of each
     /// change guardrail Route 53 defines ([`StoredZone::to_change_guardrails`]), the
     /// public-DNS fallback status of a zone the feature is turned on for
     /// ([`StoredZone::public_dns_fallback_status`]), and no `FailureReasons`, because no
@@ -1302,43 +1300,29 @@ impl StoredZone {
         }
     }
 
-    /// The `AcceleratedRecoveryStatus` a SINGLE-ZONE projection reports for this zone: the
-    /// status of the setting the zone holds or is moving to, and the OFF status for a zone
-    /// the feature applies to that holds no setting at all.
+    /// The `AcceleratedRecoveryStatus` every projection reports for this zone: the status
+    /// of the setting the zone holds or is moving to, and NOTHING while the zone holds no
+    /// accelerated-recovery setting at all.
     ///
-    /// The feature applies to every zone that is ANSWERED on the public internet, and such
-    /// a zone always has a posture for it — off until an accepted update turns it on — so
-    /// its own read reports a status from the moment the zone exists, exactly as its
-    /// `Config` always reports the private flag ([`StoredZone::to_hosted_zone_config`]). A
-    /// PRIVATE zone is "visible only in the VPCs that you specify"
+    /// A status reports the state a zone HAS for a feature, so there is nothing to report
+    /// until something configured the feature on the zone: a never-configured zone and a
+    /// zone an accepted update turned the feature OFF for are different states, and the
+    /// OFF status is the one a zone reaches by being disabled rather than one it is
+    /// created in. The same rule decides whether the other recovery feature of the
+    /// container is reported ([`StoredZone::public_dns_fallback_status`]), and the write
+    /// path reads the same absent setting as "not configured" when it refuses a disable
+    /// (`crate::ops::update_hosted_zone_features`) — so what a read reports and what a
+    /// write decides come from one piece of state.
+    ///
+    /// A PRIVATE zone is "visible only in the VPCs that you specify"
     /// (`HostedZoneConfig$PrivateZone`) and can never hold the setting, because the feature
-    /// cannot be configured on one (`crate::ops::update_hosted_zone_features`), so there is
-    /// no posture to report for it and a projection reports none — the same rule that
+    /// cannot be configured on one, so it never has a status either — the same rule that
     /// decides the tier it reports ([`StoredZone::hosted_zone_tier`]).
     ///
     /// Derived from the setting the last accepted update left and the clock (see
     /// [`AcceleratedRecovery::status`]), so a zone still moving to its setting reports the
     /// moving status without anyone advancing it.
     pub fn accelerated_recovery_status(&self) -> Option<&'static str> {
-        if self.private_zone {
-            return None;
-        }
-        Some(
-            self.configured_accelerated_recovery_status()
-                .unwrap_or(ACCELERATED_RECOVERY_DISABLED),
-        )
-    }
-
-    /// The `AcceleratedRecoveryStatus` of the setting an accepted update left on this zone,
-    /// and NOTHING while the zone holds no accelerated-recovery setting at all.
-    ///
-    /// What a zone has been CONFIGURED for, as opposed to the posture it is in
-    /// ([`StoredZone::accelerated_recovery_status`]): the account-wide listing reports it
-    /// for the zones something configured the feature on
-    /// ([`StoredZone::listed_features`]), and the write path reads the absent setting as
-    /// "not configured" when it refuses a disable
-    /// (`crate::ops::update_hosted_zone_features`).
-    pub fn configured_accelerated_recovery_status(&self) -> Option<&'static str> {
         if self.private_zone {
             return None;
         }

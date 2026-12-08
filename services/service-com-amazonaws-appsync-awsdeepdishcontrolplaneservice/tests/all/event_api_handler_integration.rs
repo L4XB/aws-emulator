@@ -426,3 +426,226 @@ async fn the_integration_follows_the_data_source_type_and_the_handlers_form() {
         );
     }
 }
+
+/// The handler an integrated namespace carries to drive a DynamoDB REFUSAL: the request half
+/// forms a call the table refuses — a conditional removal whose condition the stored row does
+/// not satisfy, or an increment of an attribute the stored row does not carry — and the
+/// response half reads the refusal off `ctx.error`, which is where a handler reads one.
+const REFUSED_HANDLER: &str = "import * as ddb from '@aws-appsync/utils/dynamodb';\n\
+     export const onPublish = {\n\
+         request(ctx) {\n\
+             const asked = ctx.events[0].payload;\n\
+             if (asked.kind === 'condition') {\n\
+                 return ddb.remove({\n\
+                     key: {id: asked.id},\n\
+                     condition: {owner: {eq: asked.owner}},\n\
+                 });\n\
+             }\n\
+             return ddb.update({\n\
+                 key: {id: asked.id},\n\
+                 update: {hits: ddb.operations.increment(1)},\n\
+             });\n\
+         },\n\
+         response(ctx) {\n\
+             if (ctx.error) {\n\
+                 return ctx.events.map(({id}) => ({\n\
+                     id,\n\
+                     error: 'ERR ' + ctx.error.type + ' | '\n\
+                         + ctx.error.message.split(' (Service:')[0],\n\
+                 }));\n\
+             }\n\
+             return ctx.events.map(({id, payload}) => ({id, payload}));\n\
+         },\n\
+     };\n";
+
+/// The same handler WITHOUT a response half: the request half forms the same refused call, and
+/// nothing of the namespace's own code reads the refusal.
+const REFUSED_HANDLER_WITHOUT_A_RESPONSE: &str =
+    "import * as ddb from '@aws-appsync/utils/dynamodb';\n\
+     export const onPublish = {\n\
+         request(ctx) {\n\
+             const asked = ctx.events[0].payload;\n\
+             return ddb.remove({\n\
+                 key: {id: asked.id},\n\
+                 condition: {owner: {eq: asked.owner}},\n\
+             });\n\
+         },\n\
+     };\n";
+
+/// The `code` a publish reports an event under when the handler run itself did not return.
+/// Source: the service's own `service::event_api::publish::HANDLER_FAILED_CODE`.
+const HANDLER_FAILED_CODE: &str = "InternalFailureException";
+
+/// The suffix the client of a called service appends to that service's own sentence, which is
+/// where the handler's mapping splits the message it was handed.
+const RELAYED_SUFFIX: &str = " (Service:";
+
+/// RULE: a data source that REFUSED the call an integrated handler's request half formed is
+/// handed to that handler's response half rather than ending the publish — the half runs with
+/// the refusal under `ctx.error` (the class the refusing service's errors are reported under and
+/// that service's own sentence) and no `ctx.result`, and what it returns for each event is what
+/// the publish reports for it. A handler that declares no response half has nothing to read the
+/// refusal with, so the publish reports the refusal itself.
+///
+/// The rows span the refusal CLASSES a write of this data source is refused under — a condition
+/// the stored row does not satisfy and an expression over an attribute it does not carry — and,
+/// beside them, the call the same handler makes that is NOT refused, so the error path is told
+/// apart from the answer path by what the half was handed rather than by the handler.
+#[tokio::test]
+async fn a_refused_data_source_call_reaches_the_handlers_response_half_as_an_error() {
+    let router = emulator();
+    let table = "handler-integration-refusals";
+    create_table(&router, table, &[("id", "HASH")]).await;
+    let arn = table_arn(&router, table).await;
+    let role = create_role(&router, "handler-integration-refusals-role", &arn).await;
+    let api = created_api(&router, "Events_refused").await;
+    create_dynamodb_data_source(&router, &api.api_id, table, &role).await;
+    create_integrated_namespace(&router, &api.api_id, REFUSED_HANDLER, "CODE").await;
+
+    // The row every refused call addresses, written through the service that owns it: it is
+    // owned by one principal and carries no counter, so a removal naming another owner and an
+    // increment of that counter are both refused.
+    let seeded = dynamodb(
+        &router,
+        "PutItem",
+        json!({
+            "TableName": table,
+            "Item": {"id": {"S": "owned"}, "owner": {"S": "alice"}},
+        }),
+    )
+    .await;
+    assert!(
+        seeded.is_object(),
+        "setup: the row the refused calls address must be written, got {seeded}"
+    );
+
+    /// One case: what the event asks for, the class the refusal is of and the sentence the
+    /// refusing service states — the fixed text of it, which the handler's mapping keeps.
+    struct Row<'a> {
+        case: &'a str,
+        payload: Value,
+        error_type: &'a str,
+        message: &'a str,
+    }
+    let rows: &[Row<'_>] = &[
+        Row {
+            case: "a conditional removal the stored row does not satisfy",
+            payload: json!({"kind": "condition", "id": "owned", "owner": "mallory"}),
+            error_type: "DynamoDB:ConditionalCheckFailedException",
+            message: "The conditional request failed",
+        },
+        Row {
+            case: "an increment of an attribute the stored row does not carry",
+            payload: json!({"kind": "increment", "id": "owned"}),
+            error_type: "DynamoDB:DynamoDbException",
+            message: "The provided expression refers to an attribute that does not exist in \
+                      the item",
+        },
+    ];
+    for row in rows {
+        let case = row.case;
+        let events = [row.payload.clone()];
+        let (status, answered) = publish(case, &api, CHANNEL, &events, Some(&api.api_key)).await;
+        assert_eq!(
+            (
+                status,
+                answered["successful"].as_array().map(Vec::len),
+                answered["failed"].as_array().map(Vec::len),
+                answered["failed"][0]["code"].as_str(),
+                answered["failed"][0]["message"].as_str(),
+            ),
+            (
+                200,
+                Some(0),
+                Some(1),
+                Some(HANDLER_ERROR_CODE),
+                Some(format!("ERR {} | {}", row.error_type, row.message).as_str()),
+            ),
+            "case {case:?}: expected the response half's own mapping of the refusal, got \
+             {status} and {answered}"
+        );
+
+        // And nothing of the refused call reached the table: the row the service that owns it
+        // reports is the one that was seeded.
+        let held = stored_row(&router, table, "owned").await;
+        assert_eq!(
+            held,
+            json!({"id": {"S": "owned"}, "owner": {"S": "alice"}}),
+            "case {case:?}: expected the refused call to leave the row as it stood, got {held}"
+        );
+    }
+
+    // The same handler over a call the table does NOT refuse: the removal names the owner the
+    // row carries, so the response half is handed `ctx.result` instead and publishes the event.
+    let case = "a conditional removal the stored row satisfies";
+    let events = [json!({"kind": "condition", "id": "owned", "owner": "alice"})];
+    let (status, answered) = publish(case, &api, CHANNEL, &events, Some(&api.api_key)).await;
+    assert_eq!(
+        (
+            status,
+            answered["successful"].as_array().map(Vec::len),
+            answered["failed"].as_array().map(Vec::len),
+        ),
+        (200, Some(1), Some(0)),
+        "case {case:?}: expected the event to be published, got {status} and {answered}"
+    );
+    let removed = stored_row(&router, table, "owned").await;
+    assert_eq!(
+        removed,
+        Value::Null,
+        "case {case:?}: expected the row to be removed by the call the table accepted, got \
+         {removed}"
+    );
+}
+
+/// RULE, the other half of it: a handler that declares no response half has nothing to read a
+/// refusal with, so the publish reports the refusal the data source answered.
+#[tokio::test]
+async fn a_refusal_no_response_half_reads_is_reported_as_the_run_that_did_not_return() {
+    let router = emulator();
+    let table = "handler-integration-unread-refusals";
+    create_table(&router, table, &[("id", "HASH")]).await;
+    let arn = table_arn(&router, table).await;
+    let role = create_role(&router, "handler-integration-unread-role", &arn).await;
+    let api = created_api(&router, "Events_unread").await;
+    create_dynamodb_data_source(&router, &api.api_id, table, &role).await;
+    create_integrated_namespace(
+        &router,
+        &api.api_id,
+        REFUSED_HANDLER_WITHOUT_A_RESPONSE,
+        "CODE",
+    )
+    .await;
+
+    dynamodb(
+        &router,
+        "PutItem",
+        json!({
+            "TableName": table,
+            "Item": {"id": {"S": "owned"}, "owner": {"S": "alice"}},
+        }),
+    )
+    .await;
+
+    let case = "a refused call no response half reads";
+    let events = [json!({"id": "owned", "owner": "mallory"})];
+    let (status, answered) = publish(case, &api, CHANNEL, &events, Some(&api.api_key)).await;
+    let reported = answered["failed"][0]["message"].as_str().unwrap_or_default();
+    assert_eq!(
+        (
+            status,
+            answered["successful"].as_array().map(Vec::len),
+            answered["failed"].as_array().map(Vec::len),
+            answered["failed"][0]["code"].as_str(),
+            reported.split(RELAYED_SUFFIX).next(),
+        ),
+        (
+            200,
+            Some(0),
+            Some(1),
+            Some(HANDLER_FAILED_CODE),
+            Some("The conditional request failed"),
+        ),
+        "case {case:?}: expected the refusal itself to be reported, got {status} and {answered}"
+    );
+}

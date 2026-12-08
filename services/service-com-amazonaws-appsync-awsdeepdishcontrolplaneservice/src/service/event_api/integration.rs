@@ -42,6 +42,21 @@
 //! Either way the ANSWER is read as the events to publish, exactly as the answer of a
 //! namespace's own code handler is ([`super::publish`]), so one reading decides what a
 //! publish accepted, refused and delivered whether or not an integration was configured.
+//!
+//! # A call the data source REFUSED
+//!
+//! A refusal the called service ANSWERED is an answer the handler is handed, not the end of the
+//! publish. Under `CODE` the response function runs whether the call was answered or refused —
+//! it is the only place the namespace's own code can turn a data source's refusal into the
+//! answer its clients read (a retry, a domain sentence, a batch split) — and which of the two
+//! it was shows in what it reads: `ctx.result` for a call that answered, and `ctx.error` for one
+//! that was refused, carrying the class the refusing service's errors are reported under and
+//! that service's own sentence ([`CallRefusal`]), exactly as a resolver's response half reads
+//! one. Whatever the half then returns for each event is what the publish reports for it. Only
+//! where nothing of the namespace's code can read the refusal is the refusal itself what the
+//! publish reports: a handler declaring no response function, `DIRECT`, where no code formed the
+//! call either, and a refusal no call was made for at all ([`data_source_role::call_was_made`]),
+//! which the handler has no answer to decide anything about.
 
 use ::std::collections::BTreeMap;
 

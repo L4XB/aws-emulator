@@ -102,17 +102,22 @@ type Mutation {\n  \
   retitleOptimistic(id: String, title: String, tags: [String], expected: Int): Post\n  \
   retitleAutomerge(id: String, title: String, tags: [String], expected: Int): Post\n  \
   retitleLambda(id: String, title: String, tags: [String], expected: Int): Post\n  \
+  putLambda(id: String, title: String, tags: [String]): Post\n  \
+  removeLambda(id: String, expected: Int): Post\n  \
   removePost(id: String, expected: Int): Post\n}\n";
 
-/// The conflict handler this suite's `LAMBDA` resolver names: it RESOLVES a conflict whose
-/// incoming title asks for one — composing the resolved row from the row the server holds, the
-/// title the write wanted and the resolver the write was of — and REJECTS every other one.
+/// The conflict handler this suite's `LAMBDA` resolvers name: it answers the verdict the title of
+/// the row the write would make asks for — a RESOLUTION, composing the resolved row from the row
+/// the server holds, the title the write wanted and the resolver the write was of; a REMOVAL; or
+/// the REJECTION every other title asks for.
 const CONFLICT_HANDLER: &str = r#"
 def handler(event, context):
     new_item = event.get("newItem") or {}
     existing = event.get("existingItem") or {}
     resolver = event.get("resolver") or {}
     title = str(new_item.get("title") or "")
+    if title.startswith("remove"):
+        return {"action": "REMOVE"}
     if not title.startswith("resolve"):
         return {"action": "REJECT"}
     resolved = dict(existing)
@@ -316,6 +321,15 @@ fn resolvers(handler_arn: &str) -> Vec<(&'static str, String, Option<Value>)> {
             "conflictHandler": handler,
         }))
     };
+    // The one handler configured by a member beside it: the function it names is the one
+    // invoked for every conflict of the resolver that configures it.
+    let decided_by_the_function = || {
+        Some(json!({
+            "conflictDetection": detection.clone(),
+            "conflictHandler": "LAMBDA",
+            "lambdaConflictHandlerConfig": {"lambdaConflictHandlerArn": handler_arn},
+        }))
+    };
     vec![
         (
             "createPost",
@@ -359,11 +373,15 @@ fn resolvers(handler_arn: &str) -> Vec<(&'static str, String, Option<Value>)> {
         (
             "retitleLambda",
             update_template(true),
-            Some(json!({
-                "conflictDetection": detection.clone(),
-                "conflictHandler": "LAMBDA",
-                "lambdaConflictHandlerConfig": {"lambdaConflictHandlerArn": handler_arn},
-            })),
+            decided_by_the_function(),
+        ),
+        // The same handler over the two OTHER writes it can be asked to decide, so a verdict is
+        // exercised against every write rather than only against an update.
+        ("putLambda", put_template(None), decided_by_the_function()),
+        (
+            "removeLambda",
+            delete_template(),
+            decided_by_the_function(),
         ),
         (
             "removePost",
@@ -922,4 +940,182 @@ async fn a_stale_write_is_decided_by_the_conflict_handler_the_resolver_configure
         "case \"a LAMBDA handler that resolves the conflict\": the handler is told which \
          resolver the write is of and the row the server holds, got {resolved}"
     );
+}
+
+/// The class and the sentence AppSync reports an answer that is no verdict on the write being
+/// decided with. Both are fixed text: what the handler answered is its own, so nothing of it is
+/// written into them.
+const MALFORMED_DECISION_ERROR_TYPE: &str = "ConflictError";
+const MALFORMED_DECISION_MESSAGE: &str = "Conflict handler returned a malformed response.";
+
+/// RULE — each verdict an invoked `LAMBDA` conflict handler answers is a verdict on the WRITE
+/// that can take it: the verdict supplying a row stands in place of the row the write would have
+/// made, so only a write that makes one (a put, an update) can take it, and the verdict REMOVING
+/// the item is what a delete of a versioned data source does of its own accord, so only a delete
+/// can take it. A verdict paired with any other write decides nothing — the row the key holds is
+/// left exactly as it stood and the field reports the answer as the malformed one it is.
+///
+/// The rows span the pairing both ways: both acting verdicts against all three writes conflict
+/// detection is defined over.
+#[tokio::test]
+async fn a_conflict_handlers_verdict_is_honoured_only_for_the_write_it_decides() {
+    let router = build_router();
+    create_table(&router).await;
+    let handler = create_function(&router, "versioned-verdict-pairing", CONFLICT_HANDLER).await;
+    let api = create_api(&router, "appsync-versioned-verdicts", &handler).await;
+
+    /// One case: the field it drives, the title the row is SEEDED with — which is what the
+    /// handler reads a delete's verdict off, the row such a write would make being the row as it
+    /// stands — the title the write itself carries where it carries one, whether the verdict is
+    /// one this write can take, and what the row ends as.
+    struct Pairing<'a> {
+        case: &'a str,
+        field: &'a str,
+        seeded: &'a str,
+        title: Option<&'a str>,
+        honoured: bool,
+        version: i64,
+        held_title: &'a str,
+        tombstoned: bool,
+    }
+    let rows: &[Pairing<'_>] = &[
+        Pairing {
+            case: "a removal answered for a put",
+            field: "putLambda",
+            seeded: "seeded",
+            title: Some("remove-this"),
+            honoured: false,
+            version: 1,
+            held_title: "seeded",
+            tombstoned: false,
+        },
+        Pairing {
+            case: "a removal answered for an update",
+            field: "retitleLambda",
+            seeded: "seeded",
+            title: Some("remove-this"),
+            honoured: false,
+            version: 1,
+            held_title: "seeded",
+            tombstoned: false,
+        },
+        Pairing {
+            case: "a removal answered for a delete",
+            field: "removeLambda",
+            seeded: "remove-this",
+            title: None,
+            honoured: true,
+            version: 2,
+            held_title: "remove-this",
+            tombstoned: true,
+        },
+        Pairing {
+            case: "a resolution answered for a put",
+            field: "putLambda",
+            seeded: "seeded",
+            title: Some("resolve-this"),
+            honoured: true,
+            version: 2,
+            held_title: "resolve-this",
+            tombstoned: false,
+        },
+        Pairing {
+            case: "a resolution answered for an update",
+            field: "retitleLambda",
+            seeded: "seeded",
+            title: Some("resolve-this"),
+            honoured: true,
+            version: 2,
+            held_title: "resolve-this",
+            tombstoned: false,
+        },
+        Pairing {
+            case: "a resolution answered for a delete",
+            field: "removeLambda",
+            seeded: "resolve-this",
+            title: None,
+            honoured: false,
+            version: 1,
+            held_title: "resolve-this",
+            tombstoned: false,
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let id = format!("post-{}", case.replace(' ', "-"));
+        let seeded = mutate(
+            case,
+            &api,
+            "createPost",
+            &json!({"id": id, "title": row.seeded, "tags": ["seed"]}),
+        )
+        .await;
+        assert_eq!(
+            (
+                reported(&seeded),
+                seeded["data"]["createPost"][VERSION_ATTRIBUTE].as_i64(),
+            ),
+            (Vec::new(), Some(1)),
+            "case {case:?}: the row has to be seeded at version 1, got {seeded}"
+        );
+
+        // Every write here is a CONFLICT: a put of a key that already holds a row is one whatever
+        // version it states, and the update and the delete state a version no row of this suite
+        // reaches.
+        let mut arguments = json!({"id": id});
+        if let Some(title) = row.title {
+            arguments["title"] = json!(title);
+            arguments["tags"] = json!(["merged"]);
+        }
+        if row.field != "putLambda" {
+            arguments["expected"] = json!(STALE_VERSION);
+        }
+        let answered = mutate(case, &api, row.field, &arguments).await;
+        let errors = reported(&answered);
+        if row.honoured {
+            assert_eq!(
+                (
+                    errors,
+                    answered["data"][row.field][VERSION_ATTRIBUTE].as_i64(),
+                    answered["data"][row.field][DELETED_ATTRIBUTE].as_bool() == Some(true),
+                ),
+                (Vec::new(), Some(row.version), row.tombstoned),
+                "case {case:?}: the verdict is honoured and written as the next version, got \
+                 {answered}"
+            );
+        } else {
+            assert_eq!(
+                errors,
+                vec![(
+                    MALFORMED_DECISION_ERROR_TYPE.to_string(),
+                    MALFORMED_DECISION_MESSAGE.to_string(),
+                )],
+                "case {case:?}: a verdict this write cannot take is reported as a malformed \
+                 answer, got {answered}"
+            );
+            assert!(
+                answered["data"][row.field].is_null(),
+                "case {case:?}: a write nothing decided resolves the field to nothing, got \
+                 {answered}"
+            );
+        }
+
+        // What the TABLE holds is what says what the verdict came to: the row read back through
+        // DynamoDB's own api, which a refused pairing leaves exactly as it stood.
+        let stored = held(&router, &id)
+            .await
+            .unwrap_or_else(|| panic!("case {case:?}: the table must hold the row"));
+        assert_eq!(
+            (
+                attribute_number(&stored, VERSION_ATTRIBUTE),
+                stored["title"]["S"].as_str(),
+                stored[DELETED_ATTRIBUTE]["BOOL"].as_bool() == Some(true),
+            ),
+            (Some(row.version), Some(row.held_title), row.tombstoned),
+            "case {case:?}: expected the row to end at version {} titled {:?}, got {stored}",
+            row.version,
+            row.held_title
+        );
+    }
 }

@@ -122,24 +122,6 @@ const ROWS: &[Row] = &[
         ],
     },
     Row {
-        case: "a for-of statement over the arguments",
-        code: "export function request(ctx) {\n  for (const id of ctx.args.ids) {}\n  return {};\n}\n",
-        broken: &[(
-            "@aws-appsync/no-for",
-            "For statements are not supported.",
-            "for (const id of ctx.args.ids) {}",
-        )],
-    },
-    Row {
-        case: "a for-in statement over the arguments",
-        code: "export function request(ctx) {\n  for (const k in ctx.args) {}\n  return {};\n}\n",
-        broken: &[(
-            "@aws-appsync/no-for",
-            "For statements are not supported.",
-            "for (const k in ctx.args) {}",
-        )],
-    },
-    Row {
         case: "a while statement that continues",
         code: "export function request(ctx) {\n  while (ctx.args.go) { continue; }\n  return {};\n}\n",
         broken: &[
@@ -263,8 +245,26 @@ const ROWS: &[Row] = &[
 
 /// Code that compiles and breaks no rule, in the forms a real APPSYNC_JS definition takes —
 /// including the constructs the rules are about where they are NOT constructs at all (a
-/// property named like a statement, a keyword inside a string or a comment).
+/// property named like a statement, a keyword inside a string or a comment), and the
+/// statements that ITERATE a value, which the runtime runs: `for`-`of` and `for`-`in` are
+/// statements of their own rather than the `for` statement the rule set forbids.
 const ACCEPTED_CODE: &[(&str, &str)] = &[
+    (
+        "a handler iterating an array with for-of",
+        "export function request(ctx) {\n  let total = 0;\n  \
+         for (const id of ctx.args.ids) { total = total + 1; }\n  return { total };\n}\n",
+    ),
+    (
+        "a handler iterating the keys of an object with for-in",
+        "export function request(ctx) {\n  let keys = [];\n  \
+         for (const k in ctx.args) { keys = keys.concat([k]); }\n  return { keys };\n}\n",
+    ),
+    (
+        "a handler whose for-of body doubles a value",
+        "export function request(ctx) {\n  let cargo = ctx.args.seed;\n  \
+         for (const step of [1, 2, 3]) {\n    cargo = cargo.concat(cargo);\n  }\n  \
+         return { cargo };\n}\n",
+    ),
     (
         "both handlers",
         "export function request(ctx) { return { payload: ctx.args }; }\n\

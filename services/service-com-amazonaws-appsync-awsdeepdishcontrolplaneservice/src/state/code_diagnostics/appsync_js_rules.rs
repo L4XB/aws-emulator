@@ -14,13 +14,15 @@
 //! One pass over the module the compile built, so the rule is checked over the SYNTAX TREE
 //! rather than over the code's text: a `for` that is the name of a property, a `this` inside
 //! a string and an `await` in a comment are not constructs the code uses, and the length each
-//! diagnostic carries is the construct's own.
+//! diagnostic carries is the construct's own. Each rule is also about the one STATEMENT its
+//! sentence names rather than about a family of them — the statement that iterates a value
+//! (`for`-`of`, `for`-`in`) is not the `for` statement ([`NO_FOR`]), and the runtime runs it.
 
 use ::swc_common::Span;
 use ::swc_ecma_ast::{
-    ArrowExpr, AwaitExpr, Class, ContinueStmt, DoWhileStmt, Expr, ForInStmt, ForOfStmt, ForStmt,
-    Function, Ident, LabeledStmt, Module, Pat, Regex, Stmt, ThisExpr, TryStmt, UpdateExpr,
-    UpdateOp, WhileStmt, YieldExpr,
+    ArrowExpr, AwaitExpr, Class, ContinueStmt, DoWhileStmt, Expr, ForStmt, Function, Ident,
+    LabeledStmt, Module, Pat, Regex, Stmt, ThisExpr, TryStmt, UpdateExpr, UpdateOp, WhileStmt,
+    YieldExpr,
 };
 use ::swc_ecma_visit::{Visit, VisitWith};
 
@@ -30,7 +32,14 @@ use crate::ops::evaluate_code::appsync_js::CodeFault;
 /// before the rule's name.
 pub const RULE_SET_PREFIX: &str = "@aws-appsync";
 
-/// A loop: "For statements are not supported."
+/// The `for` statement — the one whose header states an initialiser, a test and an update:
+/// "For statements are not supported."
+///
+/// The rule is about THAT statement and not about iterating: `for`-`of` and `for`-`in` are
+/// separate statements of the grammar, and the runtime runs them — recorded behaviour accepts a
+/// definition whose body iterates an array with `for`-`of` — so neither is reported here. The
+/// rule about jumping out of a step of such a loop ([`NO_CONTINUE`]) is about the loops that DO
+/// run.
 const NO_FOR: &str = "@aws-appsync/no-for";
 /// See [`NO_FOR`].
 const NO_WHILE: &str = "@aws-appsync/no-while";
@@ -161,15 +170,10 @@ impl Visit for RuleSet<'_> {
         node.visit_children_with(self);
     }
 
-    fn visit_for_in_stmt(&mut self, node: &ForInStmt) {
-        self.broke(NO_FOR, &statements_sentence("For"), node.span);
-        node.visit_children_with(self);
-    }
-
-    fn visit_for_of_stmt(&mut self, node: &ForOfStmt) {
-        self.broke(NO_FOR, &statements_sentence("For"), node.span);
-        node.visit_children_with(self);
-    }
+    // `for`-`of` and `for`-`in` are not visited: they are statements of their own, which the
+    // runtime runs, so neither is a construct this set reports ([`NO_FOR`]). What they hold is
+    // still walked, by the default walk over their children, so a forbidden construct inside one
+    // is reported where it sits.
 
     fn visit_while_stmt(&mut self, node: &WhileStmt) {
         self.broke(NO_WHILE, &statements_sentence("While"), node.span);

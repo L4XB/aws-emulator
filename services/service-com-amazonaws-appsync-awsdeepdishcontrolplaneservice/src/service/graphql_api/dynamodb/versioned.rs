@@ -43,9 +43,11 @@
 //! * `LAMBDA` — "Resolve conflicts with an Lambda function supplied in the
 //!   `LambdaConflictHandlerConfig`": that function is INVOKED with the row as it stands and the
 //!   row the write would make, and its answer decides — a resolved item is written as the next
-//!   version, and anything else leaves the row as it was and reports the conflict. A resolved
-//!   item answered for a conflicting DELETE is no verdict that write can take: a removal makes
-//!   no row for a replacement to stand in for, so the answer is reported as a malformed one.
+//!   version, and anything else leaves the row as it was and reports the conflict. Each verdict
+//!   is a verdict on the write that can take it, and one PAIRED with any other write is reported
+//!   as a malformed answer: a resolved item answered for a conflicting DELETE, which makes no
+//!   row for a replacement to stand in for, and a removal answered for a conflicting put or
+//!   update, which carry the very row a removal would take away.
 //!
 //! That function is invoked under no role of the data source: `serviceRoleArn` is the role "the
 //! system assumes … when accessing the data source" (`DataSource$serviceRoleArn`) and a
@@ -868,9 +870,13 @@ fn attribute(value: &Json) -> Option<(&str, &Json)> {
 /// the tombstone a versioned removal leaves, and every other answer — the rejection, and an
 /// answer carrying no row to write — leaves the stored row alone.
 ///
-/// The row a resolution supplies stands IN PLACE OF the row the write would have made, so it is
-/// a verdict only a write that makes a row can take: answered for a conflicting DELETE, which
-/// makes none, it is no verdict on that write at all and is reported as a malformed answer.
+/// Each of the two acting verdicts is a verdict on the write that can take it. The row a
+/// resolution supplies stands IN PLACE OF the row the write would have made, so only a write that
+/// makes a row can take it: answered for a conflicting DELETE, which makes none, it is no verdict
+/// on that write at all. A removal is what a DELETE of a versioned data source does of its own
+/// accord, so only a delete can take it: answered for a conflicting put or an update, it would
+/// take away the very row that write carries. Either pairing is reported as a malformed answer,
+/// and nothing is written.
 ///
 /// A handler that could not be invoked, or that RAISED, is no decision at all: nothing is
 /// written and the step reports what went wrong, so a broken handler never silently applies or
@@ -899,12 +905,7 @@ async fn handled(
         // a verdict on a write that makes one: a removal makes none, and writing a row for it
         // would leave the item the caller asked to remove in the table under a payload nobody
         // asked for. Nothing is written, and the answer is reported as the malformed one it is.
-        RESOLVE_ACTION if asked.write == Write::Delete => Err(Refused {
-            message: MALFORMED_DECISION_MESSAGE.to_string(),
-            error_type: MALFORMED_DECISION_ERROR_TYPE.to_string(),
-            data: None,
-            document: None,
-        }),
+        RESOLVE_ACTION if asked.write == Write::Delete => Err(malformed_decision()),
         // The row the handler composed is a PLAIN value, as the rows it was shown were, so it is
         // held as the attribute values DynamoDB holds a row as. An answer that resolves the
         // conflict with no row at all supplies nothing to write, so the stored row stands.
@@ -915,6 +916,12 @@ async fn handled(
             },
             None => Decided::Reject,
         }),
+        // A removal is the verdict of a write that REMOVES the row, and only such a write has
+        // one: a put and an update carry a row to leave behind, and removing the item instead
+        // would take away the very row the caller asked to write. Nothing is written, and the
+        // answer is reported as the malformed one it is — the mirror of a resolved row answered
+        // for a removal.
+        REMOVE_ACTION if asked.write != Write::Delete => Err(malformed_decision()),
         // The item is REMOVED, which on a versioned data source is the tombstone: the row as it
         // stands, marked deleted, as its next version.
         REMOVE_ACTION => Ok(Decided::Write {
@@ -922,6 +929,18 @@ async fn handled(
             tombstone: true,
         }),
         _ => Ok(Decided::Reject),
+    }
+}
+
+/// The refusal an answer that is no verdict ON THIS WRITE is reported with: the one every such
+/// answer is reported with, whichever verdict was answered for whichever write, so a handler
+/// cannot be told apart by which half of the pairing it broke.
+fn malformed_decision() -> Refused {
+    Refused {
+        message: MALFORMED_DECISION_MESSAGE.to_string(),
+        error_type: MALFORMED_DECISION_ERROR_TYPE.to_string(),
+        data: None,
+        document: None,
     }
 }
 

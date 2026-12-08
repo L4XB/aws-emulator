@@ -742,16 +742,6 @@ mod tests {
         // (case, code, the rules it is expected to break)
         let cases: &[(&str, &str, &[&str])] = &[
             (
-                "a for-of loop",
-                "export function request(ctx) { for (const i of ctx.args.ids) { } return {}; }",
-                &["@aws-appsync/no-for"],
-            ),
-            (
-                "a for-in loop",
-                "export function request(ctx) { for (const k in ctx.args) { } return {}; }",
-                &["@aws-appsync/no-for"],
-            ),
-            (
                 "a while loop",
                 "export function request(ctx) { while (true) { } return {}; }",
                 &["@aws-appsync/no-while"],
@@ -819,6 +809,25 @@ mod tests {
             (
                 "a prefix increment operator",
                 "export function request(ctx) { let n = ctx.args.n; ++n; return { n }; }",
+                &["@aws-appsync/no-disallowed-unary-operators"],
+            ),
+            // The statements that ITERATE a value are statements of their own rather than the
+            // `for` statement the set forbids, and the runtime runs them: neither breaks a rule,
+            // while a construct INSIDE one is still reported where it sits.
+            (
+                "a for-of loop",
+                "export function request(ctx) { for (const i of ctx.args.ids) { } return {}; }",
+                &[],
+            ),
+            (
+                "a for-in loop",
+                "export function request(ctx) { for (const k in ctx.args) { } return {}; }",
+                &[],
+            ),
+            (
+                "an increment inside a for-of loop",
+                "export function request(ctx) { let n = 0; for (const i of ctx.args.ids) { n++; } \
+                 return { n }; }",
                 &["@aws-appsync/no-disallowed-unary-operators"],
             ),
             // The constructs are read from the tree, so a rule's keyword that is not one is

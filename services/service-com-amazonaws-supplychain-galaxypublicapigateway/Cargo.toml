@@ -33,6 +33,10 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 # Encodes the opaque `nextToken` the paginated listings page with.
 hex = { workspace = true }
+# Digests the filters in effect on a `ListInstances` page into the fixed-width query
+# identity its `nextToken` carries, so a token issued for one set of filters is refused
+# under another without the token outgrowing the modelled `InstanceNextToken` length.
+sha2 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -41,7 +45,6 @@ emulator-core-build-support = { workspace = true }
 # Declares one module per `tests/all/<name>.rs`, so this crate's one integration-test
 # target (`tests/all/main.rs`) needs no hand-maintained list of its suites.
 automod = { workspace = true }
-sha2 = { workspace = true }
 # RFC 3986 percent-encoding, so the tagging suite can put a tag key carrying a space or a
 # query separator in the `tagKeys` query parameter the way an SDK does, rather than
 # hand-rolling an escape.

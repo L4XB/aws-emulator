@@ -270,8 +270,9 @@ struct Listing {
 
 /// Every paginated listing of this service, each addressed to `instance`.
 ///
-/// The stamps are the ones the handlers write (`src/ops/list_*.rs`); `scn:2:instance:` is the
-/// instance listing's second token format, the position-keyed one it issues today.
+/// The stamps are the ones the handlers write (`src/ops/list_*.rs`); `scn:3:instance:` is the
+/// instance listing's third token format, the one that names the FILTERED query the page was
+/// cut from ahead of the creation position it resumes at.
 fn listings(instance: &str) -> Vec<Listing> {
     vec![
         Listing {
@@ -279,8 +280,10 @@ fn listings(instance: &str) -> Vec<Listing> {
             path: "/api/instance".to_string(),
             items: "instances",
             key: "instanceId",
-            stamp: "scn:2:instance:",
-            identity: Vec::new(),
+            stamp: "scn:3:instance:",
+            // The identity of the filtered query the page was cut from. Every row here lists
+            // with no filter, which is a query of its own and has its own identity.
+            identity: vec![crate::instance_lifecycle::query_identity(&[], &[])],
             boundary: Boundary::Position,
             unmodelled_boundary: "not-a-position",
         },
@@ -517,10 +520,22 @@ async fn every_listing_issues_and_resumes_a_page_token_in_the_shared_envelope() 
                 "case {case:?}: expected this query's identity and the next entry's key, got \
                  {fields:?}"
             ),
-            Boundary::Position => assert!(
-                fields.parse::<u64>().is_ok(),
-                "case {case:?}: expected a creation position behind the stamp, got {fields:?}"
-            ),
+            Boundary::Position => {
+                // The identity fields come first, in the order the listing writes them; a
+                // creation position is what follows them, and no entry reports it.
+                let prefix = format!("{}:", listing.identity.join(":"));
+                let position = fields.strip_prefix(&prefix).unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected this query's identity {prefix:?} behind the \
+                         stamp, got {fields:?}"
+                    )
+                });
+                assert!(
+                    position.parse::<u64>().is_ok(),
+                    "case {case:?}: expected a creation position behind the query identity, got \
+                     {position:?}"
+                );
+            }
         }
 
         // Presenting it back reports the rest, from where the page stopped.

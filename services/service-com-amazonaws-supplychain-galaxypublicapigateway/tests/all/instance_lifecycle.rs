@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_supplychain_galaxypublicapigateway::ops::types::INSTANCE_STATE_VALUES;
 use service_com_amazonaws_supplychain_galaxypublicapigateway::state::{
     is_modelled_uuid, INSTANCE_ACTIVATION_DELAY, INSTANCE_STATE_ACTIVE, INSTANCE_STATE_DELETING,
-    INSTANCE_STATE_INITIALIZING, MAX_INSTANCES,
+    INSTANCE_STATE_INITIALIZING, MAX_INSTANCES, UNISSUED_PAGE_TOKEN_MESSAGE,
 };
 use service_com_amazonaws_supplychain_galaxypublicapigateway::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -677,16 +677,9 @@ async fn list_instances_pages_at_every_page_size_and_honours_its_filters() {
         ("every name", names.to_vec(), names.to_vec()),
     ];
     for (case, filter, expected) in name_rows {
-        let query: Vec<String> = filter
-            .iter()
-            .map(|name| format!("instanceNameFilter={name}"))
-            .collect();
+        let query = filter_query(&filter, &[]);
         let (status, body) = emulator
-            .send(
-                "GET",
-                &format!("/api/instance?maxResults=20&{}", query.join("&")),
-                None,
-            )
+            .send("GET", &format!("/api/instance?maxResults=20{query}"), None)
             .await;
         assert_eq!(
             status, 200,
@@ -713,30 +706,7 @@ async fn list_instances_pages_at_every_page_size_and_honours_its_filters() {
     // The state filter is deterministic only once the clock-owed `Initializing` -> `Active`
     // transition has been materialised for every instance, so poll for THAT condition rather
     // than for a span of time. The values come from `InstanceState`'s modelled value set.
-    let deadline = Instant::now() + POLL_DEADLINE;
-    loop {
-        let (status, body) = emulator.send("GET", "/api/instance?maxResults=20", None).await;
-        assert_eq!(
-            status, 200,
-            "case activation poll: expected 200, got {status} with {body}"
-        );
-        let listed = instances_of("activation poll", &body);
-        let active = listed
-            .iter()
-            .filter(|instance| {
-                instance.get("state").and_then(Value::as_str) == Some(INSTANCE_STATE_ACTIVE)
-            })
-            .count();
-        if active == names.len() {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case activation poll: only {active} of {} instances became Active, got {body}",
-            names.len()
-        );
-        tokio::task::yield_now().await;
-    }
+    wait_until_instances_are_active(&emulator, "activation poll", names.len()).await;
     let state_rows: Vec<(&str, Vec<&str>, usize)> = vec![
         ("Active alone", vec![INSTANCE_STATE_ACTIVE], names.len()),
         ("Deleting alone", vec![INSTANCE_STATE_DELETING], 0),
@@ -748,16 +718,9 @@ async fn list_instances_pages_at_every_page_size_and_honours_its_filters() {
         ),
     ];
     for (case, filter, expected) in state_rows {
-        let query: Vec<String> = filter
-            .iter()
-            .map(|state| format!("instanceStateFilter={state}"))
-            .collect();
+        let query = filter_query(&[], &filter);
         let (status, body) = emulator
-            .send(
-                "GET",
-                &format!("/api/instance?maxResults=20&{}", query.join("&")),
-                None,
-            )
+            .send("GET", &format!("/api/instance?maxResults=20{query}"), None)
             .await;
         assert_eq!(
             status, 200,
@@ -790,21 +753,36 @@ async fn list_instances_pages_at_every_page_size_and_honours_its_filters() {
         ("an unstamped position", raw_page_token("3"), 400),
         (
             "a stamped boundary that is not a position",
-            stamped_page_token("not-a-position"),
+            stamped_page_token(&[], &[], "not-a-position"),
+            400,
+        ),
+        (
+            // Stamped, a position, and the identity of a query this request is not: a
+            // boundary cut from a filtered listing is not a boundary for this one.
+            "a stamped position carrying another query's identity",
+            stamped_page_token(&["alpha-one"], &[], "3"),
             400,
         ),
         (
             // The form this service issued before the page order became the instances'
             // creation order: stamped, but with an `instanceId` where a position belongs.
-            "a token in the format this service no longer issues",
+            "a token in the first format this service no longer issues",
             hex::encode(format!("scn:1:instance:{}", expected_ids[0]).as_bytes()),
             400,
         ),
         (
-            // A token this service could have issued, naming a position before every
-            // stored instance: honoured, and the page it resumes is empty.
+            // The form this service issued before a token named the query it was cut
+            // from: stamped, a bare position, and no query identity.
+            "a token in the second format this service no longer issues",
+            hex::encode("scn:2:instance:3".as_bytes()),
+            400,
+        ),
+        (
+            // A token this service could have issued for THIS query (no filters), naming
+            // a position before every stored instance: honoured, and the page it resumes
+            // is empty.
             "a stamped position before the first instance",
-            stamped_page_token("0"),
+            stamped_page_token(&[], &[], "0"),
             200,
         ),
     ];
@@ -833,15 +811,350 @@ async fn list_instances_pages_at_every_page_size_and_honours_its_filters() {
     }
 }
 
-/// A `nextToken` of the form this service issues: the stamped resume position, hex-encoded.
-fn stamped_page_token(position: &str) -> String {
-    hex::encode(format!("scn:2:instance:{position}").as_bytes())
+/// A `nextToken` of the form this service issues: the stamp, the identity of the query the
+/// page was cut from, and the resume position, hex-encoded.
+fn stamped_page_token(names: &[&str], states: &[&str], position: &str) -> String {
+    hex::encode(
+        format!(
+            "scn:3:instance:{}:{position}",
+            query_identity(names, states)
+        )
+        .as_bytes(),
+    )
+}
+
+/// The identity of the query a page was cut from, as a token carries it: each filter list
+/// sorted and de-duplicated — a filter is a SET, so the same names in another order, or one
+/// of them twice, name one query — the two lists joined, and the whole digested.
+///
+/// Computed here from the format rather than asked of the handler, so the suite pins what a
+/// client is handed instead of restating whatever the handler happens to build. Shared with
+/// the envelope suite, which pins the same field for every listing of this service.
+pub(crate) fn query_identity(names: &[&str], states: &[&str]) -> String {
+    let canonical = |values: &[&str]| {
+        let mut distinct: Vec<&str> = values.to_vec();
+        distinct.sort_unstable();
+        distinct.dedup();
+        distinct.join(",")
+    };
+    hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+        format!("{}:{}", canonical(names), canonical(states)).as_bytes(),
+    ))
 }
 
 /// A hex-encoded value carrying no stamp — well-formed hex that this service never
 /// issued as a token.
 fn raw_page_token(value: &str) -> String {
     hex::encode(value.as_bytes())
+}
+
+/// `InstanceNextToken`'s modelled maximum length
+/// (`smithy_query(query="shape", shape="InstanceNextToken")`: `@length(min: 1, max: 1024)`),
+/// which a token the service hands out has to stay inside to be presentable back.
+const MAX_NEXT_TOKEN_LENGTH: usize = 1024;
+
+/// The `instanceNameFilter` / `instanceStateFilter` query parameters of a request, each
+/// repeated once per value the way an SDK writes a list into a query string. Every value a
+/// row uses is alphanumeric or hyphenated, so none needs escaping.
+fn filter_query(names: &[&str], states: &[&str]) -> String {
+    names
+        .iter()
+        .map(|name| format!("&instanceNameFilter={name}"))
+        .chain(
+            states
+                .iter()
+                .map(|state| format!("&instanceStateFilter={state}")),
+        )
+        .collect()
+}
+
+/// Look again until `expected` of the instances the store holds report `Active`, or until
+/// [`POLL_DEADLINE`]. The `Initializing` -> `Active` transition is owed by the clock, so a
+/// case that filters on state waits for THAT condition rather than for a span of time.
+async fn wait_until_instances_are_active(emulator: &Emulator, case: &str, expected: usize) {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let (status, body) = emulator.send("GET", "/api/instance?maxResults=20", None).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: ListInstances expected 200, got {status} with {body}"
+        );
+        let active = instances_of(case, &body)
+            .iter()
+            .filter(|instance| {
+                instance.get("state").and_then(Value::as_str) == Some(INSTANCE_STATE_ACTIVE)
+            })
+            .count();
+        if active == expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: only {active} of {expected} instances became Active, got {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// One row of the token-replay table: the filters the page was cut from, the filters the
+/// token is presented back under, and what the service answers.
+struct TokenReplay {
+    case: &'static str,
+    issued_names: &'static [&'static str],
+    issued_states: &'static [&'static str],
+    replay_names: &'static [&'static str],
+    replay_states: &'static [&'static str],
+    expected: u16,
+}
+
+/// RULE: a listing's continuation token names the QUERY it was cut from as well as the
+/// position it stopped at, so a token presented back under filters that select a different
+/// set of records is refused with the modelled `ValidationException` instead of honoured as
+/// a boundary for them — while a request meaning the SAME query resumes exactly where the
+/// page stopped. A filter is a set, so the same values in another order, or one of them
+/// repeated, mean one query.
+#[tokio::test]
+async fn an_instance_page_token_is_honoured_only_for_the_query_it_was_cut_from() {
+    let emulator = Emulator::new();
+    // Two instances share a name, so every query below selects more than one record and a
+    // page of one therefore leaves a boundary behind.
+    let names = ["alpha-one", "beta-two", "alpha-one", "gamma-three"];
+    for (index, name) in names.iter().enumerate() {
+        emulator
+            .create(
+                name,
+                json!({ "instanceName": name, "webAppDnsDomain": format!("domain{index}") }),
+            )
+            .await;
+    }
+    wait_until_instances_are_active(&emulator, "setup", names.len()).await;
+
+    let rows = [
+        TokenReplay {
+            case: "the same name filter",
+            issued_names: &["alpha-one"],
+            issued_states: &[],
+            replay_names: &["alpha-one"],
+            replay_states: &[],
+            expected: 200,
+        },
+        TokenReplay {
+            case: "no filter on either call",
+            issued_names: &[],
+            issued_states: &[],
+            replay_names: &[],
+            replay_states: &[],
+            expected: 200,
+        },
+        TokenReplay {
+            case: "a name filter replayed with none",
+            issued_names: &["alpha-one"],
+            issued_states: &[],
+            replay_names: &[],
+            replay_states: &[],
+            expected: 400,
+        },
+        TokenReplay {
+            case: "no filter replayed under a name filter",
+            issued_names: &[],
+            issued_states: &[],
+            replay_names: &["alpha-one"],
+            replay_states: &[],
+            expected: 400,
+        },
+        TokenReplay {
+            case: "a name filter replayed with another name",
+            issued_names: &["alpha-one"],
+            issued_states: &[],
+            replay_names: &["beta-two"],
+            replay_states: &[],
+            expected: 400,
+        },
+        TokenReplay {
+            case: "the same two names in the other order",
+            issued_names: &["alpha-one", "beta-two"],
+            issued_states: &[],
+            replay_names: &["beta-two", "alpha-one"],
+            replay_states: &[],
+            expected: 200,
+        },
+        TokenReplay {
+            case: "the same name written twice",
+            issued_names: &["alpha-one"],
+            issued_states: &[],
+            replay_names: &["alpha-one", "alpha-one"],
+            replay_states: &[],
+            expected: 200,
+        },
+        TokenReplay {
+            case: "a name filter replayed with one name more",
+            issued_names: &["alpha-one"],
+            issued_states: &[],
+            replay_names: &["alpha-one", "beta-two"],
+            replay_states: &[],
+            expected: 400,
+        },
+        TokenReplay {
+            case: "the same state filter",
+            issued_names: &[],
+            issued_states: &[INSTANCE_STATE_ACTIVE],
+            replay_names: &[],
+            replay_states: &[INSTANCE_STATE_ACTIVE],
+            expected: 200,
+        },
+        TokenReplay {
+            case: "a state filter replayed with none",
+            issued_names: &[],
+            issued_states: &[INSTANCE_STATE_ACTIVE],
+            replay_names: &[],
+            replay_states: &[],
+            expected: 400,
+        },
+        TokenReplay {
+            case: "a state filter replayed with one state more",
+            issued_names: &[],
+            issued_states: &[INSTANCE_STATE_ACTIVE],
+            replay_names: &[],
+            replay_states: &[INSTANCE_STATE_ACTIVE, INSTANCE_STATE_DELETING],
+            expected: 400,
+        },
+        TokenReplay {
+            case: "both filters replayed without the state one",
+            issued_names: &["alpha-one"],
+            issued_states: &[INSTANCE_STATE_ACTIVE],
+            replay_names: &["alpha-one"],
+            replay_states: &[],
+            expected: 400,
+        },
+        TokenReplay {
+            case: "both filters replayed exactly as they were",
+            issued_names: &["alpha-one"],
+            issued_states: &[INSTANCE_STATE_ACTIVE],
+            replay_names: &["alpha-one"],
+            replay_states: &[INSTANCE_STATE_ACTIVE],
+            expected: 200,
+        },
+    ];
+
+    for row in &rows {
+        let token = issued_page_token(
+            &emulator,
+            row.case,
+            &filter_query(row.issued_names, row.issued_states),
+        )
+        .await;
+        let replay = filter_query(row.replay_names, row.replay_states);
+        let (status, body) = emulator
+            .send(
+                "GET",
+                &format!("/api/instance?maxResults=1&nextToken={token}{replay}"),
+                None,
+            )
+            .await;
+        assert_eq!(
+            status, row.expected,
+            "case {}: expected {}, got {status} with {body}",
+            row.case, row.expected
+        );
+        if row.expected == 400 {
+            assert!(
+                body.get("__type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .contains("ValidationException"),
+                "case {}: expected a ValidationException envelope, got {body}",
+                row.case
+            );
+            assert_eq!(
+                body.get("message").and_then(Value::as_str),
+                Some(UNISSUED_PAGE_TOKEN_MESSAGE),
+                "case {}: expected this service's unissued-token wording, got {body}",
+                row.case
+            );
+            continue;
+        }
+        // An honoured boundary resumes exactly where the first page stopped: the second
+        // record of the whole listing for this query.
+        let (status, whole) = emulator
+            .send("GET", &format!("/api/instance?maxResults=20{replay}"), None)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {}: the whole listing expected 200, got {status} with {whole}",
+            row.case
+        );
+        let whole = instances_of(row.case, &whole);
+        let resumed = instances_of(row.case, &body);
+        assert_eq!(
+            resumed.len(),
+            1,
+            "case {}: a resumed page of one holds one instance, got {body}",
+            row.case
+        );
+        assert_eq!(
+            id_of(row.case, &resumed[0]),
+            id_of(row.case, &whole[1]),
+            "case {}: the resumed page must report the record after the first one, got {body}",
+            row.case
+        );
+    }
+
+    // The query identity a token carries is of FIXED width, so even the widest query the
+    // model allows — ten names (`InstanceNameList`, len 0..10) of the longest `InstanceName`
+    // and all six states (`InstanceStateList`, len 0..6) — issues a token inside
+    // `InstanceNextToken`'s modelled length, which the request can therefore present back.
+    let absent: Vec<String> = (0..8).map(|index| format!("absent{index:0>57}")).collect();
+    let mut widest: Vec<&str> = vec!["alpha-one", "beta-two"];
+    widest.extend(absent.iter().map(String::as_str));
+    let widest_query = filter_query(&widest, INSTANCE_STATE_VALUES);
+    let token = issued_page_token(&emulator, "the widest query", &widest_query).await;
+    let (status, body) = emulator
+        .send(
+            "GET",
+            &format!("/api/instance?maxResults=1&nextToken={token}{widest_query}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case the widest query: a token presented back under the same filters resumes, got \
+         {status} with {body}"
+    );
+    assert_eq!(
+        instances_of("the widest query", &body).len(),
+        1,
+        "case the widest query: the resumed page holds the next matching instance, got {body}"
+    );
+}
+
+/// The `nextToken` the first page of the listing `filters` describes carries, asserting the
+/// page came back and that the token is one a client can present back: inside
+/// [`MAX_NEXT_TOKEN_LENGTH`], the modelled bound on the member it travels in.
+async fn issued_page_token(emulator: &Emulator, case: &str, filters: &str) -> String {
+    let (status, body) = emulator
+        .send(
+            "GET",
+            &format!("/api/instance?maxResults=1{filters}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: the page the token is cut from expected 200, got {status} with {body}"
+    );
+    let token = body
+        .get("nextToken")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!("case {case}: the first page of a listing with more to come carries no nextToken: {body}")
+        })
+        .to_string();
+    assert!(
+        (1..=MAX_NEXT_TOKEN_LENGTH).contains(&token.len()),
+        "case {case}: a nextToken of {} characters is outside the modelled 1..{MAX_NEXT_TOKEN_LENGTH}",
+        token.len()
+    );
+    token
 }
 
 /// RULE: the store holds its instances for the life of the process and `CreateInstance`

@@ -3,9 +3,11 @@
 //! @op ListInstances
 //! IMPLEMENTED: pages over the instances held in the shared store ([`crate::state`]),
 //! applying `instanceNameFilter` / `instanceStateFilter` and `maxResults`, and emits an
-//! opaque `nextToken` that names the record the next page resumes at. A page reports the
-//! most recently created instance first, so the order a page is cut from is a property of
-//! the instances themselves and a token stays meaningful across calls.
+//! opaque `nextToken` that names the record the next page resumes at, for the QUERY that
+//! page was cut from: a token presented back under other filters is refused rather than
+//! honoured as a boundary for them. A page reports the most recently created instance
+//! first, so the order a page is cut from is a property of the instances themselves and a
+//! token stays meaningful across calls.
 //!
 //! ## Shape of an operation
 //!
@@ -164,11 +166,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let name_filter = input.instance_name_filter.unwrap_or_default();
+        let state_filter = input.instance_state_filter.unwrap_or_default();
+        // WHICH listing this page belongs to: the filters in effect on the request being
+        // answered. Every token this operation issues carries it, so a boundary cut from
+        // one query is never read as a boundary for another.
+        let query = query_fingerprint(&name_filter, &state_filter);
+
         // Where this page resumes. The token is opaque on the wire (hex), so a client
         // cannot read a store key out of it, and one it did not get from a previous
-        // page is a bad request rather than an empty page.
+        // page of THIS query is a bad request rather than a page cut somewhere else.
         let resume_at = match input.next_token.as_deref() {
-            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+            Some(token) => Some(decode_page_token(token, &query).ok_or_else(|| {
                 ListInstancesError::from(ListInstancesErrorModeled::ValidationException(
                     ValidationException {
                         message: Some(
@@ -179,9 +188,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?),
             None => None,
         };
-
-        let name_filter = input.instance_name_filter.unwrap_or_default();
-        let state_filter = input.instance_state_filter.unwrap_or_default();
         // How large a page this listing serves, held to the bounds the SERVICE publishes for
         // every listing's `maxResults` and not to the ones this operation's own page-size
         // shape declares, whose minimum understates the published one as zero
@@ -236,7 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // page resumes exactly where this one stopped. Every page this listing
                 // serves holds at least one instance, so the token a client is handed
                 // always advances.
-                next_token = Some(encode_page_token(record.creation_seq));
+                next_token = Some(encode_page_token(&query, record.creation_seq));
                 break;
             }
             instances.push(record.to_wire(&endpoint));
@@ -250,40 +256,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// The stamp every token this operation issues carries: this service, the token format
-/// version, and the list it is a boundary for. Version `2` is the POSITION-keyed form below;
-/// a token issued in the earlier `instanceId`-keyed form carries version `1` and is refused
-/// by [`decode_page_token`] rather than misread as a position.
-const PAGE_STAMP: &str = "scn:2:instance:";
+/// version, and the list it is a boundary for. Version `3` is the form below, which names
+/// the query the page was cut from as well as the position it stopped at; a token issued in
+/// one of the earlier forms (`1`, keyed by `instanceId`; `2`, the bare position) is refused
+/// by [`decode_page_token`] rather than misread as a boundary for this query.
+const PAGE_STAMP: &str = "scn:3:instance:";
+
+/// Which LISTING a page belongs to: the `instanceNameFilter` / `instanceStateFilter` in
+/// effect on the request it was cut from, as a SHA-256 digest of their canonical form.
+///
+/// This listing's query identity is its FILTERS: it walks one collection with no parent
+/// resource, so the filters are the whole of what decides which records a page is cut from.
+/// A filter is a SET — the same names in another order, or one of them named twice, select
+/// the same instances — so the canonical form sorts each list and drops its repeats, and two
+/// requests that mean one query share one fingerprint. The two lists are joined with `:` and
+/// their members with `,`, neither of which a value can contain: `InstanceName` carries
+/// `@pattern(^(?![ _ʼ'%-])[a-zA-Z0-9 _ʼ'%-]{0,62}[a-zA-Z0-9]$)` and every `InstanceState`
+/// value is a bare word (`smithy_query(query="shape", shape="InstanceName,InstanceState")`),
+/// so no two distinct filter sets render to one string.
+///
+/// A DIGEST rather than the filter values themselves, because the values do not fit in the
+/// token: the filters hold up to ten names of up to 63 characters each plus six states, over
+/// 700 characters, which hex-encoded is past the 1024 `InstanceNextToken` is modelled with
+/// (`smithy_query(query="shape", shape="InstanceNextToken")`) — a token the service could not
+/// accept back. The digest is of fixed width (and of hex, which carries no field separator),
+/// so a token stays well inside the modelled bound whatever a request filters on.
+fn query_fingerprint(name_filter: &[String], state_filter: &[String]) -> String {
+    let canonical = |values: &[String]| {
+        let mut distinct: Vec<&str> = values.iter().map(String::as_str).collect();
+        distinct.sort_unstable();
+        distinct.dedup();
+        distinct.join(",")
+    };
+    let digest = <::sha2::Sha256 as ::sha2::Digest>::digest(
+        format!("{}:{}", canonical(name_filter), canonical(state_filter)).as_bytes(),
+    );
+    ::hex::encode(digest)
+}
 
 /// The envelope this listing's tokens are issued in and read back through — the one
 /// statement of the token format, shared by every paginated read of this service
 /// ([`crate::state::PageTokenEnvelope`]). This listing walks ONE collection with no parent
-/// and no filter inside the token, so its payload carries the boundary alone and no query
-/// identity ahead of it.
+/// resource, so the single identity field ahead of the boundary is the identity of the
+/// filtered query the page was cut from ([`query_fingerprint`]).
 const PAGE_TOKEN: crate::state::PageTokenEnvelope =
     crate::state::PageTokenEnvelope::stamped(PAGE_STAMP);
 
-/// The page token naming the creation POSITION a resumed page starts at.
+/// The page token naming the creation POSITION a resumed page starts at, for the query it
+/// was cut from.
 ///
 /// The payload is the position ([`crate::state::InstanceRecord::creation_seq`]) and not an
 /// `instanceId`: a position is still meaningful when the record the previous page stopped on
 /// has since been deleted, which is what keeps a resumed page from dropping the instances
 /// behind it. `InstanceNextToken` is modelled as an opaque string of length 1..1024 and
-/// nothing else, so the token is the stamped position hex-encoded: opaque to a client (it
-/// carries no readable store key), far inside the modelled bound, and readable only through
-/// [`decode_page_token`]. The stamp is what lets a forged or foreign value be refused
-/// instead of honoured as a boundary.
-fn encode_page_token(creation_seq: u64) -> String {
-    PAGE_TOKEN.issue(&[], &creation_seq.to_string())
+/// nothing else, so the token is the stamped payload hex-encoded: opaque to a client (it
+/// carries no readable store key), a little under 200 characters — well inside the modelled
+/// bound — and readable only through [`decode_page_token`]. Carrying the query identity is
+/// what lets a value issued for another set of filters be refused instead of honoured as a
+/// boundary for THIS query.
+fn encode_page_token(query: &str, creation_seq: u64) -> String {
+    PAGE_TOKEN.issue(&[query], &creation_seq.to_string())
 }
 
 /// The resume position a token names, or `None` when `token` is not one this operation
-/// issued — which the caller is told as a `ValidationException`, never as a silently
-/// truncated page.
+/// issued for this query — which the caller is told as a `ValidationException`, never as a
+/// page cut from a listing the request did not ask for.
 ///
-/// Every boundary this operation pages on is a creation position, so a payload whose
-/// boundary is not one — a token stamped with an earlier format version included — is a
-/// boundary this service could not have issued.
-fn decode_page_token(token: &str) -> Option<u64> {
-    PAGE_TOKEN.resume_boundary(token, &[], |boundary| boundary.parse().ok())
+/// Every boundary this operation pages on is a creation position of the query the page was
+/// cut from, so a payload whose identity field is another query's, or whose boundary is no
+/// position — a token stamped with an earlier format version included — is a boundary this
+/// service could not have issued for this request.
+fn decode_page_token(token: &str, query: &str) -> Option<u64> {
+    PAGE_TOKEN.resume_boundary(token, &[query], |boundary| boundary.parse().ok())
 }

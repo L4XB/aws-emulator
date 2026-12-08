@@ -63,6 +63,13 @@
 //!   program it reaches it with. The CLI reports such a refusal exactly as it reports one the
 //!   service worded itself, and exits with the status it gives a service error.
 //!
+//! WHAT a command that did not carry out WROTE is the CLI's own too: it reports one through a
+//! diagnostic of its own — its program name, the severity and then the sentence
+//! ([`::service_common::aws_cli_options::diagnosed`], the workspace's one wording of that line)
+//! — on standard error, whichever group's command it was and whether a service refused the call
+//! or the CLI could not make it at all. A script that collects its command's diagnostics
+//! compares THAT text, so the line it reads back here is the line the program writes in a guest.
+//!
 //! Every call goes over the framework's in-process callback, through this workspace's one
 //! construction of that client ([`::service_common::s3_client`]), so the object a script wrote is
 //! the object a later `GetObject` of that bucket reads. Nothing here starts a process, opens a
@@ -458,7 +465,9 @@ impl GuestAwsCli {
             },
             // The CLI reports a transfer it could not make on its standard error, naming what it
             // was doing, the two ends and what stopped it.
-            Err(detail) => failed(TRANSFER_FAILED, &format!("{word} failed: {shown} {detail}")),
+            Err(detail) => {
+                transfer_failed(TRANSFER_FAILED, &format!("{word} failed: {shown} {detail}"))
+            }
         }
     }
 
@@ -790,10 +799,20 @@ fn reported(answered: Result<String, String>) -> ProgramStreams {
     }
 }
 
-/// What the command reports for a call it could not make: the sentence on standard error and the
-/// status the CLI exits with, and nothing on standard output — no output is written for work
-/// nothing performed.
-fn failed(status: i32, detail: &str) -> ProgramStreams {    ProgramStreams {
+/// What the command reports for a call it could not make: the sentence on standard error, behind
+/// the prefix the CLI writes its own diagnostics behind
+/// ([`::service_common::aws_cli_options::diagnosed`]), and the status the CLI exits with — and
+/// nothing on standard output, since no output is written for work nothing performed.
+fn failed(status: i32, detail: &str) -> ProgramStreams {
+    transfer_failed(status, &cli_options::diagnosed(detail))
+}
+
+/// What a TRANSFER command reports for a transfer it did not make: its own sentence as it wrote
+/// it, with no diagnostic prefix of the CLI's in front of it — the high-level commands report a
+/// transfer that was not made themselves ([`::service_common::aws_cli_options::diagnosed`] states
+/// which diagnostics are the CLI's own).
+fn transfer_failed(status: i32, detail: &str) -> ProgramStreams {
+    ProgramStreams {
         status,
         output: Vec::new(),
         errors: lines(detail),

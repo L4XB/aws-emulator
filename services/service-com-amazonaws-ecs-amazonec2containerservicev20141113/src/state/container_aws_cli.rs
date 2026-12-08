@@ -318,13 +318,7 @@ impl ContainerAwsCli {
         let region = call.region.as_deref().unwrap_or(&self.region);
         let client = match self.notification_client(region) {
             Ok(client) => client,
-            Err(detail) => {
-                return CliOutcome {
-                    status: sns_cli::COMMAND_ERROR,
-                    output: String::new(),
-                    errors: format!("{detail}\n"),
-                }
-            }
+            Err(detail) => return Self::diagnosed(sns_cli::COMMAND_ERROR, &detail),
         };
         match self.made(sns_cli::published(&client, call)).await {
             Ok(document) => CliOutcome {
@@ -336,11 +330,7 @@ impl ContainerAwsCli {
                 },
                 errors: String::new(),
             },
-            Err(detail) => CliOutcome {
-                status: sns_cli::COMMAND_SERVICE_ERROR,
-                output: String::new(),
-                errors: format!("{detail}\n"),
-            },
+            Err(detail) => Self::diagnosed(sns_cli::COMMAND_SERVICE_ERROR, &detail),
         }
     }
 
@@ -445,11 +435,7 @@ impl ContainerAwsCli {
                 },
                 errors: String::new(),
             },
-            Err(detail) => CliOutcome {
-                status: cli_options::COMMAND_SERVICE_ERROR,
-                output: String::new(),
-                errors: format!("{detail}\n"),
-            },
+            Err(detail) => Self::diagnosed(cli_options::COMMAND_SERVICE_ERROR, &detail),
         }
     }
 
@@ -457,10 +443,22 @@ impl ContainerAwsCli {
     /// with among them: no call was made, so this is the CLI's own failure rather than a service
     /// refusal.
     fn command_failed(detail: &str) -> CliOutcome {
+        Self::diagnosed(cli_options::COMMAND_ERROR, detail)
+    }
+
+    /// What the CLI reports for a command it could not carry out: `detail` on standard error,
+    /// behind the prefix the CLI writes its own diagnostics behind
+    /// ([`::service_common::aws_cli_options::diagnosed`]), with `status` as the status the command
+    /// exits with and nothing on standard output — no output is written for work nothing
+    /// performed.
+    ///
+    /// The high-level transfer commands are outside it: those report a transfer that was not made
+    /// with their own sentence, which is no diagnostic of the CLI's own.
+    fn diagnosed(status: i32, detail: &str) -> CliOutcome {
         CliOutcome {
-            status: cli_options::COMMAND_ERROR,
+            status,
             output: String::new(),
-            errors: format!("{detail}\n"),
+            errors: format!("{}\n", cli_options::diagnosed(detail)),
         }
     }
 
@@ -480,13 +478,7 @@ impl ContainerAwsCli {
             Ok(client) => client,
             // No credential to sign with is the CLI's own failure rather than a service
             // refusal: no call was made at all.
-            Err(detail) => {
-                return CliOutcome {
-                    status: API_COMMAND_ERROR,
-                    output: String::new(),
-                    errors: format!("{detail}\n"),
-                }
-            }
+            Err(detail) => return Self::diagnosed(API_COMMAND_ERROR, &detail),
         };
         let answered = match &call.operation {
             ApiOperation::PutObject {
@@ -502,13 +494,10 @@ impl ContainerAwsCli {
                         // A local path that is not there is the CLI's own failure, in the
                         // words it words a path it was pointed at and could not read.
                         Err(_) => {
-                            return CliOutcome {
-                                status: API_COMMAND_ERROR,
-                                output: String::new(),
-                                errors: format!(
-                                    "The user-provided path {path} does not exist.\n"
-                                ),
-                            }
+                            return Self::diagnosed(
+                                API_COMMAND_ERROR,
+                                &format!("The user-provided path {path} does not exist."),
+                            )
                         }
                     },
                     None => String::new(),
@@ -555,11 +544,7 @@ impl ContainerAwsCli {
                 },
                 errors: String::new(),
             },
-            Err(detail) => CliOutcome {
-                status: API_SERVICE_ERROR,
-                output: String::new(),
-                errors: format!("{detail}\n"),
-            },
+            Err(detail) => Self::diagnosed(API_SERVICE_ERROR, &detail),
         }
     }
 

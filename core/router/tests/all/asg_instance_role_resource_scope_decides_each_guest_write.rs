@@ -112,12 +112,14 @@ const OTHER_BUCKET: &str = "asgscope-elsewhere";
 const ACCESS_DENIED: &str = "AccessDenied";
 const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
 
-/// The whole sentence the AWS CLI reports a refused call in — "An error occurred (<code>) when
-/// calling the <operation> operation: <message>" — for the write under test, which is the line
-/// each refused row's machine carries onward in its report.
+/// The whole LINE the AWS CLI reports a refused call in — its own diagnostic prefix
+/// (`aws: [ERROR]: `, the program's name and the severity it reports under) in front of the
+/// sentence the call came back with, "An error occurred (<code>) when calling the <operation>
+/// operation: <message>" — for the write under test, which is the line each refused row's machine
+/// carries onward in its report.
 fn refusal_sentence() -> String {
     format!(
-        "An error occurred ({ACCESS_DENIED}) when calling the PutObject operation: \
+        "aws: [ERROR]: An error occurred ({ACCESS_DENIED}) when calling the PutObject operation: \
          {ACCESS_DENIED_MESSAGE}"
     )
 }

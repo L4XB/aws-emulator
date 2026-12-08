@@ -565,6 +565,33 @@ pub use crate::aws_s3_cli::API_SERVICE_ERROR as COMMAND_SERVICE_ERROR;
 /// sign with, and an answer it could not print, among them: "255 -- General error".
 pub use crate::aws_s3_cli::API_COMMAND_ERROR as COMMAND_ERROR;
 
+/// What the CLI writes in FRONT of a diagnostic of its own on standard error: its own program
+/// name, then the severity of what it is reporting, then the sentence — `aws: [ERROR]: <what
+/// happened>`.
+///
+/// The CLI reports a command it could not carry out through its own logging rather than by
+/// writing the bare sentence, so what a script collecting a command's diagnostics reads back
+/// carries this in front of it — which is what tells such a script that the line came from the
+/// program it ran rather than from whatever that program printed.
+pub const DIAGNOSTIC_PREFIX: &str = "aws: [ERROR]: ";
+
+/// `detail` as the CLI writes it on standard error: the sentence behind the CLI's own prefix
+/// ([`DIAGNOSTIC_PREFIX`]).
+///
+/// It is ONE rule of the program, so it lives here once rather than per service: every emulated
+/// service that runs a caller-supplied `aws` command line reports a command it could not carry
+/// out — a call the service refused ([`service_answered`], whichever service answered it) and a
+/// call the CLI could not make at all alike — through this, so two of them cannot word the same
+/// failure differently.
+///
+/// The high-level `aws s3` transfer commands are OUTSIDE it: those report a transfer that was not
+/// made with their own sentence ("`<verb>` failed: …", "fatal error: …") and the status that
+/// group answers, which is not a diagnostic of the CLI's own.
+#[must_use]
+pub fn diagnosed(detail: &str) -> String {
+    format!("{DIAGNOSTIC_PREFIX}{detail}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CommandLine, OutputFormat};

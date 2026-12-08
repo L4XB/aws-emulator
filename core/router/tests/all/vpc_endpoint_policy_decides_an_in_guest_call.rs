@@ -121,6 +121,11 @@ const READ_PATH: &str = "/tmp/vpce-policy-read";
 /// returned an error" (AWS CLI return codes).
 const CLI_SERVICE_ERROR: i64 = 254;
 
+/// What the CLI writes in FRONT of a diagnostic of its own — its program name and the severity of
+/// what it is reporting — which is what a script's capture of a refused command holds in front of
+/// the sentence the call came back with.
+const CLI_DIAGNOSTIC_PREFIX: &str = "aws: [ERROR]: ";
+
 /// ... and when it carried the command out: "0 -- Command was successful" (same reference).
 const CLI_SUCCEEDED: i64 = 0;
 
@@ -914,8 +919,9 @@ fn the_probe_shape_a_client_drives_a_machine_with_reports_each_calls_outcome() {
             );
             let message = reported["err"].as_str().unwrap_or_default();
             let expected = format!(
-                "An error occurred ({ACCESS_DENIED}) when calling the PutObject operation: \
-                 User: arn:aws:sts::{ACCOUNT}:assumed-role/probe-node-role/{instance} is not \
+                "{CLI_DIAGNOSTIC_PREFIX}An error occurred ({ACCESS_DENIED}) when calling the \
+                 PutObject operation: User: \
+                 arn:aws:sts::{ACCOUNT}:assumed-role/probe-node-role/{instance} is not \
                  authorized to perform: s3:PutObject on resource: \
                  \"arn:aws:s3:::{BUCKET}/{key}\" because no VPC endpoint policy allows the \
                  s3:PutObject action"

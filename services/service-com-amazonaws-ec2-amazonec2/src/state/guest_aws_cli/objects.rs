@@ -393,7 +393,9 @@ impl GuestObjectCli {
             },
             // The CLI reports a transfer it could not make on its standard error, naming what it
             // was doing, the two ends and what stopped it.
-            Err(detail) => failed(TRANSFER_FAILED, &format!("{word} failed: {shown} {detail}")),
+            Err(detail) => {
+                transfer_failed(TRANSFER_FAILED, &format!("{word} failed: {shown} {detail}"))
+            }
         }
     }
 
@@ -646,10 +648,22 @@ fn printed_members(held: &HeldObject) -> String {
     ])
 }
 
-/// What the command reports for a call it could not make: the sentence on standard error and the
-/// status the CLI exits with, and nothing on standard output — no output is written for work
-/// nothing performed.
+/// What the command reports for a call it could not make: the sentence on standard error, behind
+/// the prefix the CLI writes its own diagnostics behind
+/// ([`::service_common::aws_cli_options::diagnosed`]), and the status the CLI exits with — and
+/// nothing on standard output, since no output is written for work nothing performed.
 fn failed(status: i32, detail: &str) -> ProgramStreams {
+    transfer_failed(
+        status,
+        &::service_common::aws_cli_options::diagnosed(detail),
+    )
+}
+
+/// What a TRANSFER command reports for a transfer it did not make: its own sentence as it wrote
+/// it, with no diagnostic prefix of the CLI's in front of it — the high-level commands report a
+/// transfer that was not made themselves
+/// ([`::service_common::aws_cli_options::diagnosed`] states which diagnostics are the CLI's own).
+fn transfer_failed(status: i32, detail: &str) -> ProgramStreams {
     ProgramStreams {
         status,
         output: Vec::new(),

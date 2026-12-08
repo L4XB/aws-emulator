@@ -455,7 +455,9 @@ impl StepCatalogCli {
             return ProgramStreams {
                 status: COMMAND_SERVICE_ERROR,
                 output: Vec::new(),
-                errors: lines_of(&service_answered(call.operation, &code, &message)),
+                errors: lines_of(&::service_common::aws_cli_options::diagnosed(
+                    &service_answered(call.operation, &code, &message),
+                )),
             };
         }
         match printed(call, answer) {
@@ -571,13 +573,15 @@ fn refusal_in(answer: &Answer) -> (String, String) {
 }
 
 /// What the CLI reports for a command it could not carry out at all — no credential to sign with,
-/// a span already spent, a call the seam did not make: `detail` on standard error, and the status
-/// the CLI gives its own failure.
+/// a span already spent, a call the seam did not make: `detail` on standard error behind the
+/// prefix the CLI writes its own diagnostics behind
+/// ([`::service_common::aws_cli_options::diagnosed`]), and the status the CLI gives its own
+/// failure.
 fn command_failed(detail: &str) -> ProgramStreams {
     ProgramStreams {
         status: COMMAND_ERROR,
         output: Vec::new(),
-        errors: lines_of(detail),
+        errors: lines_of(&::service_common::aws_cli_options::diagnosed(detail)),
     }
 }
 

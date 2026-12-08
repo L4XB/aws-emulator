@@ -962,13 +962,13 @@ async fn the_task_roles_documents_in_force_decide_each_launch() {
                 );
             }
             Expected::Refused => {
-                // The whole refusal, as the CLI reports a service's own: the code Amazon SNS
-                // answers an unauthorized publish with, and IAM's sentence over the session
-                // this task's role was assumed in, the action it asked for and the topic the
-                // request named.
+                // The whole refusal, as the CLI reports a service's own: its own diagnostic
+                // prefix (`aws: [ERROR]: `), the code Amazon SNS answers an unauthorized
+                // publish with, and IAM's sentence over the session this task's role was
+                // assumed in, the action it asked for and the topic the request named.
                 let expected = format!(
-                    "DENIED DETAIL=An error occurred ({AUTHORIZATION_ERROR}) when calling the \
-                     Publish operation: User: \
+                    "DENIED DETAIL=aws: [ERROR]: An error occurred ({AUTHORIZATION_ERROR}) when \
+                     calling the Publish operation: User: \
                      arn:aws:sts::{region_account}:assumed-role/{TASK_ROLE}/{task_id} is not \
                      authorized to perform: {PUBLISH_ACTION} on resource: {} because no \
                      identity-based policy allows the {PUBLISH_ACTION} action",

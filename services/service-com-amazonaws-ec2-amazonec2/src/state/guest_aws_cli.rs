@@ -25,7 +25,9 @@
 //! WHO the call is made as is the instance's role: "an IAM role attached to an instance"
 //! (`IamInstanceProfile`) is what a program inside the guest signs with, so a machine with no
 //! instance profile associated locates no credential and the command reports exactly that
-//! ([`::service_common::aws_s3_cli::NO_CREDENTIAL_LOCATED`]) instead of making a call.
+//! ([`::service_common::aws_s3_cli::NO_CREDENTIAL_LOCATED`], behind the prefix the CLI writes
+//! its own diagnostics behind — [`::service_common::aws_cli_options::diagnosed`]) instead of
+//! making a call.
 //!
 //! # What is real here
 //!
@@ -134,7 +136,9 @@ impl GuestAwsCli {
             return Some(ProgramStreams {
                 status: NO_CREDENTIAL,
                 output: Vec::new(),
-                errors: vec![NO_CREDENTIAL_LOCATED.to_string()],
+                errors: vec![::service_common::aws_cli_options::diagnosed(
+                    NO_CREDENTIAL_LOCATED,
+                )],
             });
         }
         if !self.writes.record(requested) {
@@ -143,9 +147,9 @@ impl GuestAwsCli {
             return Some(ProgramStreams {
                 status: NO_CREDENTIAL,
                 output: Vec::new(),
-                errors: vec![format!(
+                errors: vec![::service_common::aws_cli_options::diagnosed(&format!(
                     "this boot has already made {MAX_GUEST_TAG_WRITES} calls"
-                )],
+                ))],
             });
         }
         // `CreateTags` answers an empty response, so the CLI prints nothing at all.

@@ -297,7 +297,7 @@ impl NotebookHookCli {
                         // A local path that is not there is the CLI's own failure, in the
                         // words it words a path it was pointed at and could not read.
                         None => {
-                            return reported_error(
+                            return diagnosed(
                                 API_COMMAND_ERROR,
                                 format!("The user-provided path {path} does not exist."),
                             )
@@ -361,7 +361,7 @@ impl NotebookHookCli {
                 errors: Vec::new(),
             },
             Ok(document) => reported(TRANSFER_SUCCEEDED, document),
-            Err(detail) => reported_error(API_SERVICE_ERROR, detail),
+            Err(detail) => diagnosed(API_SERVICE_ERROR, detail),
         }
     }
 
@@ -650,4 +650,17 @@ fn reported_error(status: i32, line: String) -> ProgramStreams {
         output: Vec::new(),
         errors: vec![line],
     }
+}
+
+/// What the CLI reports for a command it could not carry out: `detail` on standard error behind
+/// the prefix the CLI writes its own diagnostics behind
+/// ([`::service_common::aws_cli_options::diagnosed`]), with the status the command exits with.
+///
+/// The high-level transfer commands are outside it: those report a transfer that was not made
+/// with their own sentence, which is no diagnostic of the CLI's own.
+fn diagnosed(status: i32, detail: String) -> ProgramStreams {
+    reported_error(
+        status,
+        ::service_common::aws_cli_options::diagnosed(&detail),
+    )
 }

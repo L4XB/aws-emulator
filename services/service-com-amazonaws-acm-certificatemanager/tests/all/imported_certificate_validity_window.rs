@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for what an imported certificate's VALIDITY WINDOW decides: whether the
-//! material is admitted at all, and — once it is — the pair the record REPORTS, read out of
-//! the certificate's own DER.
+//! End-to-end tests for what an imported certificate's VALIDITY WINDOW decides: the pair the
+//! record REPORTS, read out of the certificate's own DER, and the STATUS that window places
+//! the stored resource in.
 //!
-//! RULE under test: an import is admitted only while the instant the call is served at falls
-//! inside the window the material's own DER carries ("the current time must be between the
-//! `Not Before` and `Not After` certificate fields"), so material whose window has closed
-//! and material whose window has not opened are both refused with `ValidationException`
-//! (HTTP 400) under the fixed sentence naming which side of the window the instant fell on,
-//! and nothing is stored for them. Material inside its window is admitted and reports that
-//! window as `NotBefore`/`NotAfter`, which is where a caller reads how much of it is left.
-//! The same bound holds for every member of the chain offered with a certificate.
+//! RULE under test: the window is a FACT the service reports rather than a gate the material
+//! is admitted by — material whose window has CLOSED is stored and reported `EXPIRED` (the
+//! status the model carries for exactly that), material inside its window is stored `ISSUED`,
+//! and both report that window as `NotBefore`/`NotAfter`, which is where a caller reads how
+//! much of it is left. Material whose window has NOT OPENED yet is the one placement no
+//! status describes, so it keeps its documented refusal (`ValidationException`, HTTP 400)
+//! with nothing stored. No member of the chain offered with a certificate is held to a
+//! window at all.
 //!
 //! Every certificate here is built by `rcgen` — something other than the code under
 //! test — and every call goes through the same router the emulator serves production
@@ -25,40 +25,26 @@ use serde_json::{json, Value};
 
 use crate::certificate_import::{blob, generate, import, import_body, Authority, Blueprint};
 use crate::certificate_lifecycle::{call, describe, error_code, error_message, list_all_arns, router};
+use crate::import_material_window_against_the_clock::{
+    Answer, CERTIFICATE_NOT_YET_VALID, STORED_EXPIRED, STORED_ISSUED,
+};
 
 /// The sentence for a `PrivateKey` that is well-formed but belongs to another key pair.
 /// Written out here rather than imported from the service, so no assertion is made against
 /// the template it is asserting.
 const KEY_MISMATCH: &str = "Key provided does not match the certificate.";
 
-/// The sentence for a certificate being imported whose own window has CLOSED. Fixed text in
-/// full, carrying nothing of the request.
-const CERTIFICATE_EXPIRED: &str =
-    "The certificate is expired. You can Import a certificate only during its validity period.";
-
-/// The sentence for a certificate being imported whose own window has NOT OPENED yet.
-const CERTIFICATE_NOT_YET_VALID: &str = "The certificate is not valid yet. You can Import a \
-                                         certificate only during its validity period.";
-
-/// The sentence for a certificate the `CertificateChain` frames whose window has CLOSED.
-const CHAIN_CERTIFICATE_EXPIRED: &str = "A certificate in the chain is expired. You can Import \
-                                         a certificate only during its validity period.";
-
-/// The sentence for a certificate the `CertificateChain` frames whose window has NOT OPENED.
-const CHAIN_CERTIFICATE_NOT_YET_VALID: &str = "A certificate in the chain is not valid yet. You \
-                                               can Import a certificate only during its \
-                                               validity period.";
-
 /// One row of the window table: what it exercises, the `(not_before, not_after)` years
 /// to generate the certificate with, the signature algorithm, the subject common
-/// name — which an admitted row's record must report as its `DomainName` — and the sentence
-/// the row must be refused under, `None` for a window the serving instant falls inside.
+/// name — which a stored row's record must report as its `DomainName` — and what the service
+/// answers the material with (the status a stored row is reported in, or the sentence a
+/// refused one is refused under).
 type WindowCase<'a> = (
     &'a str,
     (i32, i32),
     &'static rcgen::SignatureAlgorithm,
     &'a str,
-    Option<&'static str>,
+    Answer,
 );
 
 /// The rows the window table runs over.
@@ -75,42 +61,42 @@ fn window_cases() -> Vec<WindowCase<'static>> {
             (2000, 2001),
             &rcgen::PKCS_ECDSA_P256_SHA256,
             "long-closed.import.example.com",
-            Some(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "a window that closed more recently, on another curve",
             (2015, 2016),
             &rcgen::PKCS_ECDSA_P384_SHA384,
             "recently-closed.import.example.com",
-            Some(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "a single-year window far in the past",
             (1998, 1999),
             &rcgen::PKCS_ECDSA_P256_SHA256,
             "oldest.import.example.com",
-            Some(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "a window that has not opened yet",
             (2990, 2999),
             &rcgen::PKCS_ECDSA_P384_SHA384,
             "not-yet-open.import.example.com",
-            Some(CERTIFICATE_NOT_YET_VALID),
+            Answer::Refused(CERTIFICATE_NOT_YET_VALID),
         ),
         (
             "a window open across any instant this runs at",
             (2020, 2100),
             &rcgen::PKCS_ECDSA_P256_SHA256,
             "open.import.example.com",
-            None,
+            Answer::Stored(STORED_ISSUED),
         ),
         (
             "a shorter window, open on another curve",
             (2024, 2099),
             &rcgen::PKCS_ECDSA_P384_SHA384,
             "also-open.import.example.com",
-            None,
+            Answer::Stored(STORED_ISSUED),
         ),
     ]
 }
@@ -151,16 +137,16 @@ async fn refused(
     );
 }
 
-/// RULE: an import is admitted only inside the window its own material carries — a row
-/// whose window has closed and a row whose window has not opened are refused under the
-/// sentence naming that side and store nothing, and an admitted row reports the window its
-/// own DER carries.
+/// RULE: the window its own material carries decides what the record REPORTS — a row whose
+/// window has closed is stored `EXPIRED`, a row inside its window `ISSUED`, both reporting
+/// the bounds their DER carries — while a row whose window has not opened is refused under
+/// the sentence naming that side and stores nothing.
 #[tokio::test]
-async fn an_import_is_admitted_inside_its_own_window_and_reports_it() {
+async fn an_import_reports_the_window_its_own_material_carries() {
     let router = router();
     let mut admitted: Vec<String> = Vec::new();
 
-    for (case, validity, algorithm, common_name, refusal) in window_cases() {
+    for (case, validity, algorithm, common_name, answer) in window_cases() {
         let generated = generate(&Blueprint {
             common_name: Some(common_name),
             algorithm,
@@ -169,18 +155,28 @@ async fn an_import_is_admitted_inside_its_own_window_and_reports_it() {
         });
         let body = import_body(&generated);
 
-        if let Some(message) = refusal {
-            refused(&router, case, &body, message).await;
-            continue;
-        }
+        let expected_status = match answer {
+            Answer::Refused(message) => {
+                refused(&router, case, &body, message).await;
+                continue;
+            }
+            Answer::Stored(status) => status,
+        };
 
         // The import itself: the material answers 200 with the ARN its record is stored
         // under.
         let arn = import(&router, case, &body).await;
 
         // And the record reports the certificate's own bounds, read out of its DER —
-        // which is what a client inspects the window through.
+        // which is what a client inspects the window through — beside the status those
+        // bounds place it in.
         let detail = describe(&router, &arn).await;
+        assert_eq!(
+            detail["Status"].as_str(),
+            Some(expected_status),
+            "case {case:?}: expected the status {expected_status:?} its own window places it \
+             in, got {detail}"
+        );
         assert_eq!(
             detail["NotBefore"].as_f64(),
             Some(generated.not_before),
@@ -242,12 +238,12 @@ async fn an_import_is_admitted_inside_its_own_window_and_reports_it() {
     );
 }
 
-/// RULE: every member of the chain offered with a certificate is held to its own window too,
-/// whichever position that member holds in the body — a member outside its window is refused
-/// under the chain's own sentence with nothing stored, and a path open throughout is stored
-/// and served back as it was sent.
+/// RULE: no member of the chain offered with a certificate is held to a window — a path
+/// carrying a member whose window has closed or has not opened is stored and served back as
+/// it was sent, exactly as a path open throughout is, and the facts the record reports stay
+/// the LEAF's own.
 #[tokio::test]
-async fn a_chain_member_outside_its_window_is_refused() {
+async fn a_chain_member_outside_its_window_is_still_material() {
     let router = router();
 
     // Authorities whose own windows closed before any instant this suite can run at, one
@@ -264,37 +260,33 @@ async fn a_chain_member_outside_its_window_is_refused() {
 
     // One row per authority (or path of two) carrying a leaf of its own: the leaf's
     // window is open in every row, so what differs is only which member of the chain is
-    // outside its own window and where it sits.
-    let rows: Vec<(&str, &Authority, Vec<&Authority>, Option<&str>)> = vec![
+    // outside its own window and where it sits — none of which bounds the import.
+    let rows: Vec<(&str, &Authority, Vec<&Authority>)> = vec![
         (
             "one certificate whose window has closed",
             &closed_root,
             vec![&closed_root],
-            Some(CHAIN_CERTIFICATE_EXPIRED),
         ),
         (
             "a closed certificate below an open one",
             &closed_intermediate,
             vec![&closed_intermediate, &open_root],
-            Some(CHAIN_CERTIFICATE_EXPIRED),
         ),
         (
             "a certificate whose window has not opened yet",
             &future_root,
             vec![&future_root],
-            Some(CHAIN_CERTIFICATE_NOT_YET_VALID),
         ),
-        ("one open certificate", &open_root, vec![&open_root], None),
+        ("one open certificate", &open_root, vec![&open_root]),
         (
             "two open certificates",
             &open_intermediate,
             vec![&open_intermediate, &open_root],
-            None,
         ),
     ];
 
     let mut admitted = 0usize;
-    for (case, issuer, path, refusal) in rows.iter() {
+    for (case, issuer, path) in rows.iter() {
         let leaf = issuer.issues(&Blueprint {
             common_name: Some("chain-leaf.import.example.com"),
             validity: (2020, 2100),
@@ -304,56 +296,58 @@ async fn a_chain_member_outside_its_window_is_refused() {
         let mut body = import_body(&leaf);
         body["CertificateChain"] = blob(&chain);
 
-        if let Some(message) = refusal {
-            refused(&router, case, &body, message).await;
-        } else {
-            let arn = import(&router, case, &body).await;
-            let detail = describe(&router, &arn).await;
-            assert_eq!(
-                detail["Serial"].as_str(),
-                Some(leaf.serial.as_str()),
-                "case {case:?}: the stored certificate must still be the leaf, got {detail}"
-            );
-            // The chain decides no fact the record reports: `Issuer` is the name the LEAF's
-            // own DER carries, whatever the authorities above it are.
-            assert_eq!(
-                detail["Issuer"].as_str(),
-                Some(issuer.common_name.as_str()),
-                "case {case:?}: expected the Issuer read from the leaf's DER, got {detail}"
-            );
-            assert_eq!(
-                detail["NotAfter"].as_f64(),
-                Some(leaf.not_after),
-                "case {case:?}: expected the LEAF's own NotAfter {}, got {detail}",
-                leaf.not_after
-            );
+        let arn = import(&router, case, &body).await;
+        let detail = describe(&router, &arn).await;
+        assert_eq!(
+            detail["Status"].as_str(),
+            Some(STORED_ISSUED),
+            "case {case:?}: the LEAF's window is open in every row here, so the stored \
+             certificate is issued whatever its chain carries, got {detail}"
+        );
+        assert_eq!(
+            detail["Serial"].as_str(),
+            Some(leaf.serial.as_str()),
+            "case {case:?}: the stored certificate must still be the leaf, got {detail}"
+        );
+        // The chain decides no fact the record reports: `Issuer` is the name the LEAF's
+        // own DER carries, whatever the authorities above it are.
+        assert_eq!(
+            detail["Issuer"].as_str(),
+            Some(issuer.common_name.as_str()),
+            "case {case:?}: expected the Issuer read from the leaf's DER, got {detail}"
+        );
+        assert_eq!(
+            detail["NotAfter"].as_f64(),
+            Some(leaf.not_after),
+            "case {case:?}: expected the LEAF's own NotAfter {}, got {detail}",
+            leaf.not_after
+        );
 
-            let (status, served) = call(
-                &router,
-                "GetCertificate",
-                &json!({ "CertificateArn": arn }),
-            )
-            .await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: GetCertificate must answer 200, got {status} {served}"
-            );
-            assert_eq!(
-                served["CertificateChain"].as_str(),
-                Some(chain.as_str()),
-                "case {case:?}: expected the chain back as sent, got {served}"
-            );
-            admitted += 1;
-        }
+        let (status, served) = call(
+            &router,
+            "GetCertificate",
+            &json!({ "CertificateArn": arn }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetCertificate must answer 200, got {status} {served}"
+        );
+        assert_eq!(
+            served["CertificateChain"].as_str(),
+            Some(chain.as_str()),
+            "case {case:?}: expected the chain back as sent, got {served}"
+        );
+        admitted += 1;
 
-        // Exactly the rows admitted so far are stored ([`elliptic_curve_certificates`] for
+        // Every row so far is stored, one record each ([`elliptic_curve_certificates`] for
         // why the key types are named).
         let listed = list_all_arns(&router, &elliptic_curve_certificates()).await;
         assert_eq!(
             listed.len(),
             admitted,
-            "case {case:?}: expected the {admitted} admitted chain row(s) so far to be \
-             stored, got {listed:?}"
+            "case {case:?}: expected the {admitted} chain row(s) so far to be stored, got \
+             {listed:?}"
         );
     }
 }

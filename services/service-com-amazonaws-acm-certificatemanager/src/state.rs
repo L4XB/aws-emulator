@@ -110,6 +110,7 @@ mod private_ca;
 mod projections;
 mod public_delegation;
 mod public_issuance;
+mod validation_zone;
 
 pub use amazon_n2::*;
 pub use dns_validation::first_unvalidatable_name_in;
@@ -117,6 +118,7 @@ pub use leaf_key_material::*;
 pub use private_ca::*;
 pub use projections::*;
 pub use public_issuance::*;
+pub use validation_zone::*;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
@@ -190,6 +192,19 @@ pub const STATUS_VALIDATION_TIMED_OUT: &str = "VALIDATION_TIMED_OUT";
 /// REVOKED" (`CertificateDetail$RevokedAt` / `$RevocationReason` docs), so the two
 /// are written beside this status and nowhere else.
 pub const STATUS_REVOKED: &str = "REVOKED";
+
+/// `CertificateStatus` of a certificate whose own validity window has CLOSED — the status
+/// the model carries for exactly that (`CertificateStatus`: `EXPIRED`), and the one the
+/// service's own inventory rules name an expired certificate by (`FindingRuleId`:
+/// `EXPIRED_CERTIFICATE_IN_USE`, `FindingReason`: `EXPIRED_NOT_IN_USE`), so a certificate
+/// ACM holds past its `NotAfter` is reported under it rather than as still issued.
+///
+/// The transition into it is one the CLOCK owes: the instant it falls due is the
+/// certificate's own `NotAfter` ([`Certificate::not_after`]), fixed when the certificate
+/// entered the store, so
+/// [`ComAmazonawsAcmCertificatemanagerState::materialize_due`] applies it to whatever is
+/// already past it instead of anything sleeping for it.
+pub const STATUS_EXPIRED: &str = "EXPIRED";
 
 /// `DomainStatus` of a domain whose ownership has not been proven yet.
 pub const DOMAIN_STATUS_PENDING_VALIDATION: &str = "PENDING_VALIDATION";
@@ -663,27 +678,6 @@ pub const EXPORT_ENABLED: &str = "ENABLED";
 /// `RecordType` of the DNS validation record: "Currently this can be `CNAME`"
 /// (`ResourceRecord$Type` doc).
 pub const RECORD_TYPE_CNAME: &str = "CNAME";
-
-/// The zone a domain-validation target is published in: the validation label of the
-/// service's own validation surface under the domain that surface answers from, exactly as
-/// `ResourceRecord$Value`'s doc writes one out (`_3639ac533e.acm-validations.aws.`).
-///
-/// FIXED TEXT, not a value read off the request: the target of a validation challenge is
-/// not an address the caller dials but a name the caller PUBLISHES in its own DNS, as the
-/// right-hand side of the CNAME `DomainValidation$ResourceRecord` tells it to add — "the
-/// value of the CNAME record to add to your DNS database. This is supplied by ACM"
-/// (`ResourceRecord$Value` doc). What follows the record is a resolution the ISSUING
-/// service's validation surface performs from the public root down, so the zone belongs to
-/// that surface and is the same for every caller and every endpoint a request arrives on.
-/// A target under any other zone is one no such surface answers for, so the delegation
-/// structure a client checks after publishing the record — and every renewal tool that
-/// parses this member — reads a record ACM never hands out.
-///
-/// Where a CHALLENGE is observed here it is observed by reading the record back out of the
-/// DNS the caller published it in (`dns_validation`), which compares the target this
-/// service handed out with the one the zone carries; no part of that depends on the zone
-/// resolving anywhere, and nothing dials this name.
-pub const ACM_VALIDATIONS_ZONE: &str = "acm-validations.aws";
 
 /// The path a CA fetches an HTTP domain-validation token from — the
 /// `/.well-known/pki-validation/` location the CA/Browser Forum baseline
@@ -1430,16 +1424,46 @@ impl Certificate {
     }
 
     /// Apply everything the clock already owes this certificate at `now`: the initial
-    /// domain-validation email, then the validation outcome.
+    /// domain-validation email, then the validation outcome, then the expiry of a window
+    /// that has closed.
     ///
     /// A certificate ACM reports as `PENDING_VALIDATION` is waiting on work ACM does
     /// on its own; the instant each piece of that work completes was fixed when the
     /// certificate was requested, so applying it here materialises a change the clock
     /// already made rather than a side effect of whoever happened to call.
     ///
-    /// The two are applied in DUE ORDER, so the record passes through the same states
-    /// it would have if somebody had called in between.
+    /// All three are applied in DUE ORDER — the validation email, the validation outcome,
+    /// then the expiry of the window whichever of them left in force — so the record
+    /// passes through the same states it would have if somebody had called in between.
     pub fn materialize_due(&mut self, now: SystemTime) {
+        self.materialize_validation_due(now);
+        // LAST, and after the issuance above: the window a certificate expires at is the
+        // one the material it holds NOW carries, so an issuance or a renewal that
+        // installed a new window is applied before that window is read.
+        self.materialize_expiry(now);
+    }
+
+    /// Apply the expiry the clock already owes this certificate at `now`.
+    ///
+    /// The due instant is the certificate's own `NotAfter`: past it the material it holds
+    /// is no longer valid, so the resource is reported [`STATUS_EXPIRED`] whether or not
+    /// anybody called. Only an ISSUED certificate reaches it — every other status is one
+    /// the request's own outcome fixed (`PENDING_VALIDATION`, `FAILED`,
+    /// `VALIDATION_TIMED_OUT`) or a permanent one (`REVOKED`, "revoking a certificate is
+    /// permanent") — and a certificate holding no window of its own, which is a request
+    /// nothing has been signed for, expires at no instant at all.
+    fn materialize_expiry(&mut self, now: SystemTime) {
+        if self.status != STATUS_ISSUED {
+            return;
+        }
+        if self.not_after.is_some_and(|closes_at| now > closes_at) {
+            self.status = STATUS_EXPIRED.to_string();
+        }
+    }
+
+    /// Apply the domain-validation work the clock already owes this certificate at `now`:
+    /// the initial validation email, then the validation outcome.
+    fn materialize_validation_due(&mut self, now: SystemTime) {
         // The managed renewal of an already issued certificate, which is owed
         // independently of the validation outcomes below: a renewal is started only on
         // an issued certificate, and such a certificate has no validation outcome left
@@ -4258,40 +4282,6 @@ pub fn acme_prevalidation_resource_record(
         r#type: RECORD_TYPE_CNAME.to_string(),
         value: acm_validations_cname_target(validation_id, domain_name),
     }
-}
-
-/// The number of label characters a validation's own subdomain under the validation zone
-/// ([`ACM_VALIDATIONS_ZONE`]) carries, as the recorded targets show that label: a
-/// short run of lower-case alphanumerics, far shorter than the 32-character challenge
-/// token beside it.
-const VALIDATION_ZONE_LABEL_LENGTH: usize = 10;
-
-/// The CNAME target a DNS validation's challenge record points at:
-/// `_<token>.<per-validation label>.<validation zone>.`
-///
-/// Three parts, and every one of them is required: the challenge TOKEN, then the
-/// validation's OWN label, then the zone the target is published in
-/// ([`ACM_VALIDATIONS_ZONE`]). The middle label is what makes the target a name
-/// under the validation's own subdomain of that zone rather than a name directly in it —
-/// the shape a client that publishes the record and then checks the delegation structure
-/// reads it as.
-///
-/// Both labels are derived from the id of whatever the validation belongs to (a
-/// certificate, an ACME domain validation) through [`validation_label`], and from the
-/// name that validation PROVES control of ([`validation_challenge_identity`]) rather than
-/// from the spelling of the name it is reported under — so repeated reads report the same
-/// target, a wildcard name and the name it wildcards are handed the same one, two
-/// validations of the same domain differ, and no part of it comes from anything the
-/// caller sent. Rendered here so the certificate path ([`domain_validation_record`]) and
-/// the ACME prevalidation path ([`acme_prevalidation_resource_record`]) publish one shape.
-pub fn acm_validations_cname_target(owner_id: &str, domain_name: &str) -> String {
-    let proven = validation_challenge_identity(domain_name);
-    let token = validation_label(owner_id, &proven, "dns-value");
-    let label: String = validation_label(owner_id, &proven, "dns-zone-label")
-        .chars()
-        .take(VALIDATION_ZONE_LABEL_LENGTH)
-        .collect();
-    format!("_{token}.{label}.{ACM_VALIDATIONS_ZONE}.")
 }
 
 /// The tag-key prefix Amazon Web Services reserves for its own tags: neither half of

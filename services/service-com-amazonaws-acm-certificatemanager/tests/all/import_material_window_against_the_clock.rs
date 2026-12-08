@@ -4,24 +4,25 @@
 //! is placed AGAINST THE CLOCK — relative to the instant the suite runs at rather than in
 //! whole calendar years — and over RSA key material beside the elliptic curves.
 //!
-//! RULE under test: an import is admitted only while the serving instant falls INSIDE the
-//! window the material's own DER carries ("the current time must be between the Not Before
-//! and Not After certificate fields"), and the window is then reported as
-//! `NotBefore`/`NotAfter` for the caller to judge how much of it is left. Material the
-//! instant falls outside — a window that has closed, and one that has not opened yet — is
-//! refused with `ValidationException` (HTTP 400) under the fixed sentence naming which side
-//! of the window it fell on, storing nothing. What the `CertificateChain` body is held to is
-//! being a PEM encoding of certificates ("the certificate, private key, and certificate
-//! chain must be PEM-encoded") whose members the same bound holds for — each defect under
-//! its own fixed sentence — while the path those certificates describe is material served
-//! back beside the certificate rather than a bound on the import.
+//! RULE under test: the window the material's own DER carries is what the record REPORTS
+//! and what the certificate's STATUS follows, not a gate the material is admitted by: an
+//! import is stored whichever side of a CLOSED window the serving instant falls on, reported
+//! as `NotBefore`/`NotAfter` for the caller to judge how much of it is left, and reported
+//! `EXPIRED` once that window has closed — the status the model carries for exactly that.
+//! Material whose window has NOT OPENED yet is the one placement no status of this service
+//! describes, so it keeps its documented refusal (`ValidationException`, HTTP 400, under the
+//! fixed sentence naming that side), storing nothing. What the `CertificateChain` body is
+//! held to is being a PEM encoding of certificates ("the certificate, private key, and
+//! certificate chain must be PEM-encoded") — each defect under its own fixed sentence —
+//! while neither the path those certificates describe nor any member's own window bounds the
+//! import.
 //!
 //! What this suite adds to [`crate::imported_certificate_validity_window`], which places its
 //! windows in whole calendar years and mints only elliptic-curve material: a window is placed
 //! by the clock, so a row whose window closed an hour ago and a row whose window opens
 //! tomorrow are both covered however long ago such material was minted; and the reading is
 //! the same for an RSA key pair, the family the documented guidelines are usually met with,
-//! as for a curve. [`crate::import_certificate_validity_period`] carries the same bound onto
+//! as for a curve. [`crate::import_certificate_validity_period`] carries the same reading onto
 //! the REIMPORT path and over the position a chain member holds.
 //!
 //! Every certificate here is built by `rcgen` and `aws-lc-rs` — something other than the
@@ -46,25 +47,28 @@ pub(crate) const CHAIN_NOT_PEM: &str = "The certificate chain is not PEM-encoded
 /// The sentence for a well-formed PEM of another type handed in as the chain.
 pub(crate) const CHAIN_WRONG_PEM: &str = "Passed PEM is not a certificate chain.";
 
-/// The sentence for a certificate being imported whose own window has CLOSED.
-pub(crate) const CERTIFICATE_EXPIRED: &str =
-    "The certificate is expired. You can Import a certificate only during its validity period.";
-
-/// The sentence for a certificate being imported whose own window has NOT OPENED yet.
+/// The sentence for a certificate being imported whose own window has NOT OPENED yet — the
+/// one placement of the serving instant this service has no status to report material in.
 pub(crate) const CERTIFICATE_NOT_YET_VALID: &str = "The certificate is not valid yet. You can \
                                                     Import a certificate only during its \
                                                     validity period.";
 
-/// The sentence for a certificate the `CertificateChain` frames whose window has CLOSED.
-pub(crate) const CHAIN_CERTIFICATE_EXPIRED: &str = "A certificate in the chain is expired. You \
-                                                    can Import a certificate only during its \
-                                                    validity period.";
+/// `CertificateStatus` of a stored certificate whose own window is still open.
+pub(crate) const STORED_ISSUED: &str = "ISSUED";
 
-/// The sentence for a certificate the `CertificateChain` frames whose window has NOT OPENED.
-pub(crate) const CHAIN_CERTIFICATE_NOT_YET_VALID: &str = "A certificate in the chain is not \
-                                                          valid yet. You can Import a \
-                                                          certificate only during its validity \
-                                                          period.";
+/// `CertificateStatus` of a stored certificate whose own window has CLOSED
+/// (`smithy_query(query="shape", shape="com.amazonaws.acm#CertificateStatus")`: `EXPIRED`).
+pub(crate) const STORED_EXPIRED: &str = "EXPIRED";
+
+/// What the service answers one row's material with: the `CertificateStatus` the stored
+/// record is REPORTED in, or the sentence the material is REFUSED under.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Answer {
+    /// Admitted, and reported in this status.
+    Stored(&'static str),
+    /// Refused under this fixed sentence, storing nothing.
+    Refused(&'static str),
+}
 
 /// Whole seconds in one hour, for placing a row's window close to the clock.
 pub(crate) const HOUR: i64 = 3_600;
@@ -298,9 +302,10 @@ pub(crate) async fn stored_arns(router: &MultiServiceRouter) -> Vec<String> {
 }
 
 /// One row of the window table: what it exercises, the key the material carries, the window
-/// as `(opens, closes)` whole seconds from the instant the suite runs at, and the sentence
-/// the row must be refused under — `None` for a window the serving instant falls inside.
-type WindowRow = (&'static str, Key, (i64, i64), Option<&'static str>);
+/// as `(opens, closes)` whole seconds from the instant the suite runs at, and what the
+/// service answers it with — the status a stored row is reported in, or the sentence a
+/// refused one is refused under.
+type WindowRow = (&'static str, Key, (i64, i64), Answer);
 
 /// The rows the window table runs over.
 ///
@@ -317,86 +322,96 @@ fn window_rows() -> Vec<WindowRow> {
             "an RSA-2048 certificate whose window closed a month ago",
             Key::Rsa2048,
             (-400 * DAY, -30 * DAY),
-            Some(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "a certificate whose window closed yesterday",
             Key::Rsa2048,
             (-3 * DAY, -DAY),
-            Some(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "a certificate whose window closed an hour ago",
             Key::EcP384,
             (-30 * DAY, -HOUR),
-            Some(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "a P-256 certificate whose window closed a decade ago",
             Key::EcP256,
             (-4_000 * DAY, -3_650 * DAY),
-            Some(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "an RSA-2048 certificate whose window opens in a month",
             Key::Rsa2048,
             (30 * DAY, 400 * DAY),
-            Some(CERTIFICATE_NOT_YET_VALID),
+            Answer::Refused(CERTIFICATE_NOT_YET_VALID),
         ),
         (
             "a P-384 certificate whose window opens tomorrow",
             Key::EcP384,
             (DAY, 3 * DAY),
-            Some(CERTIFICATE_NOT_YET_VALID),
+            Answer::Refused(CERTIFICATE_NOT_YET_VALID),
         ),
         (
             "a certificate whose window opens in an hour",
             Key::EcP256,
             (HOUR, 30 * DAY),
-            Some(CERTIFICATE_NOT_YET_VALID),
+            Answer::Refused(CERTIFICATE_NOT_YET_VALID),
         ),
         (
             "an RSA-2048 certificate inside a year-long window",
             Key::Rsa2048,
             (-30 * DAY, 365 * DAY),
-            None,
+            Answer::Stored(STORED_ISSUED),
         ),
         (
             "a P-256 certificate inside a two-day window",
             Key::EcP256,
             (-DAY, DAY),
-            None,
+            Answer::Stored(STORED_ISSUED),
         ),
         (
             "a P-384 certificate inside a window open either side of now",
             Key::EcP384,
             (-400 * DAY, 400 * DAY),
-            None,
+            Answer::Stored(STORED_ISSUED),
         ),
     ]
 }
 
 /// RULE: where the serving instant falls relative to the certificate's own window decides
-/// the import — inside it the material is admitted, whatever key family carries it, and the
-/// record reports the window its DER carries; outside it, on either side, the material is
-/// refused under the sentence naming that side and nothing is stored.
+/// what the record REPORTS, not whether it exists — material inside the window is stored
+/// `ISSUED` and material past it `EXPIRED`, whatever key family carries it, and both report
+/// the window their DER carries; only material whose window has not opened is refused, under
+/// the sentence naming that side, storing nothing.
 #[tokio::test]
-async fn a_window_placed_against_the_clock_decides_the_import() {
+async fn a_window_placed_against_the_clock_decides_what_the_record_reports() {
     let router = router();
     let mut admitted: Vec<String> = Vec::new();
 
-    for (index, (case, key, window, refusal)) in window_rows().into_iter().enumerate() {
+    for (index, (case, key, window, answer)) in window_rows().into_iter().enumerate() {
         let common_name = format!("row-{index}.clock.import.example.com");
         let minted = mint(&common_name, key, window, false);
         let body = import_body(&minted);
 
-        if let Some(message) = refusal {
-            refused(&router, case, &body, message).await;
-            continue;
-        }
+        let expected_status = match answer {
+            Answer::Refused(message) => {
+                refused(&router, case, &body, message).await;
+                continue;
+            }
+            Answer::Stored(status) => status,
+        };
 
         let arn = import(&router, case, &body).await;
         let detail = describe(&router, &arn).await;
+        assert_eq!(
+            detail["Status"].as_str(),
+            Some(expected_status),
+            "case {case:?}: expected the status {expected_status:?} its own window places it \
+             in, got {detail}"
+        );
         assert_eq!(
             detail["Type"].as_str(),
             Some("IMPORTED"),
@@ -447,12 +462,12 @@ async fn a_window_placed_against_the_clock_decides_the_import() {
     );
 }
 
-/// RULE: the CHAIN is held to being a PEM encoding of certificates and to carrying members
-/// the serving instant falls inside the window of — each defect refused under its own
-/// sentence with nothing stored — while the path its members describe is material stored and
+/// RULE: the CHAIN is held to being a PEM encoding of certificates — each defect refused
+/// under its own sentence with nothing stored — while neither the path its members describe
+/// nor any member's own validity window bounds the import: both are material stored and
 /// served back as it was sent, deciding no fact the record reports.
 #[tokio::test]
-async fn a_chain_is_held_to_its_encoding_and_its_members_windows() {
+async fn a_chain_is_held_to_its_encoding_and_not_to_its_path() {
     let router = router();
 
     // The subject common names of the authorities below, which are therefore the `Issuer`
@@ -559,14 +574,14 @@ async fn a_chain_is_held_to_its_encoding_and_its_members_windows() {
             "an issuing authority whose own window closed",
             &leaf_of_closed,
             closed_authority.certificate.clone(),
-            Some(CHAIN_CERTIFICATE_EXPIRED.to_string()),
+            None,
             CLOSED_AUTHORITY,
         ),
         (
             "an issuing authority whose window has not opened",
             &leaf_of_future,
             future_authority.certificate.clone(),
-            Some(CHAIN_CERTIFICATE_NOT_YET_VALID.to_string()),
+            None,
             FUTURE_AUTHORITY,
         ),
         (
@@ -592,8 +607,9 @@ async fn a_chain_is_held_to_its_encoding_and_its_members_windows() {
         let detail = describe(&router, &arn).await;
         assert_eq!(
             detail["Status"].as_str(),
-            Some("ISSUED"),
-            "case {case:?}: an accepted chain leaves the certificate issued, got {detail}"
+            Some(STORED_ISSUED),
+            "case {case:?}: every leaf here is inside its own window, so an accepted chain \
+             leaves the certificate issued, got {detail}"
         );
         // The chain decides no fact the record reports: `Issuer` is the authority the
         // LEAF's own DER names, and `NotAfter` the leaf's own bound, whatever the chain

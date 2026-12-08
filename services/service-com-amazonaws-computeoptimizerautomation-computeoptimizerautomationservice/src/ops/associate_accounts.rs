@@ -288,17 +288,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 let associated_at = crate::state::now();
                 for account_id in &requested {
-                    guard.associate_account(account_id, associated_at);
-                    // An association "automatically enables the Automation
-                    // feature" for a member account that had not enabled it, and
-                    // an enrolled account's resources are analysed — which is
+                    // An association is two documented facts about the account,
+                    // each written once in this crate. "If the member account
+                    // has not previously enabled the Automation feature, the
+                    // association process automatically enables it" — the ONE
+                    // write that enabling Automation for an account consists of
+                    // (`crate::state::…::enable_automation`): the enrolled
+                    // status and the account's analysed inventory, which is
                     // what gives the management account "recommended actions
                     // that include associated member accounts"
-                    // (`ListRecommendedActions`) to list, preview and automate.
-                    // Idempotent, so re-associating records nothing again.
-                    if guard.is_enrolled(account_id) {
-                        guard.ensure_recommended_action_inventory(account_id);
-                    }
+                    // (`ListRecommendedActions`) to list, preview and
+                    // automate.
+                    guard.enable_automation(account_id, associated_at);
+                    // And the association's own fact, the `AnyAllowed`
+                    // organization rule mode
+                    // (`crate::state::…::associate_account`).
+                    //
+                    // Both are idempotent and stamp the account only when they
+                    // changed it, so re-associating an account records nothing
+                    // again and moves no timestamp.
+                    guard.associate_account(account_id, associated_at);
                 }
                 guard.record_token(client_token, Self::NAME, &request_fingerprint, None);
             }

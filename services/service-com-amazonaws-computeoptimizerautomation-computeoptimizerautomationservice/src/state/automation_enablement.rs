@@ -21,10 +21,13 @@
 //! the feature off, or an enabled account with nothing to list, preview or
 //! automate.
 //!
-//! The association path reaches the same two facts through
-//! [`super::ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::associate_account`],
-//! which writes that status beside the `AnyAllowed` organization rule mode the
-//! association itself records.
+//! All three paths PERFORM that write and none of them restates it:
+//! `UpdateEnrollmentConfiguration` for the caller's own account,
+//! `PutOrganizationEnrollmentConfiguration` for each eligible member account its
+//! target affects, and `AssociateAccounts` for every account it names, beside
+//! the `AnyAllowed` organization rule mode the association itself records
+//! ([`super::ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::associate_account`])
+//! — so a change to what "enabled" means reaches every one of them.
 
 use super::{
     ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState, ENROLLED_STATUS,

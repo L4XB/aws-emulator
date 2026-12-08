@@ -4076,36 +4076,35 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
             > MAX_ENROLLED_ACCOUNTS
     }
 
-    /// Associate `account_id` with the organization's management account, as
-    /// `AssociateAccounts` documents the association: the account's organization
-    /// rule mode becomes [`ORGANIZATION_RULE_MODE_ANY_ALLOWED`], and an account
-    /// that "has not previously enabled the Automation feature" has it enabled —
-    /// which is [`ENROLLED_STATUS`] — by the association itself.
+    /// Associate `account_id` with the organization's management account, which
+    /// is the fact the association itself records about the account: its
+    /// organization rule mode becomes [`ORGANIZATION_RULE_MODE_ANY_ALLOWED`] —
+    /// `AssociateAccounts`: the member account's "organization rule mode is
+    /// automatically set to \"Any allowed\"" — the mode every reader resolves
+    /// the organization's reach into the account through
+    /// ([`Self::may_initiate_in`]).
+    ///
+    /// The OTHER half of the documented association, that an account which "has
+    /// not previously enabled the Automation feature" has it enabled by the
+    /// association, is not written again here: it is the one write that enabling
+    /// Automation for an account consists of ([`Self::enable_automation`]),
+    /// which the operation performs beside this one, so what "enabled" means
+    /// stays the same fact on every path that enables it.
     ///
     /// Answers whether the stored configuration CHANGED. `at` is stamped as the
     /// account's `lastUpdatedTimestamp` ("The timestamp when the account's
     /// Automation enrollment status was last updated") only when it did, so
-    /// re-associating an account that is already associated and enrolled leaves
-    /// its stored configuration, timestamp included, exactly where it was.
+    /// re-associating an account that is already associated leaves its stored
+    /// configuration, timestamp included, exactly where it was.
     pub fn associate_account(&mut self, account_id: &str, at: ::aws_smithy_types::DateTime) -> bool {
         let enrollment = self.enrollments.entry(account_id.to_string()).or_default();
-        let mut changed = false;
-        if enrollment.status != ENROLLED_STATUS {
-            enrollment.status = ENROLLED_STATUS.to_string();
-            // The reason belongs to the status it explains, and the status this
-            // account now reports was not reached by a failure.
-            enrollment.status_reason = None;
-            changed = true;
+        if enrollment.organization_rule_mode.as_deref() == Some(ORGANIZATION_RULE_MODE_ANY_ALLOWED)
+        {
+            return false;
         }
-        if enrollment.organization_rule_mode.as_deref() != Some(ORGANIZATION_RULE_MODE_ANY_ALLOWED) {
-            enrollment.organization_rule_mode =
-                Some(ORGANIZATION_RULE_MODE_ANY_ALLOWED.to_string());
-            changed = true;
-        }
-        if changed {
-            enrollment.last_updated_timestamp = Some(at);
-        }
-        changed
+        enrollment.organization_rule_mode = Some(ORGANIZATION_RULE_MODE_ANY_ALLOWED.to_string());
+        enrollment.last_updated_timestamp = Some(at);
+        true
     }
 
     /// Set `account_id`'s OWN enrollment status to `status`, as
@@ -4199,9 +4198,9 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     /// Automation, and `ListRecommendedActions`, the two preview lists and
     /// `StartAutomationEvent` all read that output, so an enrolled account has
     /// an inventory to list, preview and automate without any call having
-    /// supplied one. Called from the operations that ENROLL an account — never
-    /// from a read path, so what a reader sees does not depend on who read
-    /// before it.
+    /// supplied one. Called from the one write that enabling Automation for an
+    /// account consists of ([`Self::enable_automation`]) — never from a read
+    /// path, so what a reader sees does not depend on who read before it.
     ///
     /// Idempotent: the inventory of an account is a pure function of its id
     /// ([`recommended_action_inventory`]), and an entry already recorded is left

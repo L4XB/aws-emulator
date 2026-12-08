@@ -1447,9 +1447,23 @@ pub(super) static MINTED_DATA_QUALITY_RESULT_IDS: AtomicU64 = AtomicU64::new(0);
 ///
 /// [`DATA_QUALITY_RESULT_ID_PREFIX`] followed by 32 lowercase hexadecimal characters, i.e.
 /// 128 bits, which is inside the `DataQualityResultIdList` member type's `length 1..255`.
-/// The bits come from [`mint_hex_id`], so two results recorded in the same nanosecond cannot
-/// be given the same id. It is stored on the result, so every later read reports the same
-/// id.
+/// That spelling is the id grammar this service states for its own data quality records —
+/// the KIND of record, then that record's own token, which is how a run id
+/// ([`DATA_QUALITY_RUN_ID_PREFIX`]) and a profile id
+/// ([`crate::state::DATA_QUALITY_PROFILE_ID_PREFIX`]) read in the service's own refusals.
+///
+/// What the CONTRACT holds this value to is the constraints the model puts on the member
+/// that carries it — `HashString`, `length 1..255`, a `@pattern` admitting the printable
+/// characters and the tab, and no prefix, format or other structure
+/// (`smithy_query operation="PublishDataQualityResultV2"`) — and its INVARIANTS: the
+/// characters of any ONE draw are the value of one run and are not part of it.
+///
+/// The bits come from [`mint_hex_id`], so the id is DRAWN per result rather than computed
+/// from what the result carries: two results of identical content are given different ids,
+/// two recorded in the same nanosecond cannot share one, and nothing of the request can be
+/// read out of one. It is stored on the result, so every later read reports the same id and
+/// every operation that takes the id resolves the one record it addresses
+/// (`tests/all/published_result_handle.rs` pins all of it).
 pub fn new_data_quality_result_id() -> String {
     format!(
         "{DATA_QUALITY_RESULT_ID_PREFIX}{}",

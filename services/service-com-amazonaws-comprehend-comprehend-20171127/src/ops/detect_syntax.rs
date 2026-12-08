@@ -167,8 +167,8 @@ const CUE_INFLECTION: f64 = 0.45;
 /// proper-noun evidence.
 const CUE_CAPITALISATION: f64 = 0.4;
 
-/// A capitalised word a NAME lexicon of this service carries: the entity recogniser's
-/// own company, place and given-name lists
+/// A word a NAME lexicon of this service carries: the entity recogniser's own
+/// company, place and given-name lists
 /// (`crate::ops::detect_entities::names_an_entity`).
 ///
 /// What this says that the capital does not: a capital is evidence about the USE of a
@@ -177,7 +177,9 @@ const CUE_CAPITALISATION: f64 = 0.4;
 /// it stands, which is the Universal Dependencies definition of `PROPN`. So it weighs
 /// above the capital alone and below a word class the closed-class lexicon claims the
 /// word for, which keeps a word English's own classes hold (`Mark the box`, `prices
-/// rose`) read as that class even where a name list also carries it.
+/// rose`) read as that class even where a name list also carries it. It is read in
+/// whatever case the document writes the word, with the one restriction the reading
+/// itself needs where the capital is missing (see the cue's own use below).
 const CUE_NAME_LEXICON: f64 = 0.5;
 
 /// A derivational suffix marking a class (`-ness`, `-able`, `-ly`).
@@ -197,7 +199,12 @@ const CUE_OPEN_CLASS: f64 = 0.2;
 /// nothing about its class — and BELOW both an inflection of a lexicon verb
 /// ([`CUE_INFLECTION`]), so a verb form the lexicon derives keeps the verb reading its
 /// own morphology gives it, and a name lexicon ([`CUE_NAME_LEXICON`]), which says the
-/// word NAMES one particular thing. A word class the closed-class or the verb lexicon
+/// word NAMES one particular thing — where a capital speaks for that name reading at all.
+/// A word written with no capital that this class holds is not read as a name: there the
+/// name lexicon is not consulted (see the cue's use in `Tagger::readings`), because the
+/// name lists carry forms English also uses as common nouns and nothing in such a
+/// document tells the two apart.
+/// A word class the closed-class or the verb lexicon
 /// claims outright is stronger still, so a word those hold keeps exactly the readings
 /// they give it.
 ///
@@ -1099,12 +1106,35 @@ impl Tagger {
         {
             readings.support("PROPN", CUE_CAPITALISATION);
         }
-        // A capitalised word a NAME lexicon carries NAMES something, which is what
+        // A word a NAME lexicon carries NAMES one particular thing, which is what
         // `PROPN` is for, wherever in the sentence it stands: at the start of one the
         // capital is the orthography's and says nothing, but the lexicon still does
         // (`Seattle is north of Portland`, `Amazon reported a loss`).
-        if (starts_uppercase(token) || is_acronym(token))
-            && crate::ops::detect_entities::names_an_entity(&lower)
+        //
+        // It says so in whatever CASE the document writes the word, exactly as
+        // English's own common-noun class holds its words in any case: which letters a
+        // writer capitalises is orthography, and a tagger that reads the name lexicon
+        // only off a capital is not consulting it at all in a document written in lower
+        // case, where it reports every name the document holds as the common noun it is
+        // not. What a capital the sentence's own case distinction makes readable does
+        // add is the reading that TELLS the two apart where a name list and English's
+        // own vocabulary carry the same form: the lists of given names and places carry
+        // forms English also uses as closed-class words and as common nouns (`nice`,
+        // `may`, `miles`), and in a capitalised position the capital is what speaks for
+        // the name there. So where the capital says nothing — a document written in
+        // lower case, and a sentence that capitalises every one of its words, which
+        // draws no distinction either (`capitals_are_evidence`) — the lexicon is read
+        // only for a form English's own vocabulary does NOT hold: the precedence
+        // [`CUE_NAME_LEXICON`] already states for the closed-class lexicon, applied to
+        // the common-noun class as well, and to a form written as an English PLURAL,
+        // which names a kind of thing rather than the one thing a name names.
+        let capital_speaks_for_a_name =
+            capitals_are_evidence && (starts_uppercase(token) || is_acronym(token));
+        if crate::ops::detect_entities::names_an_entity(&lower)
+            && (capital_speaks_for_a_name
+                || !(readings.claimed
+                    || self.common_nouns.contains(lower.as_str())
+                    || reads_as_plural(&lower)))
         {
             readings.support("PROPN", CUE_NAME_LEXICON);
         }

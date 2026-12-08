@@ -61,11 +61,14 @@ pub(crate) const DATA_TYPES: [&str; 4] = ["boolean", "float", "integer", "string
 /// count ("Default Value: -1 (autosized)") and `host_cache_size` is autosized the same way
 /// ("Default Value: -1 (signifies autosizing)"), while the transaction completion type and the
 /// MyISAM concurrent-insert mode are settled by the engine's own build with no value pinned by
-/// the managed service, so the published list states none for them either. Every other
+/// the managed service, so the published list states none for them either; the Aurora MySQL
+/// cluster-level ceiling on outstanding Fast Online DDL operations is published with no default
+/// of its own in the same way. Every other
 /// published parameter must report the value its engine runs with — or, where the managed
 /// service supplies that value, the value it supplies ([`SERVICE_SUPPLIED_PARAMETERS`]); these
 /// are the NAMED exceptions, not a licence to omit one.
-pub(crate) const NO_PUBLISHED_VALUE: [&str; 6] = [
+pub(crate) const NO_PUBLISHED_VALUE: [&str; 7] = [
+    "aurora_max_alter_table_log_entries",
     "auto_increment_increment",
     "auto_increment_offset",
     "back_log",
@@ -116,10 +119,17 @@ pub(crate) fn published_source(name: &str) -> &'static str {
 /// Source: recorded behaviour of the MySQL families' published defaults — the 5.7-line list
 /// carries no entry for the server's on-disk temporary-table choice, for the address the
 /// server listens on, or for the roles the later line activates on login, while the 8.0-line
-/// list carries all three and names no engine version for any of them. `pub(crate)` for the
+/// list carries all three and names no engine version for any of them; the 5.7-line CLUSTER
+/// list likewise carries neither of the two temporary-object entries the 8.0-line list
+/// carries. `pub(crate)` for the
 /// sibling suites that compare two lines of one engine.
-pub(crate) const PUBLISHED_FROM_THE_LATER_LINE: [&str; 3] =
-    ["activate_all_roles_on_login", "big_tables", "bind_address"];
+pub(crate) const PUBLISHED_FROM_THE_LATER_LINE: [&str; 5] = [
+    "activate_all_roles_on_login",
+    "aurora_tmpdir_upgrade",
+    "aurora_tmptable_enable_per_table_limit",
+    "big_tables",
+    "bind_address",
+];
 
 /// The parameters the engine bounds by NOTHING it publishes, and which therefore report no
 /// `AllowedValues` at all: `basedir` is a path the managed service owns, so there is no

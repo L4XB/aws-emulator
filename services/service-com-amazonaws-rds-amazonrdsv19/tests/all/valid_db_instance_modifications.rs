@@ -267,11 +267,6 @@ struct Row {
     /// (DLV)" section of the Amazon RDS User Guide), which no row's DEFAULT storage type is —
     /// `dedicated_log_volume_support.rs` is the table over the types themselves.
     dedicated_log_volume: bool,
-    /// Whether `DescribeOrderableDBInstanceOptions` publishes this class for this engine:
-    /// a class outside the published family table is still a class an instance can run,
-    /// and is reported from its name, so there is no orderable option to cross-check it
-    /// against.
-    published_class: bool,
 }
 
 /// The instances this suite reports on, and the bounds the PUBLISHED storage table gives
@@ -297,7 +292,6 @@ const ROWS: &[Row] = &[
         max_storage_size: Some(65_536),
         processor_features: false,
         dedicated_log_volume: false,
-        published_class: true,
     },
     Row {
         engine: "postgres",
@@ -307,20 +301,19 @@ const ROWS: &[Row] = &[
         max_storage_size: Some(65_536),
         processor_features: false,
         dedicated_log_volume: false,
-        published_class: true,
     },
     Row {
         engine: "mariadb",
         // A class of a published family in a size that family's published row does NOT
         // carry: still a DB instance class (`CreateDBInstance` admits every value of the
-        // published form), reported as a standard class with no configurable processor.
+        // published form, and the option report offers every class a request NAMES),
+        // reported as a standard class with no configurable processor.
         class: "db.m5.24xlarge",
         storage_types: &["gp2", "gp3", "io1", "io2"],
         storage_type: "gp2",
         max_storage_size: Some(65_536),
         processor_features: false,
         dedicated_log_volume: false,
-        published_class: false,
     },
     Row {
         engine: "oracle-se2",
@@ -330,7 +323,6 @@ const ROWS: &[Row] = &[
         max_storage_size: Some(65_536),
         processor_features: true,
         dedicated_log_volume: false,
-        published_class: true,
     },
     Row {
         engine: "sqlserver-ee",
@@ -341,7 +333,6 @@ const ROWS: &[Row] = &[
         max_storage_size: Some(16_384),
         processor_features: true,
         dedicated_log_volume: false,
-        published_class: true,
     },
     Row {
         engine: "sqlserver-ex",
@@ -351,7 +342,6 @@ const ROWS: &[Row] = &[
         max_storage_size: Some(16_384),
         processor_features: false,
         dedicated_log_volume: false,
-        published_class: true,
     },
     Row {
         engine: "db2-se",
@@ -362,7 +352,6 @@ const ROWS: &[Row] = &[
         max_storage_size: Some(64_000),
         processor_features: false,
         dedicated_log_volume: false,
-        published_class: true,
     },
     Row {
         engine: "aurora-mysql",
@@ -372,7 +361,6 @@ const ROWS: &[Row] = &[
         max_storage_size: None,
         processor_features: false,
         dedicated_log_volume: false,
-        published_class: true,
     },
     Row {
         engine: "docdb",
@@ -382,7 +370,6 @@ const ROWS: &[Row] = &[
         max_storage_size: None,
         processor_features: false,
         dedicated_log_volume: false,
-        published_class: true,
     },
     Row {
         engine: "neptune",
@@ -392,7 +379,6 @@ const ROWS: &[Row] = &[
         max_storage_size: None,
         processor_features: false,
         dedicated_log_volume: false,
-        published_class: true,
     },
 ];
 
@@ -430,17 +416,6 @@ async fn the_reported_bounds_are_the_orderable_options_of_the_instances_engine_a
         let case = format!("{} on {}", row.engine, row.class);
         let report = describe(&router, &case, &identifier(index)).await;
         let orderable = orderable_storage(&router, &case, row.engine, row.class).await;
-        if !row.published_class {
-            // The cross-check holds only where there IS an orderable option: a class the
-            // published family table does not carry is offered by no option, and the
-            // table test above pins what this report says about it.
-            assert!(
-                orderable.is_empty(),
-                "case {case:?}: this class is marked unpublished but orderable options \
-                 report it: {orderable:?}"
-            );
-            continue;
-        }
 
         let reported_types: BTreeSet<&String> = report.storage.keys().collect();
         let orderable_types: BTreeSet<&String> = orderable.keys().collect();

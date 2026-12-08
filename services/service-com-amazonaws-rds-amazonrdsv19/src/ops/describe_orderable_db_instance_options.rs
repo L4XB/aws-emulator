@@ -18,10 +18,17 @@
 //! The engine catalogue is a SAMPLE of the real service's live version list for the engines
 //! whose releases are the upstream engines' own, so a request that names a release the
 //! catalogue carries no row for is answered for the release LINE it belongs to rather than
-//! with an empty report, where that line's releases are written as plain release numbers; the
-//! engines of the sibling control planes this door serves, whose version list the service
-//! itself defines and this emulator carries whole, keep the empty report (see
+//! with an empty report, whenever the value is written the way that line writes its own
+//! releases; the engines of the sibling control planes this door serves, whose version list
+//! the service itself defines and this emulator carries whole, keep the empty report (see
 //! `described_versions`).
+//!
+//! The DB instance class tables are a SAMPLE in the same way: which class names AWS offers is
+//! a per-region, per-engine matrix that moves with every instance-type launch, so a request
+//! whose `DBInstanceClass` NAMES a class those tables carry no row for is answered for that
+//! class — profiled from the published `db.<family>.<size>` naming — rather than with an empty
+//! report, narrowed for the engines whose instances are CLUSTER members to the instance
+//! families their own control plane publishes (see `described_classes`).
 //!
 //! An option is reference data, not caller state, with one request-derived member: an
 //! option's `AvailabilityZones` are the zones of the region the request is signed for,
@@ -229,16 +236,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The versions this report describes options for, which is where the request's
         // `EngineVersion` filter is applied ([`described_versions`]).
         for version in described_versions(&input.engine, input.engine_version.as_deref()) {
-            for class in instance_classes(version.engine) {
-                // "A filter to include only the available options for the specified DB
-                // instance class."
-                if input
-                    .db_instance_class
-                    .as_ref()
-                    .is_some_and(|wanted| !class.name.eq_ignore_ascii_case(wanted))
-                {
-                    continue;
-                }
+            // The classes this report describes options in, which is where the request's
+            // `DBInstanceClass` filter — "a filter to include only the available options for
+            // the specified DB instance class" — is applied ([`described_classes`]).
+            for class in described_classes(version.engine, input.db_instance_class.as_deref()) {
                 for license_model in license_models(version.engine) {
                     // "A filter to include only the available options for the specified
                     // license model."
@@ -328,8 +329,8 @@ struct DescribedVersion {
 ///   version of it and selects nothing;
 /// * a version of a line the engine DOES publish that the catalogue carries no row for — that
 ///   version, with the profile of the latest available release of its line, for an engine whose
-///   version list this emulator SAMPLES and a line whose releases are written as plain release
-///   numbers ([`is_a_plain_release_number`]). The engine-version catalogue is explicitly a
+///   version list this emulator SAMPLES, the value being written the way that line writes its
+///   own releases ([`release_form`]). The engine-version catalogue is explicitly a
 ///   sample of the real service's live list for the engines whose releases are the upstream
 ///   engines' own (see `crate::state::check_engine_version_form`, which is why nothing else in
 ///   this service refuses a version for being outside it), so a minor release inside a
@@ -392,20 +393,19 @@ fn described_versions(engine: &str, requested: Option<&str>) -> Vec<DescribedVer
         return Vec::new();
     }
     // Naming only the major version is no version at all for this EXACT filter; a value that
-    // is not an engine version, one of a sibling control plane's engines, and one written as
-    // anything but a plain release number are no release of a published line either.
+    // is not an engine version, and one of a sibling control plane's engines, are no release of
+    // a published line either.
     if crate::state::check_engine_version_form(wanted).is_err()
         || serves_another_control_plane(engine)
-        || !is_a_plain_release_number(wanted)
     {
         return Vec::new();
     }
-    // A release INSIDE a published line that this sampled catalogue carries no row for, where
-    // that line's own releases are written as plain release numbers too.
+    // A release INSIDE a published line that this sampled catalogue carries no row for, written
+    // the way that line writes its own releases ([`release_form`]).
     available()
         .rfind(|entry| {
             release_is_in_line(wanted, entry.major_engine_version)
-                && is_a_plain_release_number(entry.engine_version)
+                && release_form(entry.engine_version) == release_form(wanted)
         })
         .map(|line| DescribedVersion {
             engine: line.engine,
@@ -416,23 +416,91 @@ fn described_versions(engine: &str, requested: Option<&str>) -> Vec<DescribedVer
         .collect()
 }
 
-/// Whether `version` is written as a PLAIN release number: dot-separated numbers and nothing
-/// else.
+/// The DB instance classes this report describes options in, which is where `DBInstanceClass`
+/// — "a filter to include only the available options for the specified DB instance class" — is
+/// applied.
+///
+/// With no filter the classes are the ones this service's family tables publish for the engine
+/// ([`instance_classes`]): a report of every orderable combination can only enumerate the
+/// sample it holds.
+///
+/// A filter NAMES one class, and that is a question about that class rather than a request to
+/// enumerate anything, so it is answered for every class the engine can be ordered in — not
+/// only for the ones the sample tables:
+///
+/// * a class the engine's family table carries — that row's profile;
+/// * a class the table carries no row for that is written the published `db.<family>.<size>`
+///   way (`crate::state::check_db_instance_class`) — the class profiled from its NAME
+///   ([`instance_class_profile`]). Which class names exist is AWS's per-region, per-engine
+///   matrix, which moves with every instance-type launch and which this service holds an
+///   explicitly PARTIAL subset of, so answering a named class with an empty report would tell
+///   a caller sizing an instance that a class the engine really offers can be ordered in no
+///   combination at all — which is what every pre-flight check reads this report for. The
+///   class's own hardware is read off the published naming the same way everything else in
+///   this service reads it, so no capability is invented for it;
+/// * for an engine whose instances are CLUSTER members, nothing beyond its own rows. Each of
+///   those control planes publishes the classes a cluster member can be ordered in as a list
+///   of lines WITH the sizes of each ([`CLUSTER_FAMILIES`], [`DOCUMENT_FAMILIES`],
+///   [`GRAPH_FAMILIES`]), and this emulator carries that list whole, so a class outside it is
+///   one that engine cannot run rather than one this sample happens not to table.
+///
+/// The serverless capacity class is not a family-and-size class at all: it is published as an
+/// option of the engines that offer serverless capacity ([`publishes_serverless_capacity`]),
+/// which the table lookup answers, and it names no class of any other engine. A value that is
+/// no DB instance class at all names no class of any engine, so it describes nothing wherever
+/// it is named.
+fn described_classes(engine: &str, requested: Option<&str>) -> Vec<InstanceClass> {
+    let published = instance_classes(engine);
+    let Some(wanted) = requested else {
+        return published;
+    };
+    if let Some(tabled) = published
+        .into_iter()
+        .find(|class| class.name.eq_ignore_ascii_case(wanted))
+    {
+        return vec![tabled];
+    }
+    if is_cluster_engine(engine)
+        || wanted.eq_ignore_ascii_case(SERVERLESS_CLASS)
+        || crate::state::check_db_instance_class(wanted).is_err()
+    {
+        return Vec::new();
+    }
+    vec![instance_class_profile(engine, wanted)]
+}
+
+
+/// (`8.4.9` and `8.4.11`; `15.00.4382.1.v1` and `15.00.4430.2.v1`;
+/// `8.0.mysql_aurora.3.08.0` and `8.0.mysql_aurora.3.10.3`).
 ///
 /// It is what decides whether a version outside this sampled catalogue can be a release of a
-/// published line at all. A line whose releases carry a lettered qualifier publishes the FORM
-/// of its releases as surely as it publishes the releases themselves — Aurora MySQL writes the
-/// Aurora release into the string (`8.0.mysql_aurora.3.08.0`), Microsoft SQL Server its build
-/// and revision (`15.00.4382.1.v1`), and an Amazon RDS Extended Support build the day it was
-/// cut (`11.22-rds.20241121`) — so a bare number is no release of such a line, however well it
-/// matches the line's leading digits, and the report describes nothing for it. Where a line's
-/// releases ARE plain numbers (`8.4.3`, `13.16`), a number inside the line is a release the
-/// engine may well have and this sample simply does not carry.
-fn is_a_plain_release_number(version: &str) -> bool {
-    !version.is_empty()
-        && version
-            .split('.')
-            .all(|component| !component.is_empty() && component.bytes().all(|c| c.is_ascii_digit()))
+/// published line at all. A line publishes the FORM of its releases as surely as it publishes
+/// the releases themselves — Aurora MySQL writes the Aurora release into the string, Microsoft
+/// SQL Server its build and revision, an Amazon RDS Extended Support build the day it was cut
+/// (`11.22-rds.20241121`) and Oracle its patch set (`19.0.0.0.ru-2024-10.rur-2024-10.r1`) —
+/// so a value written the way a line writes its releases is a release that line may well have
+/// and this sample simply does not carry, while one written any other way is no release of it,
+/// however well it matches the line's leading digits: a bare `15.00.997` names no Microsoft
+/// SQL Server build.
+///
+/// Comparing forms rather than naming one accepted spelling is what keeps this report from
+/// denying, in the real service's name, a release of a published line that this sample happens
+/// not to carry — which every caller sizing an instance reads it for.
+fn release_form(version: &str) -> String {
+    let mut form = String::with_capacity(version.len());
+    let mut in_digits = false;
+    for character in version.chars() {
+        if character.is_ascii_digit() {
+            if !in_digits {
+                form.push('#');
+            }
+            in_digits = true;
+            continue;
+        }
+        in_digits = false;
+        form.extend(character.to_lowercase());
+    }
+    form
 }
 
 /// The lowest and highest `MaxRecords` THIS operation documents: "Default: 100

@@ -549,13 +549,46 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "IAM role ARN used to load data from AWS S3",
     ),
     parameter(
-        "aurora_parallel_query",
+        // How the engine logs a password: the published record states the domain in its own
+        // sentence, which is what the API reports byte for byte, and names the release of the
+        // 5.7-compatible line that added the setting.
+        "aurora_mask_password_hashes_type",
         crate::state::APPLY_TYPE_DYNAMIC,
         "boolean",
         "0,1",
-        "0",
+        "1",
+        true,
+        "5.7.mysql_aurora.2.11.0",
+        "Mask MySQL password hashes in GENERAL, SLOW and Audit logs. Allowed values are 0 and \
+         1 (default).",
+    ),
+    parameter(
+        // The ceiling on the engine's outstanding Fast Online DDL operations, bounded by no
+        // published domain and given no default by the engine, so both columns are empty and
+        // both members are reported absent
+        // (`crate::state::engine_default_parameter_to_wire`).
+        "aurora_max_alter_table_log_entries",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "integer",
+        "",
+        "",
         true,
         "",
+        "RDS ability to limit the number of maximum outstanding Fast Online DDL. Set 0 to \
+         disable FOD. Does not apply to tables which are already altered via FOD.",
+    ),
+    parameter(
+        // Parallel query is turned on by NAMING a state rather than by a flag: the published
+        // record states the two states the switch takes and the engine's own default of them,
+        // and names the release of the 5.7-compatible line that published the switch in that
+        // form.
+        "aurora_parallel_query",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "string",
+        "ON,OFF",
+        "OFF",
+        true,
+        "5.7.mysql_aurora.2.09.0",
         "Turns on parallel query for the DB cluster.",
     ),
     parameter(
@@ -569,6 +602,12 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "IAM role ARN used to select into AWS S3",
     ),
     parameter(
+        // The temporary directory the engine places its temporary objects in, a cluster-level
+        // row the published list of a family of the engine's 8.0 release line carries and the
+        // lists of the earlier lines do not, which is a bound on the published CATALOG rather
+        // than a release the entry names
+        // (`super::describe_engine_default_parameters::CATALOG_PUBLISHED_FROM`): the published
+        // record states no `MinimumEngineVersion` for it, so none is reported.
         "aurora_tmpdir_upgrade",
         crate::state::APPLY_TYPE_STATIC,
         "boolean",
@@ -582,7 +621,10 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
     parameter(
         // Whether the engine bounds the size of ONE temporary table rather than the storage
         // the cluster gives all of them together; one of the cluster-level rows of the Aurora
-        // MySQL parameter tables this catalog's own docs name as its source.
+        // MySQL parameter tables this catalog's own docs name as its source. The temporary
+        // table storage the limit is over is the 8.0 server's, so the published list of a
+        // family of that release line carries the entry and the earlier lines' lists do not,
+        // as for the temporary directory above.
         "aurora_tmptable_enable_per_table_limit",
         crate::state::APPLY_TYPE_DYNAMIC,
         "boolean",

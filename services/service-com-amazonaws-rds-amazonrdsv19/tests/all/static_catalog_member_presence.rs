@@ -259,10 +259,10 @@ const HEAD_5_7: [&str; PAGE] = [
     "aurora_fwd_master_idle_timeout",
     "aurora_fwd_master_max_connections_pct",
     "aurora_load_from_s3_role",
+    "aurora_mask_password_hashes_type",
+    "aurora_max_alter_table_log_entries",
     "aurora_parallel_query",
     "aurora_select_into_s3_role",
-    "aurora_tmpdir_upgrade",
-    "aurora_tmptable_enable_per_table_limit",
     "auto_increment_increment",
     "auto_increment_offset",
     "autocommit",
@@ -290,12 +290,12 @@ const HEAD_8_0: [&str; PAGE] = [
     "aurora_fwd_writer_idle_timeout",
     "aurora_fwd_writer_max_connections_pct",
     "aurora_load_from_s3_role",
+    "aurora_mask_password_hashes_type",
+    "aurora_max_alter_table_log_entries",
     "aurora_parallel_query",
     "aurora_select_into_s3_role",
     "aurora_tmpdir_upgrade",
     "aurora_tmptable_enable_per_table_limit",
-    "auto_increment_increment",
-    "auto_increment_offset",
 ];
 
 /// The cluster parameters whose value the managed SERVICE supplies rather than the engine's

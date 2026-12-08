@@ -11,14 +11,14 @@
 //! the emulator answers with, so a handler that computed nothing could not pass them.
 //!
 //! The rule under test: an operation that acts on a relationship the Region of the call holds
-//! resolves that relationship alone, so every request that names none of it is refused the
-//! one state the relationship's absence is. For this stop that is
+//! resolves the resource its request NAMES first and that relationship second, so a request
+//! whose `SourceDBInstanceArn` names an instance that exists but no replication into this
+//! Region is refused the one state the relationship's absence is:
 //! `InvalidDBInstanceStateFault`, awsQuery code `InvalidDBInstanceState`, HTTP 400, worded
 //! from the ARN the request carried, whether the replication was never enabled, has already
-//! been stopped, runs into another Region, or names an instance no Region holds — the START
-//! leg's `DBInstanceNotFoundFault` (awsQuery code `DBInstanceNotFound`, HTTP 404) belongs to
-//! the leg that has to read the source instance's properties, so one and the same
-//! unresolvable ARN earns a DIFFERENT answer from each leg.
+//! been stopped, or runs into another Region — while an ARN naming no DB instance at all is
+//! refused `DBInstanceNotFoundFault` (awsQuery code `DBInstanceNotFound`, HTTP 404) by this
+//! leg exactly as by the START leg, both legs resolving the source the same way.
 //!
 //! The table below spans what the rule generalises over: an instance that exists and never
 //! replicated, a replication already stopped, a replication in force into ANOTHER Region, the
@@ -45,7 +45,7 @@ const ACCOUNT: &str = "000000000000";
 /// code this operation answers when the Region of the call holds no replication to stop.
 const INVALID_STATE: &str = "InvalidDBInstanceState";
 
-/// The `awsQueryError` code of `DBInstanceNotFoundFault`, which the START leg answers for a
+/// The `awsQueryError` code of `DBInstanceNotFoundFault`, which either leg answers for a
 /// source instance it cannot resolve.
 const NOT_FOUND: &str = "DBInstanceNotFound";
 
@@ -173,14 +173,13 @@ async fn a_stop_with_no_replication_into_this_region_is_refused_invalid_state() 
     );
 }
 
-/// RULE: the two legs of backup replication resolve different things — the START leg the
-/// source DB instance whose properties it must replicate, the STOP leg only the replication
-/// the Region of the call holds — so one and the same ARN naming an instance that does not
-/// exist earns a different answer from each: 404 `DBInstanceNotFound` with the
-/// Region-qualified sentence from the start, 400 `InvalidDBInstanceState` naming the ARN whole
-/// from the stop.
+/// RULE: both legs of backup replication resolve the DB instance their `SourceDBInstanceArn`
+/// names before anything else — the START leg to read the properties it must replicate, the
+/// STOP leg before the replication the Region of the call holds — so one and the same ARN
+/// naming an instance that does not exist earns the same answer from each: 404
+/// `DBInstanceNotFound` with the Region-qualified sentence.
 #[tokio::test]
-async fn the_two_legs_refuse_an_unresolvable_source_arn_differently() {
+async fn both_legs_refuse_an_unresolvable_source_arn_as_not_found() {
     let router = emulator();
     let destination = "us-east-1";
     // The rows differ in the Region the ARN points at and in the identifier it carries, which
@@ -208,14 +207,13 @@ async fn the_two_legs_refuse_an_unresolvable_source_arn_differently() {
         let refused_stop = expect_error(
             case,
             stop_replication(&router, destination, &arn).await,
-            400,
-            INVALID_STATE,
+            404,
+            NOT_FOUND,
         );
         assert_eq!(
             text(&refused_stop, "Message"),
-            not_replicating_here(&arn),
-            "case {case:?}: the stop resolves only this Region's replication, got \
-             {refused_stop}"
+            expected,
+            "case {case:?}: the stop resolves the same source instance, got {refused_stop}"
         );
     }
 }

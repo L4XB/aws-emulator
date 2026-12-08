@@ -11,13 +11,18 @@
 //! emulator's engine-version catalogue is a sample of the real service's live version list,
 //! never a claim about which releases exist, so a release INSIDE a major version line that
 //! catalogue publishes is described with that line's options even where the catalogue carries
-//! no row for it — where that line's own releases are written as plain release numbers. What
-//! is not described is a release of a line the engine does not publish, a plain number against
-//! a line whose releases carry a qualifier (an Aurora release, a SQL Server build, an Extended
-//! Support build), the name of a LINE on its own (the member is an exact filter), a release the
-//! catalogue reports as deprecated, a value that is not an engine version at all, and a release
-//! outside the version list of an engine whose list the SERVICE defines and this emulator
-//! carries whole — the engines of the sibling control planes this one front door serves.
+//! no row for it — whenever the value is written the way that line writes its own releases,
+//! whatever that form is: a plain release number for a line that publishes plain numbers, and
+//! the line's own qualified form (an Aurora release, a SQL Server build, an Extended Support
+//! build) for a line that publishes those — and a line that publishes several forms admits a
+//! release written in any of them. What is not described is a release of a line the
+//! engine does not publish, a value written in a form NO release of the line is written in (a
+//! bare number against a line whose every release carries a qualifier), the name of a LINE on
+//! its own (the
+//! member is an exact filter), a release the catalogue reports as deprecated, a value that is
+//! not an engine version at all, and a release outside the version list of an engine whose
+//! list the SERVICE defines and this emulator carries whole — the engines of the sibling
+//! control planes this one front door serves.
 //!
 //! The rules are stated over TABLES: the engines are rows (cluster-storage and
 //! per-instance-storage engines, three licence families and two version-string forms), the
@@ -113,22 +118,49 @@ fn release_outside_the_catalogue(major: &str) -> String {
     format!("{major}.997")
 }
 
-/// Whether `version` is written as a PLAIN release number — dot-separated numbers and nothing
-/// else — which is the form a release of a line must be written in to be a release of that
-/// line at all.
+/// The FORM a release is written in: its digit runs read as one placeholder each, so two
+/// releases of one line that differ only in their numbers have the same form.
 ///
-/// A line whose releases carry a lettered qualifier publishes the FORM of its releases as
-/// surely as it publishes the releases themselves: Aurora MySQL writes the Aurora release into
-/// the string (`8.0.mysql_aurora.3.08.0`), Microsoft SQL Server its build and revision
-/// (`15.00.4382.1.v1`) and an Amazon RDS Extended Support build the day it was cut
-/// (`11.22-rds.20241121`), so a bare number is no release of such a line however well it
-/// matches its leading digits.
-fn is_a_plain_release_number(version: &str) -> bool {
-    !version.is_empty()
-        && version
-            .split('.')
-            .all(|component| !component.is_empty() && component.bytes().all(|c| c.is_ascii_digit()))
+/// A line publishes the form of its releases as surely as it publishes the releases
+/// themselves — `8.4.9` beside `8.4.11`, `15.00.4382.1.v1` beside `15.00.4430.2.v1`,
+/// `8.0.mysql_aurora.3.08.0` beside `8.0.mysql_aurora.3.10.3` — so a value written that way is
+/// a release that line may well have and this sample does not carry, and one written any other
+/// way is no release of it: a bare `15.00.997` names no Microsoft SQL Server build.
+fn release_form(version: &str) -> String {
+    let mut form = String::new();
+    let mut in_digits = false;
+    for character in version.chars() {
+        if character.is_ascii_digit() {
+            if !in_digits {
+                form.push('#');
+            }
+            in_digits = true;
+            continue;
+        }
+        in_digits = false;
+        form.extend(character.to_lowercase());
+    }
+    form
 }
+
+/// A release of the line `major` written the way `published` — a release the catalogue DOES
+/// carry for that line — is written: the first run of digits past the line's own prefix is
+/// replaced by a number past any release this service publishes, so the probe keeps the line's
+/// form while naming a release the catalogue carries no row for.
+fn release_in_the_lines_own_form(major: &str, published: &str) -> String {
+    let tail = &published[major.len()..];
+    let head: String = tail.chars().take_while(|c| !c.is_ascii_digit()).collect();
+    let rest = &tail[head.len()..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    format!(
+        "{major}{head}{PROBE_RELEASE_NUMBER}{}",
+        &rest[digits.len()..]
+    )
+}
+
+/// The release number every probe above carries: past the releases any engine of this service
+/// publishes, so a probe names no release the catalogue has a row for.
+const PROBE_RELEASE_NUMBER: &str = "9997";
 
 /// The `MinStorageSize` / `MaxStorageSize`, in GiB, a DB instance whose storage is ordered
 /// with it reports for `storage_type`.
@@ -239,7 +271,15 @@ async fn a_release_inside_a_published_line_is_offered_that_lines_options() {
             .map(|version| version.major_engine_version.clone())
             .collect();
         for line in lines {
-            let probe = release_outside_the_catalogue(&line);
+            // The release the line's capabilities are read from: the last one the catalogue
+            // publishes for the line, whose own spelling is the form the line writes its
+            // releases in.
+            let release = published
+                .iter()
+                .rfind(|version| version.major_engine_version == line)
+                .map(|version| version.engine_version.clone())
+                .expect("the line was read from the published versions");
+            let probe = release_in_the_lines_own_form(&line, &release);
             assert!(
                 !published
                     .iter()
@@ -247,30 +287,14 @@ async fn a_release_inside_a_published_line_is_offered_that_lines_options() {
                 "case {engine:?} {line:?}: the probe {probe:?} must be a release the \
                  catalogue carries no row for"
             );
-            // The release the line's capabilities are read from: the last one the catalogue
-            // publishes for the line that is written as a plain release number. A line that
-            // writes an Aurora release, a SQL Server build or an Extended Support build into
-            // its version strings publishes no release a bare number names, so the probe is
-            // no release of it and describes nothing.
-            let plain_release = published
-                .iter()
-                .rfind(|version| {
-                    version.major_engine_version == line
-                        && is_a_plain_release_number(&version.engine_version)
-                })
-                .map(|version| version.engine_version.clone());
+            assert_eq!(
+                release_form(&probe),
+                release_form(&release),
+                "case {engine:?} {line:?}: the probe must be written the way {release:?} is"
+            );
 
-            let case = format!("{engine} {probe} (line {line}, plain release {plain_release:?})");
+            let case = format!("{engine} {probe} (line {line}, released as {release})");
             let offered = options_for_version(&router, &case, engine, &probe).await;
-            let Some(release) = plain_release else {
-                assert!(
-                    offered.is_empty(),
-                    "case {case:?}: a plain number is no release of a line whose releases \
-                     all carry a qualifier, so it must be offered nothing, got {} options",
-                    offered.len()
-                );
-                continue;
-            };
             assert!(
                 !offered.is_empty(),
                 "case {case:?}: a release of a line this engine publishes must be offered \
@@ -320,6 +344,27 @@ async fn a_release_inside_a_published_line_is_offered_that_lines_options() {
                      published release {release:?} reports"
                 );
             }
+
+            // The other side of the rule: a value written in a form NO release of this line is
+            // written in is no release of it, however well it matches the line's leading
+            // digits — a bare number against a line whose every release carries a qualifier.
+            let outside_the_form = release_outside_the_catalogue(&line);
+            let forms: BTreeSet<String> = published
+                .iter()
+                .filter(|version| version.major_engine_version == line)
+                .map(|version| release_form(&version.engine_version))
+                .collect();
+            if forms.contains(&release_form(&outside_the_form)) {
+                continue;
+            }
+            let case = format!("{engine} {outside_the_form} (no release of {line} is written so)");
+            let offered = options_for_version(&router, &case, engine, &outside_the_form).await;
+            assert!(
+                offered.is_empty(),
+                "case {case:?}: a value written in a form this line's releases are not must \
+                 be offered nothing, got {} options",
+                offered.len()
+            );
         }
     }
 }

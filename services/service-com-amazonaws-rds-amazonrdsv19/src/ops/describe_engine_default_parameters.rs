@@ -659,9 +659,17 @@ const REMOVED_PARAMETERS: &[(ParameterVocabulary, &str, &str)] = &[
 /// Source: recorded behaviour of the MySQL-compatible families' published defaults, whose 5.7
 /// line's list carries no entry for the server's on-disk temporary-table choice, for the
 /// address the server listens on, or for the roles the 8.0 line activates on login, while the
-/// 8.0 line's list carries all three (and names no engine version for any of them).
+/// 8.0 line's list carries all three (and names no engine version for any of them) — and whose
+/// CLUSTER-level 5.7 list likewise carries neither of the two temporary-object entries the 8.0
+/// line's list carries.
 const CATALOG_PUBLISHED_FROM: &[(ParameterVocabulary, &str, &str)] = &[
     (ParameterVocabulary::MysqlCompatible, "activate_all_roles_on_login", "8.0"),
+    (ParameterVocabulary::MysqlCompatible, "aurora_tmpdir_upgrade", "8.0"),
+    (
+        ParameterVocabulary::MysqlCompatible,
+        "aurora_tmptable_enable_per_table_limit",
+        "8.0",
+    ),
     (ParameterVocabulary::MysqlCompatible, "big_tables", "8.0"),
     (ParameterVocabulary::MysqlCompatible, "bind_address", "8.0"),
 ];

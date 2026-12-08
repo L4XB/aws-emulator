@@ -86,6 +86,20 @@ fn names(parameters: &[Reported]) -> Vec<String> {
     parameters.iter().map(|p| p.name.clone()).collect()
 }
 
+/// Whether the cluster parameter `name` is one no published domain bounds, and which
+/// therefore reports no `AllowedValues` at all: the `aurora_`/`aws_default_` role parameters
+/// below, whose value is an IAM role ARN, and the entries of
+/// [`NO_PUBLISHED_DOMAIN`]. An empty member would say the cluster admits only the empty value.
+fn names_no_published_domain(name: &str) -> bool {
+    names_an_iam_role(name) || NO_PUBLISHED_DOMAIN.contains(&name)
+}
+
+/// The cluster entries the published list bounds by NOTHING although their value is no role
+/// ARN: the Aurora MySQL ceiling on outstanding Fast Online DDL operations, which the list
+/// publishes with neither a range nor a default of its own. The NAMED exceptions, not a licence
+/// to omit a domain.
+const NO_PUBLISHED_DOMAIN: [&str; 1] = ["aurora_max_alter_table_log_entries"];
+
 /// Whether the cluster parameter `name` is one whose value is an IAM ROLE ARN — the
 /// `aurora_`/`aws_default_` parameters a cluster's Amazon S3 and machine-learning
 /// integrations are configured through.
@@ -239,9 +253,9 @@ async fn every_published_cluster_family_reports_its_engines_cluster_defaults() {
                     .allowed_values
                     .as_ref()
                     .is_some_and(|values| !values.is_empty()),
-                !names_an_iam_role(name),
-                "case {case:?}: {name} must report the values it admits unless its value is an \
-                 IAM role ARN, which no published domain bounds, got {:?}",
+                !names_no_published_domain(name),
+                "case {case:?}: {name} must report the values it admits unless the published \
+                 list bounds it by nothing, got {:?}",
                 parameter.allowed_values
             );
             assert!(

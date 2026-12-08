@@ -441,6 +441,8 @@ const MYSQL_SETTINGS: &[&str] = &[
     "aurora_fwd_writer_max_connections_pct",
     "aurora_lab_mode",
     "aurora_load_from_s3_role",
+    "aurora_mask_password_hashes_type",
+    "aurora_max_alter_table_log_entries",
     "aurora_parallel_query",
     "aurora_select_into_s3_role",
     "aurora_tmpdir_upgrade",

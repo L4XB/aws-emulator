@@ -36,8 +36,9 @@
 //! What this module does instead is narrower than a shell by construction, and it is not an
 //! implementation of the shell LANGUAGE: it PERFORMS a fixed catalog of utilities
 //! ([`BUILT_IN_COMMANDS`], [`FILE_COMMANDS`], the utilities that allocate and move BYTES in the
-//! container's filesystem ([`super::container_byte_copy`]) and the text filters of
-//! [`::service_common::posix_shell_text_filters`]) over the real grammar's tree, and every
+//! container's filesystem ([`super::container_byte_copy`]), the text filters of
+//! [`::service_common::posix_shell_text_filters`] and the `awk` language of
+//! [`::service_common::posix_shell_awk`]) over the real grammar's tree, and every
 //! other command, and every command FORM and expansion it does not perform, fails closed with
 //! the status a shell answers for a command it cannot run ([`EXIT_COMMAND_NOT_FOUND`]). There
 //! is therefore no language subset to keep in step with a specification: a command either
@@ -85,7 +86,8 @@
 //!   `cat`, `ls`, `mkdir`, `touch`, `rm`, `sync`, the `test` questions about a file, the
 //!   reading of a redirection node and the reading of the text a here-document or here-string
 //!   carries ([`::service_common::posix_shell_files`]);
-//! * the TEXT FILTERS ([`::service_common::posix_shell_text_filters`]);
+//! * the TEXT FILTERS ([`::service_common::posix_shell_text_filters`]), and the `awk` LANGUAGE
+//!   its programs are written in ([`::service_common::posix_shell_awk`]);
 //! * the `test` questions about values alone
 //!   ([`::service_common::posix_shell_session::value_test_answer`]);
 //! * the in-memory TREE the files are held in ([`::service_common::posix_shell_volume`]),
@@ -712,6 +714,7 @@ pub(super) fn provides_program(name: &str) -> bool {
         || SHELL_COMMAND_NAMES.contains(&name)
         || FILE_COMMANDS.contains(&name)
         || ::service_common::posix_shell_text_filters::TEXT_FILTER_COMMANDS.contains(&name)
+        || name == ::service_common::posix_shell_awk::AWK_COMMAND
         || container_byte_copy::allocates_bytes(name)
         || container_servers::NODE_PROGRAMS.contains(&name)
         || name == ::service_common::aws_s3_cli::CLI_PROGRAM
@@ -3264,7 +3267,9 @@ impl ContainerShell {
     /// utilities that ALLOCATE or MOVE bytes in it ([`super::container_byte_copy`],
     /// [`Self::run_byte_allocation`]), one of the
     /// TEXT FILTERS that compute over one input
-    /// ([`::service_common::posix_shell_text_filters`], [`Self::run_text_filter`]), one of the
+    /// ([`::service_common::posix_shell_text_filters`], [`Self::run_text_filter`]), the `awk`
+    /// LANGUAGE over such an input ([`::service_common::posix_shell_awk`], [`Self::run_awk`]),
+    /// one of the
     /// SERVERS the container's image ships ([`super::container_servers`],
     /// [`Self::run_server`]), or the JavaScript RUNTIME over a program of the container's own
     /// ([`super::container_servers::program_run_by`], [`Self::run_node_program`]); a name
@@ -3360,6 +3365,11 @@ impl ContainerShell {
             }
             if ::service_common::posix_shell_text_filters::TEXT_FILTER_COMMANDS.contains(&name) {
                 return self.run_text_filter(name, arguments, redirections).await;
+            }
+            // `awk` reads ONE input the same way a filter above does and runs the PROGRAM it
+            // was given over it, so this container performs it too ([`Self::run_awk`]).
+            if name == ::service_common::posix_shell_awk::AWK_COMMAND {
+                return self.run_awk(arguments, redirections).await;
             }
             // The utilities that ALLOCATE and MOVE bytes in the container's own filesystem
             // ([`super::container_byte_copy`]), which is where a program's effect lands exactly
@@ -4242,16 +4252,9 @@ impl ContainerShell {
             return self.declined();
         };
         let (label, input) = match filter.file() {
-            Some(path) => match self.filesystem.read(path) {
+            Some(path) => match self.read_file_operand(name, path, redirections).await {
                 Ok(held) => (path.to_string(), held),
-                Err(refusal) => {
-                    self.write_stderr(
-                        &format!("{name}: {path}: {}\n", refusal.message()),
-                        redirections,
-                    )
-                    .await;
-                    return EXIT_FAILURE;
-                }
+                Err(status) => return status,
             },
             None => match self.read_standard_input(name, redirections).await {
                 Ok(input) => (STANDARD_INPUT_LABEL.to_string(), input),
@@ -4287,6 +4290,100 @@ impl ContainerShell {
             return EXIT_FAILURE;
         }
         EXIT_SUCCESS
+    }
+
+    /// One file of this container's FILESYSTEM, read for a utility that was given its path, or
+    /// the status such a utility answers for a path it could not read — reported on standard
+    /// error in the wording this session reports an unreadable operand in.
+    async fn read_file_operand(
+        &mut self,
+        name: &str,
+        path: &str,
+        redirections: &Redirections,
+    ) -> Result<String, i32> {
+        match self.filesystem.read(path) {
+            Ok(held) => Ok(held),
+            Err(refusal) => {
+                self.write_stderr(
+                    &format!("{name}: {path}: {}\n", refusal.message()),
+                    redirections,
+                )
+                .await;
+                Err(EXIT_FAILURE)
+            }
+        }
+    }
+
+    /// Run an `awk` PROGRAM over the one input its invocation names: the file it was given, or
+    /// standard input.
+    ///
+    /// The utility belongs in this container's catalog for the reason the text filters above it
+    /// do: its whole effect is inside this session — one input read, its two streams written, a
+    /// status answered — so it is performed in process. What a program MEANS is the language
+    /// implementation's ([`::service_common::posix_shell_awk`]), the same one every other
+    /// caller-supplied script of this workspace runs an `awk` program through, together with the
+    /// containment and the bounds stated there; nothing of the language is read here.
+    ///
+    /// The program's TEXT and its INPUT are this container's: a `-f` program file and a file
+    /// operand are read through the container's own filesystem, and an invocation naming neither
+    /// reads what the stage before it in a pipeline wrote.
+    ///
+    /// An invocation form, or a program, that module performs nothing of is a command this
+    /// container could not run ([`Self::declined`]) rather than a status nothing computed — the
+    /// image holds the `awk` such a program needs — and a file this filesystem will not read is
+    /// the utility's own failure, reported as every other utility of this session reports one.
+    async fn run_awk(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
+        use ::service_common::posix_shell_awk::{performed, AwkInvocation, AWK_COMMAND};
+
+        let Some(invocation) = AwkInvocation::read(arguments) else {
+            return self.declined();
+        };
+        // `-f progfile` carries the program in a FILE of this container's filesystem, read
+        // exactly as the input operand below is.
+        let program = match (invocation.program_file(), invocation.program()) {
+            (Some(path), _) => match self.read_file_operand(AWK_COMMAND, path, redirections).await {
+                Ok(held) => held,
+                Err(status) => return status,
+            },
+            (None, Some(program)) => program.to_string(),
+            (None, None) => return self.declined(),
+        };
+        let input = match invocation.input_file() {
+            Some(path) => match self.read_file_operand(AWK_COMMAND, path, redirections).await {
+                Ok(held) => held,
+                Err(status) => return status,
+            },
+            // There is no terminal behind standard input here, so an invocation that is handed
+            // nothing at all reads NOTHING AT ALL: the empty input a program whose rules are all
+            // `BEGIN` actions reads anyway, rather than a command that did not run.
+            None if redirections.input.is_none() => {
+                self.standard_input(redirections).unwrap_or_default()
+            }
+            // A standard input REDIRECTED from a file this filesystem will not read is the
+            // utility's own failure, and keeps it.
+            None => match self.read_standard_input(AWK_COMMAND, redirections).await {
+                Ok(input) => input,
+                Err(status) => return status,
+            },
+        };
+        // The interpreter gives one program a DEADLINE of its own and waits on the thread it
+        // performs it on, so the run is performed off this executor — the same way a program of
+        // the container's own runtime is started ([`Self::run_node_program`]) — and the wait on it
+        // is an await point a cancellation or a shutdown can land on while a program runs.
+        let run = ::tokio::task::spawn_blocking(move || performed(&invocation, &program, &input))
+            .await;
+        // A thread this emulator could not finish the run on claims nothing about the container,
+        // exactly as a program it holds no engine for does.
+        let Ok(Some(run)) = run else {
+            return self.declined();
+        };
+        if !run.errors.is_empty() {
+            self.write_stderr(&run.errors, redirections).await;
+        }
+        if !run.output.is_empty() && !self.write_stdout(&run.output, redirections).await {
+            return EXIT_FAILURE;
+        }
+        run.status
     }
 
     /// Perform the container's `aws` command: the transfers and the publish of

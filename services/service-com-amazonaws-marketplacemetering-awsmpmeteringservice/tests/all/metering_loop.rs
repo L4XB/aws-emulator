@@ -3745,3 +3745,125 @@ async fn a_batch_is_judged_in_the_order_its_identifiers_are_named() {
         );
     }
 }
+
+/// Every segment of the signature `RegisterUsage` mints travels in ONE coding of a JOSE
+/// value: base64url without padding (RFC 7515 §2, which is RFC 4648 §5 "with all trailing
+/// '=' characters omitted"), the coding `service_common::jwt` holds for every emulated
+/// service that writes or reads such a segment.
+///
+/// So this drives both sides of that coding through the operation that mints the token:
+/// the segments the handler writes are read by the test's own independent decoder, and the
+/// bytes they carry re-code — through the shared function other services' tokens are
+/// written with — to exactly the characters the handler wrote.
+///
+/// The rows differ along what the coding generalises over: the length of the encoded claim
+/// set modulo 3, which is what decides how many padding characters the canonical form
+/// carries and therefore how many are stripped; characters that make both substituted
+/// alphabet positions occur; the key version the header names; and the longest `Nonce` the
+/// member admits (`Nonce`: `length` max 255, `smithy_query` operation `RegisterUsage`).
+#[tokio::test]
+async fn register_usage_signature_segments_are_the_shared_jose_coding() {
+    let (router, _engine) = seeded();
+
+    // (case, nonce, public key version). The nonce lengths step by one, so the encoded
+    // claim set reaches each residue modulo 3. The punctuation row carries three
+    // consecutive `?` and three consecutive `>`: whatever offset the claim set puts them
+    // at, one of each falls last in its three-byte group, where it codes to the two
+    // characters the standard alphabet spells `/` and `+` and base64url substitutes.
+    let rows: Vec<(&str, String, i32)> = vec![
+        ("an empty nonce", String::new(), KEY_VERSION_CURRENT),
+        ("a one-character nonce", "a".to_string(), KEY_VERSION_CURRENT),
+        ("a two-character nonce", "ab".to_string(), KEY_VERSION_CURRENT),
+        (
+            "a three-character nonce, the group base64 codes whole",
+            "abc".to_string(),
+            KEY_VERSION_CURRENT,
+        ),
+        (
+            "a four-character nonce",
+            "abcd".to_string(),
+            KEY_VERSION_CURRENT,
+        ),
+        (
+            "a nonce reaching both substituted alphabet positions",
+            "task/4b9f???>>>".to_string(),
+            KEY_VERSION_CURRENT,
+        ),
+        (
+            "the longest nonce the member admits",
+            "n".repeat(255),
+            KEY_VERSION_CURRENT,
+        ),
+        (
+            "a registration on the rotated-out key version",
+            "task/4b9f1e2d".to_string(),
+            KEY_VERSION_EXPIRED,
+        ),
+    ];
+
+    // Which of the two substituted characters the table actually reached.
+    let mut substituted: BTreeSet<char> = BTreeSet::new();
+
+    for (case, nonce, version) in &rows {
+        let request = json!({
+            "ProductCode": PRODUCT,
+            "PublicKeyVersion": version,
+            "Nonce": nonce,
+        });
+        let answered = ok_call(&router, "RegisterUsage", &request).await;
+        let signature = answered
+            .get("Signature")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: expected a Signature, got {answered}"))
+            .to_string();
+
+        // The segments carry the REGISTRATION, not a fixed string: the header names the
+        // key version registered against and the claims the nonce that was registered.
+        // `jwt_parts` is this suite's own reading of the compact serialization, so it is
+        // what holds the value to three segments.
+        let (header, claims, third_segment) = jwt_parts(case, &signature);
+        assert!(
+            third_segment.is_empty(),
+            "case {case:?}: an unsecured JWT's third segment is empty, got {signature:?}"
+        );
+        assert_eq!(
+            header.get("kid").and_then(Value::as_str),
+            Some(version.to_string().as_str()),
+            "case {case:?}: the header names the registered key version, got {header}"
+        );
+        assert_eq!(
+            claims.get("nonce").and_then(Value::as_str),
+            Some(nonce.as_str()),
+            "case {case:?}: the claims name the registered nonce, got {claims}"
+        );
+
+        // The two coded segments, read as the coding itself.
+        for (index, segment) in signature.split('.').take(2).enumerate() {
+            assert!(
+                !segment.contains(['+', '/', '=']),
+                "case {case:?}: segment {index} carries no '+', '/' or padding, got {segment:?}"
+            );
+            // Read by the test's own reading of §5, so no code under test takes part in
+            // checking its own output.
+            let bytes = base64url_decode(case, segment);
+            assert_eq!(
+                ::service_common::jwt::encode_base64url(&bytes).as_str(),
+                segment,
+                "case {case:?}: segment {index} must be the shared coding's segment, got \
+                 {segment:?}"
+            );
+            assert_eq!(
+                ::service_common::jwt::decode_base64url(segment).as_deref(),
+                Some(bytes.as_slice()),
+                "case {case:?}: segment {index} must read the same either way, got {segment:?}"
+            );
+            substituted.extend(segment.chars().filter(|c| matches!(c, '-' | '_')));
+        }
+    }
+
+    assert_eq!(
+        substituted,
+        BTreeSet::from(['-', '_']),
+        "the table must reach both characters base64url substitutes, got {substituted:?}"
+    );
+}

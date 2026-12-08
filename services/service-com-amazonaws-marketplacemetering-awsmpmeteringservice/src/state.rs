@@ -456,18 +456,6 @@ pub fn now_epoch_secs() -> i64 {
     epoch_secs(SystemTime::now())
 }
 
-/// Base64url without padding (RFC 4648 §5), the encoding a JWT's segments use.
-///
-/// Built on the SDK's own standard-alphabet base64 (`aws_smithy_types::base64`, a
-/// dependency this crate already carries) plus the two character substitutions and the
-/// padding removal §5 defines, so no codec is hand-written here.
-pub fn base64url_encode(bytes: impl AsRef<[u8]>) -> String {
-    ::aws_smithy_types::base64::encode(bytes.as_ref())
-        .trim_end_matches('=')
-        .replace('+', "-")
-        .replace('/', "_")
-}
-
 /// The signature `RegisterUsage` returns for a registration.
 ///
 /// `RegisterUsageResult$Signature` is documented as "JWT Token", so the value is a
@@ -482,6 +470,10 @@ pub fn base64url_encode(bytes: impl AsRef<[u8]>) -> String {
 ///
 /// Pure in its arguments, so the same registration always has the same token — and the
 /// value is persisted, so a later call reads it back rather than recomputing it.
+///
+/// Each segment is coded by [`::service_common::jwt::encode_base64url`], the workspace's
+/// one coding of a JOSE value (base64url without padding, RFC 7515 §2), so this token's
+/// segments cannot drift from the segments every other emulated service writes and reads.
 pub fn registration_signature(
     product_code: &str,
     public_key_version: i32,
@@ -504,8 +496,8 @@ pub fn registration_signature(
     });
     format!(
         "{}.{}.",
-        base64url_encode(header.to_string()),
-        base64url_encode(claims.to_string())
+        ::service_common::jwt::encode_base64url(header.to_string().as_bytes()),
+        ::service_common::jwt::encode_base64url(claims.to_string().as_bytes())
     )
 }
 

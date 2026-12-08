@@ -37,6 +37,7 @@ pub struct AgenticPersonaConfiguration {
     pub created_at: ::aws_smithy_types::DateTime,
     pub workspace_enforced_policy_id: Option<String>,
     pub agent_enforced_policy_id: Option<String>,
+    pub agentic_management_mode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#AgenticPersonaConfigurationError")]

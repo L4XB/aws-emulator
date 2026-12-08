@@ -44,14 +44,31 @@
 //! declaration with the snapshot's. A refreshed snapshot that declares the member, adds one
 //! the overlay does not restate, or changes a target, value set or constraint fails there
 //! rather than silently narrowing what the service accepts or reports.
+//!
+//! Two more pin the ARRANGEMENT a refresh has to leave in place, which is what makes the
+//! member reach the wire at all: the shape is ONE Rust type whichever module path reaches
+//! it — the generated namespace every module rendered from the snapshot imports as much as
+//! the module the declaration lives in — and every member the two models declare between
+//! them rides through a create and a later describe on its own, not only beside the others.
+
+use std::any::TypeId;
+use std::collections::BTreeSet;
 
 use aws_smithy_cbor::data::Type;
 use aws_smithy_cbor::{Decoder, Encoder};
 use serde_json::{json, Map, Value};
+// `WorkspaceProperties` under two names, reached by the two module paths this crate resolves
+// the shape by: the generated namespace every module rendered from the snapshot imports
+// (`use super::*` in `create_workspaces_types.rs` and the others), and the module the one
+// declaration lives in. They must be ONE type — see
+// `the_properties_shape_is_one_type_whichever_module_path_reaches_it`.
+use service_com_amazonaws_workspaces_workspacesservice::ops::types::WorkspaceProperties as PropertiesThroughTypes;
 use service_com_amazonaws_workspaces_workspacesservice::ops::types::{
-    A_G_A_MODE_FOR_WORK_SPACE_ENUM_VALUES, A_G_A_PREFERRED_PROTOCOL_FOR_WORK_SPACE_VALUES,
-    COMPUTE_VALUES, OPERATING_SYSTEM_NAME_VALUES, PROTOCOL_VALUES, RUNNING_MODE_VALUES,
+    WorkspaceRequest, A_G_A_MODE_FOR_WORK_SPACE_ENUM_VALUES,
+    A_G_A_PREFERRED_PROTOCOL_FOR_WORK_SPACE_VALUES, COMPUTE_VALUES, OPERATING_SYSTEM_NAME_VALUES,
+    PROTOCOL_VALUES, RUNNING_MODE_VALUES,
 };
+use service_com_amazonaws_workspaces_workspacesservice::service::types_local::workspace_properties_types::WorkspaceProperties as PropertiesAsDeclared;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::account_links::error_code;
@@ -1042,6 +1059,225 @@ async fn a_refusal_is_the_same_class_and_sentence_over_both_declared_wires() {
             answer.body["message"], json_body["message"],
             "case {case}: both wires answer the same sentence, awsJson1_1 {json_body:?} against \
              {answer:?}"
+        );
+    }
+}
+
+/// The `TypeId` of the type `value` is of, so a case names a type it reaches through a
+/// FIELD rather than only through a path spelled out in the suite.
+fn type_id_of<T: 'static>(_value: &T) -> TypeId {
+    TypeId::of::<T>()
+}
+
+/// The union of the member names the two models declare for the properties shape: the
+/// snapshot's own list and the overlay's restatement of it with the member it adds.
+///
+/// This is the member set the ONE declaration of the shape carries, and so the set a
+/// request can submit and read back. Taken from the model documents rather than written
+/// out, so a refreshed snapshot that declares another member widens the set here.
+fn declared_member_union() -> BTreeSet<String> {
+    // The snapshot half through the helper this suite already reads it with; the overlay
+    // half the same way, from its own document.
+    let overlay_members = model_shapes(OVERLAY)[PROPERTIES_SHAPE]["members"]
+        .as_object()
+        .unwrap_or_else(|| panic!("the overlay must declare {PROPERTIES_SHAPE} with members"))
+        .keys()
+        .cloned()
+        .collect::<Vec<String>>();
+    snapshot_property_members()
+        .keys()
+        .cloned()
+        .chain(overlay_members)
+        .collect()
+}
+
+/// One value for every member of [`declared_member_union`], as a row submitted ALONE.
+///
+/// Source: the member list of `com.amazonaws.workspaces#WorkspaceProperties` in the two
+/// models this crate reads — `smithy_query(query="shape", shape="WorkspaceProperties")` for
+/// the snapshot's own members and `smithy-model/local-additions.json` for the one it adds.
+/// The rows are checked against that union in
+/// [`each_declared_member_rides_alone_through_a_create_and_a_describe`], so a refreshed
+/// snapshot with another member fails there rather than leaving it undriven.
+///
+/// Where a member targets an enum the value is the LAST entry of that enum's own catalogue
+/// — including one the refreshed snapshot added (`WINDOWS_SERVER_2025`) and none a recording
+/// of this service cites — so the rows are not one recorded request restated. The auto-stop
+/// timeout is one of the 60-minute intervals its member documents; `RecycleMode` is an open
+/// string, so its value is simply one a request may carry.
+fn one_value_per_member() -> Vec<(&'static str, Value)> {
+    fn last(catalogue: &[&'static str]) -> &'static str {
+        catalogue
+            .last()
+            .copied()
+            .expect("every enum catalogue the model renders has values")
+    }
+
+    vec![
+        ("RunningMode", json!(last(RUNNING_MODE_VALUES))),
+        ("RunningModeAutoStopTimeoutInMinutes", json!(120)),
+        ("RootVolumeSizeGib", json!(175)),
+        ("UserVolumeSizeGib", json!(50)),
+        ("ComputeTypeName", json!(last(COMPUTE_VALUES))),
+        ("Protocols", json!([last(PROTOCOL_VALUES)])),
+        (
+            "OperatingSystemName",
+            json!(last(OPERATING_SYSTEM_NAME_VALUES)),
+        ),
+        (
+            "GlobalAccelerator",
+            json!({
+                "Mode": last(A_G_A_MODE_FOR_WORK_SPACE_ENUM_VALUES),
+                "PreferredProtocol": last(A_G_A_PREFERRED_PROTOCOL_FOR_WORK_SPACE_VALUES),
+            }),
+        ),
+        // The off value of a boolean member: a submitted `false` is a value, not an
+        // omission, so it must come back as one.
+        ("NestedVirtualizationEnabled", json!(false)),
+        (LOCAL_MEMBER, json!("recycle-on-logoff")),
+    ]
+}
+
+#[test]
+fn the_properties_shape_is_one_type_whichever_module_path_reaches_it() {
+    // The rule: this crate declares the properties shape ONCE — from the overlay model,
+    // because the snapshot declares neither the member AWS answers with nor its shape — and
+    // every module rendered against the snapshot resolves THAT declaration through
+    // `types/mod.rs`. A model refresh renders the shape back into the `@generated`
+    // `shared_types.rs` carrying the overlay's member, which cannot compile in a module
+    // generated against the snapshot alone, so what stands there is a re-export of the one
+    // declaration (`smithy-model/LOCAL-ADDITIONS.md`). Were a second declaration to stand
+    // there instead, the shapes rendered from the snapshot would reach a type without the
+    // member and every request carrying it would silently lose it.
+    let request = WorkspaceRequest {
+        workspace_properties: Some(PropertiesThroughTypes {
+            // Reached through the GENERATED namespace: this field exists only if that path
+            // resolves the declaration the overlay is read for.
+            recycle_mode: Some("ENABLED".to_string()),
+            ..PropertiesThroughTypes::default()
+        }),
+        ..WorkspaceRequest::default()
+    };
+    let through_field = request
+        .workspace_properties
+        .as_ref()
+        .expect("the request was built with its properties");
+    assert_eq!(
+        through_field.recycle_mode.as_deref(),
+        Some("ENABLED"),
+        "the locally declared member must be readable through the generated shape, got {:?}",
+        through_field.recycle_mode
+    );
+
+    let declared = TypeId::of::<PropertiesAsDeclared>();
+    let rows: Vec<(&str, TypeId)> = vec![
+        (
+            "the generated namespace every module rendered from the snapshot imports",
+            TypeId::of::<PropertiesThroughTypes>(),
+        ),
+        (
+            "the properties member of the generated `WorkspaceRequest`",
+            type_id_of(through_field),
+        ),
+    ];
+    for (case, reached) in rows {
+        assert_eq!(
+            reached, declared,
+            "case {case}: must reach the ONE declaration of the shape \
+             ({}), got a second type ({})",
+            std::any::type_name::<PropertiesAsDeclared>(),
+            std::any::type_name::<PropertiesThroughTypes>()
+        );
+    }
+    assert!(
+        std::any::type_name::<PropertiesThroughTypes>().contains("workspace_properties_types"),
+        "the declaration reached through the generated namespace must be the one rendered from \
+         the overlay, got {}",
+        std::any::type_name::<PropertiesThroughTypes>()
+    );
+}
+
+#[tokio::test]
+async fn each_declared_member_rides_alone_through_a_create_and_a_describe() {
+    // The rule over the SET of members: every member the declaration carries is parsed,
+    // persisted and reported on its own — a member is not carried only when it rides beside
+    // the others. The set is the union the two models declare, so a member the snapshot adds
+    // is driven here as soon as it is declared.
+    let union = declared_member_union();
+    let rows = one_value_per_member();
+    let covered: BTreeSet<String> = rows
+        .iter()
+        .map(|(member, _)| (*member).to_string())
+        .collect();
+    assert_eq!(
+        covered, union,
+        "every declared member needs a row of its own: expected {union:?}, got {covered:?}"
+    );
+
+    let (router, engine) = emulator_with_engine();
+    let bundles = amazon_bundle_ids(&router).await;
+    let bundle = bundles
+        .last()
+        .expect("the Amazon catalog holds bundles")
+        .clone();
+    register_directory(&router, REGISTERED_DIRECTORY).await;
+
+    for (index, (member, value)) in rows.into_iter().enumerate() {
+        let submitted = json!({ member: value });
+        // One user per row: a directory user holds at most one WorkSpace.
+        let user_name = format!("alone{index}");
+
+        // The echo of a refused element reports the properties it was submitted with.
+        let refused = element(UNREGISTERED_DIRECTORY, &user_name, &bundle, &submitted);
+        let (failed, pending) = submit_one(&router, &refused).await;
+        assert!(
+            pending.is_empty(),
+            "case {member}: nothing may be created for a refused element, got {pending:?}"
+        );
+        assert_eq!(
+            failed.len(),
+            1,
+            "case {member}: the unsatisfiable element gets its own entry, got {failed:?}"
+        );
+        let echoed = &failed[0]["WorkspaceRequest"]["WorkspaceProperties"];
+        assert_eq!(
+            echoed,
+            &expected(&submitted),
+            "case {member}: expected the echo to carry {:?}, got {echoed:?}",
+            expected(&submitted)
+        );
+
+        // And an accepted element persists them, for the create's own answer and for the
+        // reader a client comes back with later.
+        let accepted = element(REGISTERED_DIRECTORY, &user_name, &bundle, &submitted);
+        let (failed, pending) = submit_one(&router, &accepted).await;
+        assert!(
+            failed.is_empty(),
+            "case {member}: a satisfiable element must not fail, got {failed:?}"
+        );
+        assert_eq!(
+            pending.len(),
+            1,
+            "case {member}: the element must be created, got {pending:?}"
+        );
+        assert_eq!(
+            &pending[0]["WorkspaceProperties"],
+            &expected(&submitted),
+            "case {member}: expected PendingRequests to report {:?}, got {:?}",
+            expected(&submitted),
+            pending[0]
+        );
+        let workspace_id = pending[0]["WorkspaceId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {member}: a minted WorkspaceId, got {pending:?}"))
+            .to_string();
+        settle(&engine);
+        let described = describe_one(&router, &workspace_id).await;
+        assert_eq!(
+            &described["WorkspaceProperties"],
+            &expected(&submitted),
+            "case {member}: expected DescribeWorkspaces to report {:?}, got {described:?}",
+            expected(&submitted)
         );
     }
 }

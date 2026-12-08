@@ -31,5 +31,6 @@ pub struct AgenticPersonaConfigurationSummary {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
+    pub agentic_management_mode: Option<String>,
 }
 

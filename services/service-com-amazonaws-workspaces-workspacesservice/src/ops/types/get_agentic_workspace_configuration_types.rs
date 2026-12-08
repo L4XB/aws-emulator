@@ -33,6 +33,7 @@ pub struct AgenticWorkspaceConfiguration {
     pub workspace_enforced_policy: Option<WorkspaceEnforcedPolicyAssociation>,
     pub agent_enforced_policy: Option<AgentEnforcedPolicyAssociation>,
     pub agentic_runtime_state: Option<AgenticRuntimeState>,
+    pub agentic_management_mode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#WorkspaceModel")]

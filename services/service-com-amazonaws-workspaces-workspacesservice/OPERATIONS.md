@@ -165,7 +165,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## CreateAgenticPersonaConfiguration
 
-- **Input:** `ClientToken` (string, len 1..128, pattern ^[\x21-\x7E]+$, @idempotencyToken), `Name` (string, len 1..64, required), `Description` (string, len 0..255), `ModelIds` (list<string>, len 1..25, required), `AgenticConnectorIds` (list<string>, len 0..25), `AgenticContextIds` (list<string>, len 0..50), `WorkspaceEnforcedPolicyId` (string, len 13..64, pattern ^wsep-[0-9a-z]{8,59}$), `AgentEnforcedPolicyId` (string, len 13..64, pattern ^wsae-[0-9a-z]{8,59}$), `Tags` (list<Tag>)
+- **Input:** `ClientToken` (string, len 1..128, pattern ^[\x21-\x7E]+$, @idempotencyToken), `Name` (string, len 1..64, required), `Description` (string, len 0..255), `ModelIds` (list<string>, len 1..25, required), `AgenticConnectorIds` (list<string>, len 0..25), `AgenticContextIds` (list<string>, len 0..50), `WorkspaceEnforcedPolicyId` (string, len 13..64, pattern ^wsep-[0-9a-z]{8,59}$), `AgentEnforcedPolicyId` (string, len 13..64, pattern ^wsae-[0-9a-z]{8,59}$), `AgenticManagementMode` (AgenticManagementMode, one of: AMAZON_MANAGED | SELF_MANAGED), `Tags` (list<Tag>)
 - **Output:** `AgenticPersonaConfigurationId` (string, len 14..64, pattern ^wsapc-[0-9a-z]{8,58}$, required)
 - **Errors:** `AccessDeniedException (HTTP 400)`, `ConflictException (HTTP 400)`, `ResourceNotFoundException (HTTP 400)`, `ServiceQuotaExceededException (HTTP 400)`, `ThrottlingException (HTTP 400)`, `ValidationException (HTTP 400)`
 

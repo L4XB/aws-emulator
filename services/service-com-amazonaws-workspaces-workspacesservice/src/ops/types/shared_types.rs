@@ -241,13 +241,15 @@ pub struct OperatingSystem {
     pub r#type: Option<String>,
 }
 
-// `WorkspaceProperties` is NOT declared here: AWS answers with one member the
-// model snapshot does not declare, and the derive admits only members the model
-// it is given declares. The type is declared instead in
-// `crate::service::types_local::workspace_properties_types`, from the overlay
-// model beside the snapshot (`smithy-model/LOCAL-ADDITIONS.md`), and re-exported
-// here so every module rendered against the snapshot resolves it through
-// `types/mod.rs` exactly as it resolves a shape declared here.
+// `WorkspaceProperties` is NOT declared here: it is declared once, in
+// `src/ops/types/workspace_properties_types.rs`, against the overlay model beside
+// the snapshot — AWS answers with a member this module's own model declares
+// neither the member nor the shape of (`smithy-model/LOCAL-ADDITIONS.md`), so a
+// declaration rendered into this module cannot compile. The re-export is what
+// keeps every module rendered against the snapshot — `WorkspaceRequest`,
+// `Workspace` and `ModifyWorkspacePropertiesRequest` all reach the shape —
+// resolving the one declaration through `types/mod.rs`, as
+// `crate::ops::types::WorkspaceProperties`.
 pub use crate::service::types_local::workspace_properties_types::WorkspaceProperties;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#GlobalAcceleratorForWorkSpace")]
@@ -620,6 +622,10 @@ pub const AGENTIC_CONTEXT_ERROR_CODE_VALUES: &[&str] = &["NOT_FOUND"];
 
 /// The values `AgenticContextType` accepts on the wire.
 pub const AGENTIC_CONTEXT_TYPE_VALUES: &[&str] = &["SKILL", "STEERING", "WORKFLOW"];
+
+
+/// The values `AgenticManagementMode` accepts on the wire.
+pub const AGENTIC_MANAGEMENT_MODE_VALUES: &[&str] = &["AMAZON_MANAGED", "SELF_MANAGED"];
 
 
 /// The values `AgenticPersonaConfigurationErrorCode` accepts on the wire.

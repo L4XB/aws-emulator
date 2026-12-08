@@ -22,6 +22,7 @@ pub struct CreateAgenticPersonaConfigurationInput {
     pub agentic_context_ids: Option<Vec<String>>,
     pub workspace_enforced_policy_id: Option<String>,
     pub agent_enforced_policy_id: Option<String>,
+    pub agentic_management_mode: Option<String>,
     pub tags: Option<Vec<Tag>>,
 }
 

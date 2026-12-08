@@ -76,7 +76,8 @@ pub use unresolved_arn::{
 };
 
 /// The region used for a minted ARN when the request carries no SigV4 credential
-/// scope to read one from (an unsigned or presigned request).
+/// scope to read one from (an unsigned or presigned request), and when the scope it
+/// does carry names no Region LABEL ([`region_label_or_default`]).
 pub const DEFAULT_REGION: &str = "us-east-1";
 
 /// The SigV4 signing name of the Chime SDK services, and so the service segment of
@@ -993,22 +994,47 @@ fn arn_is_at_or_under(arn: &str, prefix: &str) -> bool {
             && arn.as_bytes()[prefix.len()] == b'/')
 }
 
-/// The region to mint an ARN in: the one the caller signed for, else
-/// [`DEFAULT_REGION`]. Read from the SigV4 credential scope, the same signal the
-/// router routes on, so an ARN is in the region the client addressed.
+/// The region to mint an ARN in: the one the caller signed for when that value is a
+/// Region LABEL, else [`DEFAULT_REGION`]. Read from the SigV4 credential scope, the
+/// same signal the router routes on, so an ARN is in the region the client addressed.
+///
+/// The credential scope is caller-written text, so the Region it carries is held to the
+/// label grammar before anything is built from it ([`region_label_or_default`]).
 pub fn request_region(parts: &::http::request::Parts) -> String {
-    ::emulator_server::sigv4_credential_scope(&parts.headers)
-        .map(|scope| scope.region)
-        .unwrap_or_else(|| DEFAULT_REGION.to_string())
+    let signed = ::emulator_server::sigv4_credential_scope(&parts.headers).map(|scope| scope.region);
+    signed
+        .as_deref()
+        .map_or(DEFAULT_REGION, region_label_or_default)
+        .to_string()
+}
+
+/// `region` when it is a well-formed Region LABEL, else [`DEFAULT_REGION`].
+///
+/// Every Region this service reads out of a request lands somewhere a Region is not just
+/// data: the fourth FIELD of an ARN it mints, or the authority of a URL it addresses
+/// another service by. The models bound that field to a label — non-empty, at most
+/// [`::service_common::arn::MAX_REGION_LENGTH`] characters of `[a-z0-9-]`, which is the
+/// grammar [`::service_common::arn::region_label`] states and the one
+/// [`::service_common::arn::region_of`] holds an ARN's own Region field to — and this
+/// crate reads an ARN by colon position, so a value carrying `:` would shift every field
+/// after it and leave the minted ARN and the children derived from it unreadable, while a
+/// value outside the grammar in any other way would break the pattern the modelled
+/// member states. A value that is no label is therefore no Region of any endpoint, and
+/// this service's default stands for it.
+pub fn region_label_or_default(region: &str) -> &str {
+    ::service_common::arn::region_label(region).unwrap_or(DEFAULT_REGION)
 }
 
 /// A fresh `AppInstanceArn`: `arn:aws:chime:<region>:<account>:app-instance/<uuid>`.
 ///
 /// The account segment comes from `engine::emulator_arn`, which is the single source
-/// of the emulator's account id.
+/// of the emulator's account id, and the Region segment is held to the label grammar
+/// the modelled `AppInstanceArn` pattern states for that field
+/// ([`region_label_or_default`]) — the minted value is the one every later read of it,
+/// here and in the sibling services that resolve its children, parses as an ARN.
 pub fn new_app_instance_arn(region: &str) -> String {
     let resource = format!("{APP_INSTANCE_RESOURCE_TYPE}/{}", new_uuid_v4());
-    ::engine::emulator_arn(ARN_SERVICE, region, &resource)
+    ::engine::emulator_arn(ARN_SERVICE, region_label_or_default(region), &resource)
 }
 
 /// A fresh version-4 UUID in the lowercase hyphenated form an AWS ARN carries.

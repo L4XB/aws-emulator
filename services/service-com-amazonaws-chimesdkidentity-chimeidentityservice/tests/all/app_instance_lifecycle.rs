@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_chimesdkidentity_chimeidentityservice::state::{
-    ComAmazonawsChimesdkidentityChimeidentityserviceState, MAX_APP_INSTANCES,
+    ComAmazonawsChimesdkidentityChimeidentityserviceState, DEFAULT_REGION, MAX_APP_INSTANCES,
     MAX_APP_INSTANCE_USERS, MAX_IDEMPOTENCY_TOKENS,
 };
 use service_com_amazonaws_chimesdkidentity_chimeidentityservice::EmulatedService;
@@ -128,6 +128,37 @@ impl Emulator {
         path_and_query: &str,
         body: Option<Value>,
     ) -> (u16, http::HeaderMap, Value) {
+        self.dispatch(&self.region, method, path_and_query, body)
+            .await
+    }
+
+    /// The same dispatch [`Emulator::call`] makes, with the REGION field of the request's
+    /// SigV4 credential scope written as `scope_region` whatever that value is, while the
+    /// request stays addressed to this harness's own host.
+    ///
+    /// The credential scope is caller-written text, so a suite that pins what this service
+    /// reads out of it has to be able to sign for a value no SDK would write. `pub(crate)`
+    /// so the suites beside this one reach the wire through this one harness.
+    pub(crate) async fn call_signed_for_region(
+        &self,
+        scope_region: &str,
+        method: &str,
+        path_and_query: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let (status, _headers, parsed) = self
+            .dispatch(scope_region, method, path_and_query, body)
+            .await;
+        (status, parsed)
+    }
+
+    async fn dispatch(
+        &self,
+        scope_region: &str,
+        method: &str,
+        path_and_query: &str,
+        body: Option<Value>,
+    ) -> (u16, http::HeaderMap, Value) {
         let payload = body
             .map(|b| Bytes::from(serde_json::to_vec(&b).expect("a serializable request body")))
             .unwrap_or_default();
@@ -139,7 +170,7 @@ impl Emulator {
             ))
             .header("host", format!("identity-chime.{}.amazonaws.com", self.region))
             .header("content-type", "application/json")
-            .header("authorization", authorization(&self.region))
+            .header("authorization", authorization(scope_region))
             .body(payload)
             .expect("a well-formed request");
 
@@ -1898,5 +1929,283 @@ async fn a_minted_arn_carries_the_signed_region() {
             format!("{arn}/user/regional"),
             "case {region:?}: expected the user ARN to extend its instance ARN"
         );
+    }
+}
+
+/// One row of the credential-scope Region table: the value the request's scope carries in
+/// its Region field, and the Region every ARN minted for that request has to carry.
+#[derive(Debug)]
+struct ScopeRegionCase {
+    case: &'static str,
+    /// The Region FIELD written into the request's SigV4 credential scope — caller text,
+    /// which is why a row may spell a value no SDK writes.
+    signed: String,
+    /// The Region field of the ARN the service mints for it.
+    minted: String,
+}
+
+/// The whole table: every Region field a credential scope can carry, and what each one
+/// mints.
+///
+/// The label rows span the naming forms the AWS partitions use, plus a label exactly at
+/// the published bound; the rest span each way a value leaves the label grammar
+/// `::service_common::arn::region_label` states for an ARN's Region field — case,
+/// separator characters (the `:` an ARN's own field separator, `/`, a space, `_`, `.`),
+/// length one past the bound, and the field left empty.
+fn scope_region_cases() -> Vec<ScopeRegionCase> {
+    // Built from the bound the helper publishes rather than a figure restated here, so
+    // the at-bound and past-bound rows cannot drift from it.
+    let at_bound = format!(
+        "us-east-{}",
+        "1".repeat(service_common::arn::MAX_REGION_LENGTH - "us-east-".len())
+    );
+    let past_bound = format!("{at_bound}1");
+
+    let labels = [
+        ("a Region label", "us-west-2"),
+        ("a Region label of another partition's naming form", "eu-central-1"),
+        ("a Region label with a two-digit ordinal", "ap-southeast-4"),
+        ("a Region label of the China partition", "cn-northwest-1"),
+        ("a Region label of the GovCloud partition", "us-gov-east-1"),
+        ("a Region label at the published length bound", at_bound.as_str()),
+    ];
+    let not_labels = [
+        ("the label upper-cased", "US-EAST-1".to_string()),
+        ("a Region field carrying a mixed-case letter", "us-East-1".to_string()),
+        ("a Region field carrying a colon", "us-east-1:x".to_string()),
+        ("a Region field carrying a slash", "us-east-1/x".to_string()),
+        ("a Region field carrying a space", "us east 1".to_string()),
+        ("a Region field carrying an underscore", "us_east_1".to_string()),
+        ("a Region field carrying a dot", "us-east-1.b".to_string()),
+        ("a Region field carrying an at sign", "us-east-1@host".to_string()),
+        (
+            "a Region field one character past the published length bound",
+            past_bound,
+        ),
+        ("an empty Region field", String::new()),
+    ];
+
+    let mut cases: Vec<ScopeRegionCase> = labels
+        .iter()
+        .map(|(case, label)| ScopeRegionCase {
+            case,
+            signed: (*label).to_string(),
+            minted: (*label).to_string(),
+        })
+        .collect();
+    cases.extend(not_labels.into_iter().map(|(case, signed)| ScopeRegionCase {
+        case,
+        signed,
+        minted: DEFAULT_REGION.to_string(),
+    }));
+    cases
+}
+
+/// The modelled `@pattern` of `ChimeArn`, the shape every ARN-valued member of this service
+/// is constrained by, and its `@length` bounds — copied from the model as written
+/// (`smithy_query(query="shape",shape="ChimeArn")`: length 5..1600).
+const CHIME_ARN_PATTERN: &str =
+    r"^arn:[a-z0-9-\.]{1,63}:[a-z0-9-\.]{0,63}:[a-z0-9-\.]{0,63}:[a-z0-9-\.]{0,63}:[^/].{0,1023}$";
+const CHIME_ARN_LENGTH: std::ops::RangeInclusive<usize> = 5..=1600;
+
+/// Whether `value` satisfies the modelled `ChimeArn` constraints: the `@pattern` run by the
+/// maintained regex engine exactly as the model states it, and the modelled length bounds.
+///
+/// The pattern is compiled once for the whole suite, so it is stated once and paid for once.
+fn matches_chime_arn(value: &str) -> bool {
+    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pattern = PATTERN
+        .get_or_init(|| regex::Regex::new(CHIME_ARN_PATTERN).expect("the modelled pattern compiles"));
+    CHIME_ARN_LENGTH.contains(&value.chars().count()) && pattern.is_match(value)
+}
+
+/// RULE: the Region a service interpolates into an ARN it mints is the one the request was
+/// signed for only when that credential-scope field is a well-formed Region LABEL —
+/// non-empty, at most `::service_common::arn::MAX_REGION_LENGTH` characters of
+/// `[a-z0-9-]`, the grammar the modelled ARN pattern states for the field — and the
+/// service's default Region stands for every other value, so a minted ARN always satisfies
+/// that pattern and reads back as the six fields an ARN has.
+#[tokio::test]
+async fn a_minted_arn_carries_the_signed_region_only_when_it_is_a_region_label() {
+    for (index, row) in scope_region_cases().iter().enumerate() {
+        let ScopeRegionCase {
+            case,
+            signed,
+            minted,
+        } = row;
+        let emulator = Emulator::new();
+        let (status, body) = emulator
+            .call_signed_for_region(
+                signed,
+                "POST",
+                "/app-instances",
+                Some(json!({
+                    "Name": "scope-region",
+                    "ClientRequestToken": format!("tok-scope-{index}"),
+                })),
+            )
+            .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?} (signed {signed:?}): expected the create served, got {status} \
+             {body:?}"
+        );
+        let arn = body["AppInstanceArn"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?} (signed {signed:?}): no AppInstanceArn: {body:?}")
+            })
+            .to_string();
+
+        // The ARN's own fields, read the way every reader of one reads them.
+        let fields: Vec<&str> = arn.splitn(6, ':').collect();
+        assert_eq!(
+            fields.len(),
+            6,
+            "case {case:?} (signed {signed:?}): expected six ARN fields, got {arn:?}"
+        );
+        assert_eq!(
+            (fields[0], fields[1], fields[2], fields[3]),
+            ("arn", "aws", "chime", minted.as_str()),
+            "case {case:?} (signed {signed:?}): expected the Region field {minted:?}, got \
+             {arn:?}"
+        );
+        assert!(
+            fields[5].starts_with("app-instance/") && fields[5].len() > "app-instance/".len(),
+            "case {case:?} (signed {signed:?}): expected the resource field to name an app \
+             instance with an id, got {arn:?}"
+        );
+        assert!(
+            matches_chime_arn(&arn),
+            "case {case:?} (signed {signed:?}): expected the modelled ChimeArn pattern, got \
+             {arn:?}"
+        );
+
+        // And the minted value is the one the service persisted: the reader answers about
+        // the same instance under it.
+        let (status, described) = emulator.describe_app_instance(&arn).await;
+        assert_eq!(
+            (status, described["AppInstance"]["AppInstanceArn"].as_str()),
+            (200, Some(arn.as_str())),
+            "case {case:?} (signed {signed:?}): expected DescribeAppInstance to read back \
+             {arn:?}, got {status} {described:?}"
+        );
+    }
+}
+
+/// RULE: a minted instance ARN parses as the six fields an ARN has, so the identities
+/// hanging under it are recognised as this service's own however the request that minted
+/// it was signed — an existing child of it is promotable to an `AppInstanceAdmin`, and a
+/// tagging call naming a child under it this service holds no record of earns the
+/// absent-resource refusal rather than being served.
+#[tokio::test]
+async fn an_instances_children_are_recognised_whatever_region_the_scope_carried() {
+    for (index, row) in scope_region_cases().iter().enumerate() {
+        let ScopeRegionCase { case, signed, .. } = row;
+        let emulator = Emulator::new();
+        let (status, created) = emulator
+            .call_signed_for_region(
+                signed,
+                "POST",
+                "/app-instances",
+                Some(json!({
+                    "Name": "scope-region-children",
+                    "ClientRequestToken": format!("tok-scope-child-{index}"),
+                })),
+            )
+            .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?} (signed {signed:?}): expected the create served, got {status} \
+             {created:?}"
+        );
+        let instance = created["AppInstanceArn"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?} (signed {signed:?}): no AppInstanceArn: {created:?}")
+            })
+            .to_string();
+
+        // A child this service really minted under that instance.
+        let user = emulator
+            .user(&instance, "alice", &format!("tok-scope-child-u-{index}"))
+            .await;
+
+        // It is an identity OF that instance, so the promotion is served and read back.
+        let (status, promoted) = emulator
+            .call(
+                "POST",
+                &format!("/app-instances/{}/admins", uri_encode(&instance)),
+                Some(json!({ "AppInstanceAdminArn": user })),
+            )
+            .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?} (signed {signed:?}): expected a stored child of {instance:?} to \
+             be promotable, got {status} {promoted:?}"
+        );
+        let (status, admin) = emulator
+            .call(
+                "GET",
+                &format!(
+                    "/app-instances/{}/admins/{}",
+                    uri_encode(&instance),
+                    uri_encode(&user)
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (
+                status,
+                admin["AppInstanceAdmin"]["Admin"]["Arn"].as_str()
+            ),
+            (200, Some(user.as_str())),
+            "case {case:?} (signed {signed:?}): expected the promotion read back for \
+             {user:?}, got {status} {admin:?}"
+        );
+
+        // And a child of that instance this service holds no record of is refused by every
+        // tagging route, rather than taken at its word as another member's resource.
+        let absent = format!("{instance}/user/never-created");
+        let refusals = [
+            (
+                "TagResource",
+                emulator
+                    .call(
+                        "POST",
+                        "/tags?operation=tag-resource",
+                        Some(json!({
+                            "ResourceARN": absent,
+                            "Tags": [{ "Key": "k", "Value": "v" }],
+                        })),
+                    )
+                    .await,
+            ),
+            (
+                "UntagResource",
+                emulator
+                    .call(
+                        "POST",
+                        "/tags?operation=untag-resource",
+                        Some(json!({ "ResourceARN": absent, "TagKeys": ["k"] })),
+                    )
+                    .await,
+            ),
+            (
+                "ListTagsForResource",
+                emulator
+                    .call("GET", &format!("/tags?arn={}", uri_encode(&absent)), None)
+                    .await,
+            ),
+        ];
+        for (operation, (status, payload)) in refusals {
+            assert_eq!(
+                (status, payload["Code"].as_str()),
+                (400, Some("NotFound")),
+                "case {case:?} (signed {signed:?}, {operation}): expected the \
+                 absent-resource refusal for {absent:?}, got {status} {payload:?}"
+            );
+        }
     }
 }

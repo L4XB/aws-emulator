@@ -72,10 +72,10 @@ pub async fn application_is_absent(
     };
     // The record lives in the Region its own ARN names; a value whose Region field is not a
     // Region label names no endpoint, so the request's Region answers for it, and this
-    // service's default answers for an unsigned request.
+    // service's default answers for an unsigned request and for a signed Region that is no
+    // label either.
     let addressed = ::service_common::arn::region_of(resource_arn, MOBILETARGETING)
-        .or_else(|| ::service_common::arn::region_label(region))
-        .unwrap_or(super::DEFAULT_REGION);
+        .unwrap_or_else(|| super::region_label_or_default(region));
     answers_no_such_application(ctx, addressed, application_id).await
 }
 

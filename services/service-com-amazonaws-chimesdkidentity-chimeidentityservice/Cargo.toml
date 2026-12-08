@@ -44,6 +44,10 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 sha2 = { workspace = true }
 hex = { workspace = true }
+# `regex` is how a suite asserts a minted ARN against the `@pattern` the model states for the
+# member carrying it, rather than against a restatement of that character class by hand: the
+# pattern is the requirement, the value is per run.
+regex = "1.13"
 
 [lints]
 workspace = true

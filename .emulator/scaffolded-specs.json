@@ -1677,6 +1677,10 @@
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/refs/heads/main/models/sso-oidc/service/2019-06-10/sso-oidc-2019-06-10.json"
     },
     {
+      "shape_id": "com.amazonaws.startups#Startups",
+      "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/8f2baf9e71af5891fb864286b42f19c4ad93a44a/models/startups/service/2026-05-15/startups-2026-05-15.json"
+    },
+    {
       "shape_id": "com.amazonaws.storagegateway#StorageGateway_20130630",
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/refs/heads/main/models/storage-gateway/service/2013-06-30/storage-gateway-2013-06-30.json"
     },

@@ -430,6 +430,7 @@ service-com-amazonaws-ssmsap-ssmsap = { workspace = true }
 service-com-amazonaws-sso-swbportalservice = { workspace = true }
 service-com-amazonaws-ssoadmin-swbexternalservice = { workspace = true }
 service-com-amazonaws-ssooidc-awsssooidcservice = { workspace = true }
+service-com-amazonaws-startups-startups = { workspace = true }
 service-com-amazonaws-storagegateway-storagegateway-20130630 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 service-com-amazonaws-supplychain-galaxypublicapigateway = { workspace = true }

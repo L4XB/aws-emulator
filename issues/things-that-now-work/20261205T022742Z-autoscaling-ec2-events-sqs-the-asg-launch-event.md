@@ -42,3 +42,41 @@ Actual (emulator): the harness terminates the check with `Error: Check timed out
 5. autoscaling.create_auto_scaling_group for <group-a> and <group-b> with MinSize=0, MaxSize=1, DesiredCapacity=1, LaunchTemplate={LaunchTemplateId: <lt>, Version: '$Latest'}, VPCZoneIdentifier=<subnet>.
 6. Drain both queues: expect queue C to show launch events for both groups and queue F only for <group-a>. On the emulator nothing asserted ever arrives and the run is killed with `Check timed out after 60.0s`.
 7. (Unreached) For each group, compare detail.EC2InstanceId with DescribeAutoScalingGroups' Instances, assert resources == {group ARN, instance ARN}, assert the envelope fields, and assert group A's event id set on F equals its id set on C.
+
+## Resolution
+
+The reported cause does not hold in this tree, as it did not hold when the same check was
+filed before (`20261118T173313Z-autoscaling-ec2-events-sqs-no-ec2-instance-launch.md`): the
+launch of a group's INITIAL capacity is published once, delivered to every rule whose pattern
+agrees with it and to no other, and every member this check grades is already there. What ends
+the run is the check's own wall clock.
+
+Driven over the whole mounted service set, in the recorded order (two groups created at
+DesiredCapacity 1 from a launch template referenced by id at `$Latest`, each rule's pattern the
+`$or` of its launch branch and a barrier branch proved live first, then the queues drained with
+no further Auto Scaling call):
+
+- the prefix-filtered queue receives BOTH groups' `EC2 Instance Launch Successful` envelopes and
+  the group-name-filtered queue only group a's, which it keeps receiving nothing further than;
+- group a's launch reaches both rules as ONE event — one `id`, a UUID — and the two groups'
+  launches never share an `id`;
+- each envelope carries `version` "0", `source` `aws.autoscaling`, the caller's account and
+  region, a second-precision ISO-8601 `time`, `detail.AutoScalingGroupName` and
+  `detail.EC2InstanceId` of the instance the group reports, and exactly the group's
+  `AutoScalingGroupARN` beside `arn:aws:ec2:<region>:<account>:instance/<instance-id>` in
+  `resources`.
+
+All of that is observable within a second of the two creates. The replay's 60 s cap is then
+spent by the check itself: after it has read and deleted the three envelopes it holds the two
+queues open for six `ReceiveMessage` calls that can receive nothing further, and each of those
+waits out the `WaitTimeSeconds` the client asked for — "the duration (in seconds) for which the
+call waits for a message to arrive in the queue before returning", which only an arriving
+message may cut short. Six such waits are 60 s on their own, on AWS as much as here, so no
+change to this emulator brings the check inside its cap, and the one change that would — an
+empty long poll answering early — would break a documented duration.
+
+Pinned by `services/service-com-amazonaws-autoscaling-autoscaling-2011-01-01/tests/all/group_name_filtered_launch_events.rs`
+beside the rule table in `core/router/tests/all/asg_launch_events_filtered_by_group_name.rs`: the
+differential, the one-event-two-rules identity, the distinctness of two launches' ids, the UUID
+and ISO-8601 forms of the envelope's own members, and the whole of it read off the queues with no
+Auto Scaling call made after the creates.

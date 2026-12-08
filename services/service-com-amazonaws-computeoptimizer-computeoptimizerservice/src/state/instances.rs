@@ -251,6 +251,18 @@ pub struct ParsedInstanceArn<'a> {
     pub instance_id: &'a str,
 }
 
+/// What a reader of Amazon EC2 instance recommendations answers when a value it takes as "the
+/// Amazon Resource Name (ARN) of the instance(s)" is not an Amazon EC2 instance ARN: the
+/// constant refusal the real service answers for this condition, which states only that an
+/// instance ARN is what was not supplied — and words `arn` the way Amazon EC2 instance
+/// recommendations word it, not the way the member is spelled.
+///
+/// ONE spelling for the whole crate, so neither the reader of an instance's recommendation nor
+/// the reader of its projected metrics can word the same refusal differently, and neither
+/// reflects caller-supplied input back into the error body: it names neither the input member
+/// the value arrived on nor the value itself.
+pub const INVALID_INSTANCE_ARN_MESSAGE: &str = "Invalid instance arn.";
+
 /// Parse an Amazon EC2 instance ARN, or `None` for anything that is not one. Built on the one
 /// place this service decides what an ARN looks like ([`parse_arn`]). See
 /// [`ParsedInstanceArn`].

@@ -214,21 +214,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // does in this service's other readers.
         //
         // `instanceArn` is "the Amazon Resource Name (ARN) of the instances for which to
-        // return recommendation projected metrics", so the value is an EC2 instance ARN;
-        // anything else cannot identify an instance to project for. WHICH instance it names
-        // is not checked here: a well-formed ARN this service holds no analysis for is
-        // reported as a missing resource below, not refused. An ARN whose ACCOUNT field names
-        // another account asks about an instance this service cannot report on, so it is
-        // refused with the crate's cross-account message rather than selecting nothing.
-        let parsed = crate::state::parse_resource_arn(&input.instance_arn).filter(|parsed| {
-            parsed.resource_type == crate::state::RESOURCE_TYPE_EC2_INSTANCE
-        });
-        let Some(parsed) = parsed else {
-            return Err(invalid_parameter(format!(
-                "The value supplied for parameter instanceArn is not valid: {} is not the \
-                 Amazon Resource Name (ARN) of an Amazon EC2 instance.",
-                input.instance_arn
-            )));
+        // return recommendation projected metrics", so the value is an EC2 instance ARN —
+        // judged by the crate's one parser for that form
+        // ([`crate::state::parse_instance_arn`]) — and anything else cannot identify an
+        // instance to project for. WHICH instance it names is not checked here: a well-formed
+        // ARN this service holds no analysis for is reported as a missing resource below, not
+        // refused. An ARN whose ACCOUNT field names another account asks about an instance
+        // this service cannot report on, so it is refused with the crate's cross-account
+        // message rather than selecting nothing.
+        //
+        // The refusal is the crate's one sentence for the condition
+        // ([`crate::state::INVALID_INSTANCE_ARN_MESSAGE`]), the same text the reader of this
+        // instance's recommendation answers the same class of value: it names neither the
+        // member the value arrived on nor the value itself, so no caller-supplied input is
+        // reflected back into the error body.
+        let Some(parsed) = crate::state::parse_instance_arn(&input.instance_arn) else {
+            return Err(invalid_parameter(
+                crate::state::INVALID_INSTANCE_ARN_MESSAGE.to_string(),
+            ));
         };
         // Whether the ARN names ANOTHER account is the crate's one rule for the condition
         // ([`crate::state::arn_names_other_account`]): this operation takes no `accountIds`,

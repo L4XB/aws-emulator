@@ -401,12 +401,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// What this operation answers when an `instanceArns` entry is not an Amazon EC2 instance
-/// ARN: the constant refusal the real service answers for this condition, which states the
-/// member that is wrong rather than the value the request carried — and words `arn` the way
-/// Amazon EC2 instance recommendations word it, not the way the member is spelled.
-const INVALID_INSTANCE_ARN_MESSAGE: &str = "Invalid instance arn.";
-
 /// A 400 `InvalidParameterValueException` — "The value supplied for the input parameter is out
 /// of range or not valid" — carrying why this request's value is not.
 fn invalid_parameter(message: String) -> GetEC2InstanceRecommendationsError {
@@ -459,7 +453,7 @@ fn requested_account_id(
 ///
 /// Every ARN has to be an Amazon EC2 instance ARN — `instanceArns` is "the Amazon Resource
 /// Name (ARN) of the instances for which to return recommendations" — so anything else is
-/// refused with [`INVALID_INSTANCE_ARN_MESSAGE`], and one that names another account's
+/// refused with [`crate::state::INVALID_INSTANCE_ARN_MESSAGE`], and one that names another account's
 /// instance with [`foreign_account`]. An ARN of ANOTHER Region names an instance this regional
 /// endpoint does not analyse, so it selects nothing, exactly as an unknown instance of this
 /// Region does — and is absent from the answer the same way. A list naming more instances than
@@ -486,7 +480,9 @@ fn requested_instance_ids(
     let mut instance_ids = ::std::collections::BTreeSet::new();
     for arn in instance_arns {
         let Some(instance) = crate::state::parse_instance_arn(arn) else {
-            return Err(invalid_parameter(INVALID_INSTANCE_ARN_MESSAGE.to_string()));
+            return Err(invalid_parameter(
+                crate::state::INVALID_INSTANCE_ARN_MESSAGE.to_string(),
+            ));
         };
         // Whether the ARN names ANOTHER account is the crate's one rule for the condition
         // ([`crate::state::arn_names_other_account`]).

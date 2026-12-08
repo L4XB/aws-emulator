@@ -167,7 +167,16 @@ const CONFIRMATION_STATE: ReplyEnum = ReplyEnum {
 ///    action is "the next action is to elicit a slot value from the user"
 ///    (`DialogAction$type`), so the reply has to say which slot — `slotToElicit`
 ///    is "the name of the slot that should be elicited" — and of which intent.
-///    Without either, the response cannot be constructed at all.
+///    Without either, the response cannot be constructed at all. A reply that
+///    leaves out one of those members AND the state its decided action requires
+///    of the intent is refused as the member the ACTION itself named, since the
+///    construction is of the response that action describes.
+///
+/// 3. a reply whose dialog action CONCLUDES or redirects the dialog says which
+///    state that leaves the intent in, while one that delegates the next step or
+///    carries on eliciting a slot of that intent need not: the state a reply omits
+///    is the one the conversation already holds. No reply that decides the next
+///    action itself may leave the intent `ReadyForFulfillment`.
 ///
 /// Reads the reply only, so it is applied before anything of it is written.
 pub fn check_readable(reply: &CodeHookReply) -> Result<(), CodeHookFailed> {
@@ -185,12 +194,47 @@ pub fn check_readable(reply: &CodeHookReply) -> Result<(), CodeHookFailed> {
         INTENT_STATE.check(intent.state.as_deref())?;
         CONFIRMATION_STATE.check(intent.confirmation_state.as_deref())?;
     }
+    // What the ACTION ITSELF requires comes first, because a reply that leaves
+    // out one of those members and one of the members every decided action
+    // requires is refused as the member the ACTION named: the construction is of
+    // the response the action describes, so the action's own members are the ones
+    // reported missing while the reply states an action that has them. An
+    // `ElicitSlot` action is "the next action is to elicit a slot value from the
+    // user" (`DialogAction$type`), so the slot it elicits and the intent it
+    // elicits it for are the two the action itself names.
+    if let Some(action) = state
+        .dialog_action
+        .as_ref()
+        .filter(|action| action.r#type == DIALOG_ACTION_ELICIT_SLOT)
+    {
+        if action
+            .slot_to_elicit
+            .as_deref()
+            .is_none_or(str::is_empty)
+        {
+            return Err(not_constructible(
+                SLOT_TO_ELICIT_MEMBER,
+                DIALOG_ACTION_ELICIT_SLOT,
+            ));
+        }
+        if state.intent.is_none() {
+            return Err(not_constructible(INTENT_MEMBER, DIALOG_ACTION_ELICIT_SLOT));
+        }
+    }
     // What the intent's STATE and the dialog's ACTION have to say together.
     // "`Delegate`: the next action is determined by Amazon Lex V2"
     // (`DialogAction$type`), so a reply that delegates states no outcome for the
-    // intent and needs none — Amazon Lex V2 decides it. A reply that names the
-    // next action ITSELF is the whole of what the turn becomes, so the intent it
-    // carries has to say which state that leaves the intent in, and may not say
+    // intent and needs none — Amazon Lex V2 decides it. Nor does a reply that
+    // CARRIES ON the dialog for that very intent: an `ElicitSlot` action is "the
+    // next action is to elicit a slot value from the user", which is the dialog
+    // continuing rather than an outcome, so the state the conversation already
+    // holds stands and the reply need not restate it (a member a reply omits
+    // "leaves what the conversation holds", `super::code_hook::record_reply`). A
+    // reply whose action CONCLUDES or redirects the dialog is the whole of what
+    // the turn becomes, so the intent it carries has to say which state that
+    // leaves the intent in.
+    //
+    // No reply that decides the next action itself may leave the intent
     // `ReadyForFulfillment`: "the bot has elicited all the slot values for the
     // intent and is ready to fulfill the intent" (`Intent$state`) is a dialog
     // Amazon Lex V2 has still to carry on with, which is exactly what a reply
@@ -202,30 +246,12 @@ pub fn check_readable(reply: &CodeHookReply) -> Result<(), CodeHookFailed> {
         .zip(state.intent.as_ref())
     {
         match intent.state.as_deref() {
+            None if action.r#type == DIALOG_ACTION_ELICIT_SLOT => {}
             None => {
                 return Err(not_constructible(INTENT_STATE_MEMBER, &action.r#type));
             }
             Some(INTENT_STATE_READY_FOR_FULFILLMENT) => return Err(intent_state_refused()),
             Some(_) => {}
-        }
-    }
-    if let Some(action) = state
-        .dialog_action
-        .as_ref()
-        .filter(|action| action.r#type == DIALOG_ACTION_ELICIT_SLOT)
-    {
-        if state.intent.is_none() {
-            return Err(not_constructible(INTENT_MEMBER, DIALOG_ACTION_ELICIT_SLOT));
-        }
-        if action
-            .slot_to_elicit
-            .as_deref()
-            .is_none_or(str::is_empty)
-        {
-            return Err(not_constructible(
-                SLOT_TO_ELICIT_MEMBER,
-                DIALOG_ACTION_ELICIT_SLOT,
-            ));
         }
     }
     Ok(())
@@ -436,7 +462,7 @@ mod tests {
     fn a_reply_outside_the_response_format_is_refused() {
         // (case, the reply, the detail the refusal carries, empty where the reply
         // is one the reader accepts)
-        let rows: [(&str, CodeHookReply, &str); 18] = [
+        let rows: [(&str, CodeHookReply, &str); 21] = [
             (
                 "a message whose contentType is the modelled PlainText",
                 reply(None, Some("PlainText")),
@@ -527,6 +553,48 @@ mod tests {
                 "Cannot construct instance of `IntentResponse`, problem: Intent must not be \
                  null when DialogActionType is ElicitSlot at [Source: UNKNOWN; byte offset: \
                  #UNKNOWN]",
+            ),
+            (
+                // The ACTION's own members come first: a reply that names no slot
+                // AND leaves its intent stateless is refused as the slot the
+                // action it decided required, not as the state that action
+                // requires of the intent.
+                "an ElicitSlot action that names neither the slot nor its intent's state",
+                reply(Some(paired("ElicitSlot", None)), None),
+                "Cannot construct instance of `IntentResponse`, problem: SlotToElicit must \
+                 not be null when DialogActionType is ElicitSlot at [Source: UNKNOWN; byte \
+                 offset: #UNKNOWN]",
+            ),
+            (
+                // The same order against the other way an intent's state can be
+                // wrong for a decided action.
+                "an ElicitSlot action that names no slot while its intent is ready to be \
+                 fulfilled",
+                reply(
+                    Some(paired("ElicitSlot", Some("ReadyForFulfillment"))),
+                    None,
+                ),
+                "Cannot construct instance of `IntentResponse`, problem: SlotToElicit must \
+                 not be null when DialogActionType is ElicitSlot at [Source: UNKNOWN; byte \
+                 offset: #UNKNOWN]",
+            ),
+            (
+                // And the state rule is the CONCLUDING action's, not every
+                // action's: an `ElicitSlot` reply carries the dialog on, so the
+                // state the conversation already holds stands.
+                "an ElicitSlot action naming the slot whose intent states no state",
+                reply(
+                    Some(SessionState {
+                        intent: Some(Intent {
+                            name: "BookLocker".to_string(),
+                            state: None,
+                            ..Intent::default()
+                        }),
+                        ..state("ElicitSlot", Some("size"), None)
+                    }),
+                    None,
+                ),
+                "",
             ),
             (
                 // Only an `ElicitSlot` action requires the two: a `Close` names

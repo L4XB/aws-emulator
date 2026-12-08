@@ -12,7 +12,8 @@
 //! HTTP 400 and `BadRequestException`, and the sentence is about the OPERATION the request
 //! named, not about the version value: `Operation: <IntegrationSubtype> is not supported.`
 //! An integration naming NO subtype has no operation to name, and its refusal names the
-//! member, the value and the integration type instead.
+//! member and the value instead — with the integration type that refused it where the value
+//! names a version the service knows at all.
 //!
 //! The tables below span the class the rule generalises over — which subtype the integration
 //! names (every one this service catalogues, and values it catalogues none of), which version
@@ -235,7 +236,11 @@ async fn the_sentence_names_the_operation_the_request_asked_for_and_nothing_else
                 "integrationUri": "https://example.com/backend",
                 "payloadFormatVersion": "2.0"
             }),
-            expected: "Unsupported PayloadFormatVersion: 2.0".to_string(),
+            // 2.0 is a version the service KNOWS, so what the refusal names is the type that
+            // has no behaviour for it rather than the value.
+            expected: "PayloadFormatVersion 2.0 is not supported for integration of type \
+                       HTTP_PROXY"
+                .to_string(),
         },
         Row {
             case: "a Lambda proxy, which names a function rather than an operation",

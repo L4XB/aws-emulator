@@ -24,9 +24,15 @@ use super::*;
 /// The refusal is worded for what the request got wrong. An integration naming an
 /// `IntegrationSubtype` names the OPERATION to invoke, and no such operation has any
 /// behaviour for a payload other than 1.0, so API Gateway refuses the operation rather than
-/// the version ([`integration_subtype::unsupported_subtype_operation_message`]); for every
-/// other integration the version member itself is what is unsupported, and the sentence names
-/// the value the request sent for it and nothing else.
+/// the version ([`integration_subtype::unsupported_subtype_operation_message`]). For every
+/// other integration it is the version member that is wrong, and API Gateway draws two
+/// sentences there: a version it RECOGNISES ([`LAMBDA_PROXY_PAYLOAD_FORMAT_VERSIONS`], the
+/// two the member documents) that the requested `IntegrationType` has no behaviour for is
+/// refused as unsupported FOR THAT TYPE ([`unsupported_payload_format_version_for_type`]),
+/// while a value naming no version the service knows at all is refused as the unknown value
+/// it is ([`unsupported_payload_format_version`]) — which is the difference between a caller
+/// that configured a real version on the wrong type and one that sent a version that does
+/// not exist.
 pub fn validate_payload_format_version(
     integration_type: &str,
     integration_subtype: Option<&str>,
@@ -46,13 +52,42 @@ pub fn validate_payload_format_version(
                 subtype,
             ));
         }
-        // API Gateway's own sentence for this refusal. The FIXED text is
-        // "Unsupported PayloadFormatVersion: "; the one variable part is the value the request
-        // sent for the member, copied as written — the sentence names neither the
-        // `IntegrationType` nor the versions that type supports.
-        return Err(format!("Unsupported PayloadFormatVersion: {version}"));
+        if LAMBDA_PROXY_PAYLOAD_FORMAT_VERSIONS.contains(&version) {
+            return Err(unsupported_payload_format_version_for_type(
+                version,
+                integration_type,
+            ));
+        }
+        return Err(unsupported_payload_format_version(version));
     }
     Ok(())
+}
+
+/// API Gateway's sentence for a `PayloadFormatVersion` naming no version the service knows.
+///
+/// The FIXED text is "Unsupported PayloadFormatVersion: "; the one variable part is the value
+/// the request sent for the member, copied as written — the sentence names neither the
+/// `IntegrationType` nor the versions that type supports, because the value names no version
+/// of any type.
+pub fn unsupported_payload_format_version(version: &str) -> String {
+    format!("Unsupported PayloadFormatVersion: {version}")
+}
+
+/// API Gateway's sentence for a `PayloadFormatVersion` the service knows that the requested
+/// `IntegrationType` has no behaviour for — "Supported values for Lambda proxy integrations
+/// are 1.0 and 2.0. For all other integrations, 1.0 is the only supported value"
+/// (`Integration$PayloadFormatVersion`).
+///
+/// The FIXED text is "PayloadFormatVersion " and " is not supported for integration of type ";
+/// the variable parts are the version and the integration type, both as the request wrote
+/// them. It is the version-for-this-type refusal rather than the unknown-value one, so a
+/// caller that configured a real version on a type that cannot carry it is told which type
+/// refused it.
+pub fn unsupported_payload_format_version_for_type(version: &str, integration_type: &str) -> String {
+    format!(
+        "PayloadFormatVersion {version} is not supported for integration of type \
+         {integration_type}"
+    )
 }
 
 /// The one `IntegrationType` that names no endpoint, from `INTEGRATION_TYPE_VALUES`:

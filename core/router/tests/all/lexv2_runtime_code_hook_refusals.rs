@@ -16,7 +16,9 @@
 //!    the user", names both the slot it elicits and the intent it elicits it for. A reply
 //!    outside that is refused `DependencyFailedException` (HTTP 424, the error `RecognizeText`
 //!    models for it) with the reader's own account of what it could not construct, and the turn
-//!    writes nothing.
+//!    writes nothing. A reply missing a member its ACTION names and the state a concluding
+//!    action requires of the intent is accounted for by the action's own member — and an
+//!    `ElicitSlot` reply, which carries the dialog on, needs no intent state at all.
 //! 2. A reply that deserializes and then names a slot the matched intent does not declare in
 //!    the built locale is refused `ValidationException` (HTTP 400) — the dialog it asks for is
 //!    one nothing could ever fill — and the turn writes nothing.
@@ -137,9 +139,14 @@ def handler(event, context):
     name = event["sessionState"]["intent"]["name"]
     asking = {{"name": name, "state": "InProgress"}}
     closing = {{"name": name, "state": "Fulfilled"}}
+    stateless = {{"name": name}}
     prompt = [{{"contentType": "PlainText", "content": "Which size?"}}]
     if which == "no-slot-to-elicit":
         return reply({{"type": "ElicitSlot"}}, asking, prompt)
+    if which == "no-slot-or-intent-state":
+        return reply({{"type": "ElicitSlot"}}, stateless, prompt)
+    if which == "slot-but-no-intent-state":
+        return reply({{"type": "ElicitSlot", "slotToElicit": "{SLOT}"}}, stateless, prompt)
     if which == "no-intent":
         return reply({{"type": "ElicitSlot", "slotToElicit": "{SLOT}"}}, None, prompt)
     if which == "undefined-content-type":
@@ -582,7 +589,7 @@ async fn a_reply_lex_cannot_construct_its_response_from_fails_the_turn() {
     let fixture = fixture(&router, "lex-reply-hook").await;
 
     // (case, the reply the function answers with, the HTTP status, the error code, the sentence)
-    let rows: [(&str, &str, u16, &str, String); 7] = [
+    let rows: [(&str, &str, u16, &str, String); 9] = [
         (
             "an ElicitSlot reply that names no slot to elicit",
             "no-slot-to-elicit",
@@ -592,6 +599,30 @@ async fn a_reply_lex_cannot_construct_its_response_from_fails_the_turn() {
              instance of `IntentResponse`, problem: SlotToElicit must not be null when \
              DialogActionType is ElicitSlot at [Source: UNKNOWN; byte offset: #UNKNOWN]"
                 .to_string(),
+        ),
+        (
+            // The ACTION's own members are reported first: a reply missing the slot its
+            // `ElicitSlot` action names AND the state that action requires of the intent is
+            // refused as the slot, since the construction is of the response the action
+            // describes.
+            "an ElicitSlot reply that names neither the slot nor its intent's state",
+            "no-slot-or-intent-state",
+            424,
+            "DependencyFailedException",
+            "Invalid Lambda Response: Received invalid response from Lambda: Cannot construct \
+             instance of `IntentResponse`, problem: SlotToElicit must not be null when \
+             DialogActionType is ElicitSlot at [Source: UNKNOWN; byte offset: #UNKNOWN]"
+                .to_string(),
+        ),
+        (
+            // And the state rule is a CONCLUDING action's, not every action's: an `ElicitSlot`
+            // reply that names everything its own action requires carries the dialog on, so
+            // the state the conversation already holds stands.
+            "an ElicitSlot reply naming the slot whose intent states no state",
+            "slot-but-no-intent-state",
+            200,
+            "",
+            String::new(),
         ),
         (
             "an ElicitSlot reply that carries no intent",

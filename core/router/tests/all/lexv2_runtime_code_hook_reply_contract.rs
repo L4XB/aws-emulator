@@ -10,9 +10,13 @@
 //! 1. A reply the function answers with is applied only where the dialog action it decides and
 //!    the intent it carries go TOGETHER. "`Delegate`: the next action is determined by Amazon
 //!    Lex V2" (`DialogAction$type`), so a delegating reply states no outcome for the intent and
-//!    needs none; a reply that names the next action itself is the whole of what the turn
+//!    needs none; nor does one that CARRIES THE DIALOG ON for that intent — an `ElicitSlot`
+//!    action is "the next action is to elicit a slot value from the user", so the state the
+//!    conversation already holds stands. A reply whose action CONCLUDES or redirects the dialog
+//!    is the whole of what the turn
 //!    becomes, so the intent it carries has to state which state that leaves the intent in, and
-//!    may not state `ReadyForFulfillment` — "the bot has elicited all the slot values for the
+//!    no reply that decides the next action itself
+//!    may state `ReadyForFulfillment` — "the bot has elicited all the slot values for the
 //!    intent and is ready to fulfill the intent" (`Intent$state`) is a dialog Amazon Lex V2 has
 //!    still to carry on with, which a reply taking the next action out of its hands has denied
 //!    it. Each is refused `DependencyFailedException` (HTTP 424, the error `RecognizeText`
@@ -473,13 +477,12 @@ async fn a_reply_whose_intent_does_not_go_with_its_dialog_action_fails_the_turn(
              DialogActionType is Close at [Source: UNKNOWN; byte offset: #UNKNOWN]",
         ),
         (
-            // The same rule on another action that decides the next step itself: the refusal
-            // names the action the reply carried.
+            // The state rule is a CONCLUDING action's, not every action's: an `ElicitSlot`
+            // reply carries the dialog on by asking for the slot it names, so the state the
+            // conversation already holds stands and the reply need not restate it.
             "an ElicitSlot reply whose intent states no state at all",
             "ElicitSlot/no-state",
-            "Invalid Lambda Response: Received invalid response from Lambda: Cannot construct \
-             instance of `IntentResponse`, problem: IntentState must not be null when \
-             DialogActionType is ElicitSlot at [Source: UNKNOWN; byte offset: #UNKNOWN]",
+            "",
         ),
         (
             "a Close reply whose intent is ready for fulfilment",

@@ -7,10 +7,14 @@
 //! integrations, 1.0 is the only supported value"
 //! (`smithy_query(query="doc",shape="CreateIntegrationRequest",member="PayloadFormatVersion")`),
 //! so a write naming a version its integration type does not support is refused HTTP 400
-//! `BadRequestException` with a sentence whose FIXED text is "Unsupported PayloadFormatVersion: "
-//! and whose one VARIABLE part is the version the REQUEST sent, copied as written — the sentence
-//! names neither the `IntegrationType` nor the versions that type supports. Both writers of an
-//! integration are held to it, and an UPDATE is judged against the MERGED record — so a patch
+//! `BadRequestException` — with the sentence for WHICH of the two things the request got wrong.
+//! A version the service KNOWS (one of the two the member documents) that this type has no
+//! behaviour for is refused as unsupported FOR THAT TYPE: fixed text "PayloadFormatVersion "
+//! and " is not supported for integration of type ", with the version and the
+//! `IntegrationType` as the request wrote them. A value naming no version at all is refused as
+//! the unknown value it is: fixed text "Unsupported PayloadFormatVersion: " and the value the
+//! REQUEST sent, naming neither the type nor the versions that type supports. Both writers of
+//! an integration are held to it, and an UPDATE is judged against the MERGED record — so a patch
 //! that states only the version is refused for the type the stored integration carries, which
 //! the patch never mentioned.
 //!
@@ -37,13 +41,27 @@ const BAD_REQUEST_STATUS: u16 = 400;
 /// The one version every integration type supports.
 const ONLY_SUPPORTED: &str = "1.0";
 
+/// The versions `Integration$PayloadFormatVersion` KNOWS: "Supported values for Lambda proxy
+/// integrations are 1.0 and 2.0. For all other integrations, 1.0 is the only supported value".
+/// Spelled out here rather than taken from the crate, so which sentence a row expects is the
+/// suite's own reading of the member's documentation. Source: the model, via
+/// `smithy_query(query="doc",shape="CreateIntegrationRequest",member="PayloadFormatVersion")`.
+const KNOWN_VERSIONS: [&str; 2] = ["1.0", "2.0"];
+
 /// AWS's sentence for a version the integration's type does not support, built the way the
-/// service builds it: the fixed text and the value the request sent.
+/// service builds it: the fixed text, the value the request sent and — where the value names a
+/// version the service knows — the type that refused it.
 ///
-/// `integration_type` is the type that does not support it — which the sentence does not name,
-/// and which is kept here so every case still states which type it is about.
-fn unsupported(version: &str, _integration_type: &str) -> String {
-    format!("Unsupported PayloadFormatVersion: {version}")
+/// Two sentences, because the request can have got two different things wrong: a KNOWN version
+/// on a type with no behaviour for it, and a value that names no version at all.
+fn unsupported(version: &str, integration_type: &str) -> String {
+    match KNOWN_VERSIONS.contains(&version) {
+        true => format!(
+            "PayloadFormatVersion {version} is not supported for integration of type \
+             {integration_type}"
+        ),
+        false => format!("Unsupported PayloadFormatVersion: {version}"),
+    }
 }
 
 /// Create one api of `protocol_type` and answer its `ApiId`.

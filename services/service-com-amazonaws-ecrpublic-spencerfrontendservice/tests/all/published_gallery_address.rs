@@ -76,6 +76,11 @@ use crate::repository_image_lifecycle::{
 #[path = "published_gallery_address/served_endpoint.rs"]
 mod served_endpoint;
 
+/// The SHAPE that authority has to have, read off its own DNS labels rather than compared
+/// against a value: a child module of this suite for the same reason `served_endpoint` is one.
+#[path = "published_gallery_address/universal_prefix.rs"]
+mod universal_prefix;
+
 /// The address this emulator is SERVED at in most of this suite: the base a call that reached
 /// it on no usable endpoint of its own is told to come back to. What is published does not
 /// follow it — a separate test serves one emulator per form of that address and asserts so.

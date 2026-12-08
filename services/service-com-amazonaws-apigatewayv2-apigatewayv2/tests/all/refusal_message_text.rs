@@ -60,6 +60,13 @@ const ROUTING_RULE_STAGE: &str = "dev";
 const JWT_AUTHORIZER_REQUIRED: &str = "Invalid authorizer ID specified. Setting the \
      authorization type to JWT requires a valid JWT authorizer.";
 
+/// The versions `Integration$PayloadFormatVersion` KNOWS: "Supported values for Lambda proxy
+/// integrations are 1.0 and 2.0. For all other integrations, 1.0 is the only supported value"
+/// — which is what decides WHICH of the two refusal sentences a row expects. Spelled out here
+/// rather than taken from the crate. Source: the model, via
+/// `smithy_query(query="doc",shape="CreateIntegrationRequest",member="PayloadFormatVersion")`.
+const KNOWN_PAYLOAD_FORMAT_VERSIONS: [&str; 2] = ["1.0", "2.0"];
+
 /// Create one api of `protocol_type` and answer its `ApiId`.
 async fn create_api(
     emulator: &MultiServiceRouter,
@@ -301,8 +308,9 @@ impl PayloadRow {
 
 /// A `PayloadFormatVersion` the integration type does not support is refused on the create
 /// AND on the update, with the sentence the refusal is ABOUT: the operation an integration
-/// naming an `IntegrationSubtype` asked for, and otherwise the member, the value the request
-/// sent for it and the integration type that does not support it. The rows span the
+/// naming an `IntegrationSubtype` asked for; otherwise the member and the value the request
+/// sent for it, naming the integration type that refused it where the value names a version
+/// the service knows at all. The rows span the
 /// integration type, the protocol of the api that holds it, and the version asked for.
 #[tokio::test]
 async fn an_unsupported_payload_format_version_is_refused_naming_the_operation_or_the_version() {
@@ -379,6 +387,13 @@ async fn an_unsupported_payload_format_version_is_refused_naming_the_operation_o
             // those operations has behaviour for any payload but 1.0, so the refusal is
             // about the operation rather than the version.
             Some(subtype) => unsupported_subtype_operation_message(subtype),
+            // A version the service KNOWS — one of the two the member documents — that this
+            // type has no behaviour for is refused as unsupported for THAT TYPE, while a
+            // value naming no version at all is refused as the unknown value it is.
+            None if KNOWN_PAYLOAD_FORMAT_VERSIONS.contains(&row.version) => format!(
+                "PayloadFormatVersion {} is not supported for integration of type {}",
+                row.version, row.integration_type
+            ),
             None => format!("Unsupported PayloadFormatVersion: {}", row.version),
         };
 

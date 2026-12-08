@@ -61,6 +61,13 @@ pub(crate) const NONE_ALLOWED: &str = "NoneAllowed";
 /// (`UpdateEnrollmentConfigurationRequest$status`).
 pub(crate) const ENABLED_STATUS: &str = "Active";
 
+/// The `EnrollmentStatus` of an account nothing has enabled the Automation
+/// feature for, from the same value set: "Inactive - Disables the Automation
+/// feature for your account" (`UpdateEnrollmentConfigurationRequest$status`) —
+/// what the listing reports for an account that is enrolled in Compute Optimizer
+/// and has enabled Automation nowhere.
+pub(crate) const NOT_ENABLED_STATUS: &str = "Inactive";
+
 /// The one `OrganizationEnrollmentConfigurationType` the model declares
 /// (`smithy_query(query="shape",shape="OrganizationEnrollmentConfigurationType")`).
 const CONFIGURATION_TYPE: &str = "OrganizationRuleMode";
@@ -433,19 +440,38 @@ async fn a_put_enables_automation_for_the_member_accounts_its_target_affects() {
             );
         }
 
-        // An account the target does not reach is enabled by nothing, so this
-        // service holds no entry for it at all.
+        // An account the target does not reach is enabled by nothing. Every
+        // member account of this suite's organization has opted in to Compute
+        // Optimizer, so the listing reports it either way — what says the
+        // configuration did not reach it is the status its row carries — while an
+        // account outside the organization opted in to nothing and is reported by
+        // nothing.
         for account_id in MEMBERS
             .iter()
             .chain([&OUTSIDE_THE_ORGANIZATION])
             .filter(|account_id| !enabled.contains(account_id))
         {
             let untouched = listed_account(&router, account_id, case).await;
-            assert!(
-                untouched.is_none(),
-                "case {case:?}: the configuration does not reach {account_id}, so nothing enables \
-                 it, got {untouched:?}"
-            );
+            if MEMBERS.contains(account_id) {
+                let reported = untouched.unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: {account_id} is enrolled in Compute Optimizer, so the \
+                         listing reports it whatever its Automation enrollment"
+                    )
+                });
+                assert_eq!(
+                    string_member(&reported, "status"),
+                    NOT_ENABLED_STATUS,
+                    "case {case:?}: the configuration does not reach {account_id}, so nothing \
+                     enabled Automation for it, got {reported}"
+                );
+            } else {
+                assert!(
+                    untouched.is_none(),
+                    "case {case:?}: {account_id} is enrolled in neither service, so it is \
+                     reported by nothing, got {untouched:?}"
+                );
+            }
             assert!(
                 stored_action_ids(&engine, account_id).is_empty(),
                 "case {case:?}: an account nothing enabled has no analysed actions, got {:?}",

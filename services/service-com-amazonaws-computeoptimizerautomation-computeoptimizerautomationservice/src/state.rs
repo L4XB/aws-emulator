@@ -11,7 +11,7 @@
 //! event or a recommended action matches a list filter. Handlers live in `src/ops/`, one file per operation, and build
 //! their own output shapes from what they read back out of here.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
@@ -3743,48 +3743,70 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
         self.enrollments.get(account_id).cloned().unwrap_or_default()
     }
 
-    /// Every account the enrollment store holds a configuration for, projected
-    /// through [`EnrollmentConfig::to_account_info`], ordered by account id.
+    /// Every account the ACCOUNT LISTING reports, projected through
+    /// [`EnrollmentConfig::to_account_info`], ordered by account id.
     ///
-    /// These are the accounts this service KNOWS: one entry is written when an
-    /// account configures its own enrollment and one when it is associated with
-    /// the organization's management account, and each entry's `status` is what
-    /// says whether that account has the Automation feature enabled. An account
-    /// the store has no entry for has never been seen and so is reported by
+    /// The reported set is the accounts ENROLLED IN COMPUTE OPTIMIZER: the
+    /// listing "[l]ists the accounts in your organization that are enrolled in
+    /// Compute Optimizer and whether they have enabled Automation"
+    /// (`smithy_query(query="doc",shape="ListAccounts")`), so membership of the
+    /// set is the Compute Optimizer opt-in — a fact the service that owns it
+    /// records ([`ComputeOptimizerOptIns`], the caller's own enrollment plus one
+    /// record per member account of the organization) — while the Automation
+    /// enrollment of such an account is only what its `status` REPORTS ("The
+    /// enrollment status of the account", `AccountInfo$status`). So an account
+    /// that opted in to Compute Optimizer and has never enabled Automation is
+    /// reported, carrying the status its absent enrollment reports
+    /// ([`EnrollmentConfig::default`], [`DEFAULT_ENROLLMENT_STATUS`]).
+    ///
+    /// An account this service's own enrollment store holds an entry for is
+    /// reported too, whatever that other store holds right now: an entry here is
+    /// written only by enabling Automation for the account or by associating it
+    /// ([`Self::enable_automation`], [`Self::associate_account`]), so the account
+    /// has an Automation enrollment of its own to report, and dropping it would
+    /// make the listing lose an account whose feature this service has enabled.
+    /// An account neither store knows has never been seen and so is reported by
     /// nothing.
     ///
-    /// The store is a map, whose iteration order is its own business, so the
-    /// ORDER is imposed here: ascending account id is the same sequence on every
-    /// call, which is what paging over it requires — the pages of one walk must
-    /// be windows onto ONE sequence rather than samples of a shifting one. That
-    /// order is a KEY of the accounts themselves, which is how a page token of
-    /// this listing names where the next page starts, rather than counting items
-    /// off the front of a sequence an association can lengthen anywhere
+    /// The ORDER is imposed here rather than taken from either store's iteration
+    /// order: ascending account id is the same sequence on every call, which is
+    /// what paging over it requires — the pages of one walk must be windows onto
+    /// ONE sequence rather than samples of a shifting one. That order is a KEY of
+    /// the accounts themselves, which is how a page token of this listing names
+    /// where the next page starts, rather than counting items off the front of a
+    /// sequence an association or an opt-in can lengthen anywhere
     /// ([`crate::state::resume_keyed_page`]).
     ///
-    /// A READ: it stores nothing. `at` is only what
-    /// [`EnrollmentConfig::to_account_info`] falls back to for an entry that
-    /// carries no update instant, and `hierarchy` is the organization the
-    /// effective rule mode of each account is resolved through
+    /// A READ: it stores nothing. `at` is the instant the listing observes the
+    /// store at, reported only for an account neither store records an instant
+    /// for, and `hierarchy` is the organization the effective rule mode of each
+    /// account is resolved through
     /// ([`Self::effective_rule_mode_for_account`]).
     pub fn accounts_in_order(
         &self,
         at: ::aws_smithy_types::DateTime,
         hierarchy: &OrganizationHierarchy,
+        opt_ins: &ComputeOptimizerOptIns,
     ) -> Vec<AccountInfo> {
-        let mut accounts: Vec<AccountInfo> = self
-            .enrollments
-            .iter()
-            .map(|(account_id, enrollment)| {
-                enrollment.to_account_info(
+        let mut account_ids: BTreeSet<&str> = self.enrollments.keys().map(String::as_str).collect();
+        account_ids.extend(opt_ins.iter_in_order());
+        account_ids
+            .into_iter()
+            .map(|account_id| {
+                // The instant the row reports while this service's own
+                // enrollment store holds none for the account: the one Compute
+                // Optimizer recorded for the enrollment that put the account in
+                // this listing ([`ComputeOptimizerOptIns::recorded_at`]), so the
+                // required member carries a PERSISTED instant and two readers of
+                // one account report the same one.
+                let last_written = opt_ins.recorded_at(account_id).unwrap_or(at);
+                self.enrollment(account_id).to_account_info(
                     account_id,
-                    at,
+                    last_written,
                     self.effective_rule_mode_for_account(hierarchy, account_id),
                 )
             })
-            .collect();
-        accounts.sort_by(|left, right| left.account_id.cmp(&right.account_id));
-        accounts
+            .collect()
     }
 
     /// Is `account_id` opted in to Compute Optimizer Automation, i.e. does its

@@ -45,7 +45,7 @@ use super::automation_rule_lifecycle::{
 use super::organization_configuration_enables_automation::{
     account_target, listed_account, organizational_unit_target, seed_organization,
     stored_action_ids, Organization, ANY_ALLOWED, ENABLED_STATUS, MANAGEMENT_STATUS_REASON,
-    NONE_ALLOWED, UNDER_INNER, UNDER_OUTER, UNDER_ROOT, UNDER_SIBLING,
+    NONE_ALLOWED, NOT_ENABLED_STATUS, UNDER_INNER, UNDER_OUTER, UNDER_ROOT, UNDER_SIBLING,
 };
 
 /// The two `Status` values Compute Optimizer's enrollment record can be put in
@@ -90,7 +90,10 @@ pub(crate) enum OptIn {
 impl OptIn {
     /// Is an account in this form one that has opted in to Compute Optimizer, and
     /// so eligible for a configuration's enabling half?
-    fn is_opted_in(self) -> bool {
+    ///
+    /// `pub(crate)` because the suite about WHICH accounts the account listing
+    /// reports turns on the same fact.
+    pub(crate) fn is_opted_in(self) -> bool {
         matches!(self, Self::OptedIn | Self::OptedInStillReaching)
     }
 }
@@ -112,7 +115,10 @@ pub(crate) fn seed_compute_optimizer_opt_in(
 /// of an organization are records AWS Organizations owns, so Compute Optimizer
 /// creates none, and the enrollment of one is what its `UpdateEnrollmentStatus`
 /// writes over the whole organization.
-fn seed_compute_optimizer_enrollment(
+///
+/// `pub(crate)` so the sibling suites put that store in one of these forms through
+/// ONE writer.
+pub(crate) fn seed_compute_optimizer_enrollment(
     engine: &Arc<engine::InMemoryEngine>,
     account_id: &str,
     form: OptIn,
@@ -375,13 +381,31 @@ async fn a_put_enables_automation_only_for_affected_accounts_that_have_opted_in(
             if row.enabled.contains(account_id) {
                 continue;
             }
-            let untouched = listed_account(&router, account_id, case).await;
-            assert!(
-                untouched.is_none(),
-                "case {case:?}: {account_id} is in Compute Optimizer form {form:?}, so the \
-                 configuration enables Automation for it only if that form is an opt-in, got \
-                 {untouched:?}"
-            );
+            let listed = listed_account(&router, account_id, case).await;
+            if form.is_opted_in() {
+                // The account is enrolled in Compute Optimizer, so the listing
+                // reports it whether or not Automation was ever enabled for it —
+                // and this put enabled nothing for it, so what the row says is
+                // that the feature is off.
+                let reported = listed.unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: {account_id} is enrolled in Compute Optimizer, so the \
+                         listing reports it whatever its Automation enrollment"
+                    )
+                });
+                assert_eq!(
+                    string_member(&reported, "status"),
+                    NOT_ENABLED_STATUS,
+                    "case {case:?}: the configuration enabled Automation for {account_id} only \
+                     if its Compute Optimizer form {form:?} is an opt-in, got {reported}"
+                );
+            } else {
+                assert!(
+                    listed.is_none(),
+                    "case {case:?}: {account_id} is in Compute Optimizer form {form:?}, so it is \
+                     enrolled in neither service and reported by nothing, got {listed:?}"
+                );
+            }
             let actions = stored_action_ids(&engine, account_id);
             assert!(
                 actions.is_empty(),

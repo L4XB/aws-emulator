@@ -2,16 +2,20 @@
 
 //! @op ListAccounts
 //!
-//! IMPLEMENTED. Reports one `AccountInfo` per account the enrollment store holds
-//! a configuration for — the accounts this organization's management account has
-//! seen — each projected from what is PERSISTED for it (its enrollment status,
-//! the reason that explains it, its organization rule mode and the instant it
-//! was last updated), never from anything the request carried.
+//! IMPLEMENTED. Reports one `AccountInfo` per account ENROLLED IN COMPUTE
+//! OPTIMIZER — the fact that service's store records
+//! (`crate::state::ComputeOptimizerOptIns`), beside every account this service's
+//! own enrollment store holds a configuration for — each projected from what is
+//! PERSISTED for it (its Automation enrollment status, the reason that explains
+//! it, its organization rule mode and the instant it was last updated), never
+//! from anything the request carried. An account that opted in to Compute
+//! Optimizer and never enabled Automation is therefore reported with the
+//! inactive status its absent enrollment reports.
 //!
-//! The store is a map, so the sequence a page is a window onto is ordered by
-//! account id (see `crate::state`'s `accounts_in_order`), and the page is cut by
-//! `maxResults`, with an opaque `nextToken` naming the account the previous page
-//! stopped after, so the next one resumes at the account that follows it.
+//! The sequence a page is a window onto is ordered by account id (see
+//! `crate::state`'s `accounts_in_order`), and the page is cut by `maxResults`,
+//! with an opaque `nextToken` naming the account the previous page stopped after,
+//! so the next one resumes at the account that follows it.
 //!
 //! ## Shape of an operation
 //!
@@ -210,6 +214,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service's store is locked, so no call holds two stores at once:
         // `crate::state::OrganizationHierarchy`.
         let hierarchy = crate::state::OrganizationHierarchy::read(&*self.engine);
+        // WHICH accounts this listing reports: "the accounts in your
+        // organization that are enrolled in Compute Optimizer", a fact the
+        // service that owns it records rather than this one
+        // (`crate::state::ComputeOptimizerOptIns`), read BEFORE this service's
+        // store is locked, so no call holds two stores at once.
+        let opt_ins = crate::state::ComputeOptimizerOptIns::read(&*self.engine);
 
         let guard = state.lock();
         // The clock is read AFTER the store lock is taken, so the instant this
@@ -229,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = guard.opt_in_required() {
             return Err(ListAccountsErrorModeled::OptInRequiredException(refusal).into());
         }
-        let accounts = guard.accounts_in_order(at, &hierarchy);
+        let accounts = guard.accounts_in_order(at, &hierarchy, &opt_ins);
         // The page walk is the one every paginated listing of this service
         // performs, entered the way a cursor over a sequence ordered BY A KEY of
         // its items enters it: this sequence is ordered by account id, and the

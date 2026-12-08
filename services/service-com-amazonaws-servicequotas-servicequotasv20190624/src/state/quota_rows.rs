@@ -2134,11 +2134,22 @@ const FIREHOSE_USAGE_SERVICE: &str = "Kinesis Firehose";
 /// rates the other two displaced name no code that listing states, so they are left to the
 /// default-quota-set gap.
 ///
+/// The listing states the quota published under two more codes this catalog had bound to
+/// organization-wide list planes and per-API rates, and each is published below under the
+/// code it names: the Firewall Manager POLICIES of any pair of Region and organization
+/// (`L-0B28E140`) and the Route 53 Resolver DNS Firewall RULE GROUPS one DNS Firewall policy
+/// may use (`L-DE1D154D`), each at the limit and with the sentence it states for the row. It
+/// also states the sentence the IPV4-CIDR row (`L-F4032167`) publishes, which words the
+/// plane by the CIDR RANGES one policy may provide for firewall endpoint management rather
+/// than by this service's per-policy count form. The organization-wide protocols-list plane
+/// and the `PutNotificationChannel` rate those two bindings displaced name no code that
+/// listing states, so they are left to the default-quota-set gap.
+///
 /// The listing also shows that the other codes this catalog publishes rates and
-/// organization-wide list planes under carry quotas other than the ones served here —
-/// `L-DE1D154D` a Network Firewall policy limit among them — but states neither their names
-/// nor their limits or sentences, so each keeps the row it has carried rather than being
-/// paired with a quota by guesswork, which the module header is the standing rule for.
+/// organization-wide list planes under carry quotas other than the ones served here but
+/// states neither their names nor their limits or sentences, so each keeps the row it has
+/// carried rather than being paired with a quota by guesswork, which the module header is
+/// the standing rule for.
 pub(super) fn fms_quotas() -> Vec<QuotaRow> {
     let rate =
         |code: &str, api: &str, per_second: f64| request_rate(code, "Firewall Manager", api, per_second);
@@ -2161,9 +2172,18 @@ pub(super) fn fms_quotas() -> Vec<QuotaRow> {
                 "The maximum number of tags that you can use to include or exclude \
                  resources for a Firewall Manager policy.",
             ),
-        quota("Protocols lists per organization", 20.0)
+        // The Firewall Manager POLICIES one pair of Region and organization may hold, under
+        // the code the recorded listing binds that plane to, at the limit and with the
+        // sentence it states for it: the organization-wide policy plane rather than the
+        // organization-wide PROTOCOLS-LIST plane this catalog had served under the code. That
+        // list plane names no code the listing states, so it is left to the
+        // default-quota-set gap rather than published under another quota's code.
+        quota("Firewall Manager policies per organization per Region", 50.0)
             .code("L-0B28E140")
-            .describe("The maximum number of protocols lists per organization."),
+            .describe(
+                "The maximum number of Firewall Manager policies for any pair of Region and \
+                 organization in AWS Organizations.",
+            ),
         // The custom-managed application lists an ACCOUNT may define, under the code the
         // recorded listing binds that plane to, with the value and the sentence that
         // listing carries for it.
@@ -2388,12 +2408,21 @@ pub(super) fn fms_quotas() -> Vec<QuotaRow> {
                 "The maximum number of rule groups that you can use in a Firewall Manager \
                  AWS WAF policy.",
             ),
-        // A code the recorded listing shows publishes a Network Firewall policy limit
-        // rather than the `PutNotificationChannel` rate this row carries, while naming
-        // neither that limit's plane nor its figure. So the row keeps what it has carried
-        // until that quota can be sourced, the way the module header states, rather than
-        // being paired with a plane by guesswork.
-        rate("L-DE1D154D", "PutNotificationChannel", 5.0),
+        // The Route 53 Resolver DNS Firewall RULE GROUPS one DNS Firewall policy may use,
+        // under the code the recorded listing binds that plane to, at the limit and with the
+        // sentence it states for it: a count of what one policy may use rather than the
+        // `PutNotificationChannel` rate this catalog had served under the code, so it carries
+        // neither a window nor an API's call count. That rate names no code the listing
+        // states, so it is left to the default-quota-set gap.
+        quota(
+            "Route 53 Resolver DNS Firewall rule groups per DNS Firewall policy",
+            2.0,
+        )
+        .code("L-DE1D154D")
+        .describe(
+            "The maximum number of Route 53 Resolver DNS Firewall rule groups that you can \
+             use in a Firewall Manager DNS Firewall policy.",
+        ),
         // The IPV4 CIDRS one Network Firewall policy may use, under the code the recorded
         // listing binds that plane to and at the limit it states for it: a count of what one
         // policy may use rather than the `PutPolicy` rate this catalog had served under the
@@ -2404,8 +2433,9 @@ pub(super) fn fms_quotas() -> Vec<QuotaRow> {
         quota("IPV4 CIDRs for a Network Firewall policy", 50.0)
             .code("L-F4032167")
             .describe(
-                "The maximum number of IPV4 CIDRs that you can use in a Firewall Manager \
-                 Network Firewall policy.",
+                "The maximum number of IPV4 CIDR ranges that you can provide in a single \
+                 Firewall Manager Network Firewall policy, for use in firewall endpoint \
+                 management.",
             ),
     ]
 }
@@ -2461,16 +2491,22 @@ pub(super) fn fms_quotas() -> Vec<QuotaRow> {
 ///
 /// The listing also states the quota published under three further codes this catalog had
 /// bound to other per-family planes, and each is published below under the code it names:
-/// the FILE SYSTEMS of the Windows File Server family (`L-5B89F9CE`), the THROUGHPUT
+/// the FILE SYSTEMS of the Windows File Server family (`L-5B89F9CE`, with the sentence it
+/// states for the row, which names that family as `Windows Server`), the THROUGHPUT
 /// capacity of the OpenZFS family (`L-4EDE4065`) and the SSD STORAGE CAPACITY of that same
-/// family (`L-88479C21`, whose own capacity it does not state, so the row carries the figure
-/// this service publishes for that class as the Windows row carries it). Each is worded as
-/// this service words its own class of plane \u2014 a count of the file systems an account may
+/// family (`L-88479C21`, at the capacity and with the sentence it states for the row, which
+/// words that family's capacity as one an account may CONFIGURE). Each is worded as
+/// this service words its own class of plane: a count of the file systems an account may
 /// create, a family's total throughput in MBps, a family's SSD capacity in GiB. The Lustre
 /// total-capacity plane the first binding displaced is published under `L-0CD18A5D`, a code
 /// the listing shows needs a row; the ONTAP per-file-system storage-virtual-machine and
 /// total-SSD-IOPS planes the other two displaced name no code it states, so they are left to
 /// the default-quota-set gap.
+///
+/// The listing also states the quota published under `L-736F3D6F`: the HDD storage capacity
+/// of ONE Lustre persistent file system, rather than the per-file-system Lustre BACKUP plane
+/// this catalog had served under that code, which names no code it states and is therefore
+/// left to the default-quota-set gap.
 ///
 /// The listing shows the remaining codes of this table carry quotas other than the ones
 /// served here but states neither their names nor their limits or sentences, so each
@@ -2538,8 +2574,8 @@ pub(super) fn fsx_quotas() -> Vec<QuotaRow> {
         quota("Windows file systems", 100.0)
             .code("L-5B89F9CE")
             .describe(
-                "The maximum number of Amazon FSx for Windows File Server file systems that \
-                 you can create in this account.",
+                "The maximum number of Amazon FSx for Windows Server file systems that you \
+                 can create in this account.",
             ),
         // The Amazon File Cache CACHES of the Lustre Cache_1 type, under the code the
         // recorded listing binds that plane to, at the limit and with the sentence it
@@ -2553,9 +2589,24 @@ pub(super) fn fsx_quotas() -> Vec<QuotaRow> {
                 "The maximum number of Amazon File Cache caches with cache type Lustre and \
                  deployment type Cache_1 that you can create in this account.",
             ),
-        quota("Lustre backups per file system", 500.0)
-            .code("L-736F3D6F")
-            .describe("The maximum number of backups per Lustre file system."),
+        // The HDD storage capacity ONE Lustre persistent file system may be configured with,
+        // under the code the recorded listing binds that plane to: a capacity in GiB rather
+        // than the per-file-system Lustre BACKUP plane this catalog had served under the
+        // code, which names no code that listing states and is therefore left to the
+        // default-quota-set gap. That listing states neither the plane's capacity nor its
+        // sentence, so the row carries the figure and the wording this service publishes for
+        // the CLASS - a Lustre capacity plane, as the scratch (`L-AD2FC696`) and Persistent_2
+        // (`L-8F1B9C74`) rows carry them, with this plane's own measure and scope named in
+        // it - and is replaced the moment its own figure can be sourced.
+        quota(
+            "Lustre Persistent HDD storage capacity (per file system)",
+            100_800.0,
+        )
+        .code("L-736F3D6F")
+        .describe(
+            "The maximum amount of HDD storage capacity (in GiB) that you can configure for \
+             a single Amazon FSx for Lustre persistent file system.",
+        ),
         // A code the recorded listing carries a row for and whose own published quota
         // nothing available here names, so it carries the plane the sourced `L-CD5E0524`
         // binding displaced: the backups of ONE OpenZFS volume, at the limit and with the
@@ -2572,18 +2623,16 @@ pub(super) fn fsx_quotas() -> Vec<QuotaRow> {
         // the default-quota-set gap.
         quota("Windows HDD storage capacity", 524_288.0).code("L-84EAF187"),
         // The SSD STORAGE CAPACITY of the OpenZFS family, under the code the recorded
-        // listing binds that plane to, named as this service names the same plane of its
-        // other families. That listing states neither the plane's capacity nor its sentence,
-        // so the row carries the figure and the wording this service publishes for the
-        // CLASS — the SSD storage capacity of a family, as the Windows row (`L-E43BDB2E`)
-        // carries them — and is replaced the moment its own figure can be sourced. The ONTAP
-        // total-SSD-IOPS plane this code had carried names no code the listing states, so it
-        // is left to the default-quota-set gap.
-        quota("OpenZFS SSD storage capacity", 524_288.0)
+        // listing binds that plane to, at the capacity and with the sentence it states for
+        // the row - which this family words as the capacity an account may CONFIGURE for all
+        // its file systems rather than as one it may have. The ONTAP total-SSD-IOPS plane
+        // this code had carried names no code the listing states, so it is left to the
+        // default-quota-set gap.
+        quota("OpenZFS SSD storage capacity", 262_144.0)
             .code("L-88479C21")
             .describe(
-                "The maximum amount of SSD storage capacity (in GiB) for all Amazon FSx for \
-                 OpenZFS file systems that you can have in this account.",
+                "The maximum amount of SSD storage capacity (in GiB) that you can configure \
+                 for all Amazon FSx for OpenZFS file systems in this account.",
             ),
         // The STORAGE CAPACITY of the Lustre Persistent_2 deployment, which the recorded
         // listing publishes under this code at the capacity and with the adjustability it
@@ -2778,12 +2827,22 @@ pub(super) fn fsx_quotas() -> Vec<QuotaRow> {
 /// first two displaced name no code the listing states, so they are left to the
 /// default-quota-set gap.
 ///
+/// The same listing states the quota published under two further codes, each published
+/// below under the code it names: the GAME SERVER GROUPS of a Region (`L-8D885299`, at the
+/// limit and with the sentence it states for the row) and the SIZE one game session's log
+/// file may reach (`L-E8D8BD94`, with the sentence it states for the row, whose measure is
+/// the unit the row is published in). It also states the sentences the per-instance SERVER
+/// PROCESS row (`L-C30AA854`) and the managed EC2 fleet EBS VOLUME row (`L-BFEEB817`)
+/// publish, which word those planes by the concurrent processes a single instance runs and
+/// by the capacity provisioned for a fleet's instances. The per-instance concurrent game
+/// session activation plane and the `DescribeFleetAttributes` rate the first two bindings
+/// displaced name no code that listing states, so they are left to the default-quota-set
+/// gap.
+///
 /// The listing shows the remaining codes of this table carry
 /// quotas other than the ones served here but states neither their names nor their limits
 /// or sentences, so each keeps the row it has carried.
 pub(super) fn gamelift_quotas() -> Vec<QuotaRow> {
-    let rate =
-        |code: &str, api: &str, per_second: f64| request_rate(code, "GameLift", api, per_second);
     vec![
         quota("Compute per Anywhere fleet", 100.0)
             .code("L-0536A98D")
@@ -2882,12 +2941,15 @@ pub(super) fn gamelift_quotas() -> Vec<QuotaRow> {
         quota("Matchmaking rule sets per region", 1000.0)
             .code("L-8AE49BBD")
             .describe("The maximum number of matchmaking rule sets allowed per region."),
-        quota("Concurrent game session activations per instance", 2.0)
+        // The GAME SERVER GROUPS of a Region, under the code the recorded listing binds that
+        // plane to, at the limit and with the sentence it states for the row - this
+        // service's `allowed per region` voice around the plane's own counted phrase. The
+        // per-instance concurrent game session ACTIVATION plane this catalog had served
+        // under the code names no code that listing states, so it is left to the
+        // default-quota-set gap.
+        quota("Game server groups per region", 20.0)
             .code("L-8D885299")
-            .describe(
-                "The maximum number of game sessions that can be activated at once on an \
-                 instance.",
-            ),
+            .describe("The maximum number of game server groups allowed per region."),
         // The STRINGS one string-list matchmaking player attribute may carry, under the
         // code the recorded listing binds that plane to, at the limit it states for it and
         // as NOT adjustable: a count of what one attribute may hold rather than a request
@@ -2955,7 +3017,8 @@ pub(super) fn gamelift_quotas() -> Vec<QuotaRow> {
             .code("L-BFEEB817")
             .unit("Gigabytes")
             .describe(
-                "The maximum EBS volume size (in gigabytes) allowed per managed EC2 fleet.",
+                "The provisioned EBS volume capacity (in gigabytes) for managed EC2 fleet \
+                 instances.",
             ),
         // The SERVER PROCESSES one instance of a fleet may run, under the code the recorded
         // listing binds that plane to, at the limit it states for the row and as NOT
@@ -2967,8 +3030,9 @@ pub(super) fn gamelift_quotas() -> Vec<QuotaRow> {
             .code("L-C30AA854")
             .fixed()
             .describe(
-                "The maximum number of server processes allowed per instance (Server SDK \
-                 v3 and up).",
+                "The maximum number of concurrent server processes that can run on a single \
+                 instance when using the Server SDK for Amazon GameLift Servers version 3 \
+                 or later.",
             ),
         quota("Custom locations per region", 20.0)
             .code("L-C6F4238C")
@@ -2983,7 +3047,25 @@ pub(super) fn gamelift_quotas() -> Vec<QuotaRow> {
         quota("Player attributes per matchmaking player", 10.0)
             .code("L-CCBBB4DA")
             .fixed(),
-        rate("L-E8D8BD94", "DescribeFleetAttributes", 10.0).fixed(),
+        // The SIZE one game session's log file may reach, under the code the recorded
+        // listing binds that plane to and with the sentence it states for the row: a
+        // measured plane rather than the `DescribeFleetAttributes` rate this catalog had
+        // served under the code, so it carries neither a window nor an API's call count, and
+        // the measure its sentence names is the `Unit` it is published in. That rate names no
+        // code the listing states, so it is left to the default-quota-set gap.
+        //
+        // SOURCE for the size and its unit: the "Amazon GameLift Servers quotas" table of
+        // the service's developer guide, which publishes the game session log file size as
+        // 200 megabytes.
+        quota("Game session log file size", 200.0)
+            .code("L-E8D8BD94")
+            .unit("Megabytes")
+            .fixed()
+            .describe(
+                "The maximum file size (in megabytes) allowed for game session logs that \
+                 are uploaded to Amazon GameLift Servers at the conclusion of a game \
+                 session.",
+            ),
         // As with the queue-destination row above: a count plane the recorded listing
         // publishes under this code, which it publishes as not adjustable and words by
         // what may JOIN a game session.
@@ -3135,11 +3217,11 @@ pub(super) fn glacier_quotas() -> Vec<QuotaRow> {
 /// bound to a per-API rate or to a plane another code publishes, and each is published below
 /// under the code it names: the TABLES of the whole account (`L-94D025B7`), the CRAWLERS an
 /// account may have running at once (`L-4071B0E3`, with the sentence it states for the row),
-/// the WORKFLOWS of an account (`L-7DD7C33A`, at the limit and with the sentence it states
-/// for the row, whose own `QuotaName` wording it does not state, so that row keeps the name
-/// this catalog has used for the plane) and the JOBS one trigger may fire
+/// the WORKFLOWS of an account (`L-7DD7C33A`, with the name, limit and sentence it states
+/// for the row) and the JOBS one trigger may fire
 /// (`L-EEC98450`, whose limit and adjustability it reports no divergence in, so both stay as
-/// that code has carried them). The security-configuration plane `L-4071B0E3` had carried is
+/// that code has carried them, with the sentence it states for the row). The
+/// security-configuration plane `L-4071B0E3` had carried is
 /// published under `L-83192DBF`, so it is not published twice; the interactive-session plane
 /// and the `BatchGetPartition` and `GetUserDefinedFunction` rates the other three displaced
 /// name no code that listing states, so they are left to the default-quota-set gap.
@@ -3152,16 +3234,17 @@ pub(super) fn glacier_quotas() -> Vec<QuotaRow> {
 /// states, so they are published under no code at all rather than served under another
 /// quota's.
 ///
-/// The one code a sourced binding VACATED keeps answering a row, as the module header
-/// states: `L-2E9FB93F` carries the account SCHEMA plane the sourced `L-76EC689B` binding
-/// displaced, at the limit and with the sentence it carried that plane under. That is not a
-/// claim that AWS publishes that plane under that code, and it is replaced the moment the
-/// quota the code publishes can be sourced: no source available here states that quota's
-/// name, limit or sentence, and a code that resolves to nothing would make a quota the
-/// service does have look nonexistent, so the row keeps a displaced plane whole rather than
-/// mixing one plane's name with another's limit.
+/// The same listing states the quota published under four further codes, three of which this
+/// catalog had bound to per-API rates or to another plane's row, and each is published below
+/// under the code it names: the SCHEMA VERSIONS of an AWS Region for the account
+/// (`L-AD871090`), the METADATA KEY-VALUE PAIRS one schema version may carry (`L-CB69DFA0`),
+/// the concurrent OBSERVATIONS GENERATION RUNS of an account (`L-2E9FB93F`) and the SCHEMA
+/// REGISTRIES of an AWS Region for the account (`L-64A88F0A`, with the sentence it states for
+/// the row; it does not state AWS's own wording for that row's NAME, so the row carries the
+/// naming form this service publishes the schema-registry class in). The `DeleteDatabase` and
+/// `GetJobRun` rates and the account SCHEMA plane those bindings displaced name no code that
+/// listing states, so they are left to the default-quota-set gap.
 pub(super) fn glue_quotas() -> Vec<QuotaRow> {
-    let rate = |code: &str, api: &str, per_second: f64| request_rate(code, "Glue", api, per_second);
     vec![
         // The machine-learning TRANSFORMS of an account, under the code the recorded
         // listing binds that plane to and with the name, value and sentence it carries for
@@ -3218,14 +3301,17 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
         quota("Max partitions per table", 10_000_000.0)
             .code("L-2C3F5401")
             .describe("The maximum number of partitions per table."),
-        // A code whose own published quota no source available here states, carrying the
-        // plane the sourced `L-76EC689B` binding displaced: the SCHEMAS of an account, at
-        // the limit and with the sentence it carried them under. It is not a claim that AWS
-        // publishes that plane under this code — see the module header — and it is replaced
-        // the moment the quota this code publishes can be sourced.
-        quota("Schemas per account", 1000.0)
-            .code("L-2E9FB93F")
-            .describe("The maximum number of schemas in your account."),
+        // The OBSERVATIONS GENERATION RUNS an account may have running at once, under the
+        // code the recorded listing binds that plane to, at the limit and with the sentence
+        // it states for the row - which this service publishes without a closing period. The
+        // account SCHEMA plane this code had carried names no code that listing states, so it
+        // is left to the default-quota-set gap.
+        quota(
+            "Max concurrent observations generation runs per account",
+            10.0,
+        )
+        .code("L-2E9FB93F")
+        .describe("The maximum number of concurrent observations generation runs"),
         // The table versions of the whole ACCOUNT, under the code the recorded listing
         // binds that plane to, with the name, limit and sentence it carries for it —
         // beside the per-table table-version plane above. The account-wide concurrent job
@@ -3280,10 +3366,19 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
         quota("Max jobs per account", 2000.0)
             .code("L-611FDDE4")
             .describe("The maximum number of jobs in your account."),
-        quota("Schema registries per account", 100.0)
+        // The SCHEMA REGISTRIES of an AWS Region for the account, under the code the
+        // recorded listing binds that plane to, with the sentence it states for the row. That
+        // listing does not state AWS's own wording for the row's NAME, so the row carries the
+        // naming form this service publishes the schema-registry CLASS in - `Number of
+        // <plane>.`, as the sourced schema-version (`L-AD871090`) and metadata-pair
+        // (`L-CB69DFA0`) rows are named - and is replaced the moment its own name can be
+        // sourced.
+        quota("Number of Schema Registries.", 100.0)
             .code("L-64A88F0A")
             .fixed()
-            .describe("The maximum number of schema registries in your account."),
+            .describe(
+                "The maximum number of Schema Registries per AWS Region for this account.",
+            ),
         // The data processing units of ONE DEVELOPMENT ENDPOINT, under the code the recorded
         // listing binds that plane to and with the name, limit and sentence it carries for
         // it — a per-endpoint capacity plane rather than the account schema plane this
@@ -3302,11 +3397,8 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
             .code("L-785C1F39")
             .describe("Catalog: global max tags"),
         // The WORKFLOWS of an account, under the code the recorded listing binds that plane
-        // to, with the limit and the sentence it states for the row. That listing does not
-        // state AWS's own wording for the row's NAME, so the row keeps the name this catalog
-        // has used for the plane, marked here: the plane and its published facts are
-        // sourced, the string naming it is not.
-        quota("Workflows per account", 250.0)
+        // to, with the name, limit and sentence it states for the row.
+        quota("Number of workflows", 1000.0)
             .code("L-7DD7C33A")
             .describe("The maximum number of workflows in your account."),
         // The SECURITY-CONFIGURATION plane the recorded listing publishes under
@@ -3383,7 +3475,17 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
             "The maximum number of concurrent data quality ruleset recommendation runs in your \
              account.",
         ),
-        rate("L-AD871090", "DeleteDatabase", 10.0).fixed(),
+        // The SCHEMA VERSIONS of an AWS Region for the account, under the code the recorded
+        // listing binds that plane to, with the name, limit and sentence it states for the
+        // row: a counted plane rather than the `DeleteDatabase` call rate this catalog had
+        // served under the code, so it carries neither a window nor an API's call count. That
+        // rate names no code the listing states, so it is left to the default-quota-set gap.
+        quota("Number of Schema Versions.", 10_000.0)
+            .code("L-AD871090")
+            .fixed()
+            .describe(
+                "The maximum number of Schema Versions per AWS Region for this account.",
+            ),
         quota(
             "The maximum number of concurrent materialized view refresh task runs.",
             50.0,
@@ -3420,8 +3522,22 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
             "The maximum number of concurrent data quality ruleset evaluation runs in your \
              account.",
         ),
-        // The two rate rows the recorded listing publishes as NOT adjustable.
-        rate("L-CB69DFA0", "GetJobRun", 100.0).fixed(),
+        // The METADATA KEY-VALUE PAIRS one schema version may carry, under the code the
+        // recorded listing binds that plane to, with the name and limit it states for the
+        // row: a counted plane rather than the `GetJobRun` call rate this catalog had served
+        // under the code, so it carries neither a window nor an API's call count. That rate
+        // names no code the listing states, so it is left to the default-quota-set gap. The
+        // listing states no sentence for the row, so it carries the wording this service
+        // publishes the schema-registry CLASS in: `The maximum <the row's own counted
+        // phrase, with the scope it is counted on>.`, the form the sourced schema-version
+        // (`L-AD871090`) and schema-registry (`L-64A88F0A`) rows are published with, whose
+        // scope is the AWS Region of the account while this plane's is one schema version.
+        quota("Number of metadata key value pairs per Schema Version.", 10.0)
+            .code("L-CB69DFA0")
+            .fixed()
+            .describe(
+                "The maximum number of metadata key value pairs per Schema Version.",
+            ),
         // The Data Catalog's administrator plane, published under this code with the
         // catalog's own wording as its description.
         quota("Global maximum administrators", 100.0)
@@ -3484,11 +3600,11 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
         // catalog had served under the code, whose own code that listing does not state, so
         // that rate is left to the default-quota-set gap. That listing reports no divergence
         // in the row's limit or adjustability, so both stay as this code has carried them,
-        // and its sentence is the per-parent form this service words its nested planes with
-        // (see `L-1DD415D5`).
+        // and its sentence is the one that listing states for the row, which words the plane
+        // by the jobs a trigger may START.
         quota("Max jobs per trigger", 50.0)
             .code("L-EEC98450")
-            .describe("The maximum number of jobs per trigger."),
+            .describe("The maximum number of jobs that a trigger can start."),
         // The TRIGGER plane of an account, under the code the recorded listing binds it
         // to, with the sentence that listing carries for it. The `StartCrawler` rate this
         // catalog had served under the code names no code the listing states, so it is

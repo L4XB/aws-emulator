@@ -378,7 +378,8 @@ const ROWS: &[Row] = &[
     },
     // CodeCatalyst's package and team planes, every one of them published as FIXED,
     // beside the SSO-group, team and package-repository planes of the same service. Only
-    // the package-asset plane's own sentence is stated, so the rest publish none.
+    // the package-asset, comment and direct-upstream planes' own sentences are stated, so
+    // the rest publish none.
     row(
         "codecatalyst",
         "L-1EE0DDBE",
@@ -387,6 +388,15 @@ const ROWS: &[Row] = &[
         "None",
         false,
         None,
+    ),
+    row(
+        "codecatalyst",
+        "L-32F74AB5",
+        "Comments per pull request",
+        1_000.0,
+        "None",
+        false,
+        Some("The maximum number of comments per pull request."),
     ),
     row(
         "codecatalyst",
@@ -426,6 +436,15 @@ const ROWS: &[Row] = &[
     ),
     row(
         "codecatalyst",
+        "L-9C14627A",
+        "Workflows input artifacts per action",
+        10.0,
+        "None",
+        false,
+        None,
+    ),
+    row(
+        "codecatalyst",
         "L-AF962739",
         "Upstream package repositories searched",
         25.0,
@@ -449,7 +468,9 @@ const ROWS: &[Row] = &[
         10.0,
         "None",
         false,
-        None,
+        Some(
+            "The maximum number of direct upstream repositories for a package repository",
+        ),
     ),
     row(
         "codecatalyst",
@@ -644,8 +665,8 @@ const GAP_QUOTA_CODES: &[(&str, &str, &str)] = &[
     ),
     (
         "codecatalyst",
-        "L-32F74AB5",
-        "an AWS code whose published comment plane this catalog carries no limit for",
+        "L-00323126",
+        "an AWS code whose published quota this catalog can cite no name or limit for",
     ),
 ];
 

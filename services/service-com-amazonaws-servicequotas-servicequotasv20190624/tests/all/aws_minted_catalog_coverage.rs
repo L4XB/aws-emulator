@@ -225,8 +225,8 @@ const PROBES: &[Probe] = &[
     Probe {
         service_code: "fms",
         quota_code: "L-0B28E140",
-        quota_name: "Protocols lists per organization",
-        value: 20.0,
+        quota_name: "Firewall Manager policies per organization per Region",
+        value: 50.0,
         unit: "None",
         adjustable: true,
         period: None,

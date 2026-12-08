@@ -17,17 +17,22 @@ use super::*;
 /// (`L-4C7E2CDD`) and the package-asset FILE-SIZE plane (`L-6FC3E6A1`, which it publishes
 /// as not adjustable), each at the limit it carries for the code.
 ///
+/// That listing also states the COMMENT plane of a pull request (`L-32F74AB5`) and the
+/// input-artifact plane of one workflow action (`L-9C14627A`), each with the limit it
+/// publishes under that code.
+///
 /// The rest of that listing's codes are left to the default-quota-set gap rather than
 /// published under a guessed name or value, the way [`super::access_analyzer_quotas`]
-/// leaves the rest of that service's catalog: the comment plane of a pull request
-/// (`L-32F74AB5`) among them, whose published limit no source available here states.
+/// leaves the rest of that service's catalog.
 ///
-/// The RULE the recorded listing states for one of these rows is that the sentence of the
-/// package-asset plane (`L-861435F6`) is the counted plane's own phrase in the
-/// `The maximum number of …` form ([`super::maximum_number_phrase`]), without a closing
-/// stop. It is the sentence of THAT row only: the same form around another row's own phrase
-/// is not what this service publishes for it, so every other row carries no sentence rather
-/// than one worded here.
+/// The RULE the recorded listing states for three of these rows is that the sentence of the
+/// package-asset plane (`L-861435F6`) and of the direct-upstream-repository plane
+/// (`L-C5F8A35A`) is the counted plane's own phrase in the `The maximum number of …` form
+/// ([`super::maximum_number_phrase`]) WITHOUT a closing stop, while the comment plane's
+/// (`L-32F74AB5`) is that form WITH one. It is the sentence of THOSE rows only: the same
+/// form around another row's own phrase is not what this service publishes for it (the
+/// replay rejected it for the rest), so every other row carries no sentence rather than one
+/// worded here.
 ///
 /// Every COUNTED row this service publishes is published as NOT adjustable: the quotas are
 /// fixed by the product's own structure, so each row states that rather than taking the
@@ -39,6 +44,18 @@ pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
         quota("Number of SSO groups in a team", 5.0)
             .code("L-1EE0DDBE")
             .fixed(),
+        // The COMMENT plane of one pull request, under the code the recorded listing binds
+        // that plane to, at the limit, with the adjustability and with the sentence it
+        // states for it — the counted phrase in this service's
+        // [`super::maximum_number_phrase`] form, which that row publishes WITH a closing
+        // stop.
+        quota("Comments per pull request", 1000.0)
+            .code("L-32F74AB5")
+            .fixed()
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("comments per pull request")
+            )),
         // The PROJECT BLUEPRINTS of the product, under the code the recorded listing binds
         // that plane to and at the limit it states for it.
         quota("Number of project blueprints", 100.0)
@@ -61,6 +78,12 @@ pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
             .code("L-861435F6")
             .fixed()
             .describe(&maximum_number_phrase("assets in a package version")),
+        // The INPUT ARTIFACTS one workflow action may take, under the code the recorded
+        // listing binds that plane to and at the limit it states for it. That listing states
+        // no sentence for the row, so it publishes none rather than one worded here.
+        quota("Workflows input artifacts per action", 10.0)
+            .code("L-9C14627A")
+            .fixed(),
         // How many package repositories one search of this service's package plane
         // reaches.
         quota("Upstream package repositories searched", 25.0)
@@ -70,10 +93,16 @@ pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
         quota("Number of users in a team", 1000.0)
             .code("L-B22DB613")
             .fixed(),
-        // How many repositories one package repository may draw directly from.
+        // How many repositories one package repository may draw directly from, with the
+        // sentence the recorded listing states for the row — the counted phrase in this
+        // service's [`super::maximum_number_phrase`] form, which this row publishes with no
+        // closing stop, worded by the package REPOSITORY the upstreams are counted for.
         quota("Number of direct upstream repositories", 10.0)
             .code("L-C5F8A35A")
-            .fixed(),
+            .fixed()
+            .describe(&maximum_number_phrase(
+                "direct upstream repositories for a package repository",
+            )),
         // The package-repository plane of the product.
         quota("Number of package repositories", 1000.0)
             .code("L-FBB0CB2B")

@@ -68,6 +68,20 @@ pub(in crate::state) fn kms_quotas() -> Vec<QuotaRow> {
         kms_request_rate("GetPublicKey", 2000.0).code("L-E4FBCA5E"),
         kms_request_rate("GetKeyRotationStatus", 1000.0).code("L-D7711EF4"),
         kms_request_rate("ReplicateKey", 5.0).code("L-E1C93865"),
+        kms_request_rate("EnableKey", 5.0).code("L-BD96F100"),
+        // The recording states this code's throttled operation but not its value. SOURCE
+        // for the 5: the "Request quotas for each AWS KMS API operation" table of the KMS
+        // Developer Guide's "Quotas" chapter, whose row for `UntagResource` - like every
+        // tagging operation's - publishes 5 requests per second.
+        kms_request_rate("UntagResource", 5.0).code("L-6375F442"),
+        // The DATA-KEY-PAIR rate of the RSA_3072 key spec, which the recording publishes
+        // under this code: one quota SHARED by `GenerateDataKeyPair` and
+        // `GenerateDataKeyPairWithoutPlaintext`, so the throttled-operation phrase that
+        // fills the row's name, its sentence and its `AWS/Usage` series names the key spec
+        // the rate is published for rather than one of the two operations. SOURCE for the
+        // 0.5: the "Shared quotas for cryptographic operations" table of the same chapter,
+        // whose RSA_3072 data-key-pair row publishes half a request per second.
+        kms_request_rate("GenerateDataKeyPair (RSA_3072)", 0.5).code("L-AE57B391"),
         // The recording states this code's throttled operation but not its value. SOURCE
         // for the 5: the "Request quotas for each AWS KMS API operation" table of the KMS
         // Developer Guide's "Quotas" chapter, whose row for `DisableKeyRotation` — like

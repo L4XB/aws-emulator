@@ -211,7 +211,8 @@ const ROWS: &[Row] = &[
     // DataBrew's account planes beside its per-dataset one: the two RULESET planes are
     // published under codes of their own, with the limits of their own planes, and the two
     // JOB planes — the jobs an account may define and the jobs it may run at once — are
-    // likewise separate quotas under separate codes.
+    // likewise separate quotas under separate codes. Each carries this service's own
+    // sentence form around its own counted phrase.
     row(
         "databrew",
         "L-0D2C4DFC",
@@ -219,7 +220,7 @@ const ROWS: &[Row] = &[
         100.0,
         "None",
         true,
-        None,
+        Some("The maximum number of jobs that you can create in this AWS account."),
     ),
     row(
         "databrew",
@@ -228,7 +229,9 @@ const ROWS: &[Row] = &[
         10.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum number of concurrent jobs that you can create in this AWS account.",
+        ),
     ),
     row(
         "databrew",
@@ -237,7 +240,7 @@ const ROWS: &[Row] = &[
         100.0,
         "None",
         true,
-        None,
+        Some("The maximum number of rules that you can create for a ruleset."),
     ),
     row(
         "databrew",
@@ -246,7 +249,7 @@ const ROWS: &[Row] = &[
         10.0,
         "None",
         true,
-        None,
+        Some("The maximum number of rulesets that you can create for a dataset."),
     ),
     row(
         "databrew",
@@ -255,7 +258,7 @@ const ROWS: &[Row] = &[
         100.0,
         "None",
         true,
-        None,
+        Some("The maximum number of rulesets that you can create in this AWS account."),
     ),
     row(
         "databrew",
@@ -264,7 +267,7 @@ const ROWS: &[Row] = &[
         10.0,
         "None",
         true,
-        None,
+        Some("The maximum number of schedules that you can create in this AWS account."),
     ),
     row(
         "databrew",
@@ -273,7 +276,25 @@ const ROWS: &[Row] = &[
         500.0,
         "None",
         true,
-        None,
+        Some("The maximum number of recipes that you can create in this AWS account."),
+    ),
+    row(
+        "databrew",
+        "L-940C8930",
+        "Datasets per AWS account",
+        100.0,
+        "None",
+        true,
+        Some("The maximum number of datasets that you can create in this AWS account."),
+    ),
+    row(
+        "databrew",
+        "L-CE9E9D8D",
+        "Projects per AWS account",
+        100.0,
+        "None",
+        true,
+        Some("The maximum number of projects that you can create in this AWS account."),
     ),
 ];
 

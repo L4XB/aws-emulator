@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `QuotaCode`s of the `glue` catalog whose own published quota no source states: each
-//! keeps answering a row.
+//! The `QuotaCode`s whose own published quota no source states: each keeps answering a row.
 //!
 //! THE RULE: every `QuotaCode` a service's default-quota catalog publishes keeps a row, and
 //! a code whose own published quota no source states carries the row it has carried — when
@@ -12,15 +11,22 @@
 //! nonexistent; and a plane left with no code of its own is published under no row rather
 //! than under a code minted for it.
 //!
+//! The codes pinned here are `fsx`'s: the `glue` catalog this suite was first written for
+//! has none left, because the quota its last such code publishes is now sourced
+//! (`L-2E9FB93F`, the concurrent observations generation runs of an account), so the
+//! whole-catalog half of the rule is still asserted over `glue` below while the per-row half
+//! is asserted on the codes that still carry a displaced plane.
+//!
 //! The converse half — a quota whose own code no source states is published under NO code —
 //! is asserted by `glue_default_rows_under_their_published_codes.rs` and
 //! `glue_account_planes_under_their_published_codes.rs`, which own it; this suite owns the
 //! half above, so each invariant lives in one place.
 //!
-//! The table spans what the rule generalises over rather than repeating one row: a code
-//! whose own quota no source states, carrying the counted plane a sourced per-resource
-//! binding displaced, read through BOTH listings and BOTH code-keyed single reads and driven
-//! through the increase path, because the code is what a client acts on.
+//! The table spans what the rule generalises over rather than repeating one row: two codes
+//! of one service, carrying a MEASURED capacity plane and a COUNTED per-volume plane that
+//! two different sourced bindings displaced, read through BOTH listings and BOTH code-keyed
+//! single reads and driven through the increase path, because the code is what a client acts
+//! on.
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`, `walk_pages`) is the one
 //! `quota_workflow.rs` owns.
@@ -31,6 +37,7 @@ use crate::quota_workflow::{client, default_quotas_by_code, emulator, walk_pages
 
 /// One code whose own quota no source states, and the row it keeps.
 struct Vacated {
+    service_code: &'static str,
     quota_code: &'static str,
     /// The quota the row carries: the plane the sourced binding displaced.
     quota_name: &'static str,
@@ -46,24 +53,36 @@ struct Vacated {
 
 /// The codes this suite pins.
 ///
-/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` response of `glue` states the quota
-/// published under `L-76EC689B` (the data processing units of one development endpoint); the
-/// row below is the plane that binding displaced, under a code whose own published quota no
-/// source available here states, at the limit and with the sentence this catalog has carried
-/// it under. So the row is not a claim that AWS publishes that plane under that code —
-/// what is asserted here is that the code keeps resolving, and that the plane it carries is
+/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` response of `fsx` carries a row for
+/// each code below while naming no quota for it, and states the quota published under
+/// `L-5B89F9CE` (the file systems of the Windows File Server family) and `L-CD5E0524` (the
+/// user-initiated backups of the Lustre family); each row below is the plane one of those
+/// bindings displaced, at the limit and with the sentence this catalog has carried it under.
+/// So the row is not a claim that AWS publishes that plane under that code — what is
+/// asserted here is that the code keeps resolving, and that the plane it carries is
 /// published under exactly one code.
 const VACATED: &[Vacated] = &[
-    // A counted ACCOUNT plane carrying its own sentence: the schemas of an account, under a
-    // code whose own quota no source states, carrying the plane the sourced `L-76EC689B`
-    // binding displaced.
+    // A MEASURED capacity plane carrying its own sentence, under a code whose own quota no
+    // source states, carrying the plane the sourced `L-5B89F9CE` binding displaced.
     Vacated {
-        quota_code: "L-2E9FB93F",
-        quota_name: "Schemas per account",
-        value: 1000.0,
-        description: Some("The maximum number of schemas in your account."),
-        took_by: "L-76EC689B",
-        took_by_quota_name: "Max DPUs per dev endpoint",
+        service_code: "fsx",
+        quota_code: "L-0CD18A5D",
+        quota_name: "Lustre total storage capacity",
+        value: 1_048_576.0,
+        description: Some("The maximum total storage capacity of Lustre file systems."),
+        took_by: "L-5B89F9CE",
+        took_by_quota_name: "Windows file systems",
+    },
+    // A COUNTED per-volume plane, the other direction of the same fault: the plane the
+    // sourced `L-CD5E0524` binding displaced.
+    Vacated {
+        service_code: "fsx",
+        quota_code: "L-7D5FDD38",
+        quota_name: "OpenZFS backups per volume",
+        value: 500.0,
+        description: Some("The maximum number of backups per OpenZFS volume."),
+        took_by: "L-CD5E0524",
+        took_by_quota_name: "Lustre backups",
     },
 ];
 
@@ -71,24 +90,23 @@ const VACATED: &[Vacated] = &[
 /// code-keyed single reads, carrying the plane the sourced binding displaced — while that
 /// binding's own code still carries the quota a source states for it.
 #[tokio::test]
-async fn a_vacated_glue_code_keeps_the_row_it_has_carried() {
+async fn a_vacated_code_keeps_the_row_it_has_carried() {
     let engine = emulator();
     let caller = client(&engine, "eu-west-1");
 
-    let catalog = default_quotas_by_code(&caller, "glue").await;
-    // One walk of the applied listing for the whole table: every published code must appear
-    // in it, and the walk does not depend on which row is being checked.
-    let applied_listing = walk_pages(
-        &caller,
-        "ListServiceQuotas",
-        &json!({"ServiceCode": "glue"}),
-        "Quotas",
-        None,
-    )
-    .await;
     for row in VACATED {
-        let case = format!("glue/{}", row.quota_code);
-        let pair = json!({"ServiceCode": "glue", "QuotaCode": row.quota_code});
+        let case = format!("{}/{}", row.service_code, row.quota_code);
+        let catalog = default_quotas_by_code(&caller, row.service_code).await;
+        // One walk of the applied listing: every published code must appear in it.
+        let applied_listing = walk_pages(
+            &caller,
+            "ListServiceQuotas",
+            &json!({"ServiceCode": row.service_code}),
+            "Quotas",
+            None,
+        )
+        .await;
+        let pair = json!({"ServiceCode": row.service_code, "QuotaCode": row.quota_code});
 
         let listed = catalog.get(row.quota_code).unwrap_or_else(|| {
             panic!(
@@ -147,9 +165,9 @@ async fn a_vacated_glue_code_keeps_the_row_it_has_carried() {
 
         // The sourced binding that took this code's former plane still publishes its own
         // quota: carrying a displaced plane here never overwrites a row a source states.
-        let sourced = catalog.get(row.took_by).unwrap_or_else(|| {
-            panic!("case {case}: expected {} to be published", row.took_by)
-        });
+        let sourced = catalog
+            .get(row.took_by)
+            .unwrap_or_else(|| panic!("case {case}: expected {} to be published", row.took_by));
         assert_eq!(
             sourced["QuotaName"],
             json!(row.took_by_quota_name),
@@ -160,15 +178,16 @@ async fn a_vacated_glue_code_keeps_the_row_it_has_carried() {
 }
 
 /// The plane a vacated code carries is published under exactly ONE code of the service, and
-/// no code of this catalog resolves to nothing.
+/// no code of the `glue` catalog — the catalog whose last vacated code is now a sourced
+/// binding — resolves to nothing.
 #[tokio::test]
 async fn a_displaced_plane_a_vacated_code_carries_is_published_once() {
     let engine = emulator();
     let caller = client(&engine, "us-east-2");
 
-    let catalog = default_quotas_by_code(&caller, "glue").await;
     for row in VACATED {
-        let case = format!("glue/{}", row.quota_code);
+        let case = format!("{}/{}", row.service_code, row.quota_code);
+        let catalog = default_quotas_by_code(&caller, row.service_code).await;
         let carrying: Vec<&String> = catalog
             .iter()
             .filter(|(_, quota)| quota["QuotaName"] == json!(row.quota_name))
@@ -184,6 +203,7 @@ async fn a_displaced_plane_a_vacated_code_carries_is_published_once() {
 
     // The invariant over the WHOLE catalog, not only the table above: every code the
     // listing publishes resolves through the single read, and resolves the same quota.
+    let catalog = default_quotas_by_code(&caller, "glue").await;
     for (code, listed) in &catalog {
         let read = caller
             .ok(
@@ -204,13 +224,13 @@ async fn a_displaced_plane_a_vacated_code_carries_is_published_once() {
 /// carries, reads back in that code's history, and leaves the published default where it
 /// was.
 #[tokio::test]
-async fn an_increase_requested_by_a_vacated_glue_code_targets_its_row_s_quota() {
+async fn an_increase_requested_by_a_vacated_code_targets_its_row_s_quota() {
     let engine = emulator();
     let caller = client(&engine, "ap-south-1");
 
     for row in VACATED {
-        let case = format!("glue/{}", row.quota_code);
-        let pair = json!({"ServiceCode": "glue", "QuotaCode": row.quota_code});
+        let case = format!("{}/{}", row.service_code, row.quota_code);
+        let pair = json!({"ServiceCode": row.service_code, "QuotaCode": row.quota_code});
         let desired = row.value * 2.0;
 
         let mut body = pair.clone();

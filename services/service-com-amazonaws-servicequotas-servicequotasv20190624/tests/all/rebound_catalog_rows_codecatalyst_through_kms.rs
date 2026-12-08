@@ -112,6 +112,22 @@ const BOUND: &[Bound] = &[
         false,
         Some("The maximum number of assets in a package version"),
     ),
+    plane(
+        "codecatalyst",
+        "L-32F74AB5",
+        "Comments per pull request",
+        1000.0,
+        false,
+        Some("The maximum number of comments per pull request."),
+    ),
+    plane(
+        "codecatalyst",
+        "L-9C14627A",
+        "Workflows input artifacts per action",
+        10.0,
+        false,
+        None,
+    ),
     // databrew — the two planes of the JOB class, which are separate quotas under separate
     // codes, and the per-ruleset RULE plane.
     plane(
@@ -120,7 +136,9 @@ const BOUND: &[Bound] = &[
         "Concurrent jobs per AWS account",
         10.0,
         true,
-        None,
+        Some(
+            "The maximum number of concurrent jobs that you can create in this AWS account.",
+        ),
     ),
     plane(
         "databrew",
@@ -128,16 +146,41 @@ const BOUND: &[Bound] = &[
         "Jobs per AWS account",
         100.0,
         true,
-        None,
+        Some("The maximum number of jobs that you can create in this AWS account."),
     ),
-    plane("databrew", "L-640ABD4F", "Rules per ruleset", 100.0, true, None),
+    plane(
+        "databrew",
+        "L-640ABD4F",
+        "Rules per ruleset",
+        100.0,
+        true,
+        Some("The maximum number of rules that you can create for a ruleset."),
+    ),
+    plane(
+        "databrew",
+        "L-940C8930",
+        "Datasets per AWS account",
+        100.0,
+        true,
+        Some("The maximum number of datasets that you can create in this AWS account."),
+    ),
+    plane(
+        "databrew",
+        "L-CE9E9D8D",
+        "Projects per AWS account",
+        100.0,
+        true,
+        Some("The maximum number of projects that you can create in this AWS account."),
+    ),
     plane(
         "databrew",
         "L-5748848E",
         "Open projects per AWS account",
         10.0,
         true,
-        None,
+        Some(
+            "The maximum number of open projects that you can create in this AWS account.",
+        ),
     ),
     // fms — a per-policy TAG plane under a code that answered an organization-wide list
     // plane, and two Network Firewall policy limits under codes that answered per-API
@@ -160,8 +203,30 @@ const BOUND: &[Bound] = &[
         50.0,
         true,
         Some(
-            "The maximum number of IPV4 CIDRs that you can use in a Firewall Manager Network \
-             Firewall policy.",
+            "The maximum number of IPV4 CIDR ranges that you can provide in a single Firewall \
+             Manager Network Firewall policy, for use in firewall endpoint management.",
+        ),
+    ),
+    plane(
+        "fms",
+        "L-DE1D154D",
+        "Route 53 Resolver DNS Firewall rule groups per DNS Firewall policy",
+        2.0,
+        true,
+        Some(
+            "The maximum number of Route 53 Resolver DNS Firewall rule groups that you can use \
+             in a Firewall Manager DNS Firewall policy.",
+        ),
+    ),
+    plane(
+        "fms",
+        "L-0B28E140",
+        "Firewall Manager policies per organization per Region",
+        50.0,
+        true,
+        Some(
+            "The maximum number of Firewall Manager policies for any pair of Region and \
+             organization in AWS Organizations.",
         ),
     ),
     plane(
@@ -185,7 +250,7 @@ const BOUND: &[Bound] = &[
         100.0,
         true,
         Some(
-            "The maximum number of Amazon FSx for Windows File Server file systems that you \
+            "The maximum number of Amazon FSx for Windows Server file systems that you \
              can create in this account.",
         ),
     ),
@@ -217,11 +282,22 @@ const BOUND: &[Bound] = &[
         "fsx",
         "L-88479C21",
         "OpenZFS SSD storage capacity",
-        524_288.0,
+        262_144.0,
         true,
         Some(
-            "The maximum amount of SSD storage capacity (in GiB) for all Amazon FSx for \
-             OpenZFS file systems that you can have in this account.",
+            "The maximum amount of SSD storage capacity (in GiB) that you can configure for \
+             all Amazon FSx for OpenZFS file systems in this account.",
+        ),
+    ),
+    plane(
+        "fsx",
+        "L-736F3D6F",
+        "Lustre Persistent HDD storage capacity (per file system)",
+        100_800.0,
+        true,
+        Some(
+            "The maximum amount of HDD storage capacity (in GiB) that you can configure for a \
+             single Amazon FSx for Lustre persistent file system.",
         ),
     ),
     // gamelift — a per-instance COUNT published as fixed, a per-fleet volume published in
@@ -233,7 +309,11 @@ const BOUND: &[Bound] = &[
         "Server processes per instance (Server SDK v3 and up)",
         50.0,
         false,
-        Some("The maximum number of server processes allowed per instance (Server SDK v3 and up)."),
+        Some(
+            "The maximum number of concurrent server processes that can run on a single \
+             instance when using the Server SDK for Amazon GameLift Servers version 3 or \
+             later.",
+        ),
     ),
     Bound {
         service_code: "gamelift",
@@ -243,7 +323,29 @@ const BOUND: &[Bound] = &[
         unit: "Gigabytes",
         adjustable: true,
         description: Some(
-            "The maximum EBS volume size (in gigabytes) allowed per managed EC2 fleet.",
+            "The provisioned EBS volume capacity (in gigabytes) for managed EC2 fleet \
+             instances.",
+        ),
+        period: None,
+    },
+    plane(
+        "gamelift",
+        "L-8D885299",
+        "Game server groups per region",
+        20.0,
+        true,
+        Some("The maximum number of game server groups allowed per region."),
+    ),
+    Bound {
+        service_code: "gamelift",
+        quota_code: "L-E8D8BD94",
+        quota_name: "Game session log file size",
+        value: 200.0,
+        unit: "Megabytes",
+        adjustable: false,
+        description: Some(
+            "The maximum file size (in megabytes) allowed for game session logs that are \
+             uploaded to Amazon GameLift Servers at the conclusion of a game session.",
         ),
         period: None,
     },
@@ -280,15 +382,39 @@ const BOUND: &[Bound] = &[
         "Max jobs per trigger",
         50.0,
         true,
-        Some("The maximum number of jobs per trigger."),
+        Some("The maximum number of jobs that a trigger can start."),
     ),
     plane(
         "glue",
         "L-7DD7C33A",
-        "Workflows per account",
-        250.0,
+        "Number of workflows",
+        1000.0,
         true,
         Some("The maximum number of workflows in your account."),
+    ),
+    plane(
+        "glue",
+        "L-2E9FB93F",
+        "Max concurrent observations generation runs per account",
+        10.0,
+        true,
+        Some("The maximum number of concurrent observations generation runs"),
+    ),
+    plane(
+        "glue",
+        "L-AD871090",
+        "Number of Schema Versions.",
+        10_000.0,
+        false,
+        Some("The maximum number of Schema Versions per AWS Region for this account."),
+    ),
+    plane(
+        "glue",
+        "L-64A88F0A",
+        "Number of Schema Registries.",
+        100.0,
+        false,
+        Some("The maximum number of Schema Registries per AWS Region for this account."),
     ),
     plane(
         "glue",
@@ -377,6 +503,45 @@ const BOUND: &[Bound] = &[
         ),
         period: Some((1, "SECOND")),
     },
+    Bound {
+        service_code: "kms",
+        quota_code: "L-BD96F100",
+        quota_name: "EnableKey request rate",
+        value: 5.0,
+        unit: "None",
+        adjustable: true,
+        description: Some(
+            "Maximum EnableKey requests per second. When you reach this quota, KMS rejects \
+             requests for this operation for the remainder of the interval.",
+        ),
+        period: Some((1, "SECOND")),
+    },
+    Bound {
+        service_code: "kms",
+        quota_code: "L-6375F442",
+        quota_name: "UntagResource request rate",
+        value: 5.0,
+        unit: "None",
+        adjustable: true,
+        description: Some(
+            "Maximum UntagResource requests per second. When you reach this quota, KMS \
+             rejects requests for this operation for the remainder of the interval.",
+        ),
+        period: Some((1, "SECOND")),
+    },
+    Bound {
+        service_code: "kms",
+        quota_code: "L-AE57B391",
+        quota_name: "GenerateDataKeyPair (RSA_3072) request rate",
+        value: 0.5,
+        unit: "None",
+        adjustable: true,
+        description: Some(
+            "Maximum GenerateDataKeyPair (RSA_3072) requests per second. When you reach this \
+             quota, KMS rejects requests for this operation for the remainder of the interval.",
+        ),
+        period: Some((1, "SECOND")),
+    },
 ];
 
 /// The quota NAMES a sourced binding DISPLACED: a quota this catalog used to publish under a
@@ -387,15 +552,23 @@ const BOUND: &[Bound] = &[
 /// used to answer with.
 const DISPLACED: &[(&str, &str)] = &[
     ("fms", "Applications lists per organization"),
+    ("fms", "Protocols lists per organization"),
     ("fms", "Rate of PutPolicy requests"),
+    ("fms", "Rate of PutNotificationChannel requests"),
     ("fms", "Rate of ListAppsLists requests"),
     ("fsx", "Windows File Server file systems"),
+    ("fsx", "Lustre backups per file system"),
     ("fsx", "ONTAP storage virtual machines per file system"),
     ("fsx", "ONTAP total SSD IOPS"),
+    ("gamelift", "Concurrent game session activations per instance"),
+    ("gamelift", "Rate of DescribeFleetAttributes requests"),
     ("gamelift", "Rate of SearchGameSessions requests"),
     ("gamelift", "Rate of DescribeGameSessionDetails requests"),
     ("glue", "Rate of BatchGetPartition requests"),
     ("glue", "Rate of GetUserDefinedFunction requests"),
+    ("glue", "Rate of DeleteDatabase requests"),
+    ("glue", "Rate of GetJobRun requests"),
+    ("glue", "Schemas per account"),
     ("glue", "Security configurations per account"),
     ("glue", "Interactive sessions per account"),
 ];

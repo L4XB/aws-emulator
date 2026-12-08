@@ -54,7 +54,7 @@ struct Row {
 /// account planes whose sentence that response does not state carry the sentence form it
 /// words its counted account planes in (the connection and trigger planes it states
 /// verbatim). The rows include codes the catalog was NOT filed about (`L-B78896B9`,
-/// `L-CB69DFA0`, `L-4F4B522D`, `L-11FA2C1A`) so the rule is asserted beyond the cited
+/// `L-4F4B522D`, `L-11FA2C1A`) so the rule is asserted beyond the cited
 /// cases.
 const ROWS: &[Row] = &[
     // The machine-learning planes of an account: how many transforms it may hold, and how
@@ -146,18 +146,29 @@ const ROWS: &[Row] = &[
         period: None,
         call_count: None,
     },
-    // A per-second request rate the service publishes as NOT adjustable, metered by that
-    // API's call count.
+    // The two SCHEMA-REGISTRY planes of the Data Catalog, counted per AWS Region for the
+    // account: a plane the service publishes as NOT adjustable, and the per-schema-version
+    // metadata plane beside it, both under codes this catalog had served a catalog-API call
+    // rate under.
     Row {
-        quota_code: "L-CB69DFA0",
-        quota_name: "Rate of GetJobRun requests",
-        value: 100.0,
+        quota_code: "L-AD871090",
+        quota_name: "Number of Schema Versions.",
+        value: 10_000.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of GetJobRun requests you can make per second in \
-                      this account in the current Region.",
-        period: Some((1, "SECOND")),
-        call_count: Some("GetJobRun"),
+        description: "The maximum number of Schema Versions per AWS Region for this account.",
+        period: None,
+        call_count: None,
+    },
+    Row {
+        quota_code: "L-CB69DFA0",
+        quota_name: "Number of metadata key value pairs per Schema Version.",
+        value: 10.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of metadata key value pairs per Schema Version.",
+        period: None,
+        call_count: None,
     },
     // Two Data Catalog planes, whose sentences the service publishes in its terse form:
     // one a length in characters, one a count of tags.
@@ -228,7 +239,9 @@ const ROWS: &[Row] = &[
 ///
 /// The account's WORKFLOW plane is no longer among them: the recorded listing states that
 /// `L-7DD7C33A` publishes it, so it is published there (see
-/// `rebound_catalog_rows_codecatalyst_through_kms.rs`).
+/// `rebound_catalog_rows_codecatalyst_through_kms.rs`). The account SCHEMA plane and the
+/// `GetJobRun` and `DeleteDatabase` rates joined them when the listing's bindings for
+/// `L-2E9FB93F`, `L-CB69DFA0` and `L-AD871090` took those codes.
 const DISPLACED_QUOTA_NAMES: &[&str] = &[
     "Development endpoints per account",
     "Machine learning transforms per account",
@@ -236,6 +249,7 @@ const DISPLACED_QUOTA_NAMES: &[&str] = &[
     "Partitions per table",
     "Connections per account",
     "Schema versions per account",
+    "Schemas per account",
     "Data quality rulesets per account",
     "Rate of UpdateTable requests",
     "Rate of GetTable requests",
@@ -247,6 +261,8 @@ const DISPLACED_QUOTA_NAMES: &[&str] = &[
     "Rate of StartWorkflowRun requests",
     "Rate of GetJob requests",
     "Rate of GetTableVersions requests",
+    "Rate of GetJobRun requests",
+    "Rate of DeleteDatabase requests",
 ];
 
 /// Every pinned row carries the facts the service publishes under its own code, through

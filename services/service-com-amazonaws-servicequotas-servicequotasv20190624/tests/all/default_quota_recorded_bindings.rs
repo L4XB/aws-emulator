@@ -458,16 +458,13 @@ const PUBLISHED_ROWS: &[Published] = &[
     Published {
         service_code: "glue",
         quota_code: "L-CB69DFA0",
-        quota_name: "Rate of GetJobRun requests",
-        value: 100.0,
+        quota_name: "Number of metadata key value pairs per Schema Version.",
+        value: 10.0,
         unit: "None",
         adjustable: false,
         description: None,
-        period: Some((1, "SECOND")),
-        metric: Some(Metered::CallCount {
-            usage_service: "Glue",
-            api: "GetJobRun",
-        }),
+        period: None,
+        metric: None,
     },
     // groundstation — a contact DURATION in minutes and the mission-profile plane, under
     // codes this catalog had bound to per-config-type counters.

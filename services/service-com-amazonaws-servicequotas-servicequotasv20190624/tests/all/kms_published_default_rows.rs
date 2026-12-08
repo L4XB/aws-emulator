@@ -13,8 +13,11 @@
 //!
 //! The rows below span what the rule generalises over: the two KINDS of quota KMS
 //! publishes (a counted resource plane with no window and no usage metric, and the
-//! per-operation REQUEST RATE with both), published rates from 1 to 2000 requests per
-//! second, adjustable rows and a row AWS publishes as fixed, and three operations whose
+//! per-operation REQUEST RATE with both), published rates from half a request to 2000
+//! requests per
+//! second, adjustable rows and a row AWS publishes as fixed, a rate SHARED by two
+//! operations (whose throttled-operation phrase names the key spec the rate is published
+//! for rather than either operation), and three operations whose
 //! names share the `List` prefix so a row cannot be matched by its name alone. Two of
 //! them (`ListKeys`, `UpdateCustomKeyStore`) are rows no issue reported missing, so the
 //! rule is asserted past the cited cases.
@@ -67,7 +70,8 @@ pub(crate) struct PublishedRow {
 ///
 /// `pub(crate)` so the suite that asserts the same class over the served listing
 /// (`default_quota_published_codes.rs`) pins the same set instead of keeping a copy.
-pub(crate) const PUBLISHED_RATES_PER_SECOND: &[f64] = &[1.0, 5.0, 100.0, 500.0, 1000.0, 2000.0];
+pub(crate) const PUBLISHED_RATES_PER_SECOND: &[f64] =
+    &[0.5, 1.0, 5.0, 100.0, 500.0, 1000.0, 2000.0];
 
 /// The quotas this catalog publishes for [`KMS`], each under the `QuotaCode` AWS
 /// publishes it as.
@@ -173,6 +177,37 @@ pub(crate) const KMS_ROWS: &[PublishedRow] = &[
         description: "Maximum UpdateCustomKeyStore requests per second. When you reach this \
                       quota, KMS rejects requests for this operation for the remainder of the \
                       interval.",
+    },
+    PublishedRow {
+        quota_code: "L-BD96F100",
+        quota_name: "EnableKey request rate",
+        value: 5.0,
+        adjustable: true,
+        throttled_api: Some("EnableKey"),
+        description: "Maximum EnableKey requests per second. When you reach this quota, KMS \
+                      rejects requests for this operation for the remainder of the interval.",
+    },
+    PublishedRow {
+        quota_code: "L-6375F442",
+        quota_name: "UntagResource request rate",
+        value: 5.0,
+        adjustable: true,
+        throttled_api: Some("UntagResource"),
+        description: "Maximum UntagResource requests per second. When you reach this quota, KMS \
+                      rejects requests for this operation for the remainder of the interval.",
+    },
+    // The rate SHARED by `GenerateDataKeyPair` and `GenerateDataKeyPairWithoutPlaintext` for
+    // the RSA_3072 key spec: the throttled-operation phrase names the key spec the rate is
+    // published for, and the published rate is half a request per second.
+    PublishedRow {
+        quota_code: "L-AE57B391",
+        quota_name: "GenerateDataKeyPair (RSA_3072) request rate",
+        value: 0.5,
+        adjustable: true,
+        throttled_api: Some("GenerateDataKeyPair (RSA_3072)"),
+        description: "Maximum GenerateDataKeyPair (RSA_3072) requests per second. When you reach \
+                      this quota, KMS rejects requests for this operation for the remainder of \
+                      the interval.",
     },
 ];
 

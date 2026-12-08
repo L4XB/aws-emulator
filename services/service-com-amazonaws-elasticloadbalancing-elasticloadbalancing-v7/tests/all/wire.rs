@@ -783,6 +783,117 @@ pub(crate) fn members<'a>(node: &'a Element, tag: &str) -> Vec<&'a Element> {
         .unwrap_or_default()
 }
 
+/// One sample policy as a `DescribeLoadBalancerPolicies` describe reported it.
+///
+/// Here, beside the envelope reader, because TWO suites read that catalog — one asserting
+/// what it describes (`super::sample_policy_catalog`) and one asserting that the whole of it
+/// reaches the wire (`super::sample_policy_catalog_on_the_wire`) — so there is ONE reader
+/// for it rather than a copy per suite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reported {
+    pub(crate) policy_name: String,
+    pub(crate) policy_type_name: String,
+    /// The attribute names, in the order the description carried them.
+    pub(crate) attribute_names: Vec<String>,
+    /// Each attribute's value, by name.
+    pub(crate) values: Vec<(String, Option<String>)>,
+}
+
+impl Reported {
+    /// The value this description gave the attribute named `attribute`, failing the test
+    /// when the description left the attribute out.
+    pub(crate) fn value(&self, attribute: &str) -> &str {
+        self.values
+            .iter()
+            .find(|(name, _)| name == attribute)
+            .map(|(_, value)| value.as_deref().unwrap_or_default())
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the description carries no {attribute:?} attribute, got {:?}",
+                    self.policy_name, self.attribute_names
+                )
+            })
+    }
+
+    /// The POSITION this description reported the attribute named `attribute` at, failing
+    /// the test when the description left the attribute out. `PolicyAttributeDescriptions`
+    /// is a list, so a position is part of what a caller reads.
+    pub(crate) fn position(&self, attribute: &str) -> usize {
+        self.attribute_names
+            .iter()
+            .position(|name| name == attribute)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the description carries no {attribute:?} attribute, got {:?}",
+                    self.policy_name, self.attribute_names
+                )
+            })
+    }
+}
+
+/// Ask `DescribeLoadBalancerPolicies` about `policy_names` (empty leaving the list out of
+/// the request) and NO load balancer, which is the sample-policy form of the call.
+pub(crate) async fn describe_samples(
+    router: &MultiServiceRouter,
+    region: &str,
+    policy_names: &[&str],
+) -> Wire {
+    describe_samples_at(router, region, Some(API_VERSION), policy_names).await
+}
+
+/// The same call in an envelope naming `version` — or naming no `Version` field at all when
+/// it is `None`. The shared endpoint routes on that field ([`call_at_version`]), so a suite
+/// that pins which model answers the catalog form varies it.
+pub(crate) async fn describe_samples_at(
+    router: &MultiServiceRouter,
+    region: &str,
+    version: Option<&str>,
+    policy_names: &[&str],
+) -> Wire {
+    let params: Vec<(String, String)> = policy_names
+        .iter()
+        .enumerate()
+        .map(|(index, policy_name)| {
+            param(&format!("PolicyNames.member.{}", index + 1), policy_name)
+        })
+        .collect();
+    call_at_version(
+        router,
+        region,
+        "DescribeLoadBalancerPolicies",
+        version,
+        &params,
+    )
+    .await
+}
+
+/// The `PolicyDescriptions` of a success envelope, in the order it reported them.
+pub(crate) fn reported(answer: &Wire) -> Vec<Reported> {
+    let doc = parse(&answer.body);
+    let result = answer.result(&doc);
+    members(result, "PolicyDescriptions")
+        .into_iter()
+        .map(|description| {
+            let values: Vec<(String, Option<String>)> =
+                members(description, "PolicyAttributeDescriptions")
+                    .into_iter()
+                    .map(|attribute| {
+                        (
+                            kid_text(attribute, "AttributeName").unwrap_or_default(),
+                            kid_text(attribute, "AttributeValue"),
+                        )
+                    })
+                    .collect();
+            Reported {
+                policy_name: kid_text(description, "PolicyName").unwrap_or_default(),
+                policy_type_name: kid_text(description, "PolicyTypeName").unwrap_or_default(),
+                attribute_names: values.iter().map(|(name, _)| name.clone()).collect(),
+                values,
+            }
+        })
+        .collect()
+}
+
 /// The text of each `<member>` of the list child named `tag`.
 pub(crate) fn member_texts(node: &Element, tag: &str) -> Vec<String> {
     members(node, tag)

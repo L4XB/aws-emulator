@@ -27,7 +27,7 @@
 //!   the published positions of the ephemeral-Diffie-Hellman rows among the ECDHE/AES rows
 //!   included, since `PolicyAttributeDescriptions` is a list a caller may read by index.
 
-use super::wire::{call, emulator, error_message, param, Wire};
+use super::wire::{describe_samples, emulator, error_message, reported, Reported};
 use service_com_amazonaws_elasticloadbalancing_elasticloadbalancing_v7::state::{
     ssl_negotiation_attribute_names, ATTRIBUTE_VALUE_DISABLED, ATTRIBUTE_VALUE_ENABLED,
     SAMPLE_POLICIES, SAMPLE_POLICY_NAME_PREFIX, SERVER_DEFINED_CIPHER_ORDER_ATTRIBUTE,
@@ -47,7 +47,7 @@ const REGION: &str = "us-east-1";
 ///
 /// Source: the predefined-SSL-security-policy table of the Classic Load Balancer
 /// documentation and the two sample cipher configurations published beside it.
-const PUBLISHED_SAMPLE_POLICY_NAMES: &[&str] = &[
+pub(crate) const PUBLISHED_SAMPLE_POLICY_NAMES: &[&str] = &[
     "ELBSample-ELBDefaultCipherPolicy",
     "ELBSample-ELBSecurityPolicy-2011-08",
     "ELBSample-ELBSecurityPolicy-2014-01",
@@ -69,7 +69,7 @@ const PUBLISHED_SAMPLE_POLICY_NAMES: &[&str] = &[
 /// or reorders the attribute set cannot silently pass this suite. Source: the
 /// predefined-SSL-security-policy table of the Classic Load Balancer documentation (its
 /// protocol rows, its server cipher-order row and its cipher rows).
-const PUBLISHED_ATTRIBUTE_NAMES: &[&str] = &[
+pub(crate) const PUBLISHED_ATTRIBUTE_NAMES: &[&str] = &[
     "Protocol-TLSv1",
     "Protocol-SSLv3",
     "Protocol-TLSv1.1",
@@ -103,94 +103,6 @@ const PUBLISHED_ATTRIBUTE_NAMES: &[&str] = &[
     "ECDHE-ECDSA-RC4-SHA",
     "RC4-MD5",
 ];
-
-/// One sample policy as a describe reported it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Reported {
-    policy_name: String,
-    policy_type_name: String,
-    /// The attribute names, in the order the description carried them.
-    attribute_names: Vec<String>,
-    /// Each attribute's value, by name.
-    values: Vec<(String, Option<String>)>,
-}
-
-impl Reported {
-    /// The value this description gave the attribute named `attribute`, failing the test
-    /// when the description left the attribute out.
-    fn value(&self, attribute: &str) -> &str {
-        self.values
-            .iter()
-            .find(|(name, _)| name == attribute)
-            .map(|(_, value)| value.as_deref().unwrap_or_default())
-            .unwrap_or_else(|| {
-                panic!(
-                    "case {:?}: the description carries no {attribute:?} attribute, got {:?}",
-                    self.policy_name, self.attribute_names
-                )
-            })
-    }
-
-    /// The POSITION this description reported the attribute named `attribute` at, failing
-    /// the test when the description left the attribute out. `PolicyAttributeDescriptions`
-    /// is a list, so a position is part of what a caller reads.
-    fn position(&self, attribute: &str) -> usize {
-        self.attribute_names
-            .iter()
-            .position(|name| name == attribute)
-            .unwrap_or_else(|| {
-                panic!(
-                    "case {:?}: the description carries no {attribute:?} attribute, got {:?}",
-                    self.policy_name, self.attribute_names
-                )
-            })
-    }
-}
-
-/// Ask `DescribeLoadBalancerPolicies` about `policy_names` (empty leaving the list out of
-/// the request) and NO load balancer, which is the sample-policy form of the call.
-async fn describe_samples(
-    router: &MultiServiceRouter,
-    region: &str,
-    policy_names: &[&str],
-) -> Wire {
-    let params: Vec<(String, String)> = policy_names
-        .iter()
-        .enumerate()
-        .map(|(index, policy_name)| {
-            param(&format!("PolicyNames.member.{}", index + 1), policy_name)
-        })
-        .collect();
-    call(router, region, "DescribeLoadBalancerPolicies", &params).await
-}
-
-/// The `PolicyDescriptions` of a success envelope, in the order it reported them.
-fn reported(answer: &Wire) -> Vec<Reported> {
-    let doc = super::wire::parse(&answer.body);
-    let result = answer.result(&doc);
-    super::wire::members(result, "PolicyDescriptions")
-        .into_iter()
-        .map(|description| {
-            let values: Vec<(String, Option<String>)> =
-                super::wire::members(description, "PolicyAttributeDescriptions")
-                    .into_iter()
-                    .map(|attribute| {
-                        (
-                            super::wire::kid_text(attribute, "AttributeName").unwrap_or_default(),
-                            super::wire::kid_text(attribute, "AttributeValue"),
-                        )
-                    })
-                    .collect();
-            Reported {
-                policy_name: super::wire::kid_text(description, "PolicyName").unwrap_or_default(),
-                policy_type_name: super::wire::kid_text(description, "PolicyTypeName")
-                    .unwrap_or_default(),
-                attribute_names: values.iter().map(|(name, _)| name.clone()).collect(),
-                values,
-            }
-        })
-        .collect()
-}
 
 /// The whole catalog as one describe naming nothing reports it, failing the test if the
 /// call does not succeed.

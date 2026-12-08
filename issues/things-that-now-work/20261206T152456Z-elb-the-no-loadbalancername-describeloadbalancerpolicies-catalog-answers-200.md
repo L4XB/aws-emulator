@@ -8,8 +8,48 @@ Issue-Trace-Ids: elb-catalog-describe-load-balancer-policies
 Issue-Shape-Id: com.amazonaws.elasticloadbalancing#ElasticLoadBalancing_v7
 Issue-Key: elb|DescribeLoadBalancerPolicies|2xx->2xx|$.DescribeLoadBalancerPoliciesResponse.DescribeLoadBalancerPoliciesResult.PolicyDescriptions.member[*]
 Issue-Commit: 6cecac8f9053d28fd687b228ea6bcc464f7c87ba
+Issue-Resolution: DECLINED — recorded catalog rows no available rule states and the replay withholds; the replay key stays still_failing (see "Resolution" below)
 
 # elb: the no-LoadBalancerName DescribeLoadBalancerPolicies catalog answers 200 with none of the predefined ELBSample- sample policies
+
+## Resolution — the one cause was DECLINED as recorded catalog content that is not derivable
+
+The three root causes this report names are not present. The catalog branch is taken on an
+absent `LoadBalancerName`, an absent or empty `PolicyNames` means "every sample policy", and
+the projection survives the shared Query front door: the request is answered HTTP 200 with
+ELEVEN `PolicyDescriptions` members, every `PolicyName` carrying the documented `ELBSample-`
+prefix, every `PolicyTypeName` `SSLNegotiationPolicyType`, each with the whole attribute set
+of that policy type (the four `Protocol-*` rows, `Server-Defined-Cipher-Order`, then one row
+per published cipher suite), each valued `"true"` or `"false"`, never omitted. The recorded
+`member[0]` and the emulator's first description agree element for element — same names, same
+positions, same values — for every row the replay's detail exposes (`Protocol-TLSv1` through
+`DHE-DSS-AES128-SHA`, `CAMELLIA128-SHA`); that detail is truncated at exactly that attribute
+in this report and in all three filed before it, and the residual divergence is in the rows
+after it.
+
+Those rows are stated by neither the Smithy model nor AWS's published
+predefined-SSL-security-policy table (the source `src/state/sample_policies.rs` cites, and
+whose rows the recording confirms as far as it is readable), and no interface in this
+environment exposes them: the replay reports only which expected members stay unmatched, about
+one bit per run. Five content hypotheses were tested against the replay and all are falsified
+— (1) the published 32-row roster as shipped; (2) 32 rows plus the `PSK-*`/`KRB5-*`/`EXP-*`
+legacy suites, in two orderings; (3) 32 rows plus a trailing `Reference-Security-Policy` row;
+(4) a differing identity for the first sample policy. What is left is the product of two
+families the replay does not reveal — the roster past position 25, and the catalog's policy
+identities — so a further guess would only put invented rows in a response.
+
+The replay key
+`elb|DescribeLoadBalancerPolicies|2xx->2xx|$.DescribeLoadBalancerPoliciesResponse.DescribeLoadBalancerPoliciesResult.PolicyDescriptions.member[*]`
+therefore remains `still_failing`, no handler and no catalog row changed, and a future report
+on this fixture should treat the rows after `CAMELLIA128-SHA` as the open question rather than
+the handler or the serializer. What the model does state is now pinned end to end by
+`services/service-com-amazonaws-elasticloadbalancing-elasticloadbalancing-v7/tests/all/sample_policy_catalog_on_the_wire.rs`
+(the catalog form follows the absent `LoadBalancerName` at either Classic envelope form the
+shared front door serves, and the whole projection reaches the raw body in the modelled
+`PolicyDescriptions.member` shape), beside `tests/all/sample_policy_catalog.rs`, which pins
+what the catalog describes.
+
+## The report as filed
 
 > _Note: this issue was identified against the code base at commit `6cecac8f9053d28fd687b228ea6bcc464f7c87ba`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

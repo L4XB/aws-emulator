@@ -290,6 +290,9 @@ use super::*;
 /// The FUNCTIONS a program defines, and the bodies calling one of them runs.
 pub mod functions;
 
+/// The parameter a program draws a NUMBER from, and the generator a session draws it out of.
+pub mod shell_random;
+
 /// The exit status of a command that ran to success.
 const EXIT_SUCCESS: i32 = 0;
 
@@ -1395,6 +1398,14 @@ pub struct ContainerShell {
     /// ([`ContainerShell::run_function_call`]), and what makes the lists between the two stop
     /// where they stand ([`ContainerShell::unwinding`]).
     returning: Option<i32>,
+    /// The sequence this session's references to the shell's own `RANDOM` parameter are drawn
+    /// out of ([`shell_random`]), seeded per session and re-seeded by an assignment to that
+    /// name.
+    random: shell_random::ShellRandom,
+    /// Whether that parameter is still the SPECIAL one: "if RANDOM is unset, it loses its
+    /// special properties, even if it is subsequently reset", so a program that unsets the
+    /// name leaves it an ordinary variable for the rest of the run.
+    random_is_special: bool,
 }
 
 impl ContainerShell {
@@ -1469,6 +1480,8 @@ impl ContainerShell {
             functions: functions::ShellFunctions::default(),
             function_depth: 0,
             returning: None,
+            random: shell_random::ShellRandom::new(),
+            random_is_special: true,
         }
     }
 
@@ -3154,6 +3167,15 @@ impl ContainerShell {
     /// undo log first ([`Self::record_for_rollback`]), so it is put back when the subshell
     /// ends.
     fn set_variable(&mut self, name: String, value: String) -> bool {
+        // The shell's own `RANDOM` is not a value a session HOLDS: "assigning a value to this
+        // variable seeds the random number generator", so an assignment to it puts this
+        // session's generator at the sequence the assigned text names and stores nothing
+        // ([`shell_random`]) — a later reference to the name is a draw out of that sequence
+        // rather than the text that seeded it.
+        if self.random_is_special && name == shell_random::RANDOM_PARAMETER {
+            self.random.seed(shell_random::seed_of(&value));
+            return true;
+        }
         let displaced = self
             .variables
             .get(&name)
@@ -3184,13 +3206,36 @@ impl ContainerShell {
     }
 
     /// Remove `name` from this session, with the bytes it held.
+    ///
+    /// Unsetting the shell's own `RANDOM` leaves it an ORDINARY name for the rest of the run:
+    /// "if RANDOM is unset, it loses its special properties, even if it is subsequently
+    /// reset", so a program that unsets it and assigns it again reads back what it assigned.
     fn unset_variable(&mut self, name: &str) {
+        if name == shell_random::RANDOM_PARAMETER {
+            self.random_is_special = false;
+        }
         self.record_for_rollback(name);
         if let Some(value) = self.variables.remove(name) {
             self.held_bytes = self
                 .held_bytes
                 .saturating_sub(name.len().saturating_add(value.len()));
         }
+    }
+
+    /// The value a reference to the NAME `name` resolves to in this session: the variable this
+    /// session holds under it, and for the shell's own `RANDOM` one draw out of this session's
+    /// sequence ([`shell_random`]) — "each time this parameter is referenced, it expands to a
+    /// random integer between 0 and 32767" — so that name answers whether or not a variable
+    /// was ever assigned to it, which is what makes it SET to every form that asks.
+    ///
+    /// The ONE reading of a name every parameter expansion of this session goes through: the
+    /// plain form, the default-value forms, the forms that compute from the value, and the
+    /// inside of an arithmetic expansion — so no two of them can resolve one name differently.
+    fn named_value(&self, name: &str) -> Option<String> {
+        if self.random_is_special && name == shell_random::RANDOM_PARAMETER {
+            return Some(self.random.draw().to_string());
+        }
+        self.variables.get(name).cloned()
     }
 
     /// Record what the innermost open command substitution has to put `name` back to, when
@@ -4538,6 +4583,13 @@ impl ContainerShell {
     /// session of this workspace resolves through as well; every other form — a substring, a
     /// replacement, an indirection or another special parameter — is one this container does not
     /// resolve.
+    ///
+    /// The one NAME that is not a value the session holds is the shell's own `RANDOM`: "each
+    /// time this parameter is referenced, it expands to a random integer between 0 and 32767",
+    /// so each reference is a draw out of this session's own sequence and an assignment to it
+    /// seeds that sequence ([`shell_random`], reached through [`Self::named_value`], which is
+    /// the one reading of a name every form above and every arithmetic expansion goes
+    /// through).
     fn expand_parameter(
         &mut self,
         parameter: &::brush_parser::word::ParameterExpr,
@@ -4547,12 +4599,12 @@ impl ContainerShell {
                 parameter: ::brush_parser::word::Parameter::Named(name),
                 indirect: false,
             } => {
-                let held = self.variables.get(name).map(String::as_str);
+                let held = self.named_value(name);
                 if held.is_none() && self.nounset {
                     self.unset_parameter = Some(name.clone());
                     return None;
                 }
-                Some(held.unwrap_or_default().to_string())
+                Some(held.unwrap_or_default())
             }
             ::brush_parser::word::ParameterExpr::Parameter {
                 parameter:
@@ -4630,7 +4682,8 @@ impl ContainerShell {
                 test_type,
                 default_value,
             } => {
-                let held = self.variables.get(name).map(String::as_str);
+                let drawn = self.named_value(name);
+                let held = drawn.as_deref();
                 let defaulted = match test_type {
                     // `${NAME:-WORD}`: unset OR null takes the default.
                     ::brush_parser::word::ParameterTestType::UnsetOrNull => {
@@ -4649,7 +4702,7 @@ impl ContainerShell {
             // value with a prefix or a suffix matching a pattern removed — read by the ONE
             // reading of them this workspace has.
             other => ::service_common::posix_shell_parameter_expansion::computed(other, |name| {
-                self.variables.get(name).cloned()
+                self.named_value(name)
             }),
         }
     }
@@ -4661,7 +4714,7 @@ impl ContainerShell {
 /// not perform.
 impl ::service_common::posix_shell_arithmetic::ArithmeticVariables for ContainerShell {
     fn arithmetic_value(&self, name: &str) -> Option<String> {
-        self.variables.get(name).cloned()
+        self.named_value(name)
     }
 
     fn set_arithmetic_value(&mut self, name: &str, value: i64) -> bool {

@@ -255,6 +255,13 @@ sha2 = { workspace = true }
 # maintained implementation rather than with a matcher of this crate's own
 # (`state::cluster_query_language`).
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
+# `rand`: the PSEUDO-RANDOM numbers a container's program draws through the shell's own
+# `RANDOM` parameter (`state::container_shell::shell_random`) — "each time this parameter is
+# referenced, it expands to a random integer between 0 and 32767" — taken from the maintained
+# generator this workspace already locks rather than from arithmetic of this crate's own. Its
+# seedable generator is what lets an assignment to that parameter name a sequence, which is
+# the other half of what the shell documents for it.
+rand = "0.9"
 # `rquickjs`: the QuickJS JavaScript engine, embedded in this process, which is what RUNS a
 # container whose command invokes a JavaScript runtime over a program of its own
 # (`state::container_servers::node_runtime`) — the server such a container registers, and the

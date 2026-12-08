@@ -508,38 +508,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             policy.policy_details = Some(details);
             wrote_a_member = true;
         }
-        if let Some(create_interval) = input.create_interval {
-            policy.create_interval = Some(create_interval);
-            wrote_a_member = true;
-        }
-        if let Some(retain_interval) = input.retain_interval {
-            policy.retain_interval = Some(retain_interval);
-            wrote_a_member = true;
-        }
-        if let Some(copy_tags) = input.copy_tags {
-            policy.copy_tags = Some(copy_tags);
-            wrote_a_member = true;
-        }
-        if let Some(extend_deletion) = input.extend_deletion {
-            policy.extend_deletion = Some(extend_deletion);
-            wrote_a_member = true;
-        }
-        if let Some(cross_region_copy_targets) = input.cross_region_copy_targets {
-            policy.cross_region_copy_targets = cross_region_copy_targets;
-            wrote_a_member = true;
-        }
-        if let Some(exclusions) = input.exclusions {
-            policy.exclusions = Some(exclusions);
-            wrote_a_member = true;
-        }
-        // Written after the replacement configuration above, as every other
-        // request-body member is: a request stating the structure AND this member
-        // states the member in the request body, which is the place that takes
-        // effect.
-        if let Some(cross_region_copy_configuration) = input.cross_region_copy_configuration {
-            policy.cross_region_copy_configuration = Some(cross_region_copy_configuration);
-            wrote_a_member = true;
-        }
+        // And the rest of that same configuration, as the request BODY states
+        // it: applied through the one member list every write path applies such
+        // a configuration by
+        // ([`crate::state::LifecyclePolicyRecord::apply_stated_either_place_configuration`]),
+        // so a member the model adds to or removes from the set is wired for
+        // this path with the others rather than being validated and then
+        // dropped. Only the members this request states are written and every
+        // other keeps the value the create or an earlier update stored, which is
+        // what makes this half of the configuration a partial update where the
+        // structure above is a wholesale replacement.
+        //
+        // Applied after the replacement configuration above, as every other
+        // request-body member is: a request stating the structure AND one of
+        // these members states the member in the request body, which is the
+        // place that takes effect.
+        //
+        // The configuration is named member by member, so a member added to it
+        // has to be named here too — the request body declares its own name for
+        // each one — rather than silently going unwritten.
+        let stated_in_the_request_body = crate::state::EitherPlaceConfiguration {
+            // An update may not change the resource type at all, so
+            // `UpdateLifecyclePolicyRequest` declares no body member stating it.
+            resource_type: None,
+            create_interval: input.create_interval,
+            retain_interval: input.retain_interval,
+            copy_tags: input.copy_tags,
+            extend_deletion: input.extend_deletion,
+            cross_region_copy_targets: input.cross_region_copy_targets,
+            cross_region_copy_configuration: input.cross_region_copy_configuration,
+            exclusions: input.exclusions,
+        };
+        wrote_a_member |=
+            policy.apply_stated_either_place_configuration(stated_in_the_request_body);
         // "The local date and time when the lifecycle policy was last modified."
         //
         // Stamped for a request that WROTE a member, and only for one: the

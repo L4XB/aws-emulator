@@ -841,6 +841,33 @@ impl EitherPlaceConfiguration {
     }
 }
 
+/// Which member of an [`EitherPlaceConfiguration`] lands on which field of a
+/// [`LifecyclePolicyRecord`], and how the destination list is normalised, stated
+/// ONCE for every way such a configuration is applied onto a record.
+///
+/// `$per_member` is a macro this invokes once per member, with the member's name
+/// — the name of the record field it lands on as well — and how the record holds
+/// it: `kept` for a member the record holds exactly as the configuration carries
+/// it, and `list` for a destination list the record holds as a plain list, where
+/// stating no destinations is the empty list rather than an absent one
+/// (`CrossRegionCopyTargetList` is `@length(min: 0)`).
+///
+/// The resource type is the one member of that configuration this list leaves
+/// out, for the reason
+/// [`LifecyclePolicyRecord::replace_either_place_configuration`] documents: an
+/// update may not change it, so it is written once, by the create.
+macro_rules! either_place_configuration_members {
+    ($per_member:ident) => {
+        $per_member!(create_interval, kept);
+        $per_member!(retain_interval, kept);
+        $per_member!(copy_tags, kept);
+        $per_member!(extend_deletion, kept);
+        $per_member!(cross_region_copy_targets, list);
+        $per_member!(cross_region_copy_configuration, kept);
+        $per_member!(exclusions, kept);
+    };
+}
+
 /// One Amazon Data Lifecycle Manager lifecycle policy, as this emulator persists
 /// it. Every member a read operation reports comes from here, never from the
 /// request being served.
@@ -1005,12 +1032,15 @@ impl LifecyclePolicyRecord {
     /// Replace this policy's `[Default policies only]` configuration with
     /// `configuration`.
     ///
-    /// The ONE place that states which member of such a configuration lands on
-    /// which field of a record, and how the destination list is normalised, so
-    /// both write paths apply it the same way and a member the model adds to or
-    /// removes from the set is wired for both at once: the create applies onto
-    /// the record it mints the configuration its request stated, and the update
-    /// applies the replacement its request stated onto the record it holds.
+    /// One of the two applications of [`either_place_configuration_members`],
+    /// the ONE list stating which member of such a configuration lands on which
+    /// field of a record and how the destination list is normalised, so every
+    /// write path applies it the same way and a member the model adds to or
+    /// removes from the set is wired for all of them at once: the create applies
+    /// onto the record it mints the configuration its request stated, the update
+    /// applies the replacement its request stated onto the record it holds, and
+    /// it applies the members its request body states through
+    /// [`LifecyclePolicyRecord::apply_stated_either_place_configuration`].
     ///
     /// WHOLESALE: every member `configuration` states takes effect and every
     /// member it omits goes back to the default its own documentation publishes,
@@ -1029,15 +1059,62 @@ impl LifecyclePolicyRecord {
     /// create that required it.
     pub fn replace_either_place_configuration(
         &mut self,
-        configuration: EitherPlaceConfiguration,
+        mut configuration: EitherPlaceConfiguration,
     ) {
-        self.create_interval = configuration.create_interval;
-        self.retain_interval = configuration.retain_interval;
-        self.copy_tags = configuration.copy_tags;
-        self.extend_deletion = configuration.extend_deletion;
-        self.cross_region_copy_targets = configuration.cross_region_copy_targets.unwrap_or_default();
-        self.cross_region_copy_configuration = configuration.cross_region_copy_configuration;
-        self.exclusions = configuration.exclusions;
+        let record = self;
+        macro_rules! replace_member {
+            ($member:ident, kept) => {
+                record.$member = configuration.$member.take();
+            };
+            ($member:ident, list) => {
+                record.$member = configuration.$member.take().unwrap_or_default();
+            };
+        }
+        either_place_configuration_members!(replace_member);
+    }
+
+    /// Apply the members `configuration` STATES onto this policy, leaving every
+    /// member it states none for at the value the create or an earlier update
+    /// stored; true when it stated any of them.
+    ///
+    /// The PARTIAL counterpart of
+    /// [`LifecyclePolicyRecord::replace_either_place_configuration`], over the
+    /// same member list and so the same member→field mapping: an
+    /// `UpdateLifecyclePolicy` request stating that configuration at the request
+    /// body level states the members it wants written and nothing about the
+    /// rest, while the `PolicyDetails` structure IS "the configuration of the
+    /// lifecycle policy" and so replaces it wholesale. The two differ in which
+    /// members a request speaks for, never in where a member lands.
+    ///
+    /// The return value is what the caller's stamp decision reads: a request
+    /// that wrote a member changed the policy and a request that wrote none
+    /// changed nothing ([`LifecyclePolicyRecord::mark_modified`]).
+    ///
+    /// The resource type is not applied here either: no request states it in the
+    /// body of an update (`UpdateLifecyclePolicyRequest` declares no member for
+    /// it), and an update may not change it in any case.
+    pub fn apply_stated_either_place_configuration(
+        &mut self,
+        mut configuration: EitherPlaceConfiguration,
+    ) -> bool {
+        let record = self;
+        let mut wrote_a_member = false;
+        macro_rules! apply_stated_member {
+            ($member:ident, kept) => {
+                if let Some(stated) = configuration.$member.take() {
+                    record.$member = Some(stated);
+                    wrote_a_member = true;
+                }
+            };
+            ($member:ident, list) => {
+                if let Some(stated) = configuration.$member.take() {
+                    record.$member = stated;
+                    wrote_a_member = true;
+                }
+            };
+        }
+        either_place_configuration_members!(apply_stated_member);
+        wrote_a_member
     }
 
     /// Stamp the instant this policy was last written, which

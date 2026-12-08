@@ -69,7 +69,23 @@ const OTHER_REGION: &str = "eu-west-1";
 ///   (`aws:eks:pod-network-latency`, `aws:eks:pod-network-packet-loss`);
 /// * number and mood that read as unidiomatic and are published that way all the same —
 ///   `aws:elasticache:replicationgroup-interrupt-az-power` publishes an infinitive and a
-///   bare singular noun phrase for an action whose target is a list.
+///   bare singular noun phrase for an action whose target is a list;
+/// * the closing punctuation — most rows close with a period and
+///   `aws:network:route-table-disrupt-cross-region-connectivity` closes with none, so the
+///   string is reported character for character rather than tidied into a sentence;
+/// * what the subject of the text IS — the resource the action is pointed at
+///   (`aws:rds:reboot-db-instances`), the caller's own application rather than any resource
+///   (`aws:network:disrupt-connectivity`), the AWS feature the targeted resource provides
+///   rather than the resource type itself (`aws:network:disrupt-vpc-endpoint`, whose target
+///   is a VPC endpoint), or one unit of work on the target rather than the target
+///   (`aws:lambda:invocation-*`, pointed at a list of functions and published in terms of a
+///   single function invocation);
+/// * how much of the mechanism the text spells out — nothing beyond the fault
+///   (`aws:lambda:invocation-error`) or the whole replication topology the fault acts on
+///   (`aws:memorydb:multi-region-cluster-pause-replication`).
+///
+/// The three `aws:lambda:invocation-*` rows differ only in the fault the invocation gets, so
+/// no one of them can be derived from its siblings either.
 ///
 /// Two ids therefore carry the published text of a FAULT the catalog also publishes for
 /// another resource (`aws:ecs:task-network-latency` and `aws:eks:pod-network-latency`,
@@ -139,6 +155,35 @@ const PUBLISHED_ACTION_TEXT: &[(&str, &str)] = &[
     (
         "aws:rds:reboot-db-instances",
         "Reboot the specified DB instances.",
+    ),
+    (
+        "aws:lambda:invocation-add-delay",
+        "Adds delay to the start of a function invocation.",
+    ),
+    (
+        "aws:lambda:invocation-error",
+        "Returns an error response for a function invocation.",
+    ),
+    (
+        "aws:lambda:invocation-http-integration-response",
+        "Returns an overridden HTTP integration response for a function invocation.",
+    ),
+    (
+        "aws:memorydb:multi-region-cluster-pause-replication",
+        "Pauses the replication link of the current region member cluster from the rest of the \
+         multi-region cluster.",
+    ),
+    (
+        "aws:network:disrupt-connectivity",
+        "Introduces connectivity issues in your application.",
+    ),
+    (
+        "aws:network:disrupt-vpc-endpoint",
+        "Disrupt AWS PrivateLink connectivity.",
+    ),
+    (
+        "aws:network:route-table-disrupt-cross-region-connectivity",
+        "Disrupts cross region connectivity via route tables",
     ),
 ];
 

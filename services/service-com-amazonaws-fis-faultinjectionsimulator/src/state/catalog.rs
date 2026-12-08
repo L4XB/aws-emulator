@@ -198,21 +198,23 @@ pub const FIS_ACTION_ID_CONDITION_KEY: &str = "ec2:FisActionId";
 ///
 /// * a row's `description` is the string the catalog PUBLISHES for that action id rather
 ///   than a restatement of it in this emulator's own words: it is the action's own summary,
-///   reported character for character, punctuation included (`aws:ebs:pause-volume-io`
-///   publishes no closing period, `aws:directconnect:virtual-interface-disconnect` publishes
-///   a noun phrase rather than a sentence), and it is the value a client that renders or
-///   snapshots `Action$description` sees. The published strings follow no one pattern — some
-///   are imperative (`aws:ec2:reboot-instances`, `aws:ec2:stop-instances`,
-///   `aws:ec2:terminate-instances`, `aws:rds:reboot-db-instances`, `aws:ssm:send-command`,
-///   `aws:ssm:start-automation-execution` and `aws:arc:start-zonal-autoshift` are published
-///   that way, which is why they read differently from their neighbours), some open with
-///   `It ` and name the command or the sources the fault is applied to (every
-///   `aws:ecs:task-*` action), others open with the verb in the third person and name the
-///   fault's subject the way the action's own page does (`the target pods`, for
-///   `aws:eks:pod-*-stress`), and one publishes TWO sentences, the second stating what keeps
-///   running while the action does (`aws:fis:wait`) — so a row carries the string published
-///   for ITS id and never one shaped after a sibling row's, and a row whose published string
-///   is not established keeps the text it has rather than being restated to look published;
+///   reported character for character, punctuation included (`aws:ebs:pause-volume-io` and
+///   `aws:network:route-table-disrupt-cross-region-connectivity` publish no closing period,
+///   `aws:directconnect:virtual-interface-disconnect` publishes a noun phrase rather than a
+///   sentence), and it is the value a client that renders or snapshots `Action$description`
+///   sees. The published strings follow no one pattern — some are imperative
+///   (`aws:ec2:reboot-instances`, `aws:ec2:stop-instances`, `aws:ec2:terminate-instances`,
+///   `aws:rds:reboot-db-instances`, `aws:ssm:send-command`,
+///   `aws:ssm:start-automation-execution`, `aws:network:disrupt-vpc-endpoint` and
+///   `aws:arc:start-zonal-autoshift` are published that way, which is why they read
+///   differently from their neighbours), some open with `It ` and name the command or the
+///   sources the fault is applied to (every `aws:ecs:task-*` action), others open with the
+///   verb in the third person and name the fault's subject the way the action's own page
+///   does (`the target pods`, for `aws:eks:pod-*-stress`), and one publishes TWO sentences,
+///   the second stating what keeps running while the action does (`aws:fis:wait`) — so a row
+///   carries the string published for ITS id and never one shaped after a sibling row's, and
+///   a row whose published string is not established keeps the text it has rather than being
+///   restated to look published;
 /// * an action FIS performs through another service's agent carries that service's own
 ///   call as its permission — the `aws:ecs:task-*` actions run through SSM on the task, so
 ///   `ssm:SendCommand` is what their execution role needs, and the `aws:eks:*` actions
@@ -1149,7 +1151,7 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:lambda:invocation-add-delay",
-        description: "Adds delay to the invocations of a set of Lambda functions.",
+        description: "Adds delay to the start of a function invocation.",
         parameters: &[
             ActionCatalogParameter {
                 name: "duration",
@@ -1183,7 +1185,7 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:lambda:invocation-error",
-        description: "Returns an error from the invocations of a set of Lambda functions.",
+        description: "Returns an error response for a function invocation.",
         parameters: &[
             ActionCatalogParameter {
                 name: "duration",
@@ -1210,8 +1212,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:lambda:invocation-http-integration-response",
-        description: "Returns the specified HTTP integration response from the invocations of a \
-                      set of Lambda functions.",
+        description: "Returns an overridden HTTP integration response for a function \
+                      invocation.",
         parameters: &[
             ActionCatalogParameter {
                 name: "contentTypeHeader",
@@ -1248,7 +1250,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:memorydb:multi-region-cluster-pause-replication",
-        description: "Pauses replication for a MemoryDB multi-region cluster.",
+        description: "Pauses the replication link of the current region member cluster from \
+                      the rest of the multi-region cluster.",
         parameters: &[ActionCatalogParameter {
             name: "duration",
             description: "The duration of the action, in ISO 8601 format.",
@@ -1263,7 +1266,7 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:network:disrupt-connectivity",
-        description: "Disrupts network connectivity for a set of subnets.",
+        description: "Introduces connectivity issues in your application.",
         parameters: &[
             ActionCatalogParameter {
                 name: "duration",
@@ -1284,7 +1287,7 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:network:disrupt-vpc-endpoint",
-        description: "Disrupts connectivity to a VPC endpoint.",
+        description: "Disrupt AWS PrivateLink connectivity.",
         parameters: &[ActionCatalogParameter {
             name: "duration",
             description: "The duration of the action, in ISO 8601 format.",
@@ -1299,8 +1302,7 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:network:route-table-disrupt-cross-region-connectivity",
-        description: "Disrupts traffic between the subnets a set of route tables serve and \
-                      another Region.",
+        description: "Disrupts cross region connectivity via route tables",
         parameters: &[
             ActionCatalogParameter {
                 name: "duration",
@@ -1324,6 +1326,10 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:network:transit-gateway-disrupt-cross-region-connectivity",
+        // The published string for this row is NOT established, so it keeps the text it has
+        // rather than being restated to look published (see this table's own convention
+        // above); the row the catalog publishes for its sibling
+        // `aws:network:route-table-disrupt-cross-region-connectivity` is not this row's text.
         description: "Disrupts traffic between a set of transit gateways and another Region.",
         parameters: &[
             ActionCatalogParameter {
@@ -1347,6 +1353,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:rds:failover-db-cluster",
+        // The published string for this row is NOT established; see
+        // `aws:network:transit-gateway-disrupt-cross-region-connectivity`.
         description: "Fails over a set of Amazon Aurora DB clusters.",
         parameters: &[],
         targets: &[ActionCatalogTarget {
@@ -1371,6 +1379,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:s3:bucket-pause-replication",
+        // The published string for this row is NOT established; see
+        // `aws:network:transit-gateway-disrupt-cross-region-connectivity`.
         description: "Pauses replication from a set of S3 buckets.",
         parameters: &[ActionCatalogParameter {
             name: "duration",

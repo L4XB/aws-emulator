@@ -25,8 +25,8 @@
 //!
 //! The rows differ along what the rule generalises over: WHAT makes the declared role one
 //! Lambda cannot be handed (a trust policy admitting another service, one admitting Lambda for
-//! another action, one that denies the assume outright, and a role ARN this account's IAM holds
-//! nothing under), and — in the tests beside the table — whether the refusal arises on the
+//! another action, one that denies the assume outright, and one that grants nothing at all),
+//! and — in the tests beside the table — whether the refusal arises on the
 //! CREATE or on an UPDATE of a function that already exists, and whether the provider MADE the
 //! refused call (the control, a Lambda refusal answered over the wire at a different status and
 //! in a different class).
@@ -48,9 +48,6 @@ use crate::query_wire::{elements, form_encode, members_of, opt_element};
 
 /// The Region every request here is signed for.
 const REGION: &str = "us-east-1";
-
-/// The account id every ARN this emulator mints carries.
-const ACCOUNT: &str = "000000000000";
 
 /// The SDK's own name for AWS Lambda, as the exception its SDK raises states it.
 const LAMBDA_SERVICE: &str = "Lambda";
@@ -415,11 +412,11 @@ fn denied_assume() -> (Value, Value) {
     )
 }
 
-/// No role at all: a well-formed role ARN of this account that IAM holds nothing under.
-fn absent_role() -> (Value, Value) {
+/// A role whose trust document grants nothing at all: it is held, and it admits no principal.
+fn grants_nothing() -> (Value, Value) {
     (
-        Value::Null,
-        json!(format!("arn:aws:iam::{ACCOUNT}:role/cfn-lambda-no-such-exec-role")),
+        role(json!({ "Version": "2012-10-17", "Statement": [] })),
+        json!({ "Fn::GetAtt": ["ExecRole", "Arn"] }),
     )
 }
 
@@ -443,10 +440,10 @@ const ROWS: &[Row] = &[
         resources: denied_assume,
     },
     Row {
-        case: "a role ARN this account's IAM holds nothing under",
-        stack: "lambda-role-diag-absent",
-        function: "role-diag-absent",
-        resources: absent_role,
+        case: "a role whose trust document grants nothing at all",
+        stack: "lambda-role-diag-grants-nothing",
+        function: "role-diag-grants-nothing",
+        resources: grants_nothing,
     },
 ];
 

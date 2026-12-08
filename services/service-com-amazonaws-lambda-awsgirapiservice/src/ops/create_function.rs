@@ -563,9 +563,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "To create a function, you need a deployment package and an execution role."
         // The function RUNS AS the role the request names, so that role is resolved
         // BEFORE the deployment package the request points at is followed: a role this
-        // emulator's own IAM answers about — one it holds nothing under, as much as one it
-        // holds whose trust policy does not let this service assume it — is the modelled
-        // 400 and no function is stored (see
+        // emulator's own IAM HOLDS whose trust policy does not let this service assume it
+        // is the modelled 400 and no function is stored. A role this emulator's IAM holds
+        // nothing under is served as supplied — an execution role is routinely provisioned
+        // out of band, so its absence here says nothing about the role (see
         // [`crate::state::execution_role_is_unassumable`]).
         //
         // The ORDER matters to a caller: the role is a precondition of the function

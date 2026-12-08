@@ -328,11 +328,12 @@ async fn a_member_outside_its_constraint_is_refused_before_the_role() {
 }
 
 /// RULE (the role leg of that order, over the answers IAM can give about a role): the role a
-/// create names is resolved against THIS account's IAM, and every answer that says this
-/// service cannot assume it — a name the account holds no role under, as much as a role it
-/// holds whose trust policy withholds the principal — refuses the create with Lambda's fixed
-/// sentence and stores nothing. A value IAM answers NOTHING about, which is a role of another
-/// account, is served and stored as supplied.
+/// create names is resolved against THIS account's IAM, and the create is refused with
+/// Lambda's fixed sentence — storing nothing — exactly when IAM HOLDS a role under that name
+/// whose trust policy withholds the principal. Every value IAM answers nothing of the kind
+/// about is served and stored as supplied: a name this account's IAM holds no role under (an
+/// execution role is routinely provisioned out of band, so its absence from this store is no
+/// evidence about the role) as much as a role of another account.
 ///
 /// The rows differ along what IAM answers and along the form of the ARN: unheld at the
 /// account root, unheld under a path, unheld under a name holding every character class the
@@ -361,19 +362,19 @@ async fn a_role_iam_answers_cannot_be_assumed_is_refused_and_stores_nothing() {
         (
             "a name this account's IAM holds no role under",
             format!("arn:aws:iam::{ACCOUNT}:role/precondition-order-never-created"),
-            false,
+            true,
         ),
         (
             "an unheld role under a path",
             format!("arn:aws:iam::{ACCOUNT}:role/service-role/precondition-order-never-created"),
-            false,
+            true,
         ),
         (
             // Every character class the model's `RoleArn` pattern admits in a role name
             // (`smithy_query(query="shape", shape="RoleArn")`).
             "an unheld role name holding every admitted character class",
             format!("arn:aws:iam::{ACCOUNT}:role/a_b-1+2=3,4.5@6"),
-            false,
+            true,
         ),
         (
             "a role this account's IAM holds, trusting another service",
@@ -410,7 +411,7 @@ async fn a_role_iam_answers_cannot_be_assumed_is_refused_and_stores_nothing() {
             assert_eq!(
                 answer.status,
                 201,
-                "case {case:?}: a role IAM answers nothing against must create the function, \
+                "case {case:?}: a role IAM withholds nothing about must create the function, \
                  got {} {}",
                 answer.status,
                 String::from_utf8_lossy(&answer.body)

@@ -4,17 +4,16 @@
 //! with.
 //!
 //! RULE: an operation that STORES the execution role a function runs as resolves that role
-//! against this account's IAM BEFORE it persists anything, and every answer saying this
-//! service cannot assume it — a name the account holds no role under, as much as a role it
-//! holds whose trust policy does not let `lambda.amazonaws.com` perform `sts:AssumeRole` —
-//! refuses the write whole: HTTP 400 with the modelled `InvalidParameterValueException`
+//! against this account's IAM BEFORE it persists anything, and refuses the write whole when
+//! IAM HOLDS a role under that name whose trust policy does not let `lambda.amazonaws.com`
+//! perform `sts:AssumeRole` on it: HTTP 400 with the modelled `InvalidParameterValueException`
 //! (`errorKind` client, `httpError` 400, members `Type` and `message`:
 //! `smithy_query(query="shape", shape="InvalidParameterValueException")`), the shape named in
 //! the `x-amzn-errortype` header the protocol carries an error code in, `Type` naming the
 //! class of a caller-caused failure, and `message` carrying Lambda's fixed sentence for this
 //! error class — fixed text that names nothing of the request. A value this account's IAM
-//! answers NOTHING about, which is a role of another account, is served and stored as
-//! supplied.
+//! answers nothing of the kind about — a name it holds no role under, or a role of another
+//! account — is served and stored as supplied.
 //!
 //! What this suite adds to its siblings: `create_function_precondition_order.rs` pins WHEN the
 //! role is screened and WHICH sentence is answered, `execution_role_resolution.rs` pins what
@@ -128,21 +127,21 @@ async fn rows(router: &MultiServiceRouter) -> Vec<Row> {
         Row {
             case: "a name this account's IAM holds no role under",
             role_arn: format!("arn:aws:iam::{ACCOUNT}:role/refusal-envelope-never-created"),
-            served: false,
+            served: true,
         },
         Row {
             case: "an unheld role under a path",
             role_arn: format!(
                 "arn:aws:iam::{ACCOUNT}:role/service-role/refusal-envelope-never-created"
             ),
-            served: false,
+            served: true,
         },
         Row {
             // Every character class the model's `RoleArn` pattern admits in a role name
             // (`smithy_query(query="shape", shape="RoleArn")`).
             case: "an unheld role name holding every admitted character class",
             role_arn: format!("arn:aws:iam::{ACCOUNT}:role/a_b-1+2=3,4.5@6"),
-            served: false,
+            served: true,
         },
         Row {
             case: "a held role whose trust policy names another service",
@@ -233,7 +232,7 @@ fn assert_not_assumable(case: &str, answer: &Answer) {
 
 /// RULE (above), on the create path: a role IAM answers this service cannot assume refuses
 /// `CreateFunction` with the whole modelled envelope and leaves no function behind, while a
-/// role it answers nothing against is stored as supplied.
+/// role it withholds nothing about is stored as supplied.
 #[tokio::test]
 async fn create_function_refusal_carries_the_whole_modelled_envelope() {
     let (router, _engine) = router_with_iam();
@@ -245,7 +244,7 @@ async fn create_function_refusal_carries_the_whole_modelled_envelope() {
             assert_eq!(
                 answer.status,
                 201,
-                "case {:?}: a role IAM answers nothing against must be created, got {} {}",
+                "case {:?}: a role IAM withholds nothing about must be created, got {} {}",
                 row.case,
                 answer.status,
                 String::from_utf8_lossy(&answer.body)
@@ -321,7 +320,7 @@ async fn update_function_configuration_refusal_carries_the_whole_modelled_envelo
             assert_eq!(
                 answer.status,
                 200,
-                "case {:?}: a role IAM answers nothing against must be stored, got {} {}",
+                "case {:?}: a role IAM withholds nothing about must be stored, got {} {}",
                 row.case,
                 answer.status,
                 String::from_utf8_lossy(&answer.body)

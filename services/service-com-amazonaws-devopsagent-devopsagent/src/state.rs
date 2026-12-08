@@ -1697,16 +1697,13 @@ impl AssetFileRecord {
     }
 
     /// The metadata document served for this file: the members the caller
-    /// described it with, completed with the media type of the file the service
-    /// holds — the type its own PATH identifies ([`file_media_type`]) — through
+    /// described it with, completed with the media type of the content the service
+    /// holds — the form it is stored in ([`file_media_type`]) — through
     /// [`metadata_with_maintained`].
     fn metadata_to_api(&self) -> Option<::aws_smithy_types::Document> {
         Some(metadata_with_maintained(
             self.metadata.as_ref(),
-            &[(
-                METADATA_MIME_TYPE_FIELD,
-                file_media_type(&self.path, &self.body),
-            )],
+            &[(METADATA_MIME_TYPE_FIELD, file_media_type(&self.body))],
         ))
     }
 
@@ -1924,29 +1921,22 @@ pub const ASSET_STATUS_ACTIVE: &str = "ACTIVE";
 /// content the service holds for that file.
 pub const METADATA_MIME_TYPE_FIELD: &str = "mimeType";
 
-/// The media type of one stored file's content.
+/// The media type of one stored file's content: the FORM that content is held in.
 ///
-/// A file is typed by its NAME: the media type its path's extension identifies, looked up
-/// in the shared extension-to-media-type table `mime_guess` carries (the Apache/IANA
-/// registry), so a file stored at a `.json` path is reported as a JSON document and one at
-/// a `.md` path as markdown, whatever form its content arrived in. Neither the SYNTAX the
-/// bytes happen to parse as nor the transport member they travelled in types the file: a
-/// text file holding a JSON document is still named what it is named.
-///
-/// A path whose extension the table does not name — one with no extension at all, or one
-/// whose suffix is not a registered type — identifies nothing, so the file falls back to
-/// the FORM it was stored in: text is the markdown this service's assets are authored in,
-/// and bytes are an opaque stream, because nothing else about them says what they are.
+/// A file's content is stored as one of the two forms the model admits — TEXT or opaque
+/// BYTES — and that form is the whole of what this service knows the content to be: text
+/// is the markdown this service's assets are authored in, and bytes are an opaque stream.
+/// Nothing else about the file types it. Not the NAME it is stored under — the suffix of a
+/// path is part of a path, and a text-bodied file stored at a `.json` path is still the
+/// text it was authored as — and not the SYNTAX the content happens to parse as, so a text
+/// body holding a JSON document is still reported as the text form it is stored in.
 ///
 /// This is only what the service maintains for a file nobody declared a type for: a
 /// media type the caller wrote into the file's own metadata document, on the create or on
 /// a later update, is the file's declared type and is reported instead
 /// ([`metadata_with_maintained`]).
 #[must_use]
-pub fn file_media_type(path: &str, body: &AssetFileBody) -> &'static str {
-    if let Some(identified) = ::mime_guess::from_path(path).first_raw() {
-        return identified;
-    }
+pub fn file_media_type(body: &AssetFileBody) -> &'static str {
     match body {
         AssetFileBody::Text(_) => MEDIA_TYPE_MARKDOWN,
         AssetFileBody::Bytes(_) => MEDIA_TYPE_OCTET_STREAM,

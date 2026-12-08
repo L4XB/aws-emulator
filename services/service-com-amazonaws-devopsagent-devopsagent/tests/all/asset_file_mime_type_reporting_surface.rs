@@ -4,19 +4,20 @@
 //! file plane that serves that document.
 //!
 //! THE RULE: the `mimeType` member this service maintains in an asset file's served
-//! `metadata` is a function of the STORED FILE'S PATH alone — the media type its extension
-//! identifies in the registry of media types — so `CreateAssetFile`, `GetAssetFile`,
-//! `ListAssetFiles` and `UpdateAssetFile` all report the same value for the same stored
-//! file, and a write that changes the FORM the content is carried in (text ⇄ bytes) leaves
-//! it as the path says. Only a path whose extension identifies no media type falls back to
-//! the form the file was stored in, and only a media type the caller wrote into the file's
-//! own metadata document replaces the maintained one.
+//! `metadata` is a function of the FORM the stored content is held in alone — text is the
+//! markdown this plane's assets are authored in, opaque bytes are a binary stream — so
+//! `CreateAssetFile`, `GetAssetFile`, `ListAssetFiles` and `UpdateAssetFile` all report the
+//! same value for the same stored file, the name the file is stored under never decides it,
+//! and a write that changes the form the content is carried in (text ⇄ bytes) moves it with
+//! the form. Only a media type the caller wrote into the file's own metadata document
+//! replaces the maintained one.
 //!
-//! The catalog below is written out here rather than read off the service: each row names
-//! the media type the IANA media-type registry names for that extension, and the rows span
-//! extensions the asset plane's other suites store no file under (`.pdf`, `.svg`, `.css`,
-//! `.zip`, `.gif`) beside `.md` and `.json`, so the rule is pinned past the cases that led
-//! to it.
+//! The catalog below is written out here rather than read off the service: each row names a
+//! path suffix together with the media type the IANA media-type registry names for it — the
+//! value a file must NOT be reported as merely for being stored under that name — and the
+//! rows span suffixes the asset plane's other suites store no file under (`.pdf`, `.svg`,
+//! `.css`, `.zip`, `.gif`) beside `.md` and `.json`, so the rule is pinned past the cases
+//! that led to it.
 //!
 //! Every row drives the operations through the same router the emulator serves, so the
 //! routes, status codes, protocol envelope and state are all exercised.
@@ -177,61 +178,61 @@ async fn listed_metadata(
         .unwrap_or_else(|| panic!("case {case:?}: no summary for {path:?} in {listed}"))
 }
 
-/// One row: the extension a file is stored under, and the media type the registry names
-/// for it (`None` where it names none, so the stored form decides instead).
+/// One row: the suffix a file is stored under, and the media type the registry names for
+/// that suffix (`None` where it names none) — the value the suffix would imply, which the
+/// service must not report for a file just because of its name.
 struct ExtensionRow {
     /// The extension, without its dot; the empty string for a path that has none.
     extension: &'static str,
-    /// The media type the IANA media-type registry names for that extension.
-    identified: Option<&'static str>,
+    /// The media type the IANA media-type registry names for that suffix.
+    named_by_the_suffix: Option<&'static str>,
 }
 
-/// The extensions this suite pins, each with the media type the IANA media-type registry
-/// names for it. The last row has no extension at all, so nothing about the file's name
-/// identifies a type.
+/// The suffixes this suite pins, each with the media type the IANA media-type registry
+/// names for it. The last row has no suffix at all, so nothing about the file's name could
+/// name a type either way.
 const EXTENSION_ROWS: &[ExtensionRow] = &[
     ExtensionRow {
         extension: "md",
-        identified: Some(MEDIA_TYPE_MARKDOWN),
+        named_by_the_suffix: Some(MEDIA_TYPE_MARKDOWN),
     },
     ExtensionRow {
         extension: "json",
-        identified: Some("application/json"),
+        named_by_the_suffix: Some("application/json"),
     },
     ExtensionRow {
         extension: "pdf",
-        identified: Some("application/pdf"),
+        named_by_the_suffix: Some("application/pdf"),
     },
     ExtensionRow {
         extension: "svg",
-        identified: Some("image/svg+xml"),
+        named_by_the_suffix: Some("image/svg+xml"),
     },
     ExtensionRow {
         extension: "css",
-        identified: Some("text/css"),
+        named_by_the_suffix: Some("text/css"),
     },
     ExtensionRow {
         extension: "zip",
-        identified: Some("application/zip"),
+        named_by_the_suffix: Some("application/zip"),
     },
     ExtensionRow {
         extension: "gif",
-        identified: Some("image/gif"),
+        named_by_the_suffix: Some("image/gif"),
     },
     ExtensionRow {
         extension: "",
-        identified: None,
+        named_by_the_suffix: None,
     },
 ];
 
-/// The media type a row's file must report while its content is held as `text` or not:
-/// the type the extension identifies, or — where it identifies none — the form the file
-/// was stored in.
-fn expected_media_type(row: &ExtensionRow, text_body: bool) -> &'static str {
-    match (row.identified, text_body) {
-        (Some(identified), _) => identified,
-        (None, true) => MEDIA_TYPE_MARKDOWN,
-        (None, false) => MEDIA_TYPE_OCTET_STREAM,
+/// The media type a row's file must report while its content is held as `text` or as
+/// bytes: the form it is held in, whatever the file's name would name.
+fn expected_media_type(text_body: bool) -> &'static str {
+    if text_body {
+        MEDIA_TYPE_MARKDOWN
+    } else {
+        MEDIA_TYPE_OCTET_STREAM
     }
 }
 
@@ -244,11 +245,12 @@ fn row_path(row: &ExtensionRow) -> String {
 }
 
 /// RULE: for the same stored file, every operation that serves its `metadata` reports the
-/// media type the file's PATH identifies — the create that stored it, a read of it, the
-/// listing it appears in, and the update that rewrote it — and a write that changes the
-/// form the content is carried in does not change that value.
+/// media type of the FORM the file's content is held in — the create that stored it, a read
+/// of it, the listing it appears in, and the update that rewrote it — whatever the file is
+/// named, and a write that changes the form the content is carried in moves that value with
+/// the form.
 #[tokio::test]
-async fn every_operation_reports_the_media_type_the_files_path_identifies() {
+async fn every_operation_reports_the_media_type_of_the_form_the_file_holds() {
     let router = new_router();
     let space = create_space(&router, "mime-type-reporting-surface").await;
     let asset = create_bundle_asset(&router, &space, "reporting surface").await;
@@ -257,10 +259,10 @@ async fn every_operation_reports_the_media_type_the_files_path_identifies() {
         let path = row_path(row);
         let uri = asset_file_uri(&space, &asset, &path);
 
-        // CREATE: the file arrives as TEXT, so a row whose extension identifies a media
-        // type must report that type and not the markdown text falls back to.
+        // CREATE: the file arrives as TEXT, so every row reports the markdown a text body
+        // is held as — including the rows whose suffix names another type entirely.
         let case = format!("{path} created as text");
-        let as_text = expected_media_type(row, true);
+        let as_text = expected_media_type(true);
         let (status, created) = call(
             &router,
             "POST",
@@ -279,6 +281,15 @@ async fn every_operation_reports_the_media_type_the_files_path_identifies() {
             created["file"]["metadata"],
             json!({"mimeType": as_text})
         );
+        // A row whose suffix names some OTHER media type is not reported as that type: the
+        // name the file is stored under decides nothing.
+        if let Some(named) = row.named_by_the_suffix.filter(|named| *named != as_text) {
+            assert_ne!(
+                created["file"]["metadata"]["mimeType"],
+                json!(named),
+                "case {case:?}: reported the type the suffix names, {named:?}, for a text body"
+            );
+        }
 
         // READ: the stored file reports what the create served.
         let (status, read) = call(&router, "GET", &uri, None).await;
@@ -303,11 +314,11 @@ async fn every_operation_reports_the_media_type_the_files_path_identifies() {
             json!({"mimeType": as_text})
         );
 
-        // UPDATE: the same file rewritten as BYTES. The path has not changed, so the
-        // media type must not either — except where the path identifies none, which is
-        // the only case the stored form decides.
+        // UPDATE: the same file rewritten as BYTES. The content's form has changed, so the
+        // maintained media type moves with it — to the opaque stream bytes are held as —
+        // whatever the file's name says.
         let case = format!("{path} rewritten as bytes");
-        let as_bytes = expected_media_type(row, false);
+        let as_bytes = expected_media_type(false);
         let (status, updated) = call(
             &router,
             "PATCH",
@@ -352,7 +363,7 @@ async fn every_operation_reports_the_media_type_the_files_path_identifies() {
 
 /// RULE (the precedence the maintained value keeps): a media type the caller wrote into a
 /// file's own metadata document is the file's DECLARED type, so every operation of the
-/// file plane reports it instead of the one the path identifies — including after a write
+/// file plane reports it instead of the one the service maintains — including after a write
 /// that changes the form the content is carried in.
 #[tokio::test]
 async fn a_declared_media_type_is_what_every_operation_reports() {
@@ -360,8 +371,8 @@ async fn a_declared_media_type_is_what_every_operation_reports() {
     let space = create_space(&router, "declared-across-the-surface").await;
     let asset = create_bundle_asset(&router, &space, "declared surface").await;
 
-    // A type the registry names for none of the extensions above, so a response carrying
-    // it can only be reporting what the caller declared.
+    // A type neither form of stored content is reported as, so a response carrying it can
+    // only be reporting what the caller declared.
     let declared = "application/vnd.sim2real.declared";
     let described = json!({"mimeType": declared, "reviewed": true});
 

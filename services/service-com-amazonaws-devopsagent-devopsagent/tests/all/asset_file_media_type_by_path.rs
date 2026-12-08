@@ -1,36 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The media type an asset file's served `metadata` reports, as a function of the file's
-//! PATH, over a span of extensions and over both body variants.
+//! What the PATH an asset file is stored at does to the media type its served `metadata`
+//! reports: nothing.
 //!
-//! THE RULE: a file is typed by its NAME. The `mimeType` member this service maintains in
-//! an asset file's served `metadata` document is the media type the file's path extension
-//! identifies in the registry of media types, whichever body variant the content arrived in
-//! and whatever the bytes happen to parse as; a path whose extension identifies no media
-//! type falls back to the FORM the file was stored in (text is the markdown this plane's
-//! assets are authored in, bytes are an opaque stream). A media type the caller wrote into
-//! the file's own metadata document is the file's declared type and is reported instead.
+//! THE RULE (stated as the invariant it implies): the `mimeType` member this service
+//! maintains for a stored asset file is the media type of the FORM its content is held in,
+//! so the same content stored at any number of different paths — suffixes naming other
+//! media types among them — is reported with ONE AND THE SAME media type. The name a file
+//! is stored under is part of its path and types nothing; only a media type the caller
+//! wrote into the file's own metadata document is reported instead of the maintained one.
 //!
-//! The expectations are written out here rather than read off the service: each row names
-//! the media type the IANA media-type registry names for that extension, and the rows span
-//! extensions the asset plane's other suites do not store files under (`.txt`, `.html`,
-//! `.csv`, `.png`) beside the two they do (`.md`, `.json`), so the catalog is pinned past
-//! the cases that led to it.
+//! The suffixes below are written out here rather than read off the service: each names the
+//! media type the IANA media-type registry names for it, which is what a file stored under
+//! that name must NOT be reported as for being named that way, and they span suffixes the
+//! asset plane's other suites store files under (`.md`, `.json`) beside ones they do not
+//! (`.txt`, `.html`, `.csv`, `.png`), a suffix the registry names nothing for, and no
+//! suffix at all.
 //!
-//! Every row drives `CreateAssetFile` and the `GetAssetFile` read-back through the same
+//! Every case drives `CreateAssetFile` and the `GetAssetFile` read-back through the same
 //! router the emulator serves, so the routes, status codes, protocol envelope and state are
 //! all exercised.
 
-use std::io::Write;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
-
-use service_com_amazonaws_devopsagent_devopsagent::state::{
-    MEDIA_TYPE_MARKDOWN, MEDIA_TYPE_OCTET_STREAM,
-};
 
 /// A SigV4 credential scope naming this service's signing name (`aidevops`), which is how
 /// the router resolves which service claims a request. Signature verification is switched
@@ -102,46 +97,27 @@ async fn create_space(router: &MultiServiceRouter, name: &str) -> String {
         .to_string()
 }
 
-/// A zip archive of one entry, which is how a bundle asset's content arrives.
-fn zip_bundle(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut buffer = std::io::Cursor::new(Vec::new());
-    {
-        let mut writer = zip::ZipWriter::new(&mut buffer);
-        for (path, content) in entries {
-            writer
-                .start_file(*path, zip::write::SimpleFileOptions::default())
-                .expect("start zip entry");
-            writer.write_all(content).expect("write zip entry");
-        }
-        writer.finish().expect("finish zip");
-    }
-    buffer.into_inner()
-}
-
-/// Create a bundle asset the rows can add their files to, and return its id.
-async fn create_bundle_asset(router: &MultiServiceRouter, space: &str) -> String {
+/// Create an asset that holds a SET of files, so each case's file can be added to it, and
+/// return its id.
+async fn create_multi_file_asset(router: &MultiServiceRouter, space: &str, name: &str) -> String {
     let (status, created) = call(
         router,
         "POST",
         &format!("/asset/agent-space/{space}/assets"),
         Some(json!({
             "assetType": "skill",
-            "metadata": {"name": "media types by path"},
-            "content": {"zip": {
-                "zipFile": aws_smithy_types::base64::encode(
-                    zip_bundle(&[("bundled.md", b"bundled")]),
-                )
-            }},
+            "metadata": {"name": name},
+            "content": {"file": {"path": "docs/guide.md", "body": {"text": "# guide"}}},
         })),
     )
     .await;
     assert_eq!(
         status, 201,
-        "setup: expected 201 from CreateAsset, got {status}: {created}"
+        "setup {name:?}: expected 201 from CreateAsset, got {status}: {created}"
     );
     created["asset"]["assetId"]
         .as_str()
-        .unwrap_or_else(|| panic!("setup: no assetId in {created}"))
+        .unwrap_or_else(|| panic!("setup {name:?}: no assetId in {created}"))
         .to_string()
 }
 
@@ -149,138 +125,151 @@ fn asset_file_uri(space: &str, asset: &str, path: &str) -> String {
     format!("/asset/agent-space/{space}/assets/{asset}/files/{path}")
 }
 
-/// One row: the extension a file is stored under and the media type the registry names for
-/// it, or `None` where the registry names none and the stored form decides instead.
-struct ExtensionRow {
-    /// The path's extension, without its dot; the empty string for a path that has none.
-    extension: &'static str,
-    /// The media type the IANA media-type registry names for that extension.
-    identified: Option<&'static str>,
+/// One row: a path suffix, and the media type the IANA media-type registry names for it.
+struct SuffixRow {
+    /// The suffix, without its dot; the empty string for a path that has none.
+    suffix: &'static str,
+    /// The media type the registry names for that suffix, where it names one.
+    named_by_the_registry: Option<&'static str>,
 }
 
-/// The extensions this suite pins, each with the media type the IANA media-type registry
-/// names for it. The last three name no media type, so a file stored under one of them
-/// falls back to the form it holds.
-const EXTENSION_ROWS: &[ExtensionRow] = &[
-    ExtensionRow {
-        extension: "md",
-        identified: Some(MEDIA_TYPE_MARKDOWN),
+/// The suffixes this suite spans, each with the media type the IANA media-type registry
+/// names for it. The last two name none: one suffix the registry does not carry, and no
+/// suffix at all.
+const SUFFIX_ROWS: &[SuffixRow] = &[
+    SuffixRow {
+        suffix: "md",
+        named_by_the_registry: Some("text/markdown"),
     },
-    ExtensionRow {
-        extension: "json",
-        identified: Some("application/json"),
+    SuffixRow {
+        suffix: "json",
+        named_by_the_registry: Some("application/json"),
     },
-    ExtensionRow {
-        extension: "txt",
-        identified: Some("text/plain"),
+    SuffixRow {
+        suffix: "txt",
+        named_by_the_registry: Some("text/plain"),
     },
-    ExtensionRow {
-        extension: "html",
-        identified: Some("text/html"),
+    SuffixRow {
+        suffix: "html",
+        named_by_the_registry: Some("text/html"),
     },
-    ExtensionRow {
-        extension: "csv",
-        identified: Some("text/csv"),
+    SuffixRow {
+        suffix: "csv",
+        named_by_the_registry: Some("text/csv"),
     },
-    ExtensionRow {
-        extension: "png",
-        identified: Some("image/png"),
+    SuffixRow {
+        suffix: "png",
+        named_by_the_registry: Some("image/png"),
     },
-    ExtensionRow {
-        extension: "bin",
-        identified: Some(MEDIA_TYPE_OCTET_STREAM),
+    SuffixRow {
+        suffix: "not-a-media-type",
+        named_by_the_registry: None,
     },
-    ExtensionRow {
-        extension: "not-a-media-type",
-        identified: None,
-    },
-    ExtensionRow {
-        extension: "",
-        identified: None,
+    SuffixRow {
+        suffix: "",
+        named_by_the_registry: None,
     },
 ];
 
-/// The media type one row must report for a file stored through `body`: the type the
-/// extension identifies, or the form the file was stored in.
-fn expected_media_type(row: &ExtensionRow, text_body: bool) -> &'static str {
-    match (row.identified, text_body) {
-        (Some(identified), _) => identified,
-        (None, true) => MEDIA_TYPE_MARKDOWN,
-        (None, false) => MEDIA_TYPE_OCTET_STREAM,
+/// The path one row's file is stored at, under `prefix`.
+fn row_path(prefix: &str, row: &SuffixRow) -> String {
+    match row.suffix {
+        "" => format!("{prefix}/no-suffix"),
+        suffix => format!("{prefix}/file.{suffix}"),
     }
 }
 
-/// RULE: the maintained `mimeType` of a stored file is the media type its PATH identifies,
-/// for every extension below and for both body variants; where the extension identifies
-/// none, the stored form decides.
+/// INVARIANT: for one and the same content, every path reports the same maintained media
+/// type — so no suffix moves it, and no file is reported as the type its own name happens
+/// to name.
 #[tokio::test]
-async fn a_stored_files_mime_type_is_the_one_its_extension_identifies() {
+async fn the_path_a_file_is_stored_at_does_not_change_its_reported_media_type() {
     let router = new_router();
-    let space = create_space(&router, "media-types-by-path").await;
-    let asset = create_bundle_asset(&router, &space).await;
+    let space = create_space(&router, "the-path-types-nothing").await;
+    let asset = create_multi_file_asset(&router, &space, "the path types nothing").await;
 
-    for row in EXTENSION_ROWS {
-        // The SAME content under both body variants, so a row that disagrees shows that
-        // the transport member still types the file.
-        for (variant, body) in [
-            ("text", json!({"text": "{\"not\": \"typed by its syntax\"}"})),
-            ("bytes", json!({"bytes": "AAECAw=="})),
-        ] {
-            let path = match row.extension {
-                "" => format!("by-path/{variant}-no-extension"),
-                extension => format!("by-path/{variant}-file.{extension}"),
-            };
+    // The rows are discriminating: the registry names several DIFFERENT media types for
+    // these suffixes, so anything reading a file's name would have to report them apart.
+    let named: std::collections::BTreeSet<&str> = SUFFIX_ROWS
+        .iter()
+        .filter_map(|row| row.named_by_the_registry)
+        .collect();
+    assert!(
+        named.len() > 1,
+        "the suffix catalog names only {named:?}, so it cannot tell a name-typed file apart"
+    );
+
+    // The SAME content under both body variants: a body whose text is a JSON document, and
+    // the same document as opaque bytes, so neither the content's syntax nor the suffix can
+    // be read as the reason two rows agree.
+    for (variant, content) in [
+        ("text", json!({"text": "{\"not\": \"typed by its name\"}"})),
+        ("bytes", json!({"bytes": "eyJub3QiOiAidHlwZWQifQ=="})),
+    ] {
+        let mut served_by_case: Vec<(String, Value)> = Vec::new();
+        for row in SUFFIX_ROWS {
+            let path = row_path(variant, row);
             let case = format!("{path} as {variant}");
-            let expected = expected_media_type(row, variant == "text");
             let uri = asset_file_uri(&space, &asset, &path);
-            let (status, created) =
-                call(&router, "POST", &uri, Some(json!({"content": body.clone()}))).await;
+            let (status, created) = call(
+                &router,
+                "POST",
+                &uri,
+                Some(json!({"content": content.clone()})),
+            )
+            .await;
             assert_eq!(
                 status, 201,
                 "case {case:?}: expected 201 from CreateAssetFile, got {status}: {created}"
             );
-            assert_eq!(
-                created["file"]["metadata"],
-                json!({"mimeType": expected}),
-                "case {case:?}: expected the metadata {:?}, got {:?}",
-                json!({"mimeType": expected}),
-                created["file"]["metadata"]
-            );
 
-            // READ BACK: the stored file reports the same document the create served.
             let (status, read) = call(&router, "GET", &uri, None).await;
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected 200 from GetAssetFile, got {status}: {read}"
             );
+            let served = read["file"]["metadata"].clone();
             assert_eq!(
-                read["file"]["metadata"],
-                json!({"mimeType": expected}),
-                "case {case:?}: GetAssetFile reports {:?}, expected {:?}",
-                read["file"]["metadata"],
-                json!({"mimeType": expected})
+                served, created["file"]["metadata"],
+                "case {case:?}: GetAssetFile served {served:?} where the create served {:?}",
+                created["file"]["metadata"]
+            );
+            served_by_case.push((case, served));
+        }
+
+        let (first_case, first) = served_by_case
+            .first()
+            .cloned()
+            .expect("at least one suffix row");
+        assert!(
+            first["mimeType"].is_string(),
+            "case {first_case:?}: the served document names no media type: {first:?}"
+        );
+        for (case, served) in &served_by_case[1..] {
+            assert_eq!(
+                served, &first,
+                "case {case:?}: reports {served:?} where case {first_case:?} reports {first:?} \
+                 for the same content"
             );
         }
     }
 }
 
-/// RULE (what the path does NOT decide): a media type the caller declared in the file's own
-/// metadata document is reported for every one of these paths, so the maintained value only
-/// ever COMPLETES a document.
+/// RULE (what a path cannot override either): a media type the caller declared in the
+/// file's own metadata document is reported for every one of these paths, so the maintained
+/// value only ever COMPLETES a document.
 #[tokio::test]
-async fn a_declared_media_type_is_reported_whatever_the_path_identifies() {
+async fn a_declared_media_type_is_reported_whatever_the_path_names() {
     let router = new_router();
     let space = create_space(&router, "declared-beats-the-path").await;
-    let asset = create_bundle_asset(&router, &space).await;
+    let asset = create_multi_file_asset(&router, &space, "declared beats the path").await;
 
-    // A type the registry names for none of the extensions below, so a row reporting it
-    // can only have come from the caller's own document.
+    // A type the registry names for none of the suffixes below and the service maintains
+    // for no stored file, so a row reporting it can only have come from the caller's own
+    // document.
     let declared = "application/vnd.sim2real.probe";
-    for row in EXTENSION_ROWS {
-        let path = match row.extension {
-            "" => "declared/no-extension".to_string(),
-            extension => format!("declared/file.{extension}"),
-        };
+    for row in SUFFIX_ROWS {
+        let path = row_path("declared", row);
         let case = format!("{path} declared as {declared}");
         let uri = asset_file_uri(&space, &asset, &path);
         let (status, created) = call(

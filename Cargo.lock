@@ -15317,7 +15317,6 @@ dependencies = [
  "bytes",
  "hex",
  "http",
- "mime_guess",
  "percent-encoding",
  "rand 0.9.5",
  "serde_json",

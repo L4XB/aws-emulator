@@ -6,13 +6,11 @@
 //! THE RULE: `AssetFile$metadata` is an open `Document`, so the document a file is served with is
 //! the one the CALLER wrote for it, completed with the member this service maintains for a file —
 //! the media type of its content, under `mimeType` — and never with a member the caller wrote
-//! replaced. What the service maintains is the media type the file's own PATH identifies: a file
-//! stored at a path whose extension names a media type IS that type, whatever form its content
-//! arrived in and whatever its bytes happen to parse as. A path whose extension names no media
-//! type identifies nothing, so such a file falls back to the FORM it was stored in: text is the
-//! markdown this plane's assets are authored in, bytes are an opaque stream. A caller that
-//! declares a media type of its own — on the create, or on a later update of the file's metadata —
-//! declares what the file is, and that is what every read of it reports.
+//! replaced. What the service maintains is the FORM the file's content is held in: text is the
+//! markdown this plane's assets are authored in, opaque bytes are a binary stream. Neither the
+//! name the file is stored under nor the syntax its content happens to parse as enters into it. A
+//! caller that declares a media type of its own — on the create, or on a later update of the
+//! file's metadata — declares what the file is, and that is what every read of it reports.
 //!
 //! Every row drives `CreateAssetFile`, `UpdateAssetFile` and the `GetAssetFile` read-back through
 //! the same router the emulator serves, so the routes, status codes, protocol envelope and state
@@ -40,8 +38,8 @@ const AUTHORIZATION: &str = concat!(
     "SignedHeaders=host, Signature=0123456789abcdef"
 );
 
-/// A media type a CALLER may declare for a file of its own, which the registry also names for a
-/// `.json` path (IANA `application/json`).
+/// A media type a CALLER may declare for a file of its own (IANA `application/json`), which this
+/// service maintains for no stored file.
 const DECLARED_JSON: &str = "application/json";
 
 /// Another such declared type, for a row that declares one on the create (IANA `text/plain`).
@@ -170,15 +168,16 @@ struct Row {
 }
 
 #[tokio::test]
-async fn a_files_served_media_type_is_the_one_its_path_names_unless_the_caller_declares_one() {
+async fn a_files_served_media_type_is_the_form_it_holds_unless_the_caller_declares_one() {
     let rows: Vec<Row> = vec![
         Row {
             case: "a text file at a data-format path, re-declared by an update",
             path: "data.json",
-            // Text that IS a JSON document, stored at a `.json` path: the path types it.
+            // Text that IS a JSON document, stored at a `.json` path: neither types it, so
+            // the form it is held in does.
             content: json!({"text": "{\"stage\": \"published\"}"}),
             described: None,
-            created_media_type: DECLARED_JSON,
+            created_media_type: MEDIA_TYPE_MARKDOWN,
             updated_content: None,
             updated_metadata: Some(json!({"mimeType": DECLARED_PLAIN_TEXT})),
             updated_media_type: DECLARED_PLAIN_TEXT,
@@ -198,10 +197,10 @@ async fn a_files_served_media_type_is_the_one_its_path_names_unless_the_caller_d
             path: "binary.md",
             content: json!({"bytes": "AAECAw=="}),
             described: None,
-            created_media_type: MEDIA_TYPE_MARKDOWN,
+            created_media_type: MEDIA_TYPE_OCTET_STREAM,
             updated_content: Some(json!({"bytes": "BAUGBw=="})),
             updated_metadata: None,
-            updated_media_type: MEDIA_TYPE_MARKDOWN,
+            updated_media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         Row {
             case: "a text file at a path with no extension, turned into bytes by the update",
@@ -215,7 +214,7 @@ async fn a_files_served_media_type_is_the_one_its_path_names_unless_the_caller_d
             updated_media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         Row {
-            case: "a text file at a path whose extension names nothing",
+            case: "a text file at a path whose suffix names nothing",
             path: "payload.not-an-extension",
             content: json!({"text": "[1, 2, 3]"}),
             described: Some(json!({"owner": "team"})),

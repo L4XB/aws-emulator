@@ -125,9 +125,9 @@ fn completed_with(described: Option<&Value>, field: &str, value: &str) -> Value 
     Value::Object(members)
 }
 
-/// A media type the registry of media types names for a `.json` path, and one a caller may
-/// declare for a file of its own (IANA `application/json`). Written out here rather
-/// than read off the service.
+/// A media type a caller may declare for a file of their own (IANA `application/json`),
+/// which the service maintains for no stored file. Written out here rather than read off
+/// the service.
 const MEDIA_TYPE_JSON: &str = "application/json";
 
 /// One probe: how the file arrives, what the caller described about it, and the
@@ -146,10 +146,10 @@ struct FileCase {
 
 /// RULE: the `metadata` document this service serves for an asset file carries the
 /// members the caller described it with, completed with the member the SERVICE
-/// maintains — the media type of the file, under `mimeType`: the type the file's own PATH
-/// identifies, and for a path whose extension identifies none the FORM the file was stored
-/// in (text is the markdown this plane's assets are authored in, bytes are an opaque
-/// stream) — and a member the caller described is never replaced.
+/// maintains — the media type of the file, under `mimeType`: the FORM the file's content
+/// is stored in (text is the markdown this plane's assets are authored in, opaque bytes
+/// are a binary stream), whatever the file is named and whatever its content parses as —
+/// and a member the caller described is never replaced.
 #[tokio::test]
 async fn served_file_metadata_carries_the_media_type_of_its_content() {
     // The rows differ along what the rule generalises over: the body variant the
@@ -166,11 +166,11 @@ async fn served_file_metadata_carries_the_media_type_of_its_content() {
             media_type: MEDIA_TYPE_MARKDOWN,
         },
         FileCase {
-            name: "text body at a path whose extension is not markdown",
+            name: "text body at a path whose suffix names another media type",
             path: "data.json",
             content: json!({"text": "# content"}),
             described: None,
-            media_type: MEDIA_TYPE_JSON,
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         FileCase {
             name: "text body that IS a JSON document, at a markdown path",
@@ -201,11 +201,11 @@ async fn served_file_metadata_carries_the_media_type_of_its_content() {
             media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         FileCase {
-            name: "bytes body at a path whose extension is markdown",
+            name: "bytes body at a path whose suffix names a text media type",
             path: "binary.md",
             content: json!({"bytes": "AAECAw=="}),
             described: None,
-            media_type: MEDIA_TYPE_MARKDOWN,
+            media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         FileCase {
             name: "text body with other members described",
@@ -314,7 +314,7 @@ async fn served_file_metadata_carries_the_media_type_of_its_content() {
     );
     assert_eq!(
         bundled["file"]["metadata"],
-        json!({"mimeType": MEDIA_TYPE_MARKDOWN}),
+        json!({"mimeType": MEDIA_TYPE_OCTET_STREAM}),
         "bundled entry: served metadata {:?}",
         bundled["file"]["metadata"]
     );
@@ -351,7 +351,7 @@ async fn served_file_metadata_carries_the_media_type_of_its_content() {
     );
     assert_eq!(
         whole["file"]["metadata"],
-        json!({"mimeType": MEDIA_TYPE_JSON}),
+        json!({"mimeType": MEDIA_TYPE_MARKDOWN}),
         "one-file asset: served metadata {:?}",
         whole["file"]["metadata"]
     );

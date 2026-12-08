@@ -174,7 +174,7 @@ fn element_clause<O: Operation>(
     let declared = element_constraint_set(&[O::INPUT_SCHEMA], collection)?;
     let requirements: Vec<String> = declared
         .into_iter()
-        .map(|kind| stated_requirement(collection, kind))
+        .map(|kind| stated_requirement(O::NAME, collection, kind))
         .collect();
     let quoted = submitted
         .get(collection)
@@ -188,13 +188,13 @@ fn element_clause<O: Operation>(
 
 /// One constraint of a collection's element shape as a clause of this endpoint states it:
 /// the framework's own words for the class ([`requirement`]), over the two renderings this
-/// endpoint owns — the expression it publishes for the member at `collection`
+/// endpoint owns — the expression it publishes for the member at `collection` on `operation`
 /// ([`super::pattern_as_stated`]) and an enumerated type's set in the order its own table is
 /// walked ([`hashed_enum_order`]).
-fn stated_requirement(collection: &str, kind: ViolationKind) -> String {
+fn stated_requirement(operation: &str, collection: &str, kind: ViolationKind) -> String {
     match kind {
         ViolationKind::Pattern(expression) => requirement(ViolationKind::Pattern(
-            super::pattern_as_stated(collection, &expression),
+            super::pattern_as_stated(operation, collection, &expression),
         )),
         ViolationKind::EnumValue(declared) => requirement(ViolationKind::EnumValue(
             hashed_enum_order(&declared)

@@ -124,7 +124,6 @@ fn mutation_request(operation: &str, arn: &str) -> Value {
             "Tags": [{"Key": BORN_WITH.0, "Value": BORN_WITH.1}],
         }),
         "PutPolicy" => json!({"ResourceArn": arn, "Policy": policy_of(arn)}),
-        "DeletePolicy" => json!({"ResourceArn": arn}),
         // The grant and the revocation name the principal a permission on a private CA is
         // held by, and the grant names every action the renewals it exists for take; a
         // revocation models no `Actions` member.
@@ -148,13 +147,14 @@ fn mutation_request(operation: &str, arn: &str) -> Value {
 async fn a_mutation_against_a_soft_deleted_ca_is_refused_with_the_restore_sentence() {
     let emulator = Emulator::new();
 
-    // The mutations that write to what a CA holds and so are gated on its not being
+    // The mutations that CHANGE what a CA holds and so are gated on its not being
     // deleted (`is_deleted` in `src/ops/`) — the removal of what it holds included.
+    // `DeletePolicy` is not one of them: its contract states no precondition on the CA's
+    // status, so it is tabled by `tests/all/resource_policy_rules.rs` instead.
     let mutations = [
         "TagCertificateAuthority",
         "UntagCertificateAuthority",
         "PutPolicy",
-        "DeletePolicy",
         "CreatePermission",
         "DeletePermission",
     ];

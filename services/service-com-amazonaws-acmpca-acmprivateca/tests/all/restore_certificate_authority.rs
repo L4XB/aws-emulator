@@ -86,7 +86,10 @@ fn set_status(emulator: &Emulator, arn: &str, status: &str) {
 
 /// Move the end of `arn`'s restoration period to `ago` before now, which is how a window
 /// that has run out is reached without waiting days for it.
-fn expire_restoration_period(emulator: &Emulator, arn: &str, ago: Duration) {
+///
+/// `pub(crate)` so a sibling suite that needs a CA whose window has closed reaches the ONE
+/// edit for it rather than hand-rolling the store write again.
+pub(crate) fn expire_restoration_period(emulator: &Emulator, arn: &str, ago: Duration) {
     with_ca(emulator, arn, |record| {
         record.restorable_until = Some(SystemTime::now() - ago);
     });
@@ -656,16 +659,18 @@ struct DeletedWrite {
     window: Option<i32>,
 }
 
-/// While a private CA waits out its restoration window it takes no write to what it holds,
-/// so the restore hands it back with everything it carried when it was deleted.
+/// While a private CA waits out its restoration window it takes no write that CHANGES what
+/// it holds, so the restore hands it back with everything it carried when it was deleted.
 ///
-/// The rows are every write of this crate a soft-deleted CA refuses, which is BOTH halves of
-/// each pair that writes one of the four things a CA holds — its resource policy, its tag
-/// set, its grant set and the resources it is associated with — so the removal of what the
-/// CA holds is under the rule exactly as the attach of it is. They differ further along the
-/// status the CA is deleted from and the restoration period the deletion opens
-/// (`PermanentDeletionTimeInDays` is `@range(7..30)`: both published bounds, beside the
-/// absent member the 30-day default covers).
+/// The rows are every such write of this crate a soft-deleted CA refuses, which is BOTH
+/// halves of each pair that writes one of three things a CA holds — its tag set, its grant
+/// set and the resources it is associated with — beside the ATTACH of its resource policy, so
+/// the removal of what the CA holds is under the rule exactly as the attach of it is. The
+/// removal of the resource policy is not among them: `DeletePolicy` states no precondition on
+/// the CA's status, and `tests/all/resource_policy_rules.rs` tables it over this same window.
+/// The rows differ further along the status the CA is deleted from and the restoration period
+/// the deletion opens (`PermanentDeletionTimeInDays` is `@range(7..30)`: both published
+/// bounds, beside the absent member the 30-day default covers).
 ///
 /// Each row shows the three things the rule asserts: the write is refused for the CA's
 /// state with the restore sentence, it wrote nothing (all four holdings are as they were),
@@ -675,7 +680,7 @@ struct DeletedWrite {
 async fn the_restoration_window_takes_no_write_to_what_the_deleted_ca_holds() {
     let emulator = Emulator::new();
 
-    let rows: [DeletedWrite; 8] = [
+    let rows: [DeletedWrite; 7] = [
         DeletedWrite {
             write: "PutPolicy",
             request: |arn| {
@@ -690,13 +695,6 @@ async fn the_restoration_window_takes_no_write_to_what_the_deleted_ca_holds() {
             },
             deleted_from: STATUS_PENDING_CERTIFICATE,
             window: None,
-        },
-        DeletedWrite {
-            write: "DeletePolicy",
-            request: |arn| json!({"ResourceArn": arn}),
-            accepted: |held, _| held.policy = None,
-            deleted_from: STATUS_DISABLED,
-            window: Some(7),
         },
         DeletedWrite {
             write: "TagCertificateAuthority",

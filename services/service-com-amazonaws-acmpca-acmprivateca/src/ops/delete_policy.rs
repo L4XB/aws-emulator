@@ -13,11 +13,20 @@
 //! operation reports a policy it was asked for and cannot find, while this one removes
 //! whatever is there.
 //!
-//! Removing the policy is a WRITE to what the authority holds, so it is refused while that
-//! authority is in `DELETED`: a soft-deleted CA is waiting to be restored or permanently
-//! deleted and nothing it holds is writable until then, which is what the modelled
-//! `InvalidStateException` answers here exactly as it does for the attach (`PutPolicy`) and
-//! for the CA's tag set (`TagCertificateAuthority`).
+//! The removal is NOT gated on the authority's lifecycle status: the modelled contract
+//! states one rule for this operation ("If there is no policy attached to the private CA,
+//! this action will return successful") and names no status precondition, and the recorded
+//! behaviour is that a CA still waiting for its certificate, a live one and one inside the
+//! restoration window a deletion opened all answer the removal with HTTP 200. So the only
+//! answer other than success is `ResourceNotFoundException` for an ARN that resolves to no
+//! authority at all. Detaching the share of a CA that is on its way out is the documented
+//! clean-up order, since the policy keeps granting access until it is removed.
+//!
+//! The other refusals the model declares here are not evaluated, deliberately and for want
+//! of anything to evaluate them on: `LockoutPreventedException` is about a document that
+//! would deny the caller further access to the CA, which the ATTACH (`PutPolicy`) submits and
+//! this call never carries, and `ConcurrentModificationException` is about an update of the
+//! CA still running, which this store completes under the one guard it takes.
 //!
 //! ## Shape of an operation
 //!
@@ -229,28 +238,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(ca_not_found());
         };
 
-        // A deleted CA is waiting to be restored or permanently deleted: what it holds is
-        // not writable in that status, which is what the modelled `InvalidStateException`
-        // answers, as it does for the attach of the same policy (`PutPolicy`) and for the
-        // CA's tag set (`TagCertificateAuthority`). Removing the policy is such a write,
-        // and being delete-if-exists does not make it a read: the state the restoration
-        // window holds for `RestoreCertificateAuthority` includes the policy the CA carried
-        // when it was deleted. There is no gate on the statuses before that: nothing
-        // recorded says a CA refuses the removal before its certificate is imported.
-        if record.is_deleted() {
-            return Err(DeletePolicyErrorModeled::InvalidStateException(
-                InvalidStateException {
-                    message: Some(crate::state::DELETED_INVALID_STATE_MESSAGE.to_string()),
-                },
-            )
-            .into());
-        }
-
         // Removing the attached policy IS the deletion, and the deletion is
         // delete-if-exists: "If there is no policy attached to the private CA, this action
         // will return successful" (this operation's docs). `take` leaves the CA with no
         // policy whether or not one was attached, so a repeated call — or two racing ones —
-        // both succeed, and a later `GetPolicy` resolves nothing.
+        // both succeed, and a later `GetPolicy` resolves nothing. The authority's own status
+        // is not consulted at all, for the reason the module header above states.
         record.resource_policy.take();
 
         Ok(DeletePolicyOutput)

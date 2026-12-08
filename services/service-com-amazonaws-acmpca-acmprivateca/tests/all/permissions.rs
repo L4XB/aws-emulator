@@ -839,8 +839,8 @@ const ANOTHER_ACCOUNT: &str = "123456789012";
 /// The rule: a call that WRITES to what a private CA holds is refused with
 /// `InvalidStateException` and the restore sentence while the CA is deleted and not
 /// restored — the CA's grant set is such a thing, so its grant and its revocation are such
-/// writes, exactly as its tag set (`TagCertificateAuthority`) and its resource policy
-/// (`PutPolicy`, `DeletePolicy`) are. The state is judged BEFORE anything about the
+/// writes, exactly as its tag set (`TagCertificateAuthority`) and the attach of its
+/// resource policy (`PutPolicy`) are. The state is judged BEFORE anything about the
 /// request's own content, so a write that on a live CA would be a success, an idempotent
 /// success, the already-exists conflict or an absence is answered about the state instead;
 /// reading the set back is not a write and keeps working; and a restore makes both writes

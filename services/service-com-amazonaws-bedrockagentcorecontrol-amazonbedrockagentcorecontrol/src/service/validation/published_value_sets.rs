@@ -5,19 +5,18 @@
 //!
 //! [`super`] owns the sentence — which clauses a refusal states, the member each names and
 //! the requirement each states — and this module owns one input to it: the value set an
-//! enum clause lists. A shipped model is a SNAPSHOT of the service, and a service that has
-//! grown a value since that snapshot still enumerates the grown set when it refuses a value
-//! outside the type. A caller corrects its request from that enumeration, so a clause that
-//! lists fewer values than the service accepts sends it to a vendor the service does not
-//! have. Where the snapshot has caught up — as it has for
-//! `PaymentCredentialProviderVendorType`, whose published set now states the model's own —
-//! the listed set and the model's agree and the clause reads the same either way.
+//! enum clause lists. A shipped model is a SNAPSHOT of the service, and the set the service
+//! ENUMERATES is its own: a snapshot may name a value the endpoint does not publish, and an
+//! endpoint may publish one the snapshot has not caught up with, in an order neither shares.
+//! A caller corrects its request from the enumeration, so the enumeration has to be the
+//! endpoint's.
 //!
 //! WHAT IS AND IS NOT DECIDED HERE: only the SENTENCE. Which values a member ADMITS is the
 //! model's, walked by the framework, so a value this module lists and the shipped enum does
-//! not is still refused — the published set is what the refusal NAMES, never what it
-//! accepts. Each set is the service's own datum and therefore lives beside the resource it
-//! belongs to in [`crate::state`]; this module only reaches for it.
+//! not is still refused, and one the enum declares and this module does not list is still
+//! accepted — the published set is what the refusal NAMES, never what it accepts. Each set
+//! is the service's own datum and therefore lives beside the resource it belongs to in
+//! [`crate::state`]; this module only reaches for it.
 //!
 //! KEYED BY THE MEMBER THAT TARGETS THE TYPE, not by the set a violation reports: two
 //! enumerated types of this model declare overlapping values
@@ -135,19 +134,19 @@ mod tests {
         }
     }
 
-    /// A published set never NARROWS the model: every value the shipped enum admits is one
-    /// the clause names, so a value a caller may legally send is never left out of the
-    /// enumeration it reads.
+    /// A published set names only values of the TYPE: every value the clause enumerates is
+    /// one the shipped enum declares, so a caller correcting its request from the
+    /// enumeration never reads a value the walk would refuse it for.
     #[test]
-    fn a_published_set_names_every_value_the_model_declares() {
+    fn a_published_set_names_only_values_the_model_declares() {
         for (schema, member_name, published) in PUBLISHED_MEMBERS {
             let declared = declared_values(schema, member_name)
                 .expect("the model declares the member and its value set");
-            for value in declared {
+            for value in *published {
                 assert!(
-                    published.contains(value),
-                    "case {member_name:?}: the published set {published:?} must name every \
-                     declared value, and omits {value:?}"
+                    declared.contains(value),
+                    "case {member_name:?}: the published set {published:?} must name only \
+                     declared values, and names {value:?}, which {declared:?} does not"
                 );
             }
         }

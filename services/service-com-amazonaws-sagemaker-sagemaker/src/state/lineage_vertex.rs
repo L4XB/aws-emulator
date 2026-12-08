@@ -33,11 +33,34 @@ pub const LINEAGE_TYPE_TRIAL_COMPONENT: &str = "TrialComponent";
 /// anything reading the message. [`ASSOCIATION_END_ENTITY`] is the fallback for an ARN that
 /// names no lineage entity kind at all — there the generic noun is the honest one, because
 /// there is no kind in the value to report.
+///
+/// This is the sentence of the operations that ASK ABOUT ONE ENTITY by its ARN — the lineage
+/// query's start. An operation that resolves an ARN as one END OF AN EDGE words its own
+/// ([`association_end_does_not_exist`]).
 pub fn lineage_entity_does_not_exist(arn: &str) -> String {
     let entity = ::service_common::arn::parse_of(arn, ARN_SERVICE)
         .and_then(|parsed| lineage_entity_label(parsed.resource_type()))
         .unwrap_or(ASSOCIATION_END_ENTITY);
     does_not_exist(entity, arn)
+}
+
+/// How an operation that resolves one END OF A LINEAGE EDGE to nothing states it: the same
+/// [`does_not_exist`] sentence over the ARN the request carried, worded with the
+/// KIND-AGNOSTIC noun ([`ASSOCIATION_END_ENTITY`]) for every entity kind an
+/// `AssociationEntityArn` admits.
+///
+/// An edge's end is resolved as a RESOURCE the account either holds or does not: the caller
+/// named it by an ARN, which already carries its kind, and the refusal reports that the
+/// value names nothing — not what kind of thing it would have named. So the noun is the
+/// generic one at either end and whatever kind the ARN carries, which is exactly what
+/// separates this sentence from the per-entity reads' ([`lineage_entity_does_not_exist`],
+/// and the kind's own reader): the sentence belongs to the OPERATION that states it.
+///
+/// Stated here beside the one resolution both sentences are taken after, so the two cannot
+/// drift into disagreeing about anything but the noun, and so an operation that resolves an
+/// edge end later words it the same way.
+pub fn association_end_does_not_exist(arn: &str) -> String {
+    does_not_exist(ASSOCIATION_END_ENTITY, arn)
 }
 
 /// The entity label this service words a not-found sentence about the resource kind `kind`

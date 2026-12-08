@@ -29,8 +29,9 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The one `message` reader this crate's suites share, so the recorded refusal sentence is
 /// extracted the same way here as everywhere else.
 use crate::inference_deployment_lifecycle::message;
-/// The one table of entity-kind nouns this crate's lineage refusals are worded with.
-use crate::lineage_entity_noun_in_refusals::lineage_entity_noun;
+/// The one table of entity-kind nouns this crate's lineage refusals are worded with, and
+/// the kind-agnostic sentence an END-OF-EDGE refusal states.
+use crate::lineage_entity_noun_in_refusals::association_end_sentence;
 
 /// The canonical account id every emulator ARN carries (`engine::EMULATOR_ACCOUNT_ID`).
 const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
@@ -511,11 +512,10 @@ async fn an_end_that_names_no_stored_lineage_entity_is_refused_with_resource_not
             "ResourceNotFound",
             "case {case:?}: expected ResourceNotFound, got {parsed:?}"
         );
-        // The refusal is the lineage family's recorded sentence, naming the ARN of the
-        // FIRST end the request could not resolve — the source unless it is the stored
-        // one — in single quotes, and naming the ENTITY KIND that ARN's own resource
-        // segment carries (`lineage_entity_noun`), so the noun tells a caller which kind
-        // of lineage entity was absent.
+        // The refusal names the ARN of the FIRST end the request could not resolve — the
+        // source unless it is the stored one — in single quotes, with the KIND-AGNOSTIC
+        // noun this operation words an unresolvable end with, whatever kind that ARN
+        // carries (`crate::lineage_entity_noun_in_refusals` owns that rule).
         let unresolved = if source == present {
             &destination
         } else {
@@ -523,10 +523,7 @@ async fn an_end_that_names_no_stored_lineage_entity_is_refused_with_resource_not
         };
         assert_eq!(
             message(&parsed),
-            format!(
-                "{} '{unresolved}' does not exist.",
-                lineage_entity_noun(unresolved)
-            ),
+            association_end_sentence(unresolved),
             "case {case:?}: refusal message, got {parsed:?}"
         );
         // The refusal stored nothing.
@@ -617,7 +614,7 @@ async fn an_entity_can_be_the_source_and_the_destination_of_one_association() {
         );
         assert_eq!(
             message(&parsed),
-            format!("{} '{arn}' does not exist.", lineage_entity_noun(&arn)),
+            association_end_sentence(&arn),
             "case {case:?}: refusal message, got {parsed:?}"
         );
         assert_no_association(&emulator, "us-east-1", &arn, &arn, case).await;

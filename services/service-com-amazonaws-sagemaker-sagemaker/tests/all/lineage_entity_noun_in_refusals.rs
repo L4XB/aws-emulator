@@ -3,17 +3,18 @@
 //! End-to-end wire tests for the ENTITY-TYPE NOUN SageMaker's lineage not-found refusals
 //! name, over `QueryLineage`'s `StartArns` and `AddAssociation`'s two ends.
 //!
-//! Every case goes over the wire (`POST /` with `X-Amz-Target: SageMaker.<Op>`,
-//! `awsJson1_1`) through the same `MultiServiceRouter` the production router uses, so what
-//! these tests exercise is what a real SDK client gets.
-//!
-//! RULE: a refusal about a lineage-entity ARN that resolves to no entity names the entity
-//! type of the resource KIND the submitted ARN's resource segment carries — the same noun
-//! that kind's own reader words its not-found with — and never one kind-agnostic noun for
-//! every kind. The recorded case (a deleted context queried through `QueryLineage`) is ONE
-//! row of the table below: the rows differ along the entity kind, whether the ARN was never
-//! created or created and then deleted, where the ARN sits in the request, and whether the
-//! ARN is one this account could hold a resource under at all.
+//! RULE: the noun a lineage not-found sentence names an ARN by belongs to the OPERATION that
+//! states it. An operation that ASKS ABOUT ONE ENTITY by its ARN — `QueryLineage`'s start —
+//! names the entity type of the resource KIND that ARN's resource segment carries, the same
+//! noun that kind's own reader words its not-found with, and never one kind-agnostic noun for
+//! every kind. An operation that resolves an ARN as one END OF AN EDGE — either end of
+//! `AddAssociation` — reports that the value names no resource, with the kind-agnostic noun
+//! ([`ASSOCIATION_END_NOUN`]) for every kind alike. The recorded cases (a deleted context
+//! queried through `QueryLineage`, and an artifact and an action named as an absent
+//! `AddAssociation` end) are ONE row each of the tables below: the rows differ along the
+//! entity kind, whether the ARN was never created or created and then deleted, where the ARN
+//! sits in the request, and whether the ARN is one this account could hold a resource under
+//! at all.
 
 use serde_json::{json, Value};
 
@@ -22,11 +23,11 @@ use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emul
 /// One lineage entity kind an `AssociationEntityArn` can name: the `<kind>` segment of its
 /// ARN, the entity-type noun a not-found sentence about one carries, and the calls that
 /// mint and release one.
-struct Kind {
+pub(crate) struct Kind {
     /// The ARN's resource-kind segment.
-    segment: &'static str,
-    /// The noun the refusal names an ARN of this kind by.
-    noun: &'static str,
+    pub(crate) segment: &'static str,
+    /// The noun a refusal ABOUT ONE ENTITY names an ARN of this kind by.
+    pub(crate) noun: &'static str,
     /// The `Create*` that mints one, the input member it takes the name in, and the output
     /// member carrying the minted ARN.
     create: &'static str,
@@ -54,7 +55,7 @@ struct Kind {
 /// pin for `DescribeArtifact`, `DescribeAction`, `DescribeContext`, `DescribeExperiment` and
 /// `DescribeTrialComponent` — the trial component's noun is two words there, which is why
 /// the noun is taken from the family rather than from the ARN segment's own spelling.
-const KINDS: &[Kind] = &[
+pub(crate) const KINDS: &[Kind] = &[
     Kind {
         segment: "artifact",
         noun: "Artifact",
@@ -107,9 +108,16 @@ const KINDS: &[Kind] = &[
     },
 ];
 
-/// The noun a lineage refusal falls back to for an ARN carrying no entity kind at all: a
-/// value naming no kind leaves nothing more specific to report.
-const KIND_AGNOSTIC_NOUN: &str = "Resource";
+/// The noun a lineage refusal names an ARN by when it names no kind: what an operation
+/// resolving one END OF AN EDGE reports every kind by, and what a refusal about an ARN
+/// carrying no entity kind at all falls back to.
+pub(crate) const ASSOCIATION_END_NOUN: &str = "Resource";
+
+/// The sentence an END-OF-EDGE refusal about `arn` must carry: the kind-agnostic noun,
+/// whatever kind the ARN names.
+pub(crate) fn association_end_sentence(arn: &str) -> String {
+    format!("{ASSOCIATION_END_NOUN} '{arn}' does not exist.")
+}
 
 /// The noun a lineage not-found sentence names the ARN `arn` by, read off the ARN the way
 /// the rule states it: the noun of the kind its resource segment carries.
@@ -125,7 +133,7 @@ pub(crate) fn lineage_entity_noun(arn: &str) -> &'static str {
     KINDS
         .iter()
         .find(|candidate| candidate.segment == kind)
-        .map_or(KIND_AGNOSTIC_NOUN, |candidate| candidate.noun)
+        .map_or(ASSOCIATION_END_NOUN, |candidate| candidate.noun)
 }
 
 /// The sentence a lineage not-found refusal about `arn` must carry.
@@ -149,7 +157,12 @@ fn create_body(kind: &Kind, name: &str) -> Value {
 }
 
 /// Mint one entity of `kind` in `region` under `name`, answering its ARN.
-async fn create_entity(emulator: &Emulator, region: &str, kind: &Kind, name: &str) -> String {
+pub(crate) async fn create_entity(
+    emulator: &Emulator,
+    region: &str,
+    kind: &Kind,
+    name: &str,
+) -> String {
     let (status, parsed) = emulator
         .call_in(region, kind.create, &create_body(kind, name))
         .await;
@@ -186,7 +199,13 @@ async fn delete_entity(
 }
 
 /// An ARN of `kind` in the shape this service mints, for an entity of `name`.
-fn arn_of(region: &str, kind: &Kind, account: &str, partition: &str, name: &str) -> String {
+pub(crate) fn arn_of(
+    region: &str,
+    kind: &Kind,
+    account: &str,
+    partition: &str,
+    name: &str,
+) -> String {
     format!(
         "arn:{partition}:sagemaker:{region}:{account}:{}/{name}",
         kind.segment
@@ -267,7 +286,7 @@ async fn a_query_start_that_resolves_to_nothing_is_refused_by_the_arns_own_entit
 }
 
 #[tokio::test]
-async fn an_association_end_that_resolves_to_nothing_is_refused_by_the_arns_own_entity_kind() {
+async fn an_association_end_that_resolves_to_nothing_is_refused_by_the_kind_agnostic_noun() {
     let emulator = Emulator::new();
     let region = "us-east-1";
 
@@ -309,9 +328,9 @@ async fn an_association_end_that_resolves_to_nothing_is_refused_by_the_arns_own_
             );
             assert_eq!(
                 message(&parsed),
-                expected_sentence(&absent),
+                association_end_sentence(&absent),
                 "case {case:?}: expected {:?}, got {parsed}",
-                expected_sentence(&absent)
+                association_end_sentence(&absent)
             );
         }
     }

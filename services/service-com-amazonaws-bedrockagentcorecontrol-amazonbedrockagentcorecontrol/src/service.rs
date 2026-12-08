@@ -109,6 +109,7 @@
 
 pub mod authorization;
 pub mod consent_portal;
+pub(crate) mod dataset_collection_reads;
 pub mod entitlement;
 pub mod mcp;
 pub mod payment_connector_authorization;
@@ -155,6 +156,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// operations, and it owns the shared engine so every answer is computed from the
     /// same store the control-plane handlers write.
     gateway_mcp: mcp::GatewayMcpSurface<Eng>,
+    /// Serves a COLLECTION READ of a dataset listing with the listing operation itself,
+    /// held here for the same reason the denial above is: this seam hands the router a
+    /// borrow of one of the service's own operations. It holds nothing per request.
+    dataset_collection_read: dataset_collection_reads::CollectionRead,
     /// The same modelled operations the generated table holds, each wrapped in
     /// [`StatedPerOperation`] so a refused request is worded the way the backend serving
     /// that operation words it. Keyed by the routing key the protocol resolves — the key
@@ -418,6 +423,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             engine,
             denial: CapacityProviderDenial,
+            dataset_collection_read: dataset_collection_reads::CollectionRead,
             stated,
         }
     }
@@ -616,6 +622,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         ) {
             return true;
         }
+        // And a COLLECTION READ of one of the dataset listings — the second request line
+        // each of them is addressed by, which this crate's model snapshot binds no route
+        // for, so the route half of the claim above cannot see it. See
+        // [`dataset_collection_reads`].
+        if service_common::routes_to_any(
+            parts,
+            &[self.entry.identity().signing_name(), ENDPOINT_PREFIX],
+        ) && dataset_collection_reads::addressed(parts.method.as_str(), parts.uri.path())
+            .is_some()
+        {
+            return true;
+        }
         // And a request addressed to a GATEWAY endpoint of this emulator — the gateway's
         // own endpoint host, whose first label is the gateway's own id, or a path of this
         // emulator's own endpoint naming the gateway plane: both are addresses this
@@ -682,6 +700,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `X-Amz-Target` and this service's model binds no route for its path.
         if mcp::addresses_gateway_endpoint(req) {
             return Some(&self.gateway_mcp);
+        }
+        // And a collection read of a dataset listing, served by the very operation the
+        // modelled listing route is served by: the adapter re-presents the request as the
+        // modelled one and asks this seam again ([`dataset_collection_reads`]).
+        if dataset_collection_reads::addressed(
+            req.method(),
+            service_common::uri_path(req.uri()),
+        )
+        .is_some()
+        {
+            return Some(&self.dataset_collection_read as &dyn ErasedOperation);
         }
         let key = self.entry.protocol().routing_key(req).ok()?;
         self.stated.get(key)

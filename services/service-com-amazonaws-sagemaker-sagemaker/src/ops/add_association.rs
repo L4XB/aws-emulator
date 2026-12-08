@@ -195,13 +195,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ARN nothing created gets the not-found failure this operation models, never a
         // 200 recording an edge to nothing. The source is resolved first, so a request
         // naming two unknown ARNs reports the first end it could not resolve. The refusal
-        // is the lineage family's recorded sentence
-        // (`crate::state::lineage_entity_does_not_exist`), which names the entity kind the
-        // submitted ARN itself carries, so the noun always matches the end that is missing.
+        // is the sentence this operation words one with
+        // (`crate::state::association_end_does_not_exist`): an end is resolved as a
+        // RESOURCE the account either holds or does not, so the noun is the kind-agnostic
+        // one at either end and for every entity kind an `AssociationEntityArn` admits,
+        // and the ARN it names is the one the request carried.
         for arn in [&input.source_arn, &input.destination_arn] {
             if !store.lineage_entity_exists(&region, arn) {
                 return Err(AddAssociationErrorModeled::ResourceNotFound(ResourceNotFound {
-                    message: Some(crate::state::lineage_entity_does_not_exist(arn)),
+                    message: Some(crate::state::association_end_does_not_exist(arn)),
                 })
                 .into());
             }

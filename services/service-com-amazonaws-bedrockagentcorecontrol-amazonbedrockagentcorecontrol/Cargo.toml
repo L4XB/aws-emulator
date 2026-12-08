@@ -124,6 +124,9 @@ service-com-amazonaws-sfn-awsstepfunctions = { workspace = true }
 # Generates the credential-provider names the API-key-credential-provider deletion
 # suite drives its idempotence property over, from a seed it reports.
 rand = "0.9"
+# A generated AWS SDK client for THIS service, so the dataset-listing suite addresses the
+# listing by the request line a real client builds rather than by a hand-written URI.
+aws-sdk-bedrockagentcorecontrol = { version = "1", default-features = false }
 # Mounted beside this service in the gateway-interceptor suite, so the interceptor a
 # gateway invokes around a call is a function the emulator's own Lambda really runs.
 service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }

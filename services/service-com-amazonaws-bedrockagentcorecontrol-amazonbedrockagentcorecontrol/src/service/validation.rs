@@ -47,9 +47,9 @@
 //!    outside ([`pointer_form`]). Which of the two an operation is worded in is read off
 //!    the same modelled `@http` URI rule 5's policy is.
 //! 7. the VALUE SET an enum clause enumerates is the one this endpoint PUBLISHES for the
-//!    type, which for a type the shipped model's snapshot lags is wider than the set that
-//!    snapshot declares ([`published_value_sets`]). Only the sentence is reconciled: what
-//!    ADMITS a value is still the model, walked by the framework.
+//!    type, which for a type the shipped model's snapshot does not agree with is a set — and
+//!    an order — of its own ([`published_value_sets`]). Only the sentence is reconciled:
+//!    what ADMITS a value is still the model, walked by the framework.
 //! 8. the value a clause quotes for a member the model types as `float` or `double` is
 //!    written the way a service writes a floating-point value — with a fractional part or
 //!    an exponent — rather than as the integer digits the framework's numeric rendering

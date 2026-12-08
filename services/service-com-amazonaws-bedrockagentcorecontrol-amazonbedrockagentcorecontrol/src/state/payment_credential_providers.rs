@@ -118,22 +118,27 @@ pub const PAYMENT_VENDOR_PAY_PAL: &str = "PayPal";
 pub const PAYMENT_VENDOR_AMAZON_PAY: &str = "AmazonPay";
 
 /// The `credentialProviderVendor` value set this plane's refusal of a value outside
-/// the vendor type ENUMERATES, in the order the model declares them
-/// (`smithy_query(query="shape",shape="PaymentCredentialProviderVendorType")` ->
-/// `values: [CoinbaseCDP, StripePrivy, Stripe, PayPal, AmazonPay]`).
+/// the vendor type ENUMERATES, in the order this endpoint lists it.
 ///
-/// The published set and the shipped model's now AGREE: every value the type declares
-/// names a member of `PaymentProviderConfigurationInput` whose credentials a create of
-/// that vendor stores ([`RequestedPaymentProviderConfiguration`]), so this set states the
-/// model's own and the sentence a caller correcting its request reads cannot drift from
-/// the constraint the boundary walk enforces. It is stated once here and read by the one
-/// place each refusal is worded (`crate::service::validation`).
+/// This is the endpoint's OWN datum, not the shipped snapshot's: the set a refusal
+/// enumerates is the one the service publishes to a caller correcting its request, and this
+/// endpoint publishes three of the five vendors
+/// `PaymentCredentialProviderVendorType` declares
+/// (`smithy_query(query="shape",shape="PaymentCredentialProviderVendorType")` ->
+/// `values: [CoinbaseCDP, StripePrivy, Stripe, PayPal, AmazonPay]`), in an order of its own.
+/// A shipped model is a snapshot, and a snapshot can name a vendor the endpoint does not
+/// enumerate yet exactly as it can lag one it does.
+///
+/// Only the SENTENCE is this set's. What ADMITS a value is still the model, walked by the
+/// framework: every value the type declares names a member of
+/// `PaymentProviderConfigurationInput` whose credentials a create of that vendor stores
+/// ([`RequestedPaymentProviderConfiguration`]), and such a create is served. It is stated
+/// once here and read by the one place each refusal is worded
+/// (`crate::service::validation`).
 pub const PUBLISHED_PAYMENT_VENDORS: &[&str] = &[
+    PAYMENT_VENDOR_STRIPE,
     PAYMENT_VENDOR_COINBASE_CDP,
     PAYMENT_VENDOR_STRIPE_PRIVY,
-    PAYMENT_VENDOR_STRIPE,
-    PAYMENT_VENDOR_PAY_PAL,
-    PAYMENT_VENDOR_AMAZON_PAY,
 ];
 
 /// The `PaymentProviderConfigurationInput` / `…Output` member each vendor's

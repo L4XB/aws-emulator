@@ -8,13 +8,14 @@
 //! type, and it is the same enumeration wherever a value outside the type arrives, because
 //! the set belongs to the type and not to the operation that carried the value. The
 //! published set of `PaymentCredentialProviderVendorType` is
-//! `crate::state::PUBLISHED_PAYMENT_VENDORS`, which states the model's own
-//! `[CoinbaseCDP, StripePrivy, Stripe, PayPal, AmazonPay]`
-//! (`smithy_query(query="shape",shape="PaymentCredentialProviderVendorType")`).
+//! `crate::state::PUBLISHED_PAYMENT_VENDORS`, this endpoint's own
+//! `[Stripe, CoinbaseCDP, StripePrivy]` — three of the five values the shipped snapshot
+//! declares (`smithy_query(query="shape",shape="PaymentCredentialProviderVendorType")`),
+//! in an order of its own.
 //!
 //! Only the SENTENCE is the published set's: what ADMITS a value is still the model, so the
 //! rows also pin the two consequences of that — a value outside the type is enumerated and
-//! refused, and every value the type declares is accepted and reads back.
+//! refused, and every value the type declares is accepted and reads back, published or not.
 //!
 //! The rows differ along what the rule generalises over: the operation carrying the member
 //! (both of this model's members that target the type — `smithy_query(query="shape",
@@ -43,7 +44,7 @@ const REGION: &str = "us-east-1";
 const PUBLISHED_VENDOR_CLAUSE: &str = "1 validation error detected: Value at \
                                        'credentialProviderVendor' failed to satisfy \
                                        constraint: Member must satisfy enum value set: \
-                                       [CoinbaseCDP, StripePrivy, Stripe, PayPal, AmazonPay]";
+                                       [Stripe, CoinbaseCDP, StripePrivy]";
 
 /// The sentence this plane refuses a provider no name of this account resolves to with,
 /// which is how a row checks that a refused create left nothing behind.

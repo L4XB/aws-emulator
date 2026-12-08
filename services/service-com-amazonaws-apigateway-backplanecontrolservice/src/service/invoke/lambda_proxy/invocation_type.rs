@@ -30,7 +30,6 @@ use ::aws_sdk_lambda::types::InvocationType;
 use crate::ops::types::GetIntegrationOutput;
 
 use super::super::super::mapping_template::TemplateInputs;
-use super::super::INTEGRATION_REQUEST_HEADER_PREFIX;
 
 /// The header AWS Lambda's `Invoke` binds its `InvocationType` to, which is therefore the
 /// integration request header whose mapped value chooses the invocation.
@@ -62,25 +61,11 @@ pub(in crate::service::invoke) fn awaits_the_run(invocation_type: &InvocationTyp
 /// The value `integration`'s `requestParameters` map onto [`INVOCATION_TYPE_HEADER`] of the
 /// integration request for this call, or `None` where they map none.
 ///
-/// The header name is compared without regard to case, as an HTTP field name is: a developer
-/// writes the mapping key in the case they choose, and the member it names is the same one
-/// whichever case that is. The value is read through the ONE reading of a
-/// `requestParameters` source this plane has ([`super::super::aws_integration::mapped_value`]),
-/// so a static value in single quotes and a method request parameter are resolved here exactly
-/// as they are for every other parameter of an integration request — and a mapping whose
-/// source this request carries nothing for maps nothing, which is the invocation type the
-/// integration states none for.
+/// The reading is the plane's ONE reading of "the value the integration maps onto header
+/// `name`" ([`super::super::aws_integration::mapped_header`]); what is this module's own is
+/// only WHICH header that is.
 fn stated(integration: &GetIntegrationOutput, inputs: &TemplateInputs) -> Option<String> {
-    let source = integration
-        .request_parameters
-        .as_ref()?
-        .iter()
-        .find_map(|(key, source)| {
-            key.strip_prefix(INTEGRATION_REQUEST_HEADER_PREFIX)
-                .filter(|name| name.eq_ignore_ascii_case(INVOCATION_TYPE_HEADER))
-                .map(|_| source)
-        })?;
-    super::super::aws_integration::mapped_value(source, inputs).filter(|value| !value.is_empty())
+    super::super::aws_integration::mapped_header(integration, inputs, INVOCATION_TYPE_HEADER)
 }
 
 #[cfg(test)]

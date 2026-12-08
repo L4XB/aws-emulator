@@ -6,11 +6,11 @@
 //! That api serves the legacy AWS Query request form — an `application/x-www-form-urlencoded`
 //! body whose `Action` field names the operation, which is why an integration to a queue
 //! carries a request template that renders it — and answers it in the serialization the
-//! caller ASKED for. An API Gateway integration asks for `application/json`, the media type
-//! it assumes for an integration request, so the document a stage forwards is the query
-//! envelope carried as JSON: `{"{Action}Response":{"{Action}Result":…,"ResponseMetadata":…}}`
-//! for a call it served and `{"Error":{"Type":…,"Code":…,"Message":…},"RequestId":…}` for one
-//! it refused.
+//! caller ASKED for. A suite reading this module's documents configures its integration to
+//! ask for `application/json` (`integration.request.header.Accept`), so the document a stage
+//! forwards is the query envelope carried as JSON:
+//! `{"{Action}Response":{"{Action}Result":…,"ResponseMetadata":…}}` for a call it served and
+//! `{"Error":{"Type":…,"Code":…,"Message":…},"RequestId":…}` for one it refused.
 //!
 //! The suites that drive such a stage read that document, and the reading lives here ONCE
 //! because a suite that writes its own drifts from the others: one that reads a different
@@ -20,6 +20,16 @@
 //! instead.
 
 use serde_json::Value;
+
+/// The `Type` the error document carries for a refusal the CALLER caused, which is what the
+/// queue api answers every refusal a request earned.
+pub(crate) const SENDER_FAULT: &str = "Sender";
+
+/// How Amazon SQS states that a required parameter carried no value: fixed text naming the
+/// member the request has to carry, which is the one wording that class has.
+pub(crate) fn missing_parameter_sentence(member: &str) -> String {
+    format!("The request must contain the parameter {member}.")
+}
 
 /// The document `answered` carries, parsed — the step the stage's own caller takes.
 ///

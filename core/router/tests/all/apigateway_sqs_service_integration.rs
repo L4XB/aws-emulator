@@ -38,8 +38,13 @@
 //! send, one whose grant allows no send, one this service cannot assume, and no role at all).
 //!
 //! What a client reads is the document that api answers a QUERY-FORM request with,
-//! forwarded as the service sent it: the `{"{Action}Response":{"{Action}Result":…}}` envelope
-//! for a call it served, and `{"Error":{"Type":…,"Code":…,"Message":…}…}` for one it refused.
+//! forwarded as the service sent it. Every integration below ASKS that api for
+//! `application/json` (`integration.request.header.Accept`, the header an `AWS` integration
+//! request carries the ask in), so that document is the query envelope as JSON: the
+//! `{"{Action}Response":{"{Action}Result":…}}` form for a call it served, and
+//! `{"Error":{"Type":…,"Code":…,"Message":…}…}` for one it refused. That the serialization
+//! is the one the configuration asked for, rather than one this plane chooses, is
+//! `apigateway_stage_sqs_serialization_is_asked_for`'s own table.
 
 use std::sync::Arc;
 
@@ -397,6 +402,10 @@ async fn queue_method(
                 .collect(),
         );
     }
+    // The serialization every integration here asks that api to answer in, which is what
+    // makes the documents the rows read the JSON form of the query envelope.
+    integration["requestParameters"]["integration.request.header.Accept"] =
+        json!("'application/json'");
     apigw_ok(
         router,
         &case,

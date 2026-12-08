@@ -72,11 +72,18 @@ const ERROR_ENVELOPE: &str = "ErrorResponse";
 /// HTTP compares a media type.
 #[must_use]
 pub fn asks_for_json(request: &RtRequest) -> bool {
-    request
-        .headers()
-        .get_all(ACCEPT)
-        .flat_map(|accepted| accepted.split(','))
-        .any(is_json_media_range)
+    request.headers().get_all(ACCEPT).any(value_asks_for_json)
+}
+
+/// The same reading over ONE `Accept` field value, for a caller that holds the value rather
+/// than the request it travels on — an API Gateway `AWS` integration, whose `Accept` is the
+/// one its `requestParameters` map onto the integration request.
+///
+/// A value that names JSON among its media ranges asks for it; one that names only other
+/// types, or accepts anything (`*/*`), asks for no serialization in particular.
+#[must_use]
+pub fn value_asks_for_json(accepted: &str) -> bool {
+    accepted.split(',').any(is_json_media_range)
 }
 
 /// Whether one entry of an `Accept` list names JSON itself.

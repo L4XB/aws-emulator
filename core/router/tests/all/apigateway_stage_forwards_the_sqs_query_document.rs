@@ -10,13 +10,17 @@
 //! bytes and media type are what the caller gets. The call this stage places against Amazon
 //! SQS is placed in that api's legacy QUERY form (an `application/x-www-form-urlencoded`
 //! body whose `Action` field names the operation — which is why an integration to a queue
-//! carries a request template that renders that form), and that api is served as JSON, so
-//! the answer is the query ENVELOPE carried as a JSON document:
+//! carries a request template that renders that form), and every integration below ASKS that
+//! api for `application/json` (`integration.request.header.Accept`, the header an `AWS`
+//! integration request carries the ask in), so the answer is the query ENVELOPE carried as a
+//! JSON document:
 //! `{"{Action}Response":{"{Action}Result":…,"ResponseMetadata":{"RequestId":…}}}` for a call
 //! it served, and `{"Error":{"Type":…,"Code":…,"Message":…},"RequestId":…}` for one it
 //! refused. So the triple a client extracts with a JSON parser — the fault side, the legacy
 //! query code and the sentence — is the queue service's own, whatever the class of the
-//! refusal, and a refused call leaves the queue holding nothing.
+//! refusal, and a refused call leaves the queue holding nothing. (That the serialization is
+//! the one the configuration asked for, rather than one this plane chooses, is
+//! `apigateway_stage_sqs_serialization_is_asked_for`'s own table.)
 //!
 //! Only a cross-service suite can pin this: the queues, the classes of refusal and their
 //! sentences are Amazon SQS's, the role that lets the call be made is IAM's, and the api,
@@ -40,9 +44,10 @@ use crate::events_rest_api_stage_target::{
     apigw, emulator, policy, queue, resource, role, sqs, APIGATEWAY_TRUST, JSON, REGION, STAGE,
 };
 
-/// The `Type` the error document carries for a refusal the CALLER caused, which every row
-/// below is.
-const SENDER_FAULT: &str = "Sender";
+/// The `Type` the error document carries for a refusal the CALLER caused, and the sentence a
+/// required parameter's absence is worded with — both read from the one place this crate
+/// states what the queue api answers ([`crate::sqs_query_documents`]).
+use crate::sqs_query_documents::{missing_parameter_sentence, SENDER_FAULT};
 
 /// The media type the queue api's documents are carried under, which is what the stage
 /// forwards with the body.
@@ -70,12 +75,6 @@ const UNPUBLISHED_ACTION: &str = "NotAnAction";
 
 /// The group every FIFO row that names one sends under.
 const GROUP: &str = "orders";
-
-/// How Amazon SQS states that a required parameter carried no value: fixed text naming the
-/// member the request has to carry, which is the one wording that class has.
-fn missing_parameter_sentence(member: &str) -> String {
-    format!("The request must contain the parameter {member}.")
-}
 
 /// What one request to the deployed stage answered.
 struct Answer {
@@ -157,6 +156,9 @@ async fn queue_method(
             "requestParameters": {
                 "integration.request.header.Content-Type":
                     "'application/x-www-form-urlencoded'",
+                // The serialization this integration asks that api to answer in, which is
+                // what makes the document below the JSON form of the query envelope.
+                "integration.request.header.Accept": "'application/json'",
             },
             "requestTemplates": { JSON: template },
         })),

@@ -134,8 +134,9 @@ use super::super::mapping_template::TemplateInputs;
 use super::{
     default_integration_response, request_mapping, rendered_mapping_template, AnswerMapping,
     IntegrationAnswer, MethodRequest, RequestMapping, UnservedIntegration,
-    API_CONFIGURATION_ERROR, INTEGRATION_TIMEOUT, METHOD_REQUEST_HEADER_PREFIX,
-    METHOD_REQUEST_PATH_PREFIX, METHOD_REQUEST_QUERY_PREFIX, UNSUPPORTED_MEDIA_TYPE,
+    API_CONFIGURATION_ERROR, INTEGRATION_REQUEST_HEADER_PREFIX, INTEGRATION_TIMEOUT,
+    METHOD_REQUEST_HEADER_PREFIX, METHOD_REQUEST_PATH_PREFIX, METHOD_REQUEST_QUERY_PREFIX,
+    UNSUPPORTED_MEDIA_TYPE,
 };
 
 mod dynamodb;
@@ -2080,6 +2081,37 @@ fn named_header(headers: &BTreeMap<String, String>, name: &str) -> Option<String
         .iter()
         .find(|(carried, _)| carried.eq_ignore_ascii_case(name))
         .map(|(_, value)| value.clone())
+}
+
+/// The value `integration`'s `requestParameters` map onto the header `name` of the
+/// INTEGRATION request, resolved against this call, or `None` where they map none for it.
+///
+/// The plane's ONE reading of that question, for every module that asks it of a header of
+/// its own — the invocation type a Lambda call is made under
+/// ([`super::lambda_proxy::invocation_type`]), the serialization a query api is asked to
+/// answer in ([`query_form::asked_serialization`]). The key is
+/// `integration.request.header.{name}`, written in the case the developer chose, and a header
+/// name is compared without regard to case as HTTP compares one. The value goes through
+/// [`mapped_value`], so a static value in single quotes and a method request parameter are
+/// resolved here exactly as they are for every other parameter of an integration request —
+/// and a mapping that resolves to nothing, or to the empty value, maps nothing, which is what
+/// an absent method request parameter means for every mapping of this data plane.
+pub(super) fn mapped_header(
+    integration: &GetIntegrationOutput,
+    inputs: &TemplateInputs,
+    name: &str,
+) -> Option<String> {
+    integration
+        .request_parameters
+        .iter()
+        .flatten()
+        .filter_map(|(key, source)| {
+            key.strip_prefix(INTEGRATION_REQUEST_HEADER_PREFIX)
+                .filter(|mapped| mapped.eq_ignore_ascii_case(name))
+                .map(|_| source)
+        })
+        .find_map(|source| mapped_value(source, inputs))
+        .filter(|value| !value.is_empty())
 }
 
 #[cfg(test)]

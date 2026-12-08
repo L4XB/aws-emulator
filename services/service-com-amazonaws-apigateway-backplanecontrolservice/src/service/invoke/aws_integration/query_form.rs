@@ -24,6 +24,12 @@
 //! WHICH call those fields name is each service's own reading of them ([`super::sqs`],
 //! [`super::sns`]), because the field that names the resource is that api's; the fields
 //! themselves are one rule, stated here.
+//!
+//! WHICH SERIALIZATION such a call is answered in is one rule too, and it is stated here
+//! beside them ([`asked_serialization`]): an integration request carries the `Accept` the
+//! integration MAPS onto it and no header this plane invents, so an api that serves its
+//! query envelope in more than one serialization answers the one the configuration asked
+//! for — and that form's own when it asked for none.
 
 use std::collections::BTreeMap;
 
@@ -31,7 +37,31 @@ use crate::ops::types::GetIntegrationOutput;
 use crate::service::mapping_template::TemplateInputs;
 
 use super::super::{MethodRequest, UnservedIntegration, INTEGRATION_REQUEST_QUERY_PREFIX};
-use super::{mapped_value, unanswered};
+use super::{mapped_header, mapped_value, unanswered};
+
+/// The header an integration request states the serializations the api may answer it in.
+///
+/// A QUERY api publishes its documents in that form's own XML and — where it also serves
+/// them as JSON, which an api that MIGRATED off the query protocol does — answers the
+/// serialization the request ASKED for. So which serialization a stage forwards is decided
+/// by this header, and this header is decided by the CONFIGURATION: API Gateway sends the
+/// headers an integration's `requestParameters` map onto the integration request, and an
+/// integration that maps none asks for nothing in particular.
+const ACCEPT_HEADER_NAME: &str = "Accept";
+
+/// The serialization the INTEGRATION asks the api to answer in: the value its
+/// `requestParameters` map onto `integration.request.header.Accept`, resolved against this
+/// call, or `None` where the configuration maps none — which is a request that asks for no
+/// serialization in particular and is answered that api's own.
+///
+/// The reading of what an integration maps onto a header is the plane's one
+/// ([`super::mapped_header`]); what is stated here is only WHICH header that is.
+pub(super) fn asked_serialization(
+    integration: &GetIntegrationOutput,
+    call: &MethodRequest,
+) -> Option<String> {
+    mapped_header(integration, &call.inputs, ACCEPT_HEADER_NAME)
+}
 
 /// The most bytes of an integration request this module reads as the service's wire form.
 ///

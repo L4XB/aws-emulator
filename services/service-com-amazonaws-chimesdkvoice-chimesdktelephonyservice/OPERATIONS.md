@@ -28,7 +28,7 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `POST /voice-connectors/{VoiceConnectorId}?operation=associate-phone-numbers -> 200`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required), `E164PhoneNumbers` (list<string>, required), `ForceAssociate` (boolean)
 - **Output:** `PhoneNumberErrors` (list<PhoneNumberError>)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## AssociatePhoneNumbersWithVoiceConnectorGroup
 
@@ -156,7 +156,7 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `DELETE /voice-connectors/{VoiceConnectorId}/emergency-calling-configuration -> 204`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required)
 - **Output:** (no members)
-- **Errors:** `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## DeleteVoiceConnectorExternalSystemsConfiguration
 
@@ -164,7 +164,7 @@ contents — read that shape in the model above when you need its own members.
 - **Traits:** @idempotent
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required)
 - **Output:** (no members)
-- **Errors:** `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## DeleteVoiceConnectorGroup
 
@@ -178,7 +178,7 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `DELETE /voice-connectors/{VoiceConnectorId}/origination -> 204`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required)
 - **Output:** (no members)
-- **Errors:** `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## DeleteVoiceConnectorProxy
 
@@ -193,21 +193,21 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `DELETE /voice-connectors/{VoiceConnectorId}/streaming-configuration -> 204`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required)
 - **Output:** (no members)
-- **Errors:** `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## DeleteVoiceConnectorTermination
 
 - **Route:** `DELETE /voice-connectors/{VoiceConnectorId}/termination -> 204`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required)
 - **Output:** (no members)
-- **Errors:** `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## DeleteVoiceConnectorTerminationCredentials
 
 - **Route:** `POST /voice-connectors/{VoiceConnectorId}/termination/credentials?operation=delete -> 204`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required), `Usernames` (list<string>, required)
 - **Output:** (no members)
-- **Errors:** `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## DeleteVoiceProfile
 
@@ -228,7 +228,7 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `POST /voice-connectors/{VoiceConnectorId}?operation=disassociate-phone-numbers -> 200`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required), `E164PhoneNumbers` (list<string>, required)
 - **Output:** `PhoneNumberErrors` (list<PhoneNumberError>)
-- **Errors:** `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## DisassociatePhoneNumbersFromVoiceConnectorGroup
 
@@ -521,7 +521,7 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `PUT /voice-connectors/{VoiceConnectorId}/emergency-calling-configuration -> 200`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required), `EmergencyCallingConfiguration` (EmergencyCallingConfiguration, required)
 - **Output:** `EmergencyCallingConfiguration` (EmergencyCallingConfiguration)
-- **Errors:** `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## PutVoiceConnectorExternalSystemsConfiguration
 
@@ -536,14 +536,14 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `PUT /voice-connectors/{VoiceConnectorId}/logging-configuration -> 200`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required), `LoggingConfiguration` (LoggingConfiguration, required)
 - **Output:** `LoggingConfiguration` (LoggingConfiguration)
-- **Errors:** `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## PutVoiceConnectorOrigination
 
 - **Route:** `PUT /voice-connectors/{VoiceConnectorId}/origination -> 200`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required), `Origination` (Origination, required)
 - **Output:** `Origination` (Origination)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## PutVoiceConnectorProxy
 
@@ -558,21 +558,21 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `PUT /voice-connectors/{VoiceConnectorId}/streaming-configuration -> 200`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required), `StreamingConfiguration` (StreamingConfiguration, required)
 - **Output:** `StreamingConfiguration` (StreamingConfiguration)
-- **Errors:** `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## PutVoiceConnectorTermination
 
 - **Route:** `PUT /voice-connectors/{VoiceConnectorId}/termination -> 200`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required), `Termination` (Termination, required)
 - **Output:** `Termination` (Termination)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## PutVoiceConnectorTerminationCredentials
 
 - **Route:** `POST /voice-connectors/{VoiceConnectorId}/termination/credentials?operation=put -> 204`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required), `Credentials` (list<Credential>)
 - **Output:** (no members)
-- **Errors:** `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## RestorePhoneNumber
 
@@ -686,7 +686,7 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `PUT /voice-connectors/{VoiceConnectorId} -> 200`
 - **Input:** `VoiceConnectorId` (string, pattern ^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$, @httpLabel, required), `Name` (string, len 1..256, pattern ^[a-zA-Z0-9 _.-]+$, required), `RequireEncryption` (boolean, required)
 - **Output:** `VoiceConnector` (VoiceConnector)
-- **Errors:** `BadRequestException (HTTP 400)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
+- **Errors:** `BadRequestException (HTTP 400)`, `ConflictException (HTTP 409)`, `ForbiddenException (HTTP 403)`, `NotFoundException (HTTP 404)`, `ServiceFailureException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `ThrottledClientException (HTTP 429)`, `UnauthorizedClientException (HTTP 401)`
 
 ## UpdateVoiceConnectorGroup
 

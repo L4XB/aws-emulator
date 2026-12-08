@@ -1,36 +1,166 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Unit-level pins under the Voice Connector slice: the wire format its shape declares,
-//! the minted-id rule, and the pagination-token codec.
+//! Unit-level pins under the Voice Connector slice: the wire form every date-time member of
+//! this model is carried in, the minted-id rule, and the pagination-token codec.
 //!
 //! These sit beside the end-to-end suite in `voice_connector_lifecycle.rs` and pin the
 //! three rules that suite can only observe indirectly, so a regression names the rule it
 //! broke rather than one HTTP body that changed.
 
-use aws_smithy_schema::traits::TimestampFormat;
-use service_com_amazonaws_chimesdkvoice_chimesdktelephonyservice::ops::types::VoiceConnector;
+use aws_smithy_schema::serde::SerializableStruct;
+use aws_smithy_schema::Schema;
+use aws_smithy_schema_server::protocol::ServerProtocol;
+use aws_smithy_types::date_time::Format;
+use aws_smithy_types::DateTime;
+use serde_json::Value;
+use service_com_amazonaws_chimesdkvoice_chimesdktelephonyservice::ops::types::{
+    GetPhoneNumberOutput, GetVoiceConnectorGroupOutput, GetVoiceConnectorOutput,
+    GetVoiceProfileOutput, PhoneNumber, PhoneNumberAssociation, VoiceConnector,
+    VoiceConnectorGroup, VoiceProfile,
+};
 use service_com_amazonaws_chimesdkvoice_chimesdktelephonyservice::state::{
     decode_page_token, encode_page_token, ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState,
 };
+use service_common::date_time_json::DateTimeRestJson;
 
-/// RULE: a timestamp member whose target declares `@timestampFormat("date-time")` is
-/// carried on the wire as an ISO-8601 string, not as the protocol's default epoch
-/// number.
+/// One shape, serialized by the codec this service serves, as JSON.
+fn codec_body(case: &str, value: &dyn SerializableStruct, schema: &Schema) -> Value {
+    // The protocol `src/service.rs` hands the modelled sequence through
+    // `Service::override_protocol`.
+    let protocol = DateTimeRestJson::new();
+    let answered = protocol
+        .serialize_output(value, schema, "ProbeScratch", 200)
+        .unwrap_or_else(|error| panic!("case {case:?}: the codec must serialize it ({error})"));
+    let bytes = answered
+        .body()
+        .bytes()
+        .expect("the codec answers an in-memory body")
+        .to_vec();
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        panic!(
+            "case {case:?}: the codec must answer JSON ({error}): {:?}",
+            String::from_utf8_lossy(&bytes)
+        )
+    })
+}
+
+/// The JSON value a pointer names, or `Value::Null`.
+fn at(body: &Value, pointer: &str) -> Value {
+    body.pointer(pointer).cloned().unwrap_or(Value::Null)
+}
+
+/// RULE: a timestamp member whose model declares `@timestampFormat("date-time")` is carried
+/// on the JSON wire as an RFC 3339 / ISO-8601 date-time STRING, never as the epoch-seconds
+/// number `restJson1` defaults to.
 ///
-/// Source: `smithy_query(query="shape", shape="VoiceConnector")` reports
-/// `"timestampFormat": "date-time"` on both `CreatedTimestamp` and `UpdatedTimestamp`
-/// (they target `Iso8601Timestamp`).
+/// In this model that is EVERY timestamp member: all of them target `Iso8601Timestamp`,
+/// which carries the trait (`smithy_query(query="shape", shape="Iso8601Timestamp")`). The
+/// rows differ along what the rule generalises over — the shape that owns the member, the
+/// member itself, whether it sits at the top of the answer or inside a nested list element,
+/// and whether the instant falls on the second — and come from
+/// `smithy_query(query="shape", shape="VoiceConnector,PhoneNumber,PhoneNumberAssociation,
+/// VoiceProfile,VoiceConnectorGroup")`.
 #[test]
-fn both_timestamp_members_declare_the_iso8601_wire_format() {
-    for (member, schema) in [
-        ("CreatedTimestamp", &VoiceConnector::M_CREATED_TIMESTAMP),
-        ("UpdatedTimestamp", &VoiceConnector::M_UPDATED_TIMESTAMP),
-    ] {
-        let format = schema.timestamp_format().map(|t| t.format());
-        assert!(
-            matches!(format, Some(TimestampFormat::DateTime)),
-            "case {member:?}: expected the date-time (ISO-8601) format, got {format:?}"
-        );
+fn every_date_time_member_is_carried_as_an_iso8601_string() {
+    let on_second = DateTime::from_secs(1_730_419_200);
+    let off_second = DateTime::from_secs_f64(1_730_419_200.25);
+
+    let connector = GetVoiceConnectorOutput {
+        voice_connector: Some(VoiceConnector {
+            voice_connector_id: Some("abcdefghijklmnopqrstu".to_string()),
+            created_timestamp: Some(on_second),
+            updated_timestamp: Some(off_second),
+            ..VoiceConnector::default()
+        }),
+    };
+    let phone_number = GetPhoneNumberOutput {
+        phone_number: Some(PhoneNumber {
+            phone_number_id: Some("+12065550100".to_string()),
+            created_timestamp: Some(off_second),
+            updated_timestamp: Some(on_second),
+            deletion_timestamp: Some(off_second),
+            associations: Some(vec![PhoneNumberAssociation {
+                value: Some("abcdefghijklmnopqrstu".to_string()),
+                name: Some("VoiceConnectorId".to_string()),
+                associated_timestamp: Some(on_second),
+            }]),
+            ..PhoneNumber::default()
+        }),
+    };
+    let profile = GetVoiceProfileOutput {
+        voice_profile: Some(VoiceProfile {
+            voice_profile_id: Some("voice-profile-1".to_string()),
+            created_timestamp: Some(on_second),
+            updated_timestamp: Some(off_second),
+            expiration_timestamp: Some(on_second),
+            ..VoiceProfile::default()
+        }),
+    };
+    let group = GetVoiceConnectorGroupOutput {
+        voice_connector_group: Some(VoiceConnectorGroup {
+            voice_connector_group_id: Some("voice-connector-group-1".to_string()),
+            created_timestamp: Some(off_second),
+            updated_timestamp: Some(on_second),
+            ..VoiceConnectorGroup::default()
+        }),
+    };
+
+    let rows: [(&str, &dyn SerializableStruct, &Schema, &[&str]); 4] = [
+        (
+            "GetVoiceConnector/VoiceConnector",
+            &connector,
+            &GetVoiceConnectorOutput::SCHEMA,
+            &[
+                "/VoiceConnector/CreatedTimestamp",
+                "/VoiceConnector/UpdatedTimestamp",
+            ],
+        ),
+        (
+            "GetPhoneNumber/PhoneNumber",
+            &phone_number,
+            &GetPhoneNumberOutput::SCHEMA,
+            &[
+                "/PhoneNumber/CreatedTimestamp",
+                "/PhoneNumber/UpdatedTimestamp",
+                "/PhoneNumber/DeletionTimestamp",
+                "/PhoneNumber/Associations/0/AssociatedTimestamp",
+            ],
+        ),
+        (
+            "GetVoiceProfile/VoiceProfile",
+            &profile,
+            &GetVoiceProfileOutput::SCHEMA,
+            &[
+                "/VoiceProfile/CreatedTimestamp",
+                "/VoiceProfile/UpdatedTimestamp",
+                "/VoiceProfile/ExpirationTimestamp",
+            ],
+        ),
+        (
+            "GetVoiceConnectorGroup/VoiceConnectorGroup",
+            &group,
+            &GetVoiceConnectorGroupOutput::SCHEMA,
+            &[
+                "/VoiceConnectorGroup/CreatedTimestamp",
+                "/VoiceConnectorGroup/UpdatedTimestamp",
+            ],
+        ),
+    ];
+
+    for (case, value, schema, pointers) in rows {
+        let body = codec_body(case, value, schema);
+        for pointer in pointers {
+            let carried = at(&body, pointer);
+            let text = carried.as_str().unwrap_or_else(|| {
+                panic!("case {case:?}: {pointer} must be a date-time string, got {carried}")
+            });
+            let parsed = DateTime::from_str(text, Format::DateTime);
+            assert!(
+                parsed.is_ok(),
+                "case {case:?}: {pointer} {text:?} must parse as ISO-8601, got {:?}",
+                parsed.err()
+            );
+        }
     }
 }
 

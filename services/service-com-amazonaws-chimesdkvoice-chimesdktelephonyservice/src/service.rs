@@ -63,6 +63,11 @@
 //! And one request the model's routing key cannot name is named here instead, for the reason
 //! its own module gives: the one that omits a member an operation requires in the query
 //! string ([`absent_required_binding`]).
+//!
+//! A sixth seam, `override_protocol`, is the one this service also takes: every timestamp
+//! member of this model targets one timestamp shape that declares the `date-time` form, so
+//! every instant this service carries is an RFC 3339 STRING rather than the epoch-seconds
+//! number `restJson1` defaults to (see `override_protocol` below).
 
 use service_common::query_error_envelope::{
     with_request_id_error_member_named, RequestIdEnvelopeDefinition,
@@ -139,6 +144,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// the generated table uses. Built once here, never per request, because
     /// [`Service::override_operation`] hands back a borrow of it.
     served: OperationRoutingTable,
+    /// This service's wire protocol: the model's own `restJson1`, with the `date-time` form
+    /// every timestamp member of this model declares supplied at the codec seam. Built ONCE
+    /// here, never per request, because [`Service::override_protocol`] hands back a borrow
+    /// of it.
+    protocol: ::service_common::date_time_json::DateTimeRestJson,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -152,6 +162,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 report_request_id,
             ),
             served: quoted_values::table(&engine),
+            protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
         }
     }
 }
@@ -302,5 +313,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // EVERY timestamp member of this model targets the one timestamp shape that declares
+        // the `date-time` form (`smithy_query(query="shape", shape="Iso8601Timestamp")`), so
+        // every instant this service reads or writes — a Voice Connector's, a phone number's,
+        // an order's, a proxy session's, a SIP application's or rule's, a task's, a voice
+        // profile's or its domain's — travels as an RFC 3339 STRING, not as the epoch-seconds
+        // number the protocol falls back to when a member schema carries no format. The codec
+        // is the model's own `restJson1` in every other respect, and a member that did
+        // declare another form would keep that form.
+        Some(&self.protocol)
     }
 }

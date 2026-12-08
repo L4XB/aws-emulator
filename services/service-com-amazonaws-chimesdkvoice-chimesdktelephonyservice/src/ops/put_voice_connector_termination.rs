@@ -64,6 +64,8 @@
 //!   action.
 //! * `BadRequestException` (HTTP 400) — The input parameters don't match the service's
 //!   restrictions.
+//! * `ConflictException` (HTTP 409) — Multiple instances of the same request were made
+//!   simultaneously.
 //! * `ForbiddenException` (HTTP 403) — The client is permanently forbidden from making the
 //!   request.
 //! * `NotFoundException` (HTTP 404) — The requested resource couldn't be found.
@@ -93,6 +95,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-chimesdkvoice-chimesdkt
 pub enum PutVoiceConnectorTerminationErrorModeled {
     AccessDeniedException(AccessDeniedException),
     BadRequestException(BadRequestException),
+    ConflictException(ConflictException),
     ForbiddenException(ForbiddenException),
     NotFoundException(NotFoundException),
     ServiceFailureException(ServiceFailureException),

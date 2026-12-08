@@ -30,7 +30,7 @@
 
 use serde_json::{json, Value};
 
-use super::emulator::{error_code, list, Emulator, Warehouses, ABSENT_ID};
+use super::emulator::{error_code, list, unanchored, Emulator, Warehouses, ABSENT_ID};
 
 /// AWS's canonical refusal of a request that does not select exactly one compute
 /// target: the same sentence whatever the request named, enumerating every target
@@ -577,14 +577,11 @@ async fn a_pattern_requirement_is_quoted_without_its_anchors() {
             "ValidationException",
             "case {case:?}: expected ValidationException, got {response}"
         );
-        let unanchored = pattern
-            .strip_prefix('^')
-            .and_then(|pattern| pattern.strip_suffix('$'))
-            .unwrap_or(pattern);
+        let expected = unanchored(pattern);
         let quoted = quoted_pattern(&response);
         assert_eq!(
-            quoted, unanchored,
-            "case {case:?}: expected the pattern quoted as {unanchored:?}, got {quoted:?} in \
+            quoted, expected,
+            "case {case:?}: expected the pattern quoted as {expected:?}, got {quoted:?} in \
              {response}"
         );
     }

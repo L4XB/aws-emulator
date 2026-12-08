@@ -480,6 +480,20 @@ pub fn error_code(response: &Value) -> String {
     raw.rsplit('#').next().unwrap_or(raw).to_string()
 }
 
+/// A modelled `@pattern` with the anchors that wrap the whole value dropped,
+/// which is the form this service advertises a pattern requirement in.
+///
+/// Computed HERE, in the suite, rather than through the renderer the service
+/// itself words a refusal with, so a suite's expectation stays independent of
+/// the code under test. One copy, shared by every suite that asserts on a
+/// quoted pattern.
+pub fn unanchored(pattern: &str) -> &str {
+    pattern
+        .strip_prefix('^')
+        .and_then(|pattern| pattern.strip_suffix('$'))
+        .unwrap_or(pattern)
+}
+
 /// A long-typed member, defaulted the way the model defaults it when the wire
 /// omits it.
 pub fn number(value: &Value, member: &str) -> i64 {

@@ -70,6 +70,7 @@ const OTHER_ABSENT_UUID: &str = "ffffffff-ffff-ffff-ffff-ffffffffffff";
 const MESSAGE_IMPORT_JOB_NOT_FOUND: &str = "Import job does not exist";
 const MESSAGE_KNOWLEDGE_BASE_NOT_FOUND: &str = "Knowledge Base does not exist.";
 const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid uploadId";
+const MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE: &str = "Invalid Upload Id";
 
 /// One wire answer, reduced to what a client branches on.
 #[derive(Debug)]
@@ -362,17 +363,19 @@ async fn a_read_of_an_import_job_that_is_not_held_carries_the_import_job_sentenc
     );
 }
 
-/// One row of the upload-pointer table: how the `uploadId` misses, and the id it is spelled
-/// as.
+/// One row of the upload-pointer table: how the `uploadId` misses, the id it is spelled as,
+/// and the fixed sentence its condition is refused with.
 #[derive(Debug)]
 struct PointerRow {
     case: &'static str,
     upload_id: String,
+    message: &'static str,
 }
 
 /// RULE: an `uploadId` that is not a live upload of the knowledge base the start addresses is
-/// refused with ONE fixed sentence for the whole class, naming the member as the model spells
-/// it, however the pointer misses.
+/// refused with the fixed sentence of the condition that held — one for a pointer this
+/// endpoint holds no live upload for, naming the member as the model spells it, another for a
+/// live pointer of a different knowledge base — however the pointer misses.
 #[tokio::test]
 async fn an_upload_pointer_that_is_not_live_is_refused_with_one_sentence() {
     let emulator = Emulator::new();
@@ -391,22 +394,27 @@ async fn an_upload_pointer_that_is_not_live_is_refused_with_one_sentence() {
         PointerRow {
             case: "a pointer no start ever issued, spelled freely",
             upload_id: format!("bogus-upload-{ABSENT_UUID}"),
+            message: MESSAGE_INVALID_UPLOAD_ID,
         },
         PointerRow {
             case: "a pointer no start ever issued, in the form this endpoint mints",
             upload_id: ABSENT_UUID.to_string(),
+            message: MESSAGE_INVALID_UPLOAD_ID,
         },
         PointerRow {
             case: "a pointer no start ever issued, at the member's maximum length",
             upload_id: "u".repeat(UPLOAD_ID_MAX_LENGTH),
+            message: MESSAGE_INVALID_UPLOAD_ID,
         },
         PointerRow {
             case: "a pointer of this knowledge base whose URL has expired",
             upload_id: expired_upload,
+            message: MESSAGE_INVALID_UPLOAD_ID,
         },
         PointerRow {
             case: "a live pointer of another knowledge base",
             upload_id: foreign_upload,
+            message: MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE,
         },
     ];
     for row in &rows {
@@ -424,8 +432,10 @@ async fn an_upload_pointer_that_is_not_live_is_refused_with_one_sentence() {
         );
         assert_eq!(
             refused.message(),
-            MESSAGE_INVALID_UPLOAD_ID,
-            "case {case:?}: expected this endpoint's one sentence for the class, got {:?}",
+            row.message,
+            "case {case:?}: expected this endpoint's sentence for that condition ({:?}), got \
+             {:?}",
+            row.message,
             refused.message()
         );
         assert!(

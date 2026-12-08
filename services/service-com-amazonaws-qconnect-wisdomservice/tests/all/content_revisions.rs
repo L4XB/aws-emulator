@@ -61,11 +61,14 @@ const TYPE_PDF: &str = "application/pdf";
 const MESSAGE_KNOWLEDGE_BASE_NOT_FOUND: &str = "Knowledge Base does not exist.";
 const MESSAGE_CONTENT_NOT_FOUND: &str = "Content does not exist.";
 
-/// The sentence an `uploadId` naming no live upload of the addressed knowledge base is
-/// refused with: the endpoint's own fixed text for the class, which names neither the id
-/// nor the knowledge base, and is the same whether the pointer was never issued, has
-/// expired, or belongs to ANOTHER knowledge base.
+/// The sentence an `uploadId` this endpoint holds no live upload for — one never issued or
+/// one whose URL has expired — is refused with: the endpoint's own fixed text for that
+/// condition, which names neither the id nor the knowledge base.
 const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid uploadId";
+
+/// The sentence an `uploadId` this endpoint holds under ANOTHER knowledge base is refused
+/// with: a different condition, and so a different fixed text.
+const MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE: &str = "Invalid Upload Id";
 
 /// The message text a write naming a revision the content no longer carries is refused
 /// with: NONE — the status and the error code are the whole refusal, so the optional member
@@ -920,7 +923,7 @@ async fn an_update_this_service_cannot_apply_is_refused_and_leaves_the_record_as
             json!({ "uploadId": foreign_upload.clone() }),
             400,
             "ValidationException",
-            Some(MESSAGE_INVALID_UPLOAD_ID),
+            Some(MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE),
         ),
     ];
 

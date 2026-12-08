@@ -61,6 +61,7 @@ const MESSAGE_DATA_NEEDS_ORCHESTRATION: &str =
      ORCHESTRATION.";
 const MESSAGE_NO_ASSOCIATION: &str = "Could not find Active Association of type KNOWLEDGE_BASE";
 const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid uploadId";
+const MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE: &str = "Invalid Upload Id";
 
 /// The published bounds of `UploadId`, the target of every `uploadId` member
 /// (`smithy_query(query="operation",operation="CreateContent")`: `@length {min:1,max:1200}`),
@@ -563,9 +564,10 @@ async fn the_data_message_precondition_is_answered_before_the_association_is_res
 
 /// RULE: a call naming an `uploadId` that is not a live upload pointer of the knowledge base
 /// the route addresses is the modelled `ValidationException` (HTTP 400), worded with this
-/// endpoint's ONE fixed sentence for the class — which carries nothing of the request, so the
-/// supplied pointer is not interpolated into it whatever its form or its size, and a pointer
-/// the endpoint CAN work from is served.
+/// endpoint's fixed sentence for the condition that held — one for a pointer it holds no live
+/// upload for, another for a live pointer of a different knowledge base — each carrying
+/// nothing of the request, so the supplied pointer is not interpolated into it whatever its
+/// form or its size, and a pointer the endpoint CAN work from is served.
 #[tokio::test]
 async fn an_upload_pointer_the_endpoint_cannot_work_from_is_refused_with_its_fixed_sentence() {
     let emulator = Emulator::new();
@@ -589,34 +591,44 @@ async fn an_upload_pointer_the_endpoint_cannot_work_from_is_refused_with_its_fix
     // A pointer of ANOTHER knowledge base: live, but not one this route may work from.
     let foreign = emulator.upload(&elsewhere).await;
 
-    // Each row: the case and the `uploadId` it names. The rows differ along what the rule
-    // generalises over — the pointer's size, at each published bound of `UploadId`, and its
-    // form, including a real id of another kind this store does hold.
-    let rows: Vec<(&str, String)> = vec![
+    // Each row: the case, the `uploadId` it names and the sentence its condition is worded
+    // with. The rows differ along what the rule generalises over — the pointer's size, at
+    // each published bound of `UploadId`, its form, including a real id of another kind this
+    // store does hold, and whether the store holds it under another knowledge base.
+    let rows: Vec<(&str, String, &str)> = vec![
         (
             "a pointer of the member's minimum length",
             "u".repeat(UPLOAD_ID_MIN_LENGTH),
+            MESSAGE_INVALID_UPLOAD_ID,
         ),
         (
             "a pointer of the member's maximum length",
             "u".repeat(UPLOAD_ID_MAX_LENGTH),
+            MESSAGE_INVALID_UPLOAD_ID,
         ),
         (
             "a UUID-shaped pointer no upload ever minted",
             ABSENT_UUID.to_string(),
+            MESSAGE_INVALID_UPLOAD_ID,
         ),
         (
             "the contentId of a content this knowledge base holds",
             content.clone(),
+            MESSAGE_INVALID_UPLOAD_ID,
         ),
         (
             "the knowledgeBaseId of the addressed knowledge base",
             knowledge_base.clone(),
+            MESSAGE_INVALID_UPLOAD_ID,
         ),
-        ("a live pointer of another knowledge base", foreign),
+        (
+            "a live pointer of another knowledge base",
+            foreign,
+            MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE,
+        ),
     ];
 
-    for (index, (case, upload_id)) in rows.into_iter().enumerate() {
+    for (index, (case, upload_id, message)) in rows.into_iter().enumerate() {
         // The same pointer through both content-plane calls that take one, so the sentence is
         // the operation's answer for the class rather than one handler's literal.
         let refusals = [
@@ -636,13 +648,9 @@ async fn an_upload_pointer_the_endpoint_cannot_work_from_is_refused_with_its_fix
         for (operation, refused) in refusals {
             assert_eq!(
                 refused.refusal(),
-                (
-                    400,
-                    VALIDATION.to_string(),
-                    MESSAGE_INVALID_UPLOAD_ID.to_string()
-                ),
+                (400, VALIDATION.to_string(), message.to_string()),
                 "case {case:?} through {operation}: expected HTTP 400 {VALIDATION:?} \
-                 {MESSAGE_INVALID_UPLOAD_ID:?}, got {}",
+                 {message:?}, got {}",
                 refused.body
             );
             assert!(

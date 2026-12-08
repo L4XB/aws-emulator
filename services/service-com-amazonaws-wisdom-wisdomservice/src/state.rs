@@ -642,23 +642,31 @@ pub fn message_content_store_full() -> String {
 /// nothing from the request.
 pub const MESSAGE_CONTENT_NOT_FOUND: &str = "Content does not exist.";
 
-/// The fixed text of the modelled `ValidationException` a call naming an `uploadId` that
-/// is NOT a live upload pointer of the knowledge base the route addresses — one no
-/// `StartContentUpload` ever issued, one whose URL has expired, or one issued under ANOTHER
-/// knowledge base — is refused with: the sentence the recorded answer of this endpoint
-/// carries for that class.
-///
-/// ONE sentence for the whole class: the recorded answers show this endpoint wording every
-/// `uploadId` it cannot work from the same way, so the condition that held is not read back
-/// out of the text and no call site words it differently.
+/// The fixed text of the modelled `ValidationException` a call naming an `uploadId` this
+/// endpoint holds NO live upload pointer for at all — one no `StartContentUpload` ever
+/// issued, whatever its spelling, and one whose URL has expired — is refused with: the
+/// sentence the recorded answer of this endpoint carries for that condition.
 ///
 /// Entirely FIXED text: it carries nothing from the request and nothing from the store,
 /// and it names the member exactly as the model spells it (`uploadId`, lowerCamelCase)
-/// rather than as prose. The Amazon Q in Connect view of this same endpoint words the
-/// class from its own copy of this constant
+/// rather than as prose. A pointer this endpoint DOES hold, but under another knowledge
+/// base than the route addresses, is a different condition and carries its own sentence
+/// ([`MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE`]), since the modelled error carries no
+/// sub-code and the text is all a caller has to tell the two apart. The Amazon Q in
+/// Connect view of this same endpoint words both from its own copies of these constants
 /// (`services/service-com-amazonaws-qconnect-wisdomservice/src/state.rs`), so a client
 /// cannot read a different sentence depending on which model it addressed.
 pub const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid uploadId";
+
+/// The fixed text of the modelled `ValidationException` a call naming an `uploadId` this
+/// endpoint holds — as an upload of a DIFFERENT knowledge base than the one the route
+/// addresses — is refused with: the sentence the recorded answer of this endpoint carries
+/// for that condition, which is not the one it words a pointer it holds nothing for with
+/// ([`MESSAGE_INVALID_UPLOAD_ID`]).
+///
+/// Entirely FIXED text as well: neither the pointer, nor either knowledge base id, nor
+/// anything else of the request or the store appears in it.
+pub const MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE: &str = "Invalid Upload Id";
 
 /// The fixed text of the modelled `ConflictException` a create that reuses an
 /// `@idempotencyToken` with different parameters is refused with.
@@ -2433,21 +2441,29 @@ impl ComAmazonawsWisdomWisdomserviceState {
     /// addressed, or the fixed sentence that call is refused with.
     ///
     /// A pointer this store holds under the addressed knowledge base whose URL has not
-    /// expired is the asset the call works from; every other `uploadId` — one never issued,
-    /// one whose URL has expired whether or not the slot has been reclaimed yet, and one
-    /// issued under another knowledge base — is refused with the one sentence this endpoint
-    /// words the class with ([`MESSAGE_INVALID_UPLOAD_ID`]). Every content-plane call that
-    /// takes an `uploadId` judges it here, so the whole surface words the class alike.
+    /// expired is the asset the call works from; any other `uploadId` is refused with the
+    /// sentence of the condition that held, because the modelled error carries no sub-code
+    /// and so the text is the only thing a caller can branch on. A pointer this store holds
+    /// under ANOTHER knowledge base is refused as a pointer of the wrong scope
+    /// ([`MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE`]) — the scope of a pointer is a
+    /// property of the pointer itself, so it is judged before its lifetime — and a pointer
+    /// this store holds nothing for at all, one never issued or one whose URL has expired
+    /// (whether or not the slot has been reclaimed yet), is refused as a pointer that is not
+    /// live ([`MESSAGE_INVALID_UPLOAD_ID`]). Every call that takes an `uploadId` judges it
+    /// here, so the whole surface words each condition alike.
     pub fn live_content_upload(
         &self,
         upload_id: &str,
         knowledge_base_id: &str,
         now: SystemTime,
     ) -> Result<&ContentUpload, &'static str> {
-        self.content_upload(upload_id)
-            .filter(|upload| !upload.has_expired(now))
-            .filter(|upload| upload.knowledge_base_id == knowledge_base_id)
-            .ok_or(MESSAGE_INVALID_UPLOAD_ID)
+        match self.content_upload(upload_id) {
+            Some(upload) if upload.knowledge_base_id != knowledge_base_id => {
+                Err(MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE)
+            }
+            Some(upload) if !upload.has_expired(now) => Ok(upload),
+            _ => Err(MESSAGE_INVALID_UPLOAD_ID),
+        }
     }
 
     /// The upload an `uploadId` names, for the plane that writes its bytes.

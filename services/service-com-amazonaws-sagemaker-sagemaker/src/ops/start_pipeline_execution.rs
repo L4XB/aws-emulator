@@ -632,8 +632,10 @@ fn start_run(
             steps: dispatch.runs,
             undispatched_steps: dispatch.undispatched,
             skipped_steps: dispatch.skipped,
-            // Nobody has asked this run to stop, so the clock owes it no stop.
+            // Nobody has asked this run to stop, so the clock owes it no stop, and no stop
+            // of it is waiting on an answer.
             stops_at: None,
+            stop_awaited_an_answer: false,
             // Nobody has retried this run: it is the first attempt of every step it
             // dispatched.
             retried_by: None,

@@ -184,7 +184,7 @@ impl Emulator {
     }
 
     /// `DescribePipelineExecution` for `execution_arn`.
-    async fn execution(&self, execution_arn: &str) -> Value {
+    pub(crate) async fn execution(&self, execution_arn: &str) -> Value {
         self.sagemaker_ok(
             "DescribePipelineExecution",
             &json!({ "PipelineExecutionArn": execution_arn }),
@@ -197,7 +197,7 @@ impl Emulator {
     ///
     /// The condition is what is waited for, not a span: the run's terminal status is owed by
     /// the clock, and polling for it keeps the wait right on a host of any speed.
-    async fn settled_execution(&self, case: &str, execution_arn: &str) -> Value {
+    pub(crate) async fn settled_execution(&self, case: &str, execution_arn: &str) -> Value {
         let deadline = tokio::time::Instant::now() + SETTLE_DEADLINE;
         loop {
             let reported = self.execution(execution_arn).await;
@@ -872,7 +872,7 @@ async fn a_run_that_performs_no_step_hands_no_work_over() {
 /// message its doc describes — the same token and arguments with the body's `status` member
 /// set to `Stopping`, at the address the dispatch's own message went to whatever form the step's
 /// declared url took — and the run stays `Stopping` until the token is reported back, after
-/// which it is `Stopped` rather than succeeded.
+/// which the ANSWER decides the terminal status the run reports.
 #[tokio::test]
 async fn a_stop_tells_a_waiting_callback_step_and_waits_for_its_token() {
     let emulator = Emulator::new();
@@ -960,7 +960,9 @@ async fn a_stop_tells_a_waiting_callback_step_and_waits_for_its_token() {
         "case \"stop-again\": the run stops only once its waiting step reports back"
     );
 
-    // Only when the token is reported back does the run stop.
+    // Only when the token is reported back does the run end, and the answer is what decides
+    // where: the stop asked the worker to wind the work down, and this one reports it
+    // finished the work.
     emulator
         .sagemaker_ok(
             "SendPipelineExecutionStepSuccess",
@@ -970,8 +972,9 @@ async fn a_stop_tells_a_waiting_callback_step_and_waits_for_its_token() {
     let settled = emulator.settled_execution("stopped", &execution).await;
     assert_eq!(
         str_field(&settled, "PipelineExecutionStatus"),
-        "Stopped",
-        "case \"stopped\": a run the caller stopped is stopped, not succeeded, got {settled}"
+        "Succeeded",
+        "case \"stopped\": the answer to the token the stop waited for decides the run's \
+         terminal status, got {settled}"
     );
     let step = sole_step("stopped", &emulator.steps(&execution).await);
     assert_eq!(
@@ -980,7 +983,7 @@ async fn a_stop_tells_a_waiting_callback_step_and_waits_for_its_token() {
         "case \"stopped\": the step keeps the outcome its worker reported, got {step}"
     );
 
-    // A run that has stopped is past stopping.
+    // A run that has ended is past stopping.
     let (status, answered) = emulator
         .sagemaker(
             "StopPipelineExecution",
@@ -999,7 +1002,7 @@ async fn a_stop_tells_a_waiting_callback_step_and_waits_for_its_token() {
     assert_eq!(
         message(&answered),
         format!(
-            "Pipeline execution with ARN {execution} status 'Stopped'. Only pipelines with \
+            "Pipeline execution with ARN {execution} status 'Succeeded'. Only pipelines with \
              'Executing' status can be stopped."
         ),
         "case \"stop-terminal\": the refusal names the run and quotes the status it is in, \

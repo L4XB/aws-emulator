@@ -92,14 +92,11 @@ impl Report {
 
 /// The sentence this service refuses a report for a step that is no longer awaiting one
 /// with: the fixed text `Step ` and ` cannot be <outcome> as it is not in Executing or
-/// Stopping statuses.` around the step's name as the definition declared it and the run it
-/// belongs to. `Executing` and `Stopping` are the two `StepStatus` members in which a step
-/// can still be settled (`smithy_query(query="shape",shape="StepStatus")`).
-fn spent_token_refusal(step: &str, execution_arn: &str, outcome: &str) -> String {
-    format!(
-        "Step {step} of pipeline execution {execution_arn} cannot be {outcome} as it is not \
-         in Executing or Stopping statuses."
-    )
+/// Stopping statuses.` around the step's name as the definition declared it — nothing of the
+/// run it belongs to. `Executing` and `Stopping` are the two `StepStatus` members in which a
+/// step can still be settled (`smithy_query(query="shape",shape="StepStatus")`).
+fn spent_token_refusal(step: &str, outcome: &str) -> String {
+    format!("Step {step} cannot be {outcome} as it is not in Executing or Stopping statuses.")
 }
 
 /// RULE: a callback token whose step is no longer awaiting an outcome is refused HTTP 400
@@ -200,7 +197,7 @@ async fn a_spent_callback_token_is_refused_as_a_validation_failure() {
             );
             assert_eq!(
                 message(&refused),
-                spent_token_refusal(row.step_name, &execution, row.spent.outcome()),
+                spent_token_refusal(row.step_name, row.spent.outcome()),
                 "case {case:?} with {presentation}: the refusal names the step and the \
                  outcome asked for, got {refused}"
             );
@@ -208,6 +205,11 @@ async fn a_spent_callback_token_is_refused_as_a_validation_failure() {
                 !message(&refused).contains(&held),
                 "case {case:?} with {presentation}: the token is not quoted back, got \
                  {refused}"
+            );
+            assert!(
+                !message(&refused).contains(&execution),
+                "case {case:?} with {presentation}: the refusal carries nothing of the run \
+                 the step belongs to, got {refused}"
             );
         }
 

@@ -181,7 +181,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::callback_step_outcome_not_reportable(
                     &execution.steps[index].name,
-                    &execution.arn,
                     crate::state::CALLBACK_OUTCOME_FAILED,
                 ),
             ));

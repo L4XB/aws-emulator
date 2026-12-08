@@ -702,9 +702,15 @@ pub const CALLBACK_OUTCOME_SUCCEEDED: &str = "succeeded";
 pub const CALLBACK_OUTCOME_FAILED: &str = "failed";
 
 /// How this service refuses an outcome reported for a step that is no longer awaiting one:
-/// the step the token named, the run it belongs to, the outcome the call asked for
+/// the step the token named, the outcome the call asked for
 /// ([`CALLBACK_OUTCOME_SUCCEEDED`] / [`CALLBACK_OUTCOME_FAILED`]) and the statuses in which
 /// a step can still be settled ([`PipelineStepRun::awaits_reported_outcome`]).
+///
+/// One sentence for the whole class, as SageMaker Pipelines words it: everything but the
+/// step's name and the outcome word is fixed text, and the name is the one the pipeline
+/// definition declared — so the refusal carries nothing of the run it belongs to, neither
+/// the execution it names nor the status the step is in, and a caller cannot probe either
+/// through it.
 ///
 /// The request is UNDERSTOOD and the token really named a step of this account's run; what
 /// is wrong is the state that step is in, which no retry of the call can change — so it
@@ -712,14 +718,10 @@ pub const CALLBACK_OUTCOME_FAILED: &str = "failed";
 /// [`crate::scaffolded::Scaffolded::validation`]) a worker can treat as terminal, and not as
 /// a conflict a retry policy would re-attempt.
 #[must_use]
-pub fn callback_step_outcome_not_reportable(
-    step: &str,
-    execution_arn: &str,
-    outcome: &str,
-) -> String {
+pub fn callback_step_outcome_not_reportable(step: &str, outcome: &str) -> String {
     format!(
-        "Step {step} of pipeline execution {execution_arn} cannot be {outcome} as it is not \
-         in {STEP_STATUS_EXECUTING} or {STEP_STATUS_STOPPING} statuses."
+        "Step {step} cannot be {outcome} as it is not in {STEP_STATUS_EXECUTING} or \
+         {STEP_STATUS_STOPPING} statuses."
     )
 }
 
@@ -840,8 +842,9 @@ impl PipelineExecution {
         self.failure_reason = None;
         self.ends_at = now + PIPELINE_EXECUTION_ENDS_AFTER;
         // The stop this run may once have been asked for is spent: what the clock owes the
-        // re-run is its own end.
+        // re-run is its own end, and no answer of the re-run settles that stop.
         self.stops_at = None;
+        self.stop_awaited_an_answer = false;
         self.last_modified_time = now;
         deliveries
             .into_iter()

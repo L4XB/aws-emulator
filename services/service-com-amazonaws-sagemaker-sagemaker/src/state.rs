@@ -763,7 +763,9 @@ pub const PIPELINE_EXECUTION_STATUS_SUCCEEDED: &str = "Succeeded";
 /// (`StopPipelineExecution`'s own doc).
 pub const PIPELINE_EXECUTION_STATUS_STOPPING: &str = "Stopping";
 /// See [`PIPELINE_EXECUTION_STATUS_STOPPING`]: the terminal status of a run the caller
-/// stopped.
+/// stopped with nothing of it left awaiting an answer. A stop that found a callback step
+/// still waiting for its token ends where that answer puts the run instead
+/// ([`PipelineExecution::settle_status`]).
 pub const PIPELINE_EXECUTION_STATUS_STOPPED: &str = "Stopped";
 /// See [`PIPELINE_EXECUTION_STATUS_EXECUTING`]: the terminal status of a run that reached
 /// the end of its graph with failed steps behind it. No run of this emulator reports it —
@@ -772,8 +774,7 @@ pub const PIPELINE_EXECUTION_STATUS_STOPPED: &str = "Stopped";
 /// ([`PIPELINE_EXECUTION_RETRYABLE_STATUSES`]).
 pub const PIPELINE_EXECUTION_STATUS_COMPLETED_WITH_FAILURES: &str = "CompletedWithFailures";
 
-/// How long after `StopPipelineExecution` the clock owes a run its `Stopping` -> `Stopped`
-/// move.
+/// How long after `StopPipelineExecution` the clock owes a run its move out of `Stopping`.
 ///
 /// The emulator's OWN span, not a duration AWS documents (`StopPipelineExecution` states
 /// none): compressed, and the same one its sibling [`PIPELINE_EXECUTION_ENDS_AFTER`] gives
@@ -2034,9 +2035,19 @@ pub struct PipelineExecution {
     /// other branch: nothing ran them and nothing was to, so they have no step execution in
     /// this run (see [`PipelineStepDispatch::skipped`]).
     pub skipped_steps: Vec<String>,
-    /// When the clock owes this run its `Stopping` -> `Stopped` move, set by the
+    /// When the clock owes this run its move out of `Stopping`, set by the
     /// `StopPipelineExecution` call that asked for it; `None` for a run nobody stopped.
     pub stops_at: Option<SystemTime>,
+    /// Whether the stop this run was asked for found a step still awaiting the outcome a
+    /// worker holding its callback token reports.
+    ///
+    /// Such a stop does not END the run: "a pipeline execution won't stop while a callback
+    /// step is running" (`StopPipelineExecution`'s own doc), so the run waits for that token
+    /// and the ANSWER decides which terminal status it reports — the same status the answer
+    /// would have decided had nobody asked the run to stop. `false` for a run nobody
+    /// stopped, and for a stop that found nothing awaiting an answer, which the clock takes
+    /// to [`PIPELINE_EXECUTION_STATUS_STOPPED`] because the stop is then what ended it.
+    pub stop_awaited_an_answer: bool,
     /// The `ClientRequestToken` of the `RetryPipelineExecution` call that last re-ran this
     /// run, so a retry of that very call "completes no more than once" as the member
     /// documents: it answers what that call answered instead of re-running the run again.
@@ -2058,14 +2069,17 @@ impl PipelineExecution {
     /// says: a callback step runs until the worker it handed its work to reports that token
     /// back, which is the step's own doc, so nothing is due while one is waiting.
     ///
-    /// Once no step is waiting, a run nobody stopped ends `Succeeded` when every step it was
+    /// Once no step is waiting, a run ends `Succeeded` when every step it was
     /// to perform was dispatched and succeeded, and [`PIPELINE_EXECUTION_STATUS_FAILED`]
     /// otherwise. The failed run's reason is, in order: the run's own
     /// `role_failure_reason`, where the role its steps had to be performed as resolved to
     /// nothing; [`PIPELINE_EXECUTION_STEP_FAILURE`], where a step it performed failed; and
     /// [`PIPELINE_EXECUTION_NOT_RUN`]
     /// for a step nothing here performed — see that constant for why such a run cannot end
-    /// `Succeeded`. A run the caller stopped ends [`PIPELINE_EXECUTION_STATUS_STOPPED`].
+    /// `Succeeded`. A run the caller stopped ends [`PIPELINE_EXECUTION_STATUS_STOPPED`],
+    /// unless the stop found a step still awaiting its worker's answer: then the answer is
+    /// what ended the run, so it decides the terminal status the same way
+    /// ([`PipelineExecution::settle_stop`]).
     ///
     /// Answers whether the transition happened on this call, so the caller can record it.
     pub fn settle_status(&mut self, now: SystemTime) -> bool {
@@ -2088,6 +2102,15 @@ impl PipelineExecution {
         if now < self.ends_at {
             return false;
         }
+        self.settle_reported(self.ends_at)
+    }
+
+    /// Take the terminal status the run's own steps reported, as the move owed at `owed`.
+    ///
+    /// The one derivation of a run's terminal status from what it performed, so a run that
+    /// was asked to stop while a step still awaited its worker's answer ends where the
+    /// answer puts it, exactly as a run nobody stopped does.
+    fn settle_reported(&mut self, owed: SystemTime) -> bool {
         let failed_step = self
             .steps
             .iter()
@@ -2111,19 +2134,27 @@ impl PipelineExecution {
             PIPELINE_EXECUTION_STATUS_FAILED.to_string()
         };
         self.failure_reason = reason;
-        self.last_modified_time = self.settled_at(self.ends_at);
+        self.last_modified_time = self.settled_at(owed);
         true
     }
 
-    /// The `Stopping` -> `Stopped` move the stop owes: a run the caller stopped reports
-    /// `Stopped` and no failure reason, whatever its steps then reported, because what
-    /// ended it is the stop.
+    /// The move out of `Stopping` the stop owes.
+    ///
+    /// A stop that found nothing awaiting an answer is what ENDED the run, so the run
+    /// reports `Stopped` and no failure reason whatever its steps reported. A stop that found
+    /// a step still awaiting the outcome a worker holding its callback token reports did not
+    /// end the run — it asked that worker to wind the work down — so the ANSWER is what ends
+    /// it, and the terminal status is the one the answered steps report
+    /// ([`PipelineExecution::settle_reported`]): the stop decides nothing about it.
     fn settle_stop(&mut self, now: SystemTime) -> bool {
         let Some(stops_at) = self.stops_at else {
             return false;
         };
         if now < stops_at {
             return false;
+        }
+        if self.stop_awaited_an_answer {
+            return self.settle_reported(stops_at);
         }
         self.status = PIPELINE_EXECUTION_STATUS_STOPPED.to_string();
         self.last_modified_time = self.settled_at(stops_at);

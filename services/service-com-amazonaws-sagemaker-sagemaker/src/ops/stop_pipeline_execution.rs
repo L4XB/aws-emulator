@@ -4,14 +4,17 @@
 //! IMPLEMENTED: moves the execution the request names into `Stopping`, hands every
 //! callback step of it that is still waiting the ADDITIONAL message its doc says a stop
 //! sends — the same token and arguments with the status member set to `Stopping` — and
-//! leaves the run to reach `Stopped` when nothing is waiting any more. This is the ONLY
-//! file to touch for this operation.
+//! leaves the run's terminal status to whatever ends it. This is the ONLY file to touch for
+//! this operation.
 //!
 //! "A pipeline execution won't stop while a callback step is running": a run with a step
 //! waiting for its token stays `Stopping` until that token is reported back with
-//! `SendPipelineExecutionStepSuccess`/`Failure`, and one with nothing waiting is owed
-//! `Stopped` by the clock ([`crate::state::PIPELINE_EXECUTION_STOPS_AFTER`]), which the
-//! reporting operations materialise. A run that has already stopped, succeeded or failed is
+//! `SendPipelineExecutionStepSuccess`/`Failure`, and because the stop did not end such a
+//! run, the ANSWER decides which terminal status it reports — `Succeeded` for a run whose
+//! steps all succeeded, `Failed` for one a worker reported failed. Only a run the stop found
+//! with nothing awaiting an answer is owed `Stopped` by the clock
+//! ([`crate::state::PIPELINE_EXECUTION_STOPS_AFTER`]), which the reporting operations
+//! materialise. A run that has already stopped, succeeded or failed is
 //! past stopping, so the stop of one is refused with the sentence SageMaker words for a run
 //! whose status an action does not act on
 //! ([`crate::state::pipeline_execution_status_refuses`]); a second stop of a
@@ -244,6 +247,15 @@ fn ask_to_stop(
     execution.status = crate::state::PIPELINE_EXECUTION_STATUS_STOPPING.to_string();
     execution.last_modified_time = now;
     execution.stops_at = Some(now + crate::state::PIPELINE_EXECUTION_STOPS_AFTER);
+    // "A pipeline execution won't stop while a callback step is running ... only when
+    // SageMaker Pipelines receives one of these calls will it stop the pipeline execution":
+    // a stop that finds a step still awaiting the outcome its worker holds the token for does
+    // not END the run, so what that worker then reports decides the run's terminal status
+    // (`crate::state::PipelineExecution::settle_status`) rather than this call doing so.
+    execution.stop_awaited_an_answer = execution
+        .steps
+        .iter()
+        .any(|step| step.awaits_reported_outcome() && step.callback.is_some());
     // Every step of this run still waiting for its token is owed the additional message, and
     // the arguments that message repeats are the ones the DISPATCH handed that worker over —
     // recorded on the step's own grant ([`crate::state::CallbackGrant::arguments`]) when the

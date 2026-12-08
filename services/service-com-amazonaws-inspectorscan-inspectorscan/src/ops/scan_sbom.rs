@@ -18,6 +18,13 @@
 //! and every `affects[].ref` is a `bom-ref` this scan assigned to a component
 //! of the report.
 //!
+//! Those assigned refs hold the uniqueness rule CycloneDX states for the
+//! member, on the ANSWER as well as on the input: a document is refused for
+//! naming two components by one ref ([`collect_component_refs`]), and the
+//! report in turn names every ref it mints past the refs it carries over from
+//! the submitted document ([`ReportRefs`]), so one ref of the answered document
+//! names exactly one element of it.
+//!
 //! The report ADDS to the submitted document rather than restating it, so a
 //! member it is built from that carries a JSON type CycloneDX does not allow
 //! there is refused with the same `ValidationException` a mistyped `components`
@@ -365,6 +372,11 @@ fn resolves_to_a_scanned_package(component: &ScannedComponent) -> bool {
 /// the report (`comp-1`, `comp-2`, …).
 const COMPONENT_REF_PREFIX: &str = "comp-";
 
+/// What separates the spelling a ref the scan mints prefers from the ordinal
+/// that distinguishes it, where the report already names something by that
+/// spelling ([`ReportRefs::vulnerability`]).
+const REF_ORDINAL_SEPARATOR: char = '-';
+
 /// The CWE a malicious-package detection is classified under: CWE-506,
 /// "Embedded Malicious Code". A matched advisory carrying it reports a package
 /// that is itself malicious rather than a defect in an otherwise legitimate
@@ -581,11 +593,13 @@ struct ScannedComponent {
     /// it resolves to.
     bom_ref: String,
     /// The entry's 1-based position in the walk of the submitted component
-    /// tree, which is the position [`Self::bom_ref`] spells. Kept as the NUMBER
-    /// it is so every per-component list of one report is sequenced by the
-    /// report's own component order: comparing the refs as strings would order
-    /// the tenth component before the second, since a decimal position carried
-    /// in a string sorts byte-lexicographically.
+    /// tree. Kept as the NUMBER it is so every per-component list of one report
+    /// is sequenced by the report's own component order: comparing the refs as
+    /// strings would order the tenth component before the second, since a
+    /// decimal ordinal carried in a string sorts byte-lexicographically — and
+    /// the ordinal [`Self::bom_ref`] spells is the first one free
+    /// ([`ReportRefs::component`]), not the position, so the position is the
+    /// one sequence every list can be ordered by.
     position: usize,
     /// The purl ecosystem (`npm`, `maven`, …), empty when the entry carries no
     /// `purl` and so names no ecosystem.
@@ -1128,24 +1142,191 @@ fn required_component_name(object: &Map<String, Value>) -> Result<&str, ScanSbom
         .ok_or_else(|| invalid(SbomDefect::InvalidValue("name")))
 }
 
+/// The `bom-ref` values the report NAMES something by, and the mint that keeps
+/// every ref this scan assigns distinct from all of them.
+///
+/// CycloneDX requires `bom-ref` to be unique within a document — the rule a
+/// submitted document is refused for breaking ([`collect_component_refs`]) — and
+/// the document this operation ANSWERS is a CycloneDX BOM too, built by adding
+/// the scan's own data to the submitted one. So a ref the scan assigns clears
+/// every ref the report already carries as well as every ref the scan has
+/// already assigned: minting from a counter alone answers a report naming two
+/// elements by one ref, which is the very ambiguity the input rule exists to
+/// prevent.
+#[derive(Debug, Clone, Default)]
+struct ReportRefs {
+    /// Every ref the report names an element by: carried over from the
+    /// submitted document, or assigned by this scan.
+    used: BTreeSet<String>,
+    /// The last `comp-N` ordinal OFFERED for a component ref — the one minted
+    /// from, or the one a carried-over ref already held and the mint moved past.
+    /// It only ever rises, so the sequence counts across the whole component
+    /// tree and no ordinal is offered twice.
+    minted_component_ordinal: usize,
+}
+
+impl ReportRefs {
+    /// The refs `document` carries at the sites the report keeps VERBATIM.
+    ///
+    /// Everything except the component tree's own refs: the scan re-identifies
+    /// every `components[]` entry it reports ([`resolve_component_tree`]), so
+    /// the ref such an entry submitted does not appear in the answered document
+    /// and reserves nothing — while every OTHER ref the document carries
+    /// (`metadata.component`, a tool component, a submitted `vulnerabilities[]`
+    /// node, a component's `pedigree`, a service, …) is carried over into the
+    /// report and therefore does. The walk is over MEMBER NAMES rather than over
+    /// a list of the sites CycloneDX puts a ref at, so a ref the specification
+    /// allows somewhere this operation does not read reserves its spelling just
+    /// the same.
+    fn carried_over(document: &Map<String, Value>) -> Self {
+        let mut used = BTreeSet::new();
+        for (member, value) in document {
+            if member.as_str() == "components" {
+                collect_carried_tree_refs(value, 0, &mut used);
+            } else {
+                collect_carried_refs(value, 0, &mut used);
+            }
+        }
+        Self {
+            used,
+            minted_component_ordinal: 0,
+        }
+    }
+
+    /// The `bom-ref` for the next component of the report: the first `comp-N`,
+    /// counting across the whole component tree, that nothing in the report is
+    /// named by already.
+    fn component(&mut self) -> String {
+        loop {
+            self.minted_component_ordinal += 1;
+            let candidate = format!("{COMPONENT_REF_PREFIX}{}", self.minted_component_ordinal);
+            if self.claim(&candidate) {
+                return candidate;
+            }
+        }
+    }
+
+    /// The `bom-ref` for a vulnerability node the scan appends: the spelling the
+    /// node names itself by ([`vulnerability_ref`]) where the report does not
+    /// name anything by it yet, else that spelling with the lowest ordinal that
+    /// is free.
+    ///
+    /// A document already carrying a node under the ref this scan would assign —
+    /// a previous report fed back in, which an `@idempotent` operation invites —
+    /// keeps that node, exactly as every other submitted member is kept, and the
+    /// finding is reported beside it under a ref of its own rather than as a
+    /// second node named the same.
+    fn vulnerability(&mut self, preferred: String) -> String {
+        if self.claim(&preferred) {
+            return preferred;
+        }
+        let mut ordinal = 2usize;
+        loop {
+            let candidate = format!("{preferred}{REF_ORDINAL_SEPARATOR}{ordinal}");
+            if self.claim(&candidate) {
+                return candidate;
+            }
+            ordinal += 1;
+        }
+    }
+
+    /// Take `candidate` for the report, reporting whether it was free. Every
+    /// mint above goes through this, so a ref handed out is a ref recorded and
+    /// the next mint cannot hand it out again.
+    fn claim(&mut self, candidate: &str) -> bool {
+        self.used.insert(candidate.to_string())
+    }
+}
+
+/// Collect every `bom-ref` `value` carries, at any depth and under any member.
+///
+/// Bounded by [`MAX_SBOM_DEPTH`], which the submitted document was already
+/// refused for exceeding ([`document_to_json`]): the bound belongs at every site
+/// that recurses over caller-chosen input. A ref longer than
+/// [`MAX_BOM_REF_LEN`] is not RETAINED, for the reason that bound exists
+/// ([`submitted_bom_ref`]): no ref this scan mints can be that long — both
+/// spellings are built from an ordinal and a stored advisory id — so such a ref
+/// cannot collide with one, and keeping it would tie what a request allocates to
+/// the size of a ref rather than to the number of them.
+fn collect_carried_refs(value: &Value, depth: usize, into: &mut BTreeSet<String>) {
+    if depth > MAX_SBOM_DEPTH {
+        return;
+    }
+    match value {
+        Value::Array(entries) => {
+            for entry in entries {
+                collect_carried_refs(entry, depth + 1, into);
+            }
+        }
+        Value::Object(members) => {
+            for (member, member_value) in members {
+                if member.as_str() == "bom-ref" {
+                    if let Some(carried) = member_value
+                        .as_str()
+                        .filter(|carried| carried.chars().count() <= MAX_BOM_REF_LEN)
+                    {
+                        into.insert(carried.to_string());
+                    }
+                }
+                collect_carried_refs(member_value, depth + 1, into);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Collect the refs a `components[]` subtree carries that the report keeps: the
+/// entries' OWN refs are re-assigned by the scan, so they reserve nothing, while
+/// anything else they carry a ref at is carried over verbatim and does.
+///
+/// A nested assembly is the same rule one level down, because the scan
+/// re-identifies the whole tree; a `components` member that is not an array is
+/// no component list at all (refused by [`submitted_components`]) and is read as
+/// an ordinary carried-over value.
+fn collect_carried_tree_refs(entries: &Value, depth: usize, into: &mut BTreeSet<String>) {
+    if depth > MAX_SBOM_DEPTH {
+        return;
+    }
+    let Some(entries) = entries.as_array() else {
+        collect_carried_refs(entries, depth, into);
+        return;
+    };
+    for entry in entries {
+        let Some(object) = entry.as_object() else {
+            collect_carried_refs(entry, depth + 1, into);
+            continue;
+        };
+        for (member, value) in object {
+            match member.as_str() {
+                // Re-assigned by this scan, so it reserves nothing.
+                "bom-ref" => {}
+                "components" => collect_carried_tree_refs(value, depth + 1, into),
+                _ => collect_carried_refs(value, depth + 1, into),
+            }
+        }
+    }
+}
+
 /// SECOND PASS over the component tree: resolve every entry to a scannable
 /// coordinate, and return the entries with the `bom-ref` this scan assigns
 /// stamped on each.
 ///
 /// The scan IDENTIFIES the components of the report itself, by a sequential
-/// document-local ref ([`COMPONENT_REF_PREFIX`] plus the entry's 1-based
-/// position in the walk), rather than re-using whatever identifier the
-/// submitted document happened to carry: the ref a report hands a consumer is
-/// the scanner's, so a finding's `affects[].ref` names a component of THAT
-/// document and does not depend on a submitted ref being present, unique or
-/// usable as a key (generators commonly set it to the component's purl, which
-/// repeats across two entries of one package at two versions).
+/// document-local ref ([`COMPONENT_REF_PREFIX`] plus an ordinal), rather than
+/// re-using whatever identifier the submitted document happened to carry: the
+/// ref a report hands a consumer is the scanner's, so a finding's
+/// `affects[].ref` names a component of THAT document and does not depend on a
+/// submitted ref being present, unique or usable as a key (generators commonly
+/// set it to the component's purl, which repeats across two entries of one
+/// package at two versions).
 ///
 /// CycloneDX 1.5 lets a component carry its own `components[]` (an assembly),
 /// and the scanner resolves the whole tree, so a vulnerable package below the
 /// first level is matched like any other. `out` is filled in document order,
-/// parents before children, and `next_ref` counts across the whole tree so one
-/// ref names exactly one component of the report.
+/// parents before children, and every ref comes from `refs` — one mint for the
+/// whole report, counting across the whole tree and past every ref the report
+/// carries over from the submitted document ([`ReportRefs`]) — so one ref names
+/// exactly one component of the report.
 ///
 /// `depth` is carried here as well as in [`collect_component_refs`], rather than
 /// relying on that pass having already refused a deeper tree: the bound belongs
@@ -1154,7 +1335,7 @@ fn required_component_name(object: &Map<String, Value>) -> Result<&str, ScanSbom
 fn resolve_component_tree(
     entries: &[Value],
     depth: usize,
-    next_ref: &mut usize,
+    refs: &mut ReportRefs,
     out: &mut Vec<ScannedComponent>,
 ) -> Result<Vec<Value>, ScanSbomError> {
     if depth > MAX_COMPONENT_NESTING {
@@ -1227,12 +1408,16 @@ fn resolve_component_tree(
             return Err(invalid(SbomDefect::InvalidValue("name")));
         }
 
-        *next_ref += 1;
-        let bom_ref = format!("{COMPONENT_REF_PREFIX}{next_ref}");
+        // The position is the walk's own count, which is what every
+        // per-component list of the report is ordered by; the REF is whatever
+        // the mint hands out, which may skip an ordinal a carried-over ref
+        // already holds.
+        let position = out.len() + 1;
+        let bom_ref = refs.component();
 
         out.push(ScannedComponent {
             bom_ref: bom_ref.clone(),
-            position: *next_ref,
+            position,
             package_type,
             package_name,
             version,
@@ -1246,7 +1431,7 @@ fn resolve_component_tree(
         let mut stamped = object.clone();
         stamped.insert("bom-ref".to_string(), Value::String(bom_ref.clone()));
         if let Some(children) = submitted_components(object)? {
-            let resolved = resolve_component_tree(children, depth + 1, next_ref, out)?;
+            let resolved = resolve_component_tree(children, depth + 1, refs, out)?;
             stamped.insert("components".to_string(), Value::Array(resolved));
         }
         normalized.push(Value::Object(stamped));
@@ -1263,6 +1448,12 @@ struct ParsedSbom {
     components_value: Option<Value>,
     /// Every component of the tree, in document order, parents before children.
     components: Vec<ScannedComponent>,
+    /// The refs the report names something by: those carried over from the
+    /// submitted document plus the one assigned to each component above. The
+    /// mint is carried on, rather than dropped once the components have been
+    /// identified, so the nodes the report appends are named by the same rule
+    /// ([`cyclonedx_report`]).
+    refs: ReportRefs,
 }
 
 /// Refuse anything that is not a CycloneDX 1.5 BOM, and resolve its components.
@@ -1294,26 +1485,40 @@ fn parse_sbom(sbom: &Value) -> Result<ParsedSbom, ScanSbomError> {
     // rather than rewritten when the report is rendered.
     validate_report_members(object)?;
 
+    // What the report will already name an element by, read off the submitted
+    // document BEFORE anything is identified: the refs the scan assigns are
+    // minted past these, so the answered document holds the same uniqueness
+    // rule it refuses a submitted one for breaking.
+    let mut refs = ReportRefs::carried_over(object);
+
     // The same accessor every assembly level reads this member through, so the
     // document level cannot drift from them about what `components` may hold:
     // `None` is the absent-or-`null` document that carries no component list.
     let Some(components) = submitted_components(object)? else {
-        return Ok(ParsedSbom::default());
+        return Ok(ParsedSbom {
+            components_value: None,
+            components: Vec::new(),
+            refs,
+        });
     };
 
     // Count the WHOLE tree against the documented limit, not just the top
     // level: a nested assembly's components are scanned, so they count. The
     // limit is enforced inside the walk, as the count passes it.
+    //
+    // The refs collected HERE are the submitted tree's own, and decide only
+    // whether the submitted document repeats one: they are the refs the report
+    // REPLACES, so they reserve nothing in it.
     let mut submitted_refs = BTreeSet::new();
     let mut total = 0usize;
     collect_component_refs(components, 0, &mut submitted_refs, &mut total)?;
 
     let mut resolved = Vec::with_capacity(total);
-    let mut next_ref = 0usize;
-    let normalized = resolve_component_tree(components, 0, &mut next_ref, &mut resolved)?;
+    let normalized = resolve_component_tree(components, 0, &mut refs, &mut resolved)?;
     Ok(ParsedSbom {
         components_value: Some(Value::Array(normalized)),
         components: resolved,
+        refs,
     })
 }
 
@@ -1713,7 +1918,21 @@ fn inspector_package_manager(package_type: &str) -> &'static str {
     scanned_ecosystem(package_type).map_or("OTHER", |(package_manager, _)| package_manager)
 }
 
-/// The CycloneDX `vulnerability` object for one finding.
+/// The `bom-ref` a vulnerability node the scan appends names ITSELF by: the
+/// advisory the node reports and the component of the report it affects — the
+/// pair the node is, so two nodes of one report never prefer one spelling.
+///
+/// What the report ANSWERS under is decided by the mint
+/// ([`ReportRefs::vulnerability`]), which is what keeps the spelling clear of
+/// the refs the submitted document already carries.
+fn vulnerability_ref(finding: &Finding) -> String {
+    format!(
+        "vuln:{}:{}",
+        finding.advisory.cve_id, finding.component.bom_ref
+    )
+}
+
+/// The CycloneDX `vulnerability` object for one finding, named by `bom_ref`.
 ///
 /// The node names the advisory's publisher once, with the page that publisher
 /// published the advisory at beside it (`VulnRecord::source_url`) — the one link
@@ -1722,7 +1941,7 @@ fn inspector_package_manager(package_type: &str) -> &'static str {
 /// not a publication to dereference, and the node carries no `advisories`
 /// member, because CycloneDX types each entry of that member as a reference URL
 /// and this service publishes no reference pages.
-fn cyclonedx_vulnerability(finding: &Finding) -> Value {
+fn cyclonedx_vulnerability(finding: &Finding, bom_ref: &str) -> Value {
     let advisory = &finding.advisory;
     // Every rating is scored BY a vendor, so its source names that vendor and
     // nothing more.
@@ -1785,7 +2004,7 @@ fn cyclonedx_vulnerability(finding: &Finding) -> Value {
     }
 
     json!({
-        "bom-ref": format!("vuln:{}:{}", advisory.cve_id, finding.component.bom_ref),
+        "bom-ref": bom_ref,
         "id": advisory.cve_id,
         "source": source,
         "ratings": ratings,
@@ -2089,11 +2308,20 @@ fn cyclonedx_report(
     // submitted document already carried, exactly as the arrays above are: this
     // is the member the report writes its own result at, and a report that
     // replaced it would answer 200 while discarding every node the caller sent.
+    //
+    // Each appended node is named by the same mint the components were
+    // ([`ReportRefs`]), so a node the submitted document already carries under
+    // the ref this scan prefers keeps that ref and the appended one gets a ref
+    // of its own: one ref names one element of the answered document.
     let mut vulnerabilities = match submitted_vulnerabilities(&report)? {
         Some(existing) => existing.clone(),
         None => Vec::new(),
     };
-    vulnerabilities.extend(findings.iter().map(cyclonedx_vulnerability));
+    let mut refs = parsed.refs.clone();
+    for finding in findings {
+        let bom_ref = refs.vulnerability(vulnerability_ref(finding));
+        vulnerabilities.push(cyclonedx_vulnerability(finding, &bom_ref));
+    }
     report.insert("vulnerabilities".to_string(), Value::Array(vulnerabilities));
 
     Ok(Value::Object(report))

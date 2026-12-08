@@ -1260,6 +1260,15 @@ pub struct ChannelMembershipRecord {
     /// stays in the sub-channel it joined and every reader of the membership reports the
     /// same one.
     pub sub_channel_id: Option<String>,
+    /// The instant this membership's own member last marked the channel as READ
+    /// (`UpdateChannelReadMarker`), and `None` while it has marked none.
+    ///
+    /// Held ON the membership, like its preferences, because the marker is a fact about one
+    /// member's view of one channel: removing the member (left, or banned out) drops it with
+    /// the membership, and a membership created later starts unmarked. Epoch milliseconds,
+    /// the way every instant this store keeps is held ([`date_time`] converts it for the
+    /// wire).
+    pub read_marker_millis: Option<i64>,
 }
 
 /// One member banned from a channel by `CreateChannelBan`.
@@ -1518,6 +1527,9 @@ impl ChannelRecord {
                 // The sub-channel the channel's own configuration placed this member in,
                 // and `None` on a channel that has no sub-channels.
                 sub_channel_id,
+                // A new membership has marked the channel read no time at all until its own
+                // member does (`UpdateChannelReadMarker`).
+                read_marker_millis: None,
             });
         }
         Ok(self
@@ -1593,6 +1605,22 @@ impl ChannelRecord {
             return Some(BANNED_MESSAGE);
         }
         (!self.readable_by(caller)).then_some(INSUFFICIENT_ACCESS_MESSAGE)
+    }
+
+    /// The `Message` a write of `caller`'s OWN membership of this channel is refused with,
+    /// or `None` when the caller holds one to write.
+    ///
+    /// A fact kept on a membership exists only where the membership does, so a caller BANNED
+    /// from the channel — out of it altogether, whatever the channel's privacy — and one
+    /// that does not belong to the channel at all are the two ways such a write has nothing
+    /// of its own to change. Both are the modelled `ForbiddenException` (HTTP 403, `Code`
+    /// `Forbidden`), each worded the way this service words that refusal
+    /// ([`Self::read_refusal`] words the reporting side of the same two reasons).
+    pub fn own_membership_refusal(&self, caller: &str) -> Option<&'static str> {
+        if self.is_banned(caller) {
+            return Some(BANNED_MESSAGE);
+        }
+        (!self.is_member(caller)).then_some(INSUFFICIENT_ACCESS_MESSAGE)
     }
 
     /// Drop `member_arn`'s membership, answering whether this channel held one.
@@ -1770,6 +1798,17 @@ impl ChannelMembershipRecord {
         }
     }
 
+    /// Record `now` as the instant this membership's member last read the channel — what
+    /// `UpdateChannelReadMarker` writes.
+    ///
+    /// The marker REPLACES whatever instant it held, so marking the channel read again
+    /// moves it and every reader of the membership reports the LAST mark. The membership's
+    /// own `LastUpdatedTimestamp` is untouched: it tracks changes to the membership itself
+    /// (its type, its preferences), and the marker is a separate sub-resource of it.
+    pub fn mark_read(&mut self, now: i64) {
+        self.read_marker_millis = Some(now);
+    }
+
     /// The modelled `ChannelMembershipForAppInstanceUserSummary`: `channel` as
     /// `ListChannels` summarises it, beside the membership this record holds on it.
     ///
@@ -1779,8 +1818,9 @@ impl ChannelMembershipRecord {
     /// carries.
     ///
     /// `ReadMarkerTimestamp` is the instant the identity last marked the channel as read,
-    /// which only `UpdateChannelReadMarker` sets; nothing in the store holds one, so the
-    /// optional member carries none rather than an invented instant. `SubChannelId` is the
+    /// which only `UpdateChannelReadMarker` sets ([`Self::mark_read`]), and the member
+    /// carries none while the identity has marked the channel read no time at all, rather
+    /// than an invented instant. `SubChannelId` is the
     /// sub-channel the membership was placed in, which only an ELASTIC channel's
     /// memberships have ([`ChannelRecord::assign_sub_channel`]) — the same value
     /// `DescribeChannelMembership` reports for it.
@@ -1792,7 +1832,7 @@ impl ChannelMembershipRecord {
             channel_summary: Some(channel.to_summary()),
             app_instance_user_membership_summary: Some(AppInstanceUserMembershipSummary {
                 r#type: Some(self.r#type.clone()),
-                read_marker_timestamp: None,
+                read_marker_timestamp: self.read_marker_millis.map(date_time),
                 sub_channel_id: self.sub_channel_id.clone(),
             }),
         }

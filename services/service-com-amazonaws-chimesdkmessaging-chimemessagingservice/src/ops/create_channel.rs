@@ -362,6 +362,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // An ELASTIC channel's memberships belong to its sub-channels, so each of
             // these is placed in one below, once the channel record exists to place it in.
             sub_channel_id: None,
+            // A new membership has marked the channel read no time at all until its own
+            // member does (`UpdateChannelReadMarker`).
+            read_marker_millis: None,
         }];
         let mut moderators = vec![crate::state::ChannelModeratorRecord {
             moderator_arn: input.chime_bearer.clone(),
@@ -392,6 +395,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 preferences: None,
                 // Placed in a sub-channel below, beside every other starting membership.
                 sub_channel_id: None,
+                // Unmarked until this member itself marks the channel read.
+                read_marker_millis: None,
             });
         }
         for moderator_arn in input.moderator_arns.into_iter().flatten() {

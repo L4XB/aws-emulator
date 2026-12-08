@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateChannelReadMarker
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateChannelReadMarker`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateChannelReadMarker::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The instant the calling identity last read a channel, kept on the identity's OWN
+//! membership of it: the write moves the marker that membership carries, and
+//! `DescribeChannelMembershipForAppInstanceUser` and
+//! `ListChannelMembershipsForAppInstanceUser` report it as `ReadMarkerTimestamp`
+//! ([`crate::state::ChannelMembershipRecord::mark_read`]).
+//!
+//! A caller with no membership of the channel — one that never joined it, one whose
+//! membership was removed, and one BANNED out of it — has no marker of its own to move, so
+//! the write is refused with the modelled `ForbiddenException` rather than storing a marker
+//! no reader could report.
 //!
 //! ## Shape of an operation
 //!
@@ -157,20 +159,83 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateChannelReadMarker` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateChannelReadMarkerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateChannelReadMarker"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateChannelReadMarkerErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some("the channel store is unavailable".to_string()),
+            })
+        })?;
+
+        let now = crate::state::now_millis();
+        // Every ARN this request carries must name the KIND of resource its member
+        // addresses, before any channel is resolved: the `ChimeArn` pattern says only that a
+        // value is an ARN, so an ARN that names no channel, and an `x-amz-chime-bearer` that
+        // names no app instance identity, are refused on the INPUT rather than decided as
+        // access to a resource they never named.
+        if let Some(refusal) = crate::state::input_arn_refusal(&[
+            crate::state::ArnMember::Channel(&input.channel_arn),
+            crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
+        ]) {
+            return Err(input_arn_refused(refusal));
+        }
+
+        let mut store = state.lock();
+        let channel = store
+            .resolve_channel_mut(&input.channel_arn)
+            .map_err(forbidden)?;
+        // The marker this call moves is the CALLER's own — the request names no other
+        // identity — so a caller that holds no membership of the channel, or is banned out
+        // of it, has nothing here to write.
+        if let Some(refusal) = channel.own_membership_refusal(&input.chime_bearer) {
+            return Err(forbidden(refusal));
+        }
+
+        let channel_arn = channel.arn.clone();
+        let membership = channel
+            .membership_mut(&input.chime_bearer)
+            .ok_or_else(|| forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE))?;
+        // The marker is the instant of THIS call, replacing whatever instant the membership
+        // carried, so a later read reports the last time the caller marked the channel read.
+        membership.mark_read(now);
+
+        Ok(UpdateChannelReadMarkerOutput {
+            channel_arn: Some(channel_arn),
+        })
     }
+}
+
+/// Refuse the caller with the modelled 403 and the sentence the refusal owes: a channel this
+/// service cannot resolve names a scope the caller cannot reach, and a caller with no
+/// membership of the channel has no read marker of its own on it.
+fn forbidden(message: &str) -> UpdateChannelReadMarkerError {
+    UpdateChannelReadMarkerErrorModeled::ForbiddenException(ForbiddenException {
+        code: Some("Forbidden".to_string()),
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(refusal: crate::state::InputArnRefusal) -> UpdateChannelReadMarkerError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => {
+            UpdateChannelReadMarkerErrorModeled::BadRequestException(BadRequestException {
+                code: Some("BadRequest".to_string()),
+                message: Some(message.to_string()),
+            })
+        }
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            UpdateChannelReadMarkerErrorModeled::UnauthorizedClientException(
+                UnauthorizedClientException {
+                    code: Some("Unauthorized".to_string()),
+                    message: Some(message.to_string()),
+                },
+            )
+        }
+    }
+    .into()
 }

@@ -15,12 +15,11 @@
 //! calling Region resolves to nothing with the not-found error this service models
 //! (`ResourceNotFoundException`, HTTP 404,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and the sentence it carries
-//! is the one that ROUTE's own recorded answer gives it: the INFRASTRUCTURE configuration's read
-//! quotes the ARN and names no kind, "The resource ARN '<arn>' was not found.", while the
-//! DISTRIBUTION configuration's read names the kind its ARN identifies, "The following required
-//! resource '<Kind>' cannot be found: '<arn>'." — the sentence every other route of this service
-//! carries too, for a resource some request REQUIRED a reference to, which the boundary test
-//! pins.
+//! is the one that ROUTE's own recorded answer gives it: either configuration's read quotes the
+//! ARN and names no kind, "The resource ARN '<arn>' was not found.", where every other route of
+//! this service names the kind its ARN identifies, "The following required resource '<Kind>'
+//! cannot be found: '<arn>'." — the sentence a resource some request REQUIRED a reference to is
+//! reported in, which the boundary test pins.
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names, the
 //! form of the configuration name it carries (one character, hyphens, underscores and digits, a
@@ -234,9 +233,8 @@ struct Family {
 
 impl Family {
     /// The whole sentence this family's own READ has to carry for `arn`: the one recorded for
-    /// THAT route — the kind-naming sentence for the distribution configuration, as every other
-    /// route of that family carries, and the ARN quoted by itself for the infrastructure
-    /// configuration.
+    /// THAT route — the ARN quoted by itself for either configuration family, against the
+    /// kind-naming sentence every route that mutates one or only referenced one carries.
     fn read_sentence(self, arn: &str) -> String {
         match self.read_kind {
             Some(kind) => kind_sentence(kind, arn),
@@ -254,7 +252,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    read_kind: Some("DistributionConfiguration"),
+    read_kind: None,
 };
 
 /// The infrastructure configuration, as the model addresses it.
@@ -435,8 +433,7 @@ async fn a_configuration_read_reports_an_unresolvable_arn_in_its_routes_sentence
 /// RULE's boundary: the kind-naming sentence reports a resource some request REQUIRED a reference
 /// to — a mutation of a configuration, a tagging write on one, or a create that had to resolve
 /// one — and the reads of the versioned families keep it too, so the ARN-only sentence belongs to
-/// the INFRASTRUCTURE configuration's own read rather than to every call that mentions a
-/// configuration.
+/// a configuration's own READ rather than to every call that mentions a configuration.
 #[tokio::test]
 async fn a_required_reference_that_resolves_to_nothing_names_its_kind() {
     let router = emulator();

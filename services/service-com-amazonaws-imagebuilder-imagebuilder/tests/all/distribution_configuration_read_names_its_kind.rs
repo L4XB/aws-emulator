@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end HTTP tests for the not-found sentence a DISTRIBUTION configuration's own READ
-//! carries, beside the sentence its sibling INFRASTRUCTURE configuration's read carries.
+//! End-to-end HTTP tests for the routes of the DISTRIBUTION configuration family that report a
+//! configuration they could not resolve by NAMING ITS KIND — every route of the family except
+//! its own read, whose ARN-only sentence the sibling suite
+//! `distribution_configuration_read_quotes_its_arn` pins.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
@@ -11,23 +13,28 @@
 //! models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404;
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")` gives the shape and no
 //! message text), and WHICH sentence that refusal carries follows the ROUTE that looked the
-//! resource up, not the shape of the request: every route of the DISTRIBUTION configuration
-//! family — its read among them — names the kind its ARN identifies, "The following required
-//! resource '<Kind>' cannot be found: '<arn>'.", while the two routes recorded quoting the ARN
-//! by itself, "The resource ARN '<arn>' was not found.", are the sibling INFRASTRUCTURE
-//! configuration's own read and delete.
+//! resource up, not the shape of the request nor the kind of resource: a route that MUTATES a
+//! resource, writes its tags, or resolves a reference another resource's request carried
+//! reports it as the required resource it is, naming the kind its ARN identifies — "The
+//! following required resource '<Kind>' cannot be found: '<arn>'." — while a CONFIGURATION's
+//! own read quotes the ARN it was asked for by itself, "The resource ARN '<arn>' was not
+//! found.", which the contrast test pins on the same ARNs.
 //!
-//! The rows span what the rule generalises over: why the ARN resolves to nothing (nothing ever
-//! created it, it was created and deleted, it was created and then updated and deleted, its name
-//! only resembles a stored one, it is a stored configuration reached through another Region's
-//! endpoint), the form of the configuration name the modelled pattern admits, and the account
-//! field of the ARN (`DistributionConfigurationArn` admits a 12-digit account or the literal
-//! `aws`, `smithy_query(query="shape",shape="DistributionConfigurationArn")`).
+//! The rows span what the rule generalises over: which route of the family performs the lookup,
+//! why the ARN resolves to nothing (nothing ever created it, it was created and deleted, it is
+//! a stored configuration reached through another Region's endpoint), the form of the
+//! configuration name the modelled pattern admits, and the account field of the ARN
+//! (`DistributionConfigurationArn` admits a 12-digit account or the literal `aws`,
+//! `smithy_query(query="shape",shape="DistributionConfigurationArn")`).
 
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
+
+// The ARN a tagging route takes in its URI path travels percent-encoded, through the one helper
+// this suite's siblings already share for it.
+use crate::untag_resource::encode_label;
 
 /// The Region a call is signed for unless a row says otherwise.
 const REGION: &str = "us-west-2";
@@ -39,8 +46,9 @@ const OTHER_REGION: &str = "eu-west-1";
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The sentence a resource of this service is reported missing in, naming the kind its ARN
-/// identifies. Spelled out here rather than taken from the crate, so a reworded refusal fails.
+/// The sentence a route that mutates a resource or resolves a reference to one carries, naming
+/// the kind its ARN identifies. Spelled out here rather than taken from the crate, so a
+/// reworded refusal fails.
 fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
@@ -137,14 +145,9 @@ fn error_code(case: &str, body: &Value) -> String {
         .to_string()
 }
 
-/// `GET /GetDistributionConfiguration` for `arn`, in `region`.
+/// `GET /GetDistributionConfiguration` for `arn`.
 fn distribution_read(arn: &str) -> String {
     format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}")
-}
-
-/// `GET /GetInfrastructureConfiguration` for `arn`, in `region`.
-fn infrastructure_read(arn: &str) -> String {
-    format!("/GetInfrastructureConfiguration?infrastructureConfigurationArn={arn}")
 }
 
 /// The ARN a distribution configuration named `name` carries in `region` under `account`.
@@ -181,16 +184,18 @@ async fn create_distribution(router: &MultiServiceRouter, region: &str, name: &s
     text(&case, &answer, "distributionConfigurationArn")
 }
 
-/// Assert the read of `arn` in `region` is refused as the modelled not-found error carrying
-/// `expected`.
-async fn assert_read_reports(
+/// Assert one call is refused as the modelled not-found error carrying `expected`, and answer
+/// the message it carried.
+async fn assert_reports_missing(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,
+    method: &str,
     uri: &str,
+    body: Option<&Value>,
     expected: &str,
-) {
-    let (status, answer) = call_in(router, region, "GET", uri, None).await;
+) -> String {
+    let (status, answer) = call_in(router, region, method, uri, body).await;
     assert_eq!(
         status, 404,
         "case {case:?}: expected HTTP 404, got {status} with {answer}"
@@ -205,71 +210,73 @@ async fn assert_read_reports(
         actual, expected,
         "case {case:?}: expected the message {expected:?}, got {actual:?}"
     );
+    actual
 }
 
-/// RULE: the distribution configuration's own read names the kind the ARN it could not resolve
-/// identifies, whatever the reason the ARN resolves to nothing and whatever form the ARN takes.
+/// Every route of the distribution-configuration family that reports a configuration it could
+/// not resolve by naming its kind, as (the route's name, method, target, body) for one ARN.
+fn kind_naming_routes(arn: &str) -> Vec<(String, &'static str, String, Option<Value>)> {
+    let name = arn.rsplit('/').next().unwrap_or(arn);
+    vec![
+        (
+            "UpdateDistributionConfiguration".to_string(),
+            "PUT",
+            "/UpdateDistributionConfiguration".to_string(),
+            Some(json!({
+                "distributionConfigurationArn": arn,
+                "clientToken": format!("update-{name}"),
+                "distributions": [entry(REGION)],
+            })),
+        ),
+        (
+            "DeleteDistributionConfiguration".to_string(),
+            "DELETE",
+            format!("/DeleteDistributionConfiguration?distributionConfigurationArn={arn}"),
+            None,
+        ),
+        (
+            "TagResource".to_string(),
+            "POST",
+            format!("/tags/{}", encode_label(arn)),
+            Some(json!({ "tags": { "owner": "platform" } })),
+        ),
+        (
+            "UntagResource".to_string(),
+            "DELETE",
+            format!("/tags/{}?tagKeys=owner", encode_label(arn)),
+            None,
+        ),
+    ]
+}
+
+/// RULE: every route of the distribution-configuration family that mutates a configuration or
+/// writes its tags names the kind of an ARN it cannot resolve, whatever the reason the ARN
+/// resolves to nothing and whatever form the ARN takes.
 #[tokio::test]
-async fn a_distribution_configuration_read_names_the_kind_it_could_not_resolve() {
+async fn a_distribution_configuration_mutation_names_the_kind_it_could_not_resolve() {
     let router = emulator();
 
-    // One stored configuration per name form the modelled pattern admits, each read back, so
-    // every row below reports what is absent rather than a store this suite broke.
-    let mut stored = Vec::new();
-    for name in ["kept-one", "kept_two_2", "k33"] {
-        let arn = create_distribution(&router, REGION, name).await;
-        let case = format!("the configuration {name} read back after its create");
-        let (status, read) = call_in(&router, REGION, "GET", &distribution_read(&arn), None).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200, got {status} with {read}"
-        );
-        stored.push(arn);
-    }
-
-    // One configuration that WAS stored and then deleted, and one that was updated before its
-    // delete, so two rows read an ARN that resolved a moment earlier.
+    // One configuration that WAS stored and then deleted, so a row names an ARN that resolved a
+    // moment earlier, and one left standing, so a row can reach a stored configuration through
+    // another Region's endpoint.
     let deleted = create_distribution(&router, REGION, "stored-then-deleted").await;
-    let updated_then_deleted = create_distribution(&router, REGION, "updated-then-deleted").await;
-    let (status, updated) = call_in(
+    let (status, cleared) = call_in(
         &router,
         REGION,
-        "PUT",
-        "/UpdateDistributionConfiguration",
-        Some(&json!({
-            "distributionConfigurationArn": updated_then_deleted,
-            "clientToken": "update-before-the-delete",
-            "distributions": [entry(REGION), entry(OTHER_REGION)],
-        })),
+        "DELETE",
+        &format!("/DeleteDistributionConfiguration?distributionConfigurationArn={deleted}"),
+        None,
     )
     .await;
     assert_eq!(
         status, 200,
-        "case \"the update before the delete\": expected HTTP 200, got {status} with {updated}"
+        "case \"the delete that clears it\": expected HTTP 200, got {status} with {cleared}"
     );
-    for arn in [&deleted, &updated_then_deleted] {
-        let (status, cleared) = call_in(
-            &router,
-            REGION,
-            "DELETE",
-            &format!("/DeleteDistributionConfiguration?distributionConfigurationArn={arn}"),
-            None,
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case \"the delete of {arn}\": expected HTTP 200, got {status} with {cleared}"
-        );
-    }
+    let standing = create_distribution(&router, REGION, "kept-one").await;
 
-    // (row, the Region the read is signed for, the ARN it names)
+    // (row, the Region the calls are signed for, the ARN they name)
     let rows: Vec<(&str, &str, String)> = vec![
         ("a configuration that was deleted", REGION, deleted),
-        (
-            "a configuration that was updated and then deleted",
-            REGION,
-            updated_then_deleted,
-        ),
         (
             "a hyphenated name nothing created",
             REGION,
@@ -286,140 +293,101 @@ async fn a_distribution_configuration_read_names_the_kind_it_could_not_resolve()
             distribution_arn(REGION, ACCOUNT, "k"),
         ),
         (
-            "a name that only resembles a stored one",
-            REGION,
-            distribution_arn(REGION, ACCOUNT, "kept-one-2"),
-        ),
-        (
             "the account field's service-owned alternative",
             REGION,
             distribution_arn(REGION, "aws", "absent-service-owned"),
         ),
         (
-            "a name of another Region nothing created",
-            REGION,
-            distribution_arn(OTHER_REGION, ACCOUNT, "k33"),
-        ),
-        (
-            "a stored configuration read through another Region's endpoint",
+            "a stored configuration reached through another Region's endpoint",
             OTHER_REGION,
-            stored[1].clone(),
+            standing.clone(),
         ),
     ];
 
     for (row, region, arn) in &rows {
-        assert_read_reports(
-            &router,
-            row,
-            region,
-            &distribution_read(arn),
-            &kind_sentence("DistributionConfiguration", arn),
-        )
-        .await;
+        let expected = kind_sentence("DistributionConfiguration", arn);
+        for (operation, method, uri, body) in kind_naming_routes(arn) {
+            let case = format!("{operation} on {row}");
+            let message = assert_reports_missing(
+                &router,
+                &case,
+                region,
+                method,
+                &uri,
+                body.as_ref(),
+                &expected,
+            )
+            .await;
+
+            // Two rows differ in the ARN alone, so their sentences differ in the ARN alone:
+            // strip the ARN out and what is left is one and the same fixed text.
+            let skeleton = message.replace(arn.as_str(), "<arn>");
+            let fixed = kind_sentence("DistributionConfiguration", "<arn>");
+            assert_eq!(
+                skeleton, fixed,
+                "case {case:?}: expected the fixed text {fixed:?}, got {skeleton:?}"
+            );
+        }
     }
 
-    // A read writes nothing: the same absent ARN read again answers the same sentence, and the
-    // configurations the rows did not name still answer.
-    let repeated = distribution_arn(REGION, ACCOUNT, "absent-configuration");
-    assert_read_reports(
-        &router,
-        "the same absent ARN read twice",
-        REGION,
-        &distribution_read(&repeated),
-        &kind_sentence("DistributionConfiguration", &repeated),
-    )
-    .await;
-    for arn in &stored[1..] {
-        let case = format!("the configuration {arn} left standing");
-        let (status, read) = call_in(&router, REGION, "GET", &distribution_read(arn), None).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200, got {status} with {read}"
-        );
-    }
+    // None of the refusals above touched the configuration left standing.
+    let case = "the configuration left standing";
+    let (status, read) = call_in(&router, REGION, "GET", &distribution_read(&standing), None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200, got {status} with {read}"
+    );
 }
 
-/// RULE's boundary: the sentence follows the ROUTE, so the sibling INFRASTRUCTURE
-/// configuration's own read quotes the ARN alone for the very same classes of miss, while a
-/// request that REQUIRED that configuration names its kind.
+/// RULE's boundary: the sentence follows the ROUTE, so the very same ARNs the mutating routes
+/// report with their kind named are reported by the family's own READ with the ARN alone.
 #[tokio::test]
-async fn the_infrastructure_configuration_read_also_quotes_the_arn_alone() {
+async fn the_distribution_configuration_read_quotes_the_same_arn_alone() {
     let router = emulator();
 
-    // One stored configuration, read back, so the rows report what is absent.
-    let case = "create the infrastructure configuration kept-one";
-    let (status, created) = call_in(
+    let deleted = create_distribution(&router, REGION, "read-then-deleted").await;
+    let (status, cleared) = call_in(
         &router,
         REGION,
-        "PUT",
-        "/CreateInfrastructureConfiguration",
-        Some(&json!({
-            "name": "kept-one",
-            "clientToken": "infra-kept-one",
-            "instanceProfileName": "EC2InstanceProfileForImageBuilder",
-        })),
+        "DELETE",
+        &format!("/DeleteDistributionConfiguration?distributionConfigurationArn={deleted}"),
+        None,
     )
     .await;
     assert_eq!(
         status, 200,
-        "case {case:?}: expected HTTP 200, got {status} with {created}"
+        "case \"the delete that clears it\": expected HTTP 200, got {status} with {cleared}"
     );
-    let stored = text(case, &created, "infrastructureConfigurationArn");
 
-    let absent = |name: &str| {
-        format!("arn:aws:imagebuilder:{REGION}:{ACCOUNT}:infrastructure-configuration/{name}")
-    };
-    // (row, the Region the read is signed for, the ARN it names)
-    let rows: Vec<(&str, &str, String)> = vec![
-        ("a name nothing created", REGION, absent("absent-infra")),
+    // (row, the ARN the read names)
+    let rows: Vec<(&str, String)> = vec![
+        ("a configuration that was deleted", deleted),
         (
-            "a name that only resembles a stored one",
-            REGION,
-            absent("kept-one-2"),
+            "a name nothing created",
+            distribution_arn(REGION, ACCOUNT, "absent-for-the-read"),
         ),
         (
-            "a stored configuration read through another Region's endpoint",
-            OTHER_REGION,
-            stored.clone(),
+            "the account field's service-owned alternative",
+            distribution_arn(REGION, "aws", "absent-service-owned"),
         ),
     ];
 
-    for (row, region, arn) in &rows {
-        assert_read_reports(
+    for (row, arn) in &rows {
+        let read_message = assert_reports_missing(
             &router,
             row,
-            region,
-            &infrastructure_read(arn),
+            REGION,
+            "GET",
+            &distribution_read(arn),
+            None,
             &arn_sentence(arn),
         )
         .await;
+        let kind_naming = kind_sentence("DistributionConfiguration", arn);
+        assert_ne!(
+            read_message, kind_naming,
+            "case {row:?}: expected the read's own sentence, got the kind-naming one \
+             {kind_naming:?}"
+        );
     }
-
-    // And the same absent infrastructure ARN, reached as a resource another request REQUIRED,
-    // names the kind — so the ARN-only sentence belongs to that family's own routes rather than
-    // to every call that mentions one.
-    let referenced = absent("absent-infra");
-    let (status, refused) = call_in(
-        &router,
-        REGION,
-        "PUT",
-        "/UpdateInfrastructureConfiguration",
-        Some(&json!({
-            "infrastructureConfigurationArn": referenced,
-            "clientToken": "update-absent-infra",
-            "instanceProfileName": "EC2InstanceProfileForImageBuilder",
-        })),
-    )
-    .await;
-    let case = "an update of an infrastructure configuration nothing created";
-    assert_eq!(
-        status, 404,
-        "case {case:?}: expected HTTP 404, got {status} with {refused}"
-    );
-    let actual = text(case, &refused, "message");
-    let expected = kind_sentence("InfrastructureConfiguration", &referenced);
-    assert_eq!(
-        actual, expected,
-        "case {case:?}: expected the message {expected:?}, got {actual:?}"
-    );
 }

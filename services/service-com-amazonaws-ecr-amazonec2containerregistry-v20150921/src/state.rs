@@ -2326,14 +2326,12 @@ impl Repo {
     /// `published_authority` — the authority this emulator publishes this repository's own
     /// REGISTRY at ([`registry_socket::published_registry_authority`]) — and this record's
     /// name: a container client splits the value on the first `/`, DIALS what is ahead of that
-    /// `/` as the registry and asks it for the repository the path names, so the authority
-    /// carries that registry's documented labels — the owning account, the fixed `dkr` and
-    /// `ecr` labels and the Region — over the zone and port of an address this emulator answers
-    /// that registry at, and the path is exactly the repository's own name (see
-    /// [`registry_address`](crate::state::registry_address)). The zone AWS serves its own
-    /// registries in is never published, since it resolves at genuine Amazon ECR rather than
-    /// anywhere near this process. Each registry is published under a name of its OWN, so the
-    /// authority a client splits off says which registry holds the repository, and this
+    /// `/` as the registry and asks it for the repository the path names, so the authority is an
+    /// ADDRESS this emulator answers that registry at and the path is exactly the repository's
+    /// own name (see [`registry_address`](crate::state::registry_address)). No DNS-shaped
+    /// registry name is published: a client out of this process resolves none, so such a value
+    /// would be an address nobody reaches. Each registry answers at an address of its OWN, so the
+    /// authority a client splits off serves the registry that holds the repository and this
     /// registry's `/v2` plane answers a request that arrives there for that very registry
     /// ([`dialled_registry_region`],
     /// [`ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`]).
@@ -3079,8 +3077,8 @@ pub struct ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// Region, so the Region identifies one. An entry is added the first time a registry has an
     /// authority to publish and never replaced, so a URI a client is holding keeps naming the
     /// registry that serves it; dropping the store closes those ports. A Region absent from here
-    /// has no socket of its own yet, and its labels are written over the endpoint the caller
-    /// reached this emulator on instead
+    /// has no socket of its own yet, and a repository of it is published on the endpoint the
+    /// caller reached this emulator on instead
     /// ([`registry_socket::published_registry_authority`]).
     pub registry_sockets: BTreeMap<String, registry_socket::RegistrySocket>,
 }
@@ -3104,11 +3102,11 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// no one registry — the emulator's own front door, which answers for every registry this
     /// emulator holds.
     ///
-    /// Either way of writing one registry's address is read: the NAME that registry is
-    /// PUBLISHED under ([`registry_socket::published_registry_authority`]), which a client
-    /// holding a repository's URI dials, and the `host:port` of the socket serving that name,
-    /// which a client that resolves no name at all dials. A request that arrived at either
-    /// addresses that registry, exactly as a request addressed to
+    /// Either way of writing one registry's address is read: the authority repositories of that
+    /// registry are PUBLISHED at ([`registry_socket::published_registry_authority`]), which a
+    /// client holding a repository's URI dials, the `host:port` of the socket serving it, and
+    /// that registry's own documented name, which a client that resolves it writes. A request
+    /// that arrived at any of them addresses that registry, exactly as a request addressed to
     /// `<account>.dkr.ecr.<region>.<zone>` addresses the registry that name names
     /// ([`dialled_registry_region`]). The comparison is case-insensitive, as a host is.
     pub fn region_served_at(&self, authority: &str) -> Option<String> {
@@ -3118,6 +3116,7 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
             .find(|(_region, socket)| {
                 socket.address().eq_ignore_ascii_case(addressed)
                     || socket.published().eq_ignore_ascii_case(addressed)
+                    || socket.name().eq_ignore_ascii_case(addressed)
             })
             .map(|(region, _socket)| region.clone())
     }

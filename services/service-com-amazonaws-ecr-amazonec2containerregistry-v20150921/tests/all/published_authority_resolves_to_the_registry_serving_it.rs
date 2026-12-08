@@ -4,15 +4,15 @@
 //! authority it splits off, reach the registry holding the repository at it, and read which
 //! registry that is off the response that carried it.
 //!
-//! The rule under test: **the authority of `Repository$repositoryUri` is the DNS NAME of the
-//! registry that HOLDS the repository — the owning account's registry id, the fixed labels `dkr`
-//! and `ecr`, the Region and that Region's partition DNS suffix — the path behind the first `/`
+//! The rule under test: **the authority of `Repository$repositoryUri` is the ADDRESS this
+//! emulator answers the registry that HOLDS the repository at — the socket serving that one
+//! registry — the path behind the first `/`
 //! is exactly the repository's name, and WHICH registry holds
 //! it is reported beside the value too (`Repository$registryId`, and the Region
 //! `Repository$repositoryArn` names).** Both halves are what the member is for:
 //! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
-//! image `push` and `pull` operations", so a client splits the value on the first `/`, RESOLVES
-//! what is ahead of it and opens a connection to it — a value it cannot reach is a value it
+//! image `push` and `pull` operations", so a client splits the value on the first `/` and opens
+//! a connection to what is ahead of it — a value it cannot reach is a value it
 //! cannot push to — while everything that derives a container-image reference, a
 //! repository-policy condition or a cross-account decision from the response reads the account
 //! and the Region off the members that carry them.
@@ -27,8 +27,10 @@
 //!
 //! `AuthorizationData$proxyEndpoint` is where the registry URL's layout is written down — "The
 //! Amazon ECR registry URL format is `https://aws_account_id.dkr.ecr.region.amazonaws.com`" —
-//! which is the layout these rows hold the published authority to. That the name is also an
-//! address this emulator ANSWERS AT is what the rows check by OPENING A CONNECTION to the
+//! which is the name AWS serves a registry under and the one this registry still READS a
+//! reference written on (`crate::published_authority_names_its_registry_by_its_labels`), while
+//! what is PUBLISHED is an address this emulator ANSWERS AT. That is what the rows check by
+//! OPENING A CONNECTION to the
 //! published value: the connection is resolved through the register the owning service recorded
 //! the plane in, the way a client running inside this emulator reaches an address the control
 //! plane handed it, so nothing here asks the machine's own resolver and nothing leaves this

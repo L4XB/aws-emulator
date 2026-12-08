@@ -5,10 +5,10 @@
 //!
 //! The rule under test: **an address this service publishes for a client to use —
 //! `Repository$repositoryUri`, "The URI for the repository. You can use this URI for container
-//! image `push` and `pull` operations" — is an authority this emulator ANSWERS at: that
-//! repository's own registry's DNS name — its documented labels over its Region's partition DNS
-//! suffix — with the repository's name as the path.** A client splits the value on
-//! the first `/`, resolves the authority, dials it and asks that registry for the path, so a
+//! image `push` and `pull` operations" — is an authority this emulator ANSWERS at: the
+//! `host:port` of the socket serving that repository's own registry, with the repository's name
+//! as the path.** A client splits the value on
+//! the first `/`, dials the authority and asks that registry for the path, so a
 //! value whose authority nothing answers at is a successful call that
 //! hands back an unusable address.
 //!

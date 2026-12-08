@@ -514,13 +514,11 @@ async fn a_builds_pushed_image_walks_the_build_phases_and_then_runs_on_ecs() {
             .unwrap_or_else(|| panic!("case {suite:?}: {uri:?} names no repository path"));
         assert!(
             !authority.is_empty()
-                && authority.to_ascii_lowercase().contains(".dkr.ecr.")
                 && !authority.to_ascii_lowercase().ends_with(".amazonaws.com")
                 && uri.ends_with(&format!("/{repository}")),
-            "case {suite:?}: a push and a pull READ and DIAL the published URI, so it carries \
-             the labels of the registry holding the repository over an address this emulator \
-             answers registry requests at and the repository itself, and never a host AWS \
-             serves, which resolves nowhere near this process, got {uri:?}"
+            "case {suite:?}: a push and a pull DIAL the published URI, so it is an address this \
+             emulator answers registry requests at followed by the repository itself, and never \
+             a host AWS serves, which resolves nowhere near this process, got {uri:?}"
         );
         uris.insert(repository, uri);
     }

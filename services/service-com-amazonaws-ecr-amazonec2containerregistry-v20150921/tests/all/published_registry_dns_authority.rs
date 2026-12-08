@@ -1,49 +1,52 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The registry authority every `Repository` is published under, read across the REGIONS — and
+//! The registry ADDRESS every `Repository` is published at, read across the REGIONS — and
 //! so the partitions — a registry can live in.
 //!
-//! The rule under test: **`Repository$repositoryUri` carries the documented labels of the
-//! registry that HOLDS the repository — the owning account's 12-digit registry id, the two fixed
-//! labels `dkr` and `ecr` and the registry's Region — over the zone and the port of an address
-//! this emulator answers that registry at, followed by `/` and the repository's own name as its
-//! only path component.** The member says what the value is for:
+//! The rule under test: **`Repository$repositoryUri` is an ADDRESS this emulator answers the
+//! registry that HOLDS the repository at — the `host:port` of the socket serving that one
+//! registry — followed by `/` and the repository's own name as its only path component.** The
+//! member says what the value is for:
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
 //! ```
 //!
 //! "The URI for the repository. You can use this URI for container image `push` and `pull`
-//! operations" — so a consumer splits the value on the first `/`, READS off the labels ahead of
-//! that `/` which account's and which Region's registry holds the repository, and resolves and
-//! dials what follows them. A walk that joins a container image to its repository and decides,
-//! from the repository's own published URI, that it lives in the caller's account and Region
-//! reads exactly those labels; the layout is the one the registry URL format
-//! `AuthorizationData$proxyEndpoint` writes down
-//! (`https://aws_account_id.dkr.ecr.region.amazonaws.com`), with the zone and the port of THIS
-//! process in place of the zone AWS serves its own registries in — a name there resolves at
-//! genuine Amazon ECR, so announcing one would send the next push out of the emulated
-//! environment carrying the credential its `docker login` was issued with.
+//! operations" — so a consumer splits the value on the first `/`, DIALS what is ahead of that
+//! `/` and asks it for the repository the path names. The authority is therefore one a client
+//! can open a connection to as it stands, and each Region's registry answers at a socket of its
+//! own, so the address a value carries is the address of the registry holding that repository.
+//! The registry host AWS publishes
+//! (`https://aws_account_id.dkr.ecr.region.amazonaws.com`, the layout
+//! `AuthorizationData$proxyEndpoint` writes down) is published for nobody: a name there resolves
+//! at genuine Amazon ECR, so announcing one would send the next push out of the emulated
+//! environment carrying the credential its `docker login` was issued with, and that same layout
+//! written over any other zone resolves nowhere at all.
+//!
+//! WHICH registry holds the repository travels beside the address, in the members modelled for
+//! it — `Repository$registryId` is the owning account and `Repository$repositoryArn` names the
+//! Region — both asserted on every row here.
 //!
 //! What this suite adds to its siblings — which read the member off every response shape
 //! (`crate::repository_uri_on_every_repository_shaped_response`), against the authority the
 //! engine recorded (`crate::repository_uri_registry_layout`) and on a connection opened to it
-//! (`crate::published_repository_address_is_dialable`) — is the REGION LABEL as the dimension,
-//! read against the Region the row created the repository in rather than against the engine's
+//! (`crate::published_repository_address_is_dialable`) — is the REGION as the dimension, read
+//! against the Region the row created the repository in rather than against the engine's
 //! record: the rows span Regions of every partition the AWS SDK partition metadata declares,
 //! including ones no issue cited, crossed with the repository-name forms `RepositoryName`'s
 //! pattern admits.
 //!
-//! Two invariants close it: the labels do not move with the address this emulator is served at,
-//! and the authority they are written over is one this emulator ANSWERS the registry API at —
-//! asserted by opening a connection to the published value itself.
+//! Two invariants close it: the address does not move with the address this emulator is served
+//! at, and it is one this emulator ANSWERS the registry API at — asserted by opening a
+//! connection to the published value itself.
 
 use serde_json::{json, Value};
 
 use crate::wire::{
     assert_published_registry_authority, at, emulator_served_at_with_engine, emulator_with_engine,
     given_layer_in_region, ok_in_region, published_registry_authority, registry_connect_and_get,
-    registry_get, REGISTRY_ID,
+    registry_get, registry_region_served_at, REGISTRY_ID,
 };
 
 /// One registry's Region, and the partition that Region belongs to — which is what a value
@@ -122,16 +125,17 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// The labels the registry this account owns in `region` is published under: its registry id,
-/// the two fixed labels and the Region, with the trailing `.` the zone follows.
-fn registry_labels(region: &str) -> String {
-    format!("{REGISTRY_ID}.dkr.ecr.{region}.")
-}
-
-/// Assert that the `Repository` at `pointer` of `body` publishes `name` under the labels of the
-/// registry holding it in `region`, and that the identity reported beside it names the same
-/// registry. Answers the authority it was published at.
-fn assert_published(case: &str, body: &Value, pointer: &str, region: &str, name: &str) -> String {
+/// Assert that the `Repository` at `pointer` of `body` publishes `name` at an address this
+/// emulator answers the registry holding it in `region` at, and that the identity reported
+/// beside it names the same registry. Answers the authority it was published at.
+fn assert_published(
+    case: &str,
+    engine: &::std::sync::Arc<engine::InMemoryEngine>,
+    body: &Value,
+    pointer: &str,
+    region: &str,
+    name: &str,
+) -> String {
     let uri = text(case, body, &format!("{pointer}/repositoryUri"));
     let (authority, path) = uri
         .split_once('/')
@@ -141,14 +145,17 @@ fn assert_published(case: &str, body: &Value, pointer: &str, region: &str, name:
         "case {case:?}: expected the path of {uri:?} to be the repository's own name, got \
          {path:?}"
     );
-    let labels = registry_labels(region);
-    assert!(
-        authority.to_ascii_lowercase().starts_with(&labels),
-        "case {case:?}: expected the labels {labels:?} of the registry holding {name:?} ahead of \
-         the zone it is served in, got {authority:?} in {uri:?}"
-    );
-    // The zone and the port those labels are written over: an address this emulator answers at.
+    // An address this emulator answers at, and the registry it answers for there is the one
+    // holding the repository: one socket per Region, so the address is the identity a consumer
+    // resolves the reference by.
     assert_published_registry_authority(case, authority);
+    let served = registry_region_served_at(engine, authority);
+    assert_eq!(
+        served.as_deref(),
+        Some(region),
+        "case {case:?}: expected {authority:?} in {uri:?} to be the address serving the registry \
+         holding {name:?}, which is {region:?}'s, got {served:?}"
+    );
 
     // The registry that HOLDS the repository, reported beside the value off the same record:
     // the owning account, and the Region the ARN names.
@@ -214,11 +221,11 @@ async fn login_token(
     text(case, &issued, "/authorizationData/0/authorizationToken")
 }
 
-/// RULE: every operation that reports a `Repository` publishes it under the labels of the
-/// registry holding it — the account, the fixed labels and that registry's Region — with the
+/// RULE: every operation that reports a `Repository` publishes it at an address this emulator
+/// answers the registry holding it at — that Region's registry's own socket — with the
 /// repository's own name as the path.
 #[tokio::test]
-async fn every_reported_repository_carries_its_registrys_labels() {
+async fn every_reported_repository_is_published_at_its_registrys_own_address() {
     for holding in HOLDING_REGIONS {
         let (router, engine) = emulator_with_engine();
         for name in REPOSITORY_NAMES {
@@ -232,7 +239,8 @@ async fn every_reported_repository_carries_its_registrys_labels() {
                 &json!({"repositoryName": name}),
             )
             .await;
-            let published = assert_published(&case, &created, "/repository", holding.region, name);
+            let published =
+                assert_published(&case, &engine, &created, "/repository", holding.region, name);
             // One authority per registry, as the engine recorded it: no operation composes a
             // second one.
             assert_eq!(
@@ -252,7 +260,14 @@ async fn every_reported_repository_carries_its_registrys_labels() {
                 &json!({"repositoryNames": [name]}),
             )
             .await;
-            assert_published(&case, &described, "/repositories/0", holding.region, name);
+            assert_published(
+                &case,
+                &engine,
+                &described,
+                "/repositories/0",
+                holding.region,
+                name,
+            );
 
             let listed = ok_in_region(
                 &router,
@@ -274,6 +289,7 @@ async fn every_reported_repository_carries_its_registrys_labels() {
                 });
             assert_published(
                 &case,
+                &engine,
                 &listed,
                 &format!("/repositories/{index}"),
                 holding.region,
@@ -288,16 +304,16 @@ async fn every_reported_repository_carries_its_registrys_labels() {
                 &json!({"repositoryName": name}),
             )
             .await;
-            assert_published(&case, &deleted, "/repository", holding.region, name);
+            assert_published(&case, &engine, &deleted, "/repository", holding.region, name);
         }
     }
 }
 
-/// RULE: the labels are the REGISTRY's, so they do not move with the address this emulator's own
-/// API is served at — every reader is handed the account and the Region of the registry holding
-/// the repository.
+/// RULE: the address is the REGISTRY's, so it does not move with the address this emulator's own
+/// API is served at — every reader is handed the socket serving the registry that holds the
+/// repository, and the account and Region of that registry beside it.
 #[tokio::test]
-async fn the_published_labels_do_not_move_with_the_address_the_emulator_is_served_at() {
+async fn the_published_address_is_the_registrys_own_wherever_the_emulator_is_served() {
     // The bases span what the rule generalises over: a loopback socket, another port of it, an
     // IPv6 socket, and a name an operator serves the process under.
     let bases = [
@@ -310,7 +326,7 @@ async fn the_published_labels_do_not_move_with_the_address_the_emulator_is_serve
     for holding in HOLDING_REGIONS {
         for base in bases {
             let case = format!("{} ({}), served at {base}", holding.case, holding.region);
-            let (router, _engine) = emulator_served_at_with_engine(base);
+            let (router, engine) = emulator_served_at_with_engine(base);
             let created = ok_in_region(
                 &router,
                 &case,
@@ -319,18 +335,18 @@ async fn the_published_labels_do_not_move_with_the_address_the_emulator_is_serve
                 &json!({"repositoryName": name}),
             )
             .await;
-            assert_published(&case, &created, "/repository", holding.region, name);
+            assert_published(&case, &engine, &created, "/repository", holding.region, name);
         }
     }
 }
 
-/// RULE: one repository name held in several Regions is published under one authority each, every
-/// one carrying its own registry's Region label, so two same-named repositories never collapse
+/// RULE: one repository name held in several Regions is published at one address each, every
+/// one the socket of its own registry, so two same-named repositories never collapse
 /// onto one identity.
 #[tokio::test]
 async fn one_name_in_two_registries_is_published_under_two_authorities() {
     let name = "shared/by-two-registries";
-    let (router, _engine) = emulator_with_engine();
+    let (router, engine) = emulator_with_engine();
     let mut published = Vec::new();
     for holding in HOLDING_REGIONS {
         let case = format!("{} ({})", holding.case, holding.region);
@@ -342,7 +358,7 @@ async fn one_name_in_two_registries_is_published_under_two_authorities() {
             &json!({"repositoryName": name}),
         )
         .await;
-        assert_published(&case, &created, "/repository", holding.region, name);
+        assert_published(&case, &engine, &created, "/repository", holding.region, name);
         let uri = text(&case, &created, "/repository/repositoryUri");
         published.push((case, uri));
     }
@@ -378,7 +394,8 @@ async fn the_published_authority_answers_the_registry_api() {
             &json!({"repositoryName": name}),
         )
         .await;
-        let authority = assert_published(&case, &created, "/repository", holding.region, name);
+        let authority =
+            assert_published(&case, &engine, &created, "/repository", holding.region, name);
         let uri = text(&case, &created, "/repository/repositoryUri");
         let path = uri
             .split_once('/')

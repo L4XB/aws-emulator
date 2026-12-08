@@ -175,8 +175,7 @@ async fn one_credential_is_honoured_at_the_login_url_and_at_every_repository_uri
                     "case {case:?}: expected the path of {created_uri:?} to be the repository \
                      name {name:?}, got {path:?}"
                 );
-                // The authority is the DNS name of the registry holding the repository, with
-                // no port of its own.
+                // The authority is the address serving the registry holding the repository.
                 assert_published_registry_authority(&case, &authority);
 
                 // The registry that HOLDS the repository is reported BESIDE the address, off

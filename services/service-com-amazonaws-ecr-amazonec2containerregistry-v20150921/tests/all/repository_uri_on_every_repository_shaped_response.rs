@@ -4,9 +4,9 @@
 //! carry one.
 //!
 //! The rule under test: **every response that carries a `Repository` publishes
-//! `Repository$repositoryUri` as the DNS NAME of the registry holding it
-//! — that registry's own documented labels over the DNS suffix its Region's partition is served
-//! under, with no port — followed by `/` and the repository's own
+//! `Repository$repositoryUri` as an ADDRESS this emulator answers the registry holding it at
+//! — the `host:port` of the socket serving that one registry — followed by `/` and the
+//! repository's own
 //! name; the value is composed in ONE place,
 //! so the single-repository bodies, every element of a multi-repository page and the echo a
 //! delete answers with carry one and the same authority.** The member says what the value is
@@ -17,11 +17,10 @@
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
 //! ```
 //!
-//! so a container client splits it on the first `/` and reads what is ahead of it as the
-//! REGISTRY, which is why that authority has to name the registry holding the repository and be
-//! one this emulator answers at.
-//! WHICH registry holds the repository is said twice over: the authority carries that
-//! registry's own labels, and `Repository$registryId` (the owning account, `^[0-9]{12}$`) and
+//! so a container client splits it on the first `/` and OPENS A CONNECTION to what is ahead of
+//! it, which is why that authority has to be one this emulator answers at.
+//! WHICH registry holds the repository is said twice over: the authority serves that one
+//! registry, and `Repository$registryId` (the owning account, `^[0-9]{12}$`) and
 //! the Region `Repository$repositoryArn` names are reported BESIDE it, both off the stored
 //! record.
 //!

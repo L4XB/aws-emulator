@@ -3,15 +3,15 @@
 //! What a consumer RECOVERS about the registry a repository is published at, and what it can
 //! do with what it recovered.
 //!
-//! The rule under test: **the authority of `Repository$repositoryUri` NAMES the holding
-//! registry — its own documented labels over the zone and the port of the socket answering for
-//! it, never the address the emulator's own API is served at — and the identity of that
+//! The rule under test: **the authority of `Repository$repositoryUri` is the ADDRESS this
+//! emulator answers the holding registry at — the socket serving that one registry, never the
+//! address the emulator's own API is served at — and the identity of that
 //! registry is reported
 //! BESIDE it on the same response, so a read ADDRESSED to the registry so recovered reaches
 //! that same repository and is answered with that same URI.** The member states what the value
 //! is for ("The URI for the repository. You can use this URI for container image `push` and
 //! `pull` operations"), so the authority ahead of the first `/` is what a container client
-//! reads the registry off, resolves and DIALS:
+//! DIALS:
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")

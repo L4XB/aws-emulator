@@ -6,15 +6,13 @@
 //!
 //! RULE: `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //! container image `push` and `pull` operations") is read by splitting it on the first `/`: what
-//! is ahead of that `/` is the AUTHORITY the client RESOLVES and DIALS, so it carries that
-//! registry's own documented labels — the owning account's registry id, the fixed labels `dkr`
-//! and `ecr` and the Region — over the zone and the port of the socket this emulator serves that
-//! repository's own registry at, with the repository's own
+//! is ahead of that `/` is the AUTHORITY the client DIALS, so it is the `host:port` of the socket
+//! this emulator serves that repository's own registry at, with the repository's own
 //! `repositoryName` as the path. A reader recovers the account and the Region of the registry
-//! holding it from those labels and from the identity reported BESIDE the address, `registryId`
+//! holding it from the identity reported BESIDE the address, `registryId`
 //! and the ARN, which are
 //! properties of the repository's own record — so the ENDPOINT the read arrived on moves none of
-//! it, and the authority handed back is that registry's own rather than the socket the read
+//! it, and the authority handed back is that registry's own socket rather than the socket the read
 //! was made on.
 //!
 //! What this suite adds to the two walk suites beside it — `crate::ecr_access_diagnosis_repository_uri`
@@ -102,12 +100,6 @@ const MANIFEST: &str = concat!(
     r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
     r#""layers":[]}"#
 );
-
-/// The two fixed labels every Amazon ECR registry host carries between the owning account's id
-/// and the registry's Region, as the registry URL format `AuthorizationData$proxyEndpoint`
-/// documents it (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). Spelled out here rather
-/// than imported, so a published authority that drops them fails these rows.
-const REGISTRY_LABEL_RUN: &str = ".dkr.ecr.";
 
 /// The DNS zone a resolver answers with the LOOPBACK interface — the interface the core binds
 /// its listeners on — which RFC 6761 reserves `localhost` and every name under it for. Spelled
@@ -383,8 +375,7 @@ struct Resolved {
 /// and answer what that recovers, panicking with the case when the value is no such authority.
 ///
 /// Every structural requirement of the value is asserted here: a repository name behind the
-/// first `/`, an authority carrying the registry's own documented labels
-/// (`<registryId>.dkr.ecr.<region>.<zone>`) over a zone RFC 6761 reserves for the interface this
+/// first `/`, an authority that is an address of the interface this
 /// emulator binds its listeners on, the port that socket answers on, and never a name in a zone
 /// AWS publishes its own endpoints in.
 fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
@@ -403,11 +394,6 @@ fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
         "case {case:?}: expected a name in a zone this emulator answers in, got {authority:?}, \
          which is in a zone AWS publishes its own endpoints in"
     );
-    assert!(
-        lowered.contains(REGISTRY_LABEL_RUN),
-        "case {case:?}: expected the registry's own documented labels ({REGISTRY_LABEL_RUN:?}) in \
-         {authority:?} of {uri:?}"
-    );
     let (host, port) = match authority.rsplit_once(':') {
         Some((host, port)) => (host, port.parse::<u16>().ok()),
         None => (authority, None),
@@ -422,16 +408,6 @@ fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
         loopback && port.is_some_and(|port| port > 0),
         "case {case:?}: expected an address of the interface this emulator binds its listeners \
          on, with the port it answers on, got {authority:?} in {uri:?}"
-    );
-    assert!(
-        host.starts_with(&format!("{account}.")),
-        "case {case:?}: expected {host:?} to name the account holding the repository \
-         ({account:?}) in its first label, in {uri:?}"
-    );
-    assert!(
-        host.contains(&format!(".{region}.")),
-        "case {case:?}: expected {host:?} to name the Region holding the repository \
-         ({region:?}), in {uri:?}"
     );
     assert!(
         account.len() == ACCOUNT_ID_DIGITS && account.chars().all(|digit| digit.is_ascii_digit()),

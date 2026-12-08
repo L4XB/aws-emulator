@@ -5,13 +5,12 @@
 //!
 //! The RULE under test: **`Repository$repositoryUri` is "the URI for the repository. You can use
 //! this URI for container image `push` and `pull` operations", so every repository of a private
-//! registry is reported at an authority carrying that registry's own documented labels — the
-//! registry id that owns it, the two fixed labels `dkr` and `ecr`, and the Region it serves (the
-//! registry URL format `AuthorizationData$proxyEndpoint` states,
-//! `aws_account_id.dkr.ecr.region.amazonaws.com`) — over a zone and a port leading back to the
-//! emulator serving that registry, followed by `/` and the repository's whole name as the path.
+//! registry is reported at an authority a client can open a connection to — the `host:port` of
+//! the socket this emulator serves that registry on — followed by `/` and the repository's whole
+//! name as the path.
 //! Two readings follow from one value: WHICH account's and WHICH Region's registry holds the
-//! repository, so two same-named repositories of two Regions are two addresses, and an address a
+//! repository, reported beside it and distinct per registry, so two same-named repositories of
+//! two Regions are two addresses, and an address a
 //! client reaches, so `<repositoryUri>:<tag>` handed to Amazon ECS as a container image is a
 //! reference the task's pull resolves against that registry. Neither reading depends on HOW the
 //! repository came to exist: a repository created under the `ecrRepositoryPrefix` of a pull
@@ -401,9 +400,9 @@ fn served_authority() -> &'static str {
         .map_or(SERVED_BASE, |(_scheme, authority)| authority)
 }
 
-/// Assert that `uri` is the address a private Amazon ECR registry in `region` publishes for
+/// Assert that `uri` is the address a private Amazon ECR registry publishes for
 /// `repository`, as the rule this suite states reads it, and answer that address's authority.
-fn assert_published_registry_uri(case: &str, uri: &str, region: &str, repository: &str) -> String {
+fn assert_published_registry_uri(case: &str, uri: &str, repository: &str) -> String {
     let (authority, path) = authority_and_path(case, uri);
     assert_eq!(
         path, repository,
@@ -423,16 +422,10 @@ fn assert_published_registry_uri(case: &str, uri: &str, region: &str, repository
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_string();
-    // WHICH registry holds the repository: the owning account's registry id, the two fixed labels
-    // and the Region, which is the registry URL format the model states.
-    let labels = format!("{ACCOUNT}.dkr.ecr.{region}.");
-    assert!(
-        named.starts_with(&labels),
-        "case {case:?}: expected the labels {labels:?} of the registry holding {repository:?} \
-         ahead of the zone it is served in, got {authority:?} in {uri:?}"
-    );
-    // And an address a client on this machine resolves and opens a connection to, as it stands:
-    // the interface the core binds its listeners on, and the port serving that registry.
+    // WHICH registry holds the repository is reported beside the value, and the address serves
+    // that one registry: an address a client on this machine resolves and opens a connection to,
+    // as it stands — the interface the core binds its listeners on, and the port serving that
+    // registry.
     let loopback = named == LOOPBACK_ZONE
         || named.ends_with(&format!(".{LOOPBACK_ZONE}"))
         || named
@@ -585,7 +578,7 @@ async fn a_cached_repositorys_published_uri_is_a_reference_an_ecs_task_pulls() {
         )
         .await;
         let created_uri = text(case, &created, "/repository/repositoryUri");
-        let authority = assert_published_registry_uri(case, &created_uri, region, &repository);
+        let authority = assert_published_registry_uri(case, &created_uri, &repository);
         assert_eq!(
             text(case, &created, "/repository/registryId"),
             ACCOUNT,
@@ -645,7 +638,7 @@ async fn a_cached_repositorys_published_uri_is_a_reference_an_ecs_task_pulls() {
     .await;
     let elsewhere_uri = text(case, &created, "/repository/repositoryUri");
     let elsewhere_authority =
-        assert_published_registry_uri(case, &elsewhere_uri, ELSEWHERE, &shared_name);
+        assert_published_registry_uri(case, &elsewhere_uri, &shared_name);
     assert_ne!(
         (elsewhere_uri.as_str(), elsewhere_authority.as_str()),
         (published[0].uri.as_str(), published[0].authority.as_str()),

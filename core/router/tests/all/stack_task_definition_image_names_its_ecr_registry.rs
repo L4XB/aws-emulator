@@ -4,20 +4,20 @@
 //! where the declaration derived it from the stack's own Amazon ECR repository.
 //!
 //! The rule under test: **the URI Amazon ECR publishes for a repository is the AUTHORITY this
-//! emulator serves the registry that holds it at — that registry's own documented labels over
-//! the zone and the port of its own socket — and every artifact derived from it carries that
+//! emulator serves the registry that holds it at — the `host:port` of that registry's own
+//! socket — and every artifact derived from it carries that
 //! authority unchanged, so a consumer
-//! that splits the value on the first `/` reads the registry out of the labels ahead of the `/`,
-//! RESOLVES them and reaches that
+//! that splits the value on the first `/` opens a connection to what is ahead of the `/` and
+//! reaches that
 //! registry there.** `Repository$repositoryUri` is "The URI for the repository. You can
-//! use this URI for container image `push` and `pull` operations", so the labels are the ones
-//! AWS publishes for a registry (`aws_account_id.dkr.ecr.region.<zone>`, the
-//! registry URL format `AuthorizationData$proxyEndpoint` documents) while the ZONE is one that
-//! leads back to this process: AWS's own zone resolves at genuine Amazon
+//! use this URI for container image `push` and `pull` operations", so what is published leads
+//! back to this process: the registry host AWS publishes
+//! (`aws_account_id.dkr.ecr.region.amazonaws.com`, the
+//! registry URL format `AuthorizationData$proxyEndpoint` documents) resolves at genuine Amazon
 //! ECR and would take the next push out of the emulated environment carrying the credential its
-//! `docker login` was issued, so the loopback zone RFC 6761 reserves for the interface this
-//! emulator's listeners are bound on is what the labels are written over, with the port that
-//! socket answers on.
+//! `docker login` was issued, and that layout over any other zone resolves nowhere a client of
+//! this emulator can reach, so the address of the socket serving that registry is what is
+//! published, port included.
 //!
 //! What this suite reads is the consumer end of that rule, over the three crates a deployment
 //! makes it pass through: CloudFormation creates the repository and resolves its
@@ -426,12 +426,11 @@ fn read_image<'image>(case: &str, image: &'image str) -> ReadImage<'image> {
     ReadImage { authority, path }
 }
 
-/// Assert that `authority` is the ADDRESS this emulator serves the registry of `region` at,
-/// carrying that registry's own documented labels: a host leading back to the interface the core
-/// binds its listeners on, the port that socket answers on, and the account, `dkr`, `ecr` and
-/// Region labels ahead of the zone — the value a consumer READS, RESOLVES and DIALS.
+/// Assert that `authority` is the ADDRESS this emulator serves the registry of `region` at: a
+/// host leading back to the interface the core binds its listeners on, with the port that socket
+/// answers on — the value a consumer DIALS.
 ///
-/// Amazon ECR reports the account and the Region beside the repository too, which is what the
+/// Amazon ECR reports the account and the Region beside the repository, which is what the
 /// rows below hold the image against.
 fn assert_names_the_registry(case: &str, authority: &str, region: &str) {
     let (host, port) = match authority.rsplit_once(':') {
@@ -454,12 +453,6 @@ fn assert_names_the_registry(case: &str, authority: &str, region: &str) {
          interface this emulator binds its listeners on, with the port that socket answers on, \
          got {authority:?}"
     );
-    let labels = format!("{ACCOUNT}.dkr.ecr.{region}.");
-    assert!(
-        named.starts_with(&labels),
-        "case {case:?}: expected the labels {labels:?} of the registry of {region:?} ahead of \
-         the zone it is served in, got {authority:?}"
-    );
     assert!(
         !authority.to_ascii_lowercase().ends_with(".amazonaws.com"),
         "case {case:?}: expected a name this emulator answers in, got {authority:?}, which \
@@ -467,10 +460,9 @@ fn assert_names_the_registry(case: &str, authority: &str, region: &str) {
     );
 }
 
-/// RULE: the image a stack-deployed revision is read back with names the registry holding the
-/// repository it was derived from — the account, the fixed labels, the Region and the zone that
-/// registry is served in — and the identity a consumer recovers from it is the one Amazon ECR
-/// reports beside the repository.
+/// RULE: the image a stack-deployed revision is read back with is the address of the registry
+/// holding the repository it was derived from, and the identity a consumer recovers from it is
+/// the one Amazon ECR reports beside the repository.
 #[tokio::test]
 async fn a_stack_derived_task_definition_image_names_the_registry_that_holds_the_repository() {
     // The registry id a repository is reported under is an account id: "the 12-digit ID of the

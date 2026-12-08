@@ -16,15 +16,15 @@
 //!   reach. This suite is what varies that endpoint.
 //! * `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //!   container image `push` and `pull` operations") is read by splitting it on the first `/`:
-//!   a container client reads the REGISTRY off what is ahead of it, resolves it and asks it for
+//!   a container client DIALS what is ahead of it and asks it for
 //!   the
 //!   repository the path names. So the authority is the one this emulator publishes that
-//!   repository's own REGISTRY at — its documented labels over the zone and the port of the
+//!   repository's own REGISTRY at — the `host:port` of the
 //!   socket answering for it — which is the same
 //!   authority whichever endpoint the reader reached this emulator on, and never a name in a
 //!   zone AWS serves its own registries in, which resolves nowhere near this process. WHICH
-//!   registry holds the repository is said by those labels and reported
-//!   beside them by `registryId` and the ARN, read off the stored record.
+//!   registry holds the repository is said by that address, which serves one registry, and
+//!   reported beside it by `registryId` and the ARN, read off the stored record.
 //!
 //! The class the rule generalises over is the endpoint the call arrived on crossed with the
 //! repository name and the operation reporting it, so the rows span the endpoint forms a

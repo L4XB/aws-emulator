@@ -26,12 +26,10 @@
 //! appears in it — rather than the names themselves.
 //!
 //! **`Repository$repositoryUri` is the AUTHORITY this emulator publishes the registry holding
-//! the repository at — that registry's own documented labels over the zone and the port of the
-//! socket answering for it — followed by `/` and the
+//! the repository at — the `host:port` of the socket answering for it — followed by `/` and the
 //! repository's own name.** The member says what the value is for ("The URI for the repository.
 //! You can use this URI for container image `push` and `pull` operations"), and a client reads
-//! it by splitting it on the first `/`, READING the registry off what is ahead of that `/` and
-//! DIALLING it.
+//! it by splitting it on the first `/` and DIALLING what is ahead of that `/`.
 //! This suite asserts that out of the very response that carries the value: the authority is the
 //! one recorded for the registry of the Region the response's own ARN names, the path is the
 //! repository's own name, and the authority is never a name in a zone AWS publishes its own
@@ -144,13 +142,12 @@ fn assert_published_uri(
         path, name,
         "case {case:?}: expected the path of {uri:?} to be the repository's own name"
     );
-    // The authority is the DNS NAME of the registry that holds the repository: this account's
-    // registry in the Region this very response's ARN names, which is what a client reads the
-    // registry off and dials.
+    // The authority is the ADDRESS of the registry that holds the repository: this account's
+    // registry in the Region this very response's ARN names, which is what a client dials.
     assert_eq!(
         authority,
         published_registry_authority(engine, arn_region),
-        "case {case:?}: expected the authority of {uri:?} to be the name published for the \
+        "case {case:?}: expected the authority of {uri:?} to be the address published for the \
          registry holding it, got {authority:?}"
     );
     assert_published_registry_authority(case, authority);

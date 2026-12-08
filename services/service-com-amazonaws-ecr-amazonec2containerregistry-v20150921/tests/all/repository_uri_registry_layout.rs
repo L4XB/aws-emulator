@@ -2,25 +2,24 @@
 
 //! The AUTHORITY a repository is reported at, read off the response that carries it.
 //!
-//! The rule under test: **`Repository$repositoryUri` is the DNS name of the registry holding
-//! the repository — `<registry id>.dkr.ecr.<region>.<partition dns suffix>`, that registry's own
-//! documented labels over the zone its Region's partition is served under, with no port —
-//! followed by
+//! The rule under test: **`Repository$repositoryUri` is the AUTHORITY this emulator answers the
+//! registry holding the repository at — the `host:port` of the socket serving that one registry
+//! — followed by
 //! `/` and the repository's name as its only path component.** The member says what the value
 //! is for ("The URI for the repository. You can use this URI for container image `push` and
-//! `pull` operations"), so a client splits it on the first `/`, READS which registry those
-//! labels name and OPENS A CONNECTION to it for the repository the path names: the value is
-//! usable only if that authority names the registry holding it and this emulator answers
+//! `pull` operations"), so a client splits it on the first `/` and OPENS A CONNECTION to the
+//! authority for the repository the path names: the value is
+//! usable only if this emulator answers
 //! there.
 //!
-//! The fixed part of the value is therefore that composition — the account's registry id, the
-//! labels `dkr` and `ecr`, the Region, that Region's partition DNS suffix, and the
+//! The fixed part of the value is therefore that composition — an address of the interface the
+//! core binds its listeners on, the port the socket serving that registry answers on, and the
 //! repository's
-//! own name as the path — while the registry id, the Region, the suffix and the name come from
+//! own name as the path — while the address, the port and the name come from
 //! state and from the request.
 //!
 //! WHICH registry holds the repository is said twice over: the authority a client splits off
-//! carries that registry's own account and Region labels, and `registryId` and
+//! serves that one registry, and `registryId` and
 //! `repositoryArn` report the owning account and the Region BESIDE it on the same
 //! response. That is what a consumer deriving a task definition's `image`, a function's
 //! `ImageUri` or a push target reads, and what a check that the image belongs to this account

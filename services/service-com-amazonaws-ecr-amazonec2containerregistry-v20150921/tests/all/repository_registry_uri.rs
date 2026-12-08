@@ -3,23 +3,21 @@
 //! The URI Amazon ECR reports for a repository, end to end over the wire.
 //!
 //! The rule under test: **`Repository$repositoryUri` is the AUTHORITY this emulator publishes
-//! the REGISTRY that holds the repository at — that registry's own documented labels over the
-//! zone and the port of the socket answering for it — followed by `/` and the repository's
+//! the REGISTRY that holds the repository at — the `host:port` of the socket answering for it —
+//! followed by `/` and the repository's
 //! own name.** The
 //! member says what the value is for ("The URI for the repository. You can use this URI for
 //! container image `push` and `pull` operations"), and a container client reads it by splitting
-//! it on the first `/`: what is ahead of that `/` is the registry it RESOLVES and DIALS for the
+//! it on the first `/`: what is ahead of that `/` is the registry it DIALS for the
 //! repository the path names.
 //!
-//! So the authority has to name the registry holding the repository AND resolve to something
-//! that answers, port included. It
+//! So the authority has to be an address something answers at, port included. It
 //! is never the host AWS publishes for a registry
 //! (`AuthorizationData$proxyEndpoint`, `<registryId>.dkr.ecr.<region>.amazonaws.com`): a name
 //! there resolves at
 //! the real Amazon ECR rather than at the machine this emulator runs on, so a client handed it
 //! leaves the emulated environment entirely, carrying the credential its `docker login` was
-//! issued. Only the ZONE and the PORT differ from AWS's spelling, and they are the socket's
-//! that answers for the registry. Each registry is published at an authority of its OWN, so it
+//! issued. Each registry is published at an address of its OWN — one socket per registry — so it
 //! says WHICH registry holds the repository, and this registry's `/v2`
 //! plane answers there for that registry.
 //!

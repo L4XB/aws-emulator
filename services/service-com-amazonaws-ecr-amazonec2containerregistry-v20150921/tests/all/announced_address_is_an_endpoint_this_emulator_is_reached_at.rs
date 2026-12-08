@@ -14,14 +14,14 @@
 //!   is composed on top of either.
 //! * `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //!   container image `push` and `pull` operations") is split on the first `/` and the authority
-//!   ahead of it DIALLED, so it is the authority serving that repository's own registry — that
-//!   registry's own labels over the zone and port of the socket answering for it — with the
+//!   ahead of it DIALLED, so it is the address serving that repository's own registry — the
+//!   `host:port` of the socket answering for it — with the
 //!   repository's own name as the path.
 //!
 //! What neither may take anything from is the host the caller addressed. A caller that arrives
 //! on another account's registry layout, on another Region's, or on a name in a zone AWS
-//! publishes its own endpoints in is published the authority of THIS process's own registry
-//! instead, whose labels name the account and the Region the RECORD carries: AWS's own zone
+//! publishes its own endpoints in is published the address of THIS process's own registry
+//! instead, the registry the RECORD carries: AWS's own zone
 //! resolves at the real Amazon ECR, and an account or a Region echoed from the arrival host
 //! would name a registry this emulator does not hold.
 //!

@@ -4,23 +4,22 @@
 //! this emulator — read across the address this emulator is served at.
 //!
 //! The rule under test: **`Repository$repositoryUri` is the authority its own registry is
-//! published at, followed by the repository's own name as the path: this registry's own
-//! documented labels — the owning account's registry id, the fixed labels `dkr` and `ecr` and
-//! the Region — over the zone and the port of an address this emulator answers that registry
-//! at, and that authority is one this emulator answers the registry API at, while WHICH registry
-//! holds the repository is reported beside the value too.**
+//! published at, followed by the repository's own name as the path: an ADDRESS this emulator
+//! answers that one registry at — the `host:port` of the socket serving it — which is an address
+//! this emulator answers the registry API at, while WHICH registry holds the repository is
+//! reported beside the value too.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
 //! ```
 //!
 //! "The URI for the repository. You can use this URI for container image `push` and `pull`
-//! operations": a client splits the value on the first `/`, RESOLVES what is ahead of that `/`
-//! and opens a connection to it for the repository the path names — so the value has to NAME the
-//! registry holding the repository by its labels and resolve to an address this emulator answers
-//! at. Which account's
+//! operations": a client splits the value on the first `/` and opens a connection to what is
+//! ahead of that `/` for the repository the path names — so the value has to be an address this
+//! emulator answers at, and the registry it answers for there is the one holding the repository,
+//! because each registry is given a socket of its own. Which account's
 //! and which Region's registry holds the
-//! repository is also what the same response reports beside the value (`Repository$registryId`
+//! repository is what the same response reports beside the value (`Repository$registryId`
 //! and the Region `Repository$repositoryArn` names), which is what a consumer joining a
 //! container reference to a registry decides on.
 //!
@@ -28,10 +27,10 @@
 //! `crate::repository_uri_registry_layout` reads the layout off every response that carries a
 //! repository, and `crate::published_repository_address_is_dialable` opens a connection to the
 //! one authority of the harness's own emulator. Here each row varies the address this emulator is
-//! SERVED at — which the published authority does not move with, since the zone and the port are
-//! the SOCKET's that answers for the registry — the Region whose registry holds the
+//! SERVED at — which the published authority does not move with, since it is the SOCKET's own
+//! address that answers for the registry — the Region whose registry holds the
 //! repository and the repository-name form, and for each row reads BOTH that the authority
-//! names that registry and that the registry API answers there: at the emulator's own front
+//! serves that registry and that the registry API answers there: at the emulator's own front
 //! door with that authority in the request's host, and on a connection an in-process client
 //! opens to that authority, which is how code this emulator itself runs reaches a published
 //! address (`crate::wire::registry_connect_and_get`, over
@@ -52,7 +51,7 @@ use serde_json::{json, Value};
 use crate::wire::{
     assert_published_registry_authority, at, emulator_served_at_with_engine,
     given_layer_in_region, ok_in_region, published_registry_authority, registry_connect_and_get,
-    registry_get, REGISTRY_ID,
+    registry_get, registry_region_served_at,
 };
 
 /// The media type a Docker v2 manifest is pushed and served under.
@@ -109,19 +108,24 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// Assert that `authority` is the authority this emulator publishes the registry `REGISTRY_ID`
-/// owns in `region` at: this registry's own labels over the zone and the port of an address this
-/// emulator answers that registry at.
+/// Assert that `authority` is the authority this emulator publishes the registry this account
+/// owns in `region` at: an address this emulator answers that one registry at.
 ///
-/// Which registry holds the repository is therefore readable off the value itself, and reported
-/// beside it too, which the rows below read off `registryId` and the ARN.
-fn assert_names_the_registry(case: &str, authority: &str, region: &str) {
-    let host = ::service_common::data_plane_addressing::host_only(authority);
-    let labels = format!("{REGISTRY_ID}.dkr.ecr.{region}.");
-    assert!(
-        host.starts_with(&labels),
-        "case {case:?}: expected the labels {labels:?} of the registry of {region:?} ahead of \
-         the zone it is served in, got {authority:?}"
+/// Which registry holds the repository is therefore recoverable from the value — the address
+/// serves that registry and no other — and reported beside it too, which the rows below read off
+/// `registryId` and the ARN.
+fn assert_names_the_registry(
+    case: &str,
+    engine: &::std::sync::Arc<engine::InMemoryEngine>,
+    authority: &str,
+    region: &str,
+) {
+    let served = registry_region_served_at(engine, authority);
+    assert_eq!(
+        served.as_deref(),
+        Some(region),
+        "case {case:?}: expected {authority:?} to be the address serving the registry of \
+         {region:?}, got {served:?}"
     );
     // The form the shared harness pins for every published authority.
     assert_published_registry_authority(case, authority);
@@ -175,10 +179,10 @@ async fn login_token(
     text(case, &issued, "/authorizationData/0/authorizationToken")
 }
 
-/// RULE: the authority of `Repository$repositoryUri` names the registry that HOLDS the
-/// repository — this account's registry id, the fixed labels, the record's Region — over the
-/// zone and the port of the socket answering for that registry, and the path behind it is
-/// exactly the repository's own name, on the create, on every read and on the delete's echo.
+/// RULE: the authority of `Repository$repositoryUri` is an address this emulator answers the
+/// registry that HOLDS the repository at — the socket serving that one registry — and the path
+/// behind it is exactly the repository's own name, on the create, on every read and on the
+/// delete's echo.
 #[tokio::test]
 async fn every_published_uri_names_the_registry_that_holds_the_repository() {
     for served in SERVED {
@@ -205,7 +209,7 @@ async fn every_published_uri_names_the_registry_that_holds_the_repository() {
                     "case {case:?}: expected the path of {uri:?} to be the repository's own \
                      name, got {path:?}"
                 );
-                assert_names_the_registry(&case, authority, region);
+                assert_names_the_registry(&case, &engine, authority, region);
                 // The one authority the engine recorded for that registry, so no reader of the
                 // member composes a second one.
                 assert_eq!(
@@ -274,13 +278,13 @@ async fn the_published_authority_answers_the_registry_api() {
             let (authority, path) = uri
                 .split_once('/')
                 .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no repository path"));
-            assert_names_the_registry(&case, authority, region);
+            assert_names_the_registry(&case, &engine, authority, region);
 
             let manifest = given_image(&router, &case, region, name).await;
             let token = login_token(&router, &case, region).await;
 
             // The request a client makes to this emulator's own endpoint, carrying the published
-            // authority as the host it addressed: the registry those labels name answers it.
+            // authority as the host it addressed: the registry that address serves answers it.
             let (status, served_body) = registry_get(
                 &router,
                 authority,

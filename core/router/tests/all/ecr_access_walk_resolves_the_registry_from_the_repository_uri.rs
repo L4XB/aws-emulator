@@ -7,15 +7,15 @@
 //! RULE: `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //! container image `push` and `pull` operations") is the AUTHORITY this registry publishes the
 //! repository at, followed by `/` and the repository's own name — so a reader that splits the
-//! value on the first `/` has the authority it resolves and dials and the repository it asks
+//! value on the first `/` has the authority it dials and the repository it asks
 //! for — while WHICH
-//! registry holds the repository is said by that authority's own labels and reported beside it,
+//! registry holds the repository is reported beside it,
 //! by `Repository$registryId` (the owning
 //! account, `^[0-9]{12}$`) and the Region `Repository$repositoryArn` names. A walk therefore
 //! recovers the account id and the Region from the repository the read reports, and the address
-//! to dial from the URI. The authority this registry publishes carries that registry's
-//! documented labels over the zone and port of the socket the core opened for it, so it
-//! resolves to this process and carries the port a client dials it on — even where the emulator
+//! to dial from the URI. The authority this registry publishes is the `host:port` of the socket
+//! the core opened for that registry, so it leads back to this process and carries the port a
+//! client dials it on — even where the emulator
 //! itself is served on no port at all, which is what this suite's router is.
 //!
 //! That is what makes the value actionable to a consumer: the account id and the Region are
@@ -120,17 +120,14 @@ fn unserved_authority() -> &'static str {
 }
 
 /// Assert `authority` — the authority Amazon ECR published a repository at — is one a client on
-/// this machine RESOLVES AND OPENS A CONNECTION to, carrying the labels of the registry holding
-/// the repository: an address of the interface the core binds its listeners on with the port the
-/// socket serving that registry answers on, the registry's own documented labels ahead of that
-/// zone, and never a name this emulator reports while it is served on no port
-/// ([`unserved_authority`]).
+/// this machine OPENS A CONNECTION to: an address of the interface the core binds its listeners
+/// on with the port the socket serving that registry answers on, and never a name this emulator
+/// reports while it is served on no port ([`unserved_authority`]).
 ///
 /// `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
-/// image `push` and `pull` operations", so the authority ahead of its first `/` is READ, RESOLVED
-/// and DIALLED — which is why it carries the registry's own labels over an address this emulator
-/// answers at. WHICH registry holds
-/// the repository is reported beside it too, by `registryId` and the Region the ARN names, which
+/// image `push` and `pull` operations", so the authority ahead of its first `/` is DIALLED as it
+/// stands — which is why it is an address this emulator answers at. WHICH registry holds
+/// the repository is reported beside it, by `registryId` and the Region the ARN names, which
 /// is what this suite's rows then spend.
 fn assert_served_authority(case: &str, authority: &str) {
     let (host, port) = match authority.rsplit_once(':') {
@@ -147,11 +144,6 @@ fn assert_served_authority(case: &str, authority: &str) {
         loopback && port.is_some_and(|port| port > 0),
         "case {case:?}: expected an address of the interface this emulator binds its listeners \
          on, with the port it answers on, got {authority:?}"
-    );
-    assert!(
-        authority.to_ascii_lowercase().contains(REGISTRY_LABEL_RUN),
-        "case {case:?}: expected the registry's own documented labels \
-         ({REGISTRY_LABEL_RUN:?}) in {authority:?}"
     );
     assert!(
         !authority.contains(unserved_authority()),
@@ -171,12 +163,6 @@ const ACCOUNT_ID_DIGITS: usize = 12;
 /// The account id this emulator mints every identity and every registry id from, which is the
 /// account a repository of this estate is reported under.
 const EMULATOR_ACCOUNT: &str = ::engine::EMULATOR_ACCOUNT_ID;
-
-/// The two fixed labels every Amazon ECR registry host carries between the owning account's id
-/// and the registry's Region, as the registry URL format `AuthorizationData$proxyEndpoint`
-/// documents it (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). Spelled out here rather
-/// than imported, so a published authority that drops them fails this suite.
-const REGISTRY_LABEL_RUN: &str = ".dkr.ecr.";
 
 /// The DNS zone a resolver answers with the LOOPBACK interface — the interface the core binds
 /// its listeners on — which RFC 6761 reserves `localhost` and every name under it for. Spelled
@@ -425,8 +411,8 @@ struct Resolved {
 /// the identity `account` and `region` the response reported for that repository.
 ///
 /// Every structural requirement of the value is asserted here: a repository name behind the
-/// first `/`, an authority a client on this machine resolves and dials, carrying that very
-/// registry's labels ([`assert_served_authority`]), and never one in a zone AWS publishes its
+/// first `/`, an authority a client on this machine opens a connection to
+/// ([`assert_served_authority`]), and never one in a zone AWS publishes its
 /// own endpoints in — so a caller is handed only what a reader can actually derive from the
 /// value.
 fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
@@ -446,11 +432,6 @@ fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
             .any(|suffix| lowered.ends_with(suffix)),
         "case {case:?}: expected a name in a zone this emulator answers in, got {authority:?}, \
          which AWS publishes its own endpoints in"
-    );
-    assert!(
-        lowered.starts_with(&format!("{account}.")) && lowered.contains(&format!(".{region}.")),
-        "case {case:?}: expected {authority:?} to name the account ({account:?}) and the Region \
-         ({region:?}) holding the repository, in {uri:?}"
     );
     assert!(
         account.len() == ACCOUNT_ID_DIGITS && account.chars().all(|digit| digit.is_ascii_digit()),

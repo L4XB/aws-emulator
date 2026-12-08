@@ -4,18 +4,17 @@
 //! ITSELF is served at.
 //!
 //! The rule under test: **`Repository$repositoryUri` is the AUTHORITY this emulator publishes
-//! the registry holding the repository at — that registry's own documented labels over the zone
-//! and the port of the socket answering for it —
+//! the registry holding the repository at — the `host:port` of the socket answering for it —
 //! followed by `/` and the repository's own name.** The
 //! member states what the value is for ("The URI for the repository. You can use this URI for
 //! container image `push` and `pull` operations"), so a container client splits it on the first
-//! `/`, READS the registry off what is ahead of that `/` and DIALS it: the value is usable only
-//! if that authority names the registry holding the repository and resolves to something that
-//! answers, port included. It is never a name in a zone AWS publishes its
+//! `/` and DIALS what is ahead of that `/`: the value is usable only
+//! if that authority is an address something answers at, port included. It is never a name in a
+//! zone AWS publishes its
 //! own endpoints in — the
 //! registry host AWS serves (`<registryId>.dkr.ecr.<region>.amazonaws.com`) resolves at the
 //! real Amazon ECR, nowhere near this process. The
-//! registry HOLDING the repository is reported BESIDE the authority too, by `registryId` and
+//! registry HOLDING the repository is reported BESIDE the authority, by `registryId` and
 //! `repositoryArn`, off the stored record.
 //!
 //! What this suite adds to its siblings is the axis they hold fixed: they drive the endpoint a

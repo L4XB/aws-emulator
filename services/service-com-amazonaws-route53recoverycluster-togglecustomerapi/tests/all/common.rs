@@ -138,6 +138,76 @@ pub async fn call_as(
     dispatch(router, request, operation).await
 }
 
+/// Call one data-plane operation at `endpoint` — an address the CONTROL plane published
+/// for a cluster — exactly as a client configured with that address sends it: the request
+/// is addressed to the host and the path the endpoint names.
+///
+/// `suffix` is what an SDK appends to the endpoint's own path: nothing, or the bare `/`
+/// this protocol's request URI is. Shared by every suite that dials a published cluster
+/// endpoint rather than this emulator's own, so none of them can drift on how such a
+/// request is addressed or signed.
+pub async fn call_at(
+    router: &MultiServiceRouter,
+    endpoint: &str,
+    suffix: &str,
+    operation: &str,
+    body: &Value,
+    case: &str,
+) -> (u16, Value) {
+    let base = endpoint.trim_end_matches('/');
+    let authority = base.split_once("://").map_or(base, |(_scheme, rest)| rest);
+    let authority = authority.split('/').next().unwrap_or(authority);
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(format!("{base}{suffix}"))
+        .header("host", authority)
+        .header("content-type", "application/x-amz-json-1.0")
+        .header("x-amz-target", format!("ToggleCustomerAPI.{operation}"))
+        .header("authorization", authorization(DATA_PLANE_SIGNING_NAME))
+        .body(bytes::Bytes::from(
+            serde_json::to_vec(body).expect("the request body serializes"),
+        ))
+        .expect("a valid request");
+    dispatch(router, request, &format!("{case}: {operation} at {endpoint}{suffix}")).await
+}
+
+/// The endpoint `DescribeCluster` publishes for `region`, failing the case when the cluster
+/// publishes none for it: the address a client that follows the documented discovery path
+/// sends its routing-control calls to.
+pub async fn published_endpoint(
+    router: &MultiServiceRouter,
+    cluster_arn: &str,
+    region: &str,
+    case: &str,
+) -> String {
+    let (status, body) = control_plane(
+        router,
+        "GET",
+        &format!("/cluster/{}", encode_arn(cluster_arn)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: expected DescribeCluster 200, got {status} with {body}"
+    );
+    let entries = body["Cluster"]["ClusterEndpoints"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    entries
+        .iter()
+        .find(|entry| entry["Region"].as_str() == Some(region))
+        .and_then(|entry| entry["Endpoint"].as_str())
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case}: the cluster must publish an endpoint for {region}, got \
+                 {entries:?}"
+            )
+        })
+        .to_string()
+}
+
 /// Call one control-plane operation (a REST route) and return its status and body.
 pub async fn control_plane(
     router: &MultiServiceRouter,

@@ -7,11 +7,18 @@
 //! is the ONLY file to touch for this operation.
 //!
 //! More than [`crate::state::MAX_UPDATE_ROUTING_CONTROL_STATE_ENTRIES`] entries is a
-//! `ServiceLimitExceededException` (402); a duplicate ARN in one batch, entries spanning
-//! more than one cluster, or a state outside the modelled `On`/`Off` value set is a
-//! `ValidationException` (400); an ARN no control-plane routing control was minted for is
-//! a `ResourceNotFoundException`. The status a refusal is stated at is this API's
-//! ([`crate::service::error_status`]).
+//! `ServiceLimitExceededException` (402); a duplicate ARN in one batch, or a state outside
+//! the modelled `On`/`Off` value set, is a `ValidationException` (400); an ARN this endpoint
+//! serves no routing control for is a `ResourceNotFoundException`. The status a refusal is
+//! stated at is this API's ([`crate::service::error_status`]).
+//!
+//! WHICH cluster the batch is about comes from the ADDRESS it was sent to, not from its
+//! entries: a client reaches this cluster (data) plane at an endpoint of ONE cluster
+//! ([`crate::service::cluster_endpoint`]), so a routing control another cluster hosts is
+//! not one this endpoint can move and is as unknown here as one the control plane never
+//! minted. A request that named no cluster reached this emulator's own endpoint rather than
+//! a cluster's and is held to no cluster of its own, so it is held to the single cluster its
+//! own entries name — a batch spanning two is a `ValidationException` (400) either way.
 //!
 //! WHETHER the batch names the resources it addresses at all is settled before any of that,
 //! by [`crate::service::resource_arn`]: an entry's `RoutingControlArn` that is not the ARN
@@ -259,6 +266,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // WHICH cluster this batch is about: the one whose endpoint the request was sent
+        // to, read from the request's own address before any store is consulted. A cluster
+        // endpoint of this API serves its own cluster, so a switch another cluster hosts is
+        // not one this endpoint can move — it is as unknown here as one the control plane
+        // never minted — and it is the ADDRESS dialled, never the order the entries happen
+        // to be listed in, that decides which cluster the batch is held to. A request that
+        // named no cluster reached this emulator's own endpoint rather than a cluster's, and
+        // is held to no cluster of its own.
+        let addressed = crate::service::cluster_endpoint::AddressedCluster::of(ctx.parts());
+
         // ONE pair of guards for the whole batch: validate every entry, then commit.
         // Nothing is written until the last entry has been accepted, and no other
         // request can observe the registry in between.
@@ -302,18 +319,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let cluster = plane
-                .cluster_for_update(&entry.routing_control_arn)
+                .cluster_for_update(addressed, &entry.routing_control_arn)
                 .map_err(update_refused)?;
 
-            // A cluster endpoint only serves its own cluster, so one batch cannot
-            // span two of them.
+            // One batch is ONE transaction on ONE cluster's switches. At a cluster endpoint
+            // that cluster is the one dialled, and every entry was resolved against it just
+            // above; this holds the remaining case — a request that named no cluster — to a
+            // single cluster too, naming none of its entries, so which cluster the batch is
+            // held to never depends on the order they were listed in.
             match &batch_cluster {
-                Some(first) if first != cluster => {
+                Some(held) if held != cluster => {
                     return Err(entry_arn_refused(
-                        format!(
-                            "All routing controls in the request must be in cluster {first}"
-                        ),
-                        format!("Member must be the ARN of a routing control in cluster {first}"),
+                        "All routing controls in the request must be in the same cluster"
+                            .to_string(),
+                        "Member must be the ARN of a routing control in the same cluster as \
+                         every other entry in the request"
+                            .to_string(),
                     ));
                 }
                 Some(_) => {}
@@ -330,7 +351,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // on its own — and nothing is written unless they all hold. A rule the request
         // named is left out of that evaluation (break glass).
         let committed = plane
-            .update_states(&resolved, input.safety_rules_to_override.as_deref())
+            .update_states(
+                addressed,
+                &resolved,
+                input.safety_rules_to_override.as_deref(),
+            )
             .map_err(update_refused)?;
 
         // Audit record per committed entry: the caller's presented access-key id (never a
@@ -401,7 +426,8 @@ fn entry_resources(entries: &[UpdateRoutingControlStateEntry]) -> Vec<&str> {
 const ENTRY_ROUTING_CONTROL_ARN: &str = "UpdateRoutingControlStateEntries.RoutingControlArn";
 
 /// A modelled `ValidationException` (HTTP 400) for a refusal only THIS operation can
-/// answer — a batch that names one routing control twice, or one spanning two clusters.
+/// answer — a batch that names one routing control twice, or one spanning two clusters at
+/// an address that names no cluster to hold it to.
 ///
 /// Both are about the ARNs one member of the request carried, so both are stated in the
 /// shape this API states a member-level refusal in

@@ -3,10 +3,16 @@
 //! @op GetRoutingControlState
 //! IMPLEMENTED: a pure READ of the routing controls this cluster endpoint serves —
 //! the control plane's registry joined with this service's switches, through
-//! `crate::state`. It reports the control's CURRENT state and never writes; an ARN no
-//! control-plane routing control was minted for is a `ResourceNotFoundException`, never a
+//! `crate::state`. It reports the control's CURRENT state and never writes; an ARN this
+//! endpoint serves no routing control for is a `ResourceNotFoundException`, never a
 //! state the caller never set. This is the ONLY file to touch for this
 //! operation.
+//!
+//! WHICH cluster the read is about comes from the ADDRESS it was sent to: a client reaches
+//! this cluster (data) plane at an endpoint of ONE cluster
+//! ([`crate::service::cluster_endpoint`]), so a routing control another cluster hosts is as
+//! unknown here as one the control plane never minted, and only a request that named no
+//! cluster — one addressed to this emulator's own endpoint — is held to none.
 //!
 //! WHETHER the request names a routing control at all is settled before that lookup, by
 //! [`crate::service::resource_arn`]: a `RoutingControlArn` that is not a well-formed ARN of
@@ -204,11 +210,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // WHICH cluster this read is about: the one whose endpoint the request was sent to,
+        // read from the request's own address before any store is consulted. A cluster
+        // endpoint of this API serves its own cluster, so a routing control another cluster
+        // hosts is as unknown here as one the control plane never minted; a request that
+        // named no cluster reached this emulator's own endpoint rather than a cluster's, and
+        // is held to none.
+        let addressed = crate::service::cluster_endpoint::AddressedCluster::of(ctx.parts());
+
         // One short read under the state guards: `RoutingControlArn` is matched
         // exactly against the registry's keys and nothing is written, so two
         // identical calls answer identically.
         let plane = stores.lock();
-        let Some(control) = plane.routing_control(&input.routing_control_arn) else {
+        let Some(control) = plane.routing_control(addressed, &input.routing_control_arn) else {
             return Err(GetRoutingControlStateErrorModeled::ResourceNotFoundException(
                 crate::service::handler_refusal::routing_control_not_found(
                     &input.routing_control_arn,

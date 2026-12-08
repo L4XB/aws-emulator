@@ -30,9 +30,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::common::{
-    authorization, control_plane, create_cluster, create_control_panel, create_routing_control,
-    emulator_at, encode_arn, error_code, error_message, listed_arns, Panel,
-    DATA_PLANE_SIGNING_NAME, REGION, RESOURCE_NOT_FOUND_STATUS,
+    call_at, create_cluster, create_control_panel, create_routing_control,
+    emulator_at, error_code, error_message, listed_arns, published_endpoint, Panel, REGION,
+    RESOURCE_NOT_FOUND_STATUS,
 };
 
 /// The base this emulator is reachable at for these rows: the published endpoints are
@@ -62,78 +62,6 @@ impl Cluster {
         arns.sort();
         arns
     }
-}
-
-/// The endpoint `DescribeCluster` publishes for `region`, failing the case when the cluster
-/// publishes none for it: the address a client that follows the documented discovery path
-/// sends its routing-control calls to.
-async fn published_endpoint(router: &MultiServiceRouter, cluster_arn: &str, case: &str) -> String {
-    let (status, body) = control_plane(
-        router,
-        "GET",
-        &format!("/cluster/{}", encode_arn(cluster_arn)),
-        None,
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case}: expected DescribeCluster 200, got {status} with {body}"
-    );
-    let entries = body["Cluster"]["ClusterEndpoints"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    entries
-        .iter()
-        .find(|entry| entry["Region"].as_str() == Some(REGION))
-        .and_then(|entry| entry["Endpoint"].as_str())
-        .unwrap_or_else(|| {
-            panic!("case {case}: the cluster must publish an endpoint for {REGION}, got {entries:?}")
-        })
-        .to_string()
-}
-
-/// One data-plane call sent to `endpoint`, exactly as a client configured with that
-/// published address sends it: the request is addressed to the host and the path the
-/// endpoint names. `suffix` is what an SDK appends to the endpoint's own path (nothing, or
-/// the bare `/` of this protocol's request URI).
-async fn call_at(
-    router: &MultiServiceRouter,
-    endpoint: &str,
-    suffix: &str,
-    operation: &str,
-    body: &Value,
-    case: &str,
-) -> (u16, Value) {
-    let base = endpoint.trim_end_matches('/');
-    let authority = base.split_once("://").map_or(base, |(_scheme, rest)| rest);
-    let authority = authority.split('/').next().unwrap_or(authority);
-    let request = http::Request::builder()
-        .method("POST")
-        .uri(format!("{base}{suffix}"))
-        .header("host", authority)
-        .header("content-type", "application/x-amz-json-1.0")
-        .header("x-amz-target", format!("ToggleCustomerAPI.{operation}"))
-        .header("authorization", authorization(DATA_PLANE_SIGNING_NAME))
-        .body(bytes::Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("a valid request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let bytes = response.into_body();
-    let parsed: Value = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-            panic!(
-                "case {case}: {operation} at {endpoint} answered a body that is not JSON \
-                 ({error}): {:?}",
-                String::from_utf8_lossy(&bytes)
-            )
-        })
-    };
-    (status, parsed)
 }
 
 /// Page through `ListRoutingControls` at `endpoint`, following `NextToken`, and answer
@@ -238,7 +166,7 @@ async fn fixture(router: &MultiServiceRouter) -> Vec<Cluster> {
             }
             created.push(panel);
         }
-        let endpoint = published_endpoint(router, &arn, name).await;
+        let endpoint = published_endpoint(router, &arn, REGION, name).await;
         clusters.push(Cluster {
             name,
             arn,

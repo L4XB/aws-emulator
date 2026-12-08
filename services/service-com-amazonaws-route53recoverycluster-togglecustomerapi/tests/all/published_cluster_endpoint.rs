@@ -20,13 +20,13 @@
 //! the config plane's own
 //! `tests/all/cluster_endpoint_addressing.rs`.
 
-use serde_json::{json, Value};
+use serde_json::json;
 use service_com_amazonaws_route53recoverycontrolconfig_route53recoverycontrolconfig::state::cluster_endpoint_path;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::common::{
-    authorization, control_plane, create_control_panel, create_routing_control, emulator_at,
-    encode_arn, DATA_PLANE_SIGNING_NAME, REGION,
+    call_at, control_plane, create_control_panel, create_routing_control, emulator_at,
+    published_endpoint, REGION,
 };
 
 /// The bases these rows make the emulator reachable at: a loopback address with a port,
@@ -57,82 +57,6 @@ async fn create_cluster(
         .as_str()
         .unwrap_or_else(|| panic!("case {name}: a created cluster has an ARN, got {created}"))
         .to_string()
-}
-
-/// The endpoint `DescribeCluster` publishes for `region`, failing the case when the
-/// cluster publishes none for it.
-async fn published_endpoint(
-    router: &MultiServiceRouter,
-    cluster_arn: &str,
-    region: &str,
-    case: &str,
-) -> String {
-    let (status, body) = control_plane(
-        router,
-        "GET",
-        &format!("/cluster/{}", encode_arn(cluster_arn)),
-        None,
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case}: expected DescribeCluster 200, got {status} with {body}"
-    );
-    let entries = body["Cluster"]["ClusterEndpoints"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let found = entries
-        .iter()
-        .find(|entry| entry["Region"].as_str() == Some(region));
-    let endpoint = found
-        .and_then(|entry| entry["Endpoint"].as_str())
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case}: the cluster must publish an endpoint for {region}, got \
-                 {entries:?}"
-            )
-        });
-    endpoint.to_string()
-}
-
-/// One data-plane call sent to `endpoint`, exactly as a client configured with that
-/// published address sends it: the request is addressed to the host the endpoint names.
-async fn call_at(
-    router: &MultiServiceRouter,
-    endpoint: &str,
-    operation: &str,
-    body: &Value,
-    case: &str,
-) -> (u16, Value) {
-    let base = endpoint.trim_end_matches('/');
-    let authority = base.split_once("://").map_or(base, |(_scheme, rest)| rest);
-    let request = http::Request::builder()
-        .method("POST")
-        .uri(format!("{base}/"))
-        .header("host", authority)
-        .header("content-type", "application/x-amz-json-1.0")
-        .header("x-amz-target", format!("ToggleCustomerAPI.{operation}"))
-        .header("authorization", authorization(DATA_PLANE_SIGNING_NAME))
-        .body(bytes::Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("a valid request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let bytes = response.into_body();
-    let parsed: Value = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-            panic!(
-                "case {case}: {operation} at {endpoint} answered a body that is not JSON \
-                 ({error}): {:?}",
-                String::from_utf8_lossy(&bytes)
-            )
-        })
-    };
-    (status, parsed)
 }
 
 /// A client that follows the documented discovery path reaches this data plane: the
@@ -168,6 +92,7 @@ async fn the_published_cluster_endpoint_serves_the_routing_control_data_plane() 
             let (status, body) = call_at(
                 &router,
                 &endpoint,
+                "/",
                 "GetRoutingControlState",
                 &json!({ "RoutingControlArn": control.arn }),
                 &case,
@@ -188,6 +113,7 @@ async fn the_published_cluster_endpoint_serves_the_routing_control_data_plane() 
             let (status, body) = call_at(
                 &router,
                 &endpoint,
+                "/",
                 "UpdateRoutingControlState",
                 &json!({ "RoutingControlArn": control.arn, "RoutingControlState": "On" }),
                 &case,
@@ -204,6 +130,7 @@ async fn the_published_cluster_endpoint_serves_the_routing_control_data_plane() 
             let (status, body) = call_at(
                 &router,
                 &endpoint,
+                "/",
                 "GetRoutingControlState",
                 &json!({ "RoutingControlArn": control.arn }),
                 &case,

@@ -52,8 +52,11 @@
 //! WHICH of them one request addresses is narrower still, because this is a CLUSTER
 //! endpoint API: a request that reached a cluster's own published endpoint
 //! ([`crate::service::cluster_endpoint`]) is about that cluster, so the resources this
-//! endpoint reports for it are the ones that cluster hosts and no other
-//! ([`DataPlane::routing_controls_in`], [`DataPlane::holds_control_panel`]).
+//! endpoint reports for it — and the switches it may move — are the ones that cluster hosts
+//! and no other ([`DataPlane::routing_control`], [`DataPlane::routing_controls_in`],
+//! [`DataPlane::holds_control_panel`], [`DataPlane::cluster_for_update`]). A resource
+//! another cluster hosts is served at THAT cluster's endpoint, so here it is as unknown as
+//! one the control plane never minted.
 
 use std::collections::BTreeMap;
 use std::sync::MutexGuard;
@@ -203,12 +206,37 @@ pub struct DataPlane<'a> {
 }
 
 impl DataPlane<'_> {
-    /// The routing control stored under `arn`, if the control plane holds one.
-    pub fn routing_control(&self, arn: &str) -> Option<RoutingControl> {
+    /// The routing control stored under `arn` that the cluster endpoint this request
+    /// reached hosts, if the control plane holds one.
+    ///
+    /// `addressed` is the cluster whose endpoint the request was sent to
+    /// ([`crate::service::cluster_endpoint::AddressedCluster`]): a routing control hosted on
+    /// another cluster is served at THAT cluster's endpoint and not at this one, so it is as
+    /// unknown here as one the control plane never minted. A request that named no cluster
+    /// was not addressed to a cluster endpoint at all, and then every routing control the
+    /// registry holds answers.
+    pub fn routing_control(
+        &self,
+        addressed: Option<AddressedCluster<'_>>,
+        arn: &str,
+    ) -> Option<RoutingControl> {
+        self.record(addressed, arn)
+            .map(|record| self.project(record))
+    }
+
+    /// The registry's record for `routing_control_arn` as the cluster endpoint this request
+    /// reached serves it: the ONE reading of "a routing control this endpoint hosts", so
+    /// every lookup of this plane — the state read, the cluster an update resolves and the
+    /// write itself — narrows the registry the same way.
+    fn record(
+        &self,
+        addressed: Option<AddressedCluster<'_>>,
+        routing_control_arn: &str,
+    ) -> Option<&RoutingControlRecord> {
         self.registry
             .routing_controls
-            .get(arn)
-            .map(|record| self.project(record))
+            .get(routing_control_arn)
+            .filter(|record| addressed.is_none_or(|cluster| cluster.hosts(&record.cluster_arn)))
     }
 
     /// Whether the control plane holds a control panel under `arn` that the cluster
@@ -233,12 +261,14 @@ impl DataPlane<'_> {
             })
     }
 
-    /// The cluster hosting the control panel that hosts `arn`, if that routing control
-    /// is known.
-    pub fn cluster_of(&self, routing_control_arn: &str) -> Option<&str> {
-        self.registry
-            .routing_controls
-            .get(routing_control_arn)
+    /// The cluster hosting the control panel that hosts `arn`, if that routing control is
+    /// one the cluster endpoint this request reached serves.
+    pub fn cluster_of(
+        &self,
+        addressed: Option<AddressedCluster<'_>>,
+        routing_control_arn: &str,
+    ) -> Option<&str> {
+        self.record(addressed, routing_control_arn)
             .map(|record| record.cluster_arn.as_str())
     }
 
@@ -272,16 +302,17 @@ impl DataPlane<'_> {
     }
 
     /// Move the switch of `routing_control_arn` to `state`, answering the state it was
-    /// in before — or `None` when the control plane holds no such routing control, which
-    /// is what the caller answers with `ResourceNotFoundException`.
+    /// in before — or `None` when the endpoint the request reached serves no such routing
+    /// control, which is what the caller answers with `ResourceNotFoundException`. A switch
+    /// a request could not read ([`DataPlane::routing_control`]) is therefore one it cannot
+    /// move either.
     pub fn set_state(
         &mut self,
+        addressed: Option<AddressedCluster<'_>>,
         routing_control_arn: &str,
         state: RoutingControlState,
     ) -> Option<RoutingControlState> {
-        if !self.registry.routing_controls.contains_key(routing_control_arn) {
-            return None;
-        }
+        self.record(addressed, routing_control_arn)?;
         let previous = self
             .switches
             .routing_control_states
@@ -399,18 +430,24 @@ impl DataPlane<'_> {
     }
 
     /// The cluster hosting the routing control under `routing_control_arn`, or the refusal
-    /// an ARN the control plane minted nothing for is answered with.
+    /// an ARN this endpoint serves no routing control for is answered with — one the control
+    /// plane minted nothing for, and one hosted on a cluster other than `addressed`, the
+    /// cluster whose endpoint the request reached.
     ///
     /// This is the first step of [`DataPlane::update_states`] on its own, for the one
     /// operation that needs the cluster as well as the resolution: an ARN that addresses no
     /// resource at all gets the same answer whichever update asked for it.
     pub fn cluster_for_update(
         &self,
+        addressed: Option<AddressedCluster<'_>>,
         routing_control_arn: &str,
     ) -> Result<&str, RoutingControlUpdateRefusal> {
-        self.cluster_of(routing_control_arn).ok_or_else(|| {
-            RoutingControlUpdateRefusal::RoutingControlNotFound(routing_control_arn.to_string())
-        })
+        self.cluster_of(addressed, routing_control_arn)
+            .ok_or_else(|| {
+                RoutingControlUpdateRefusal::RoutingControlNotFound(
+                    routing_control_arn.to_string(),
+                )
+            })
     }
 
     /// Apply `proposed` — one transaction, as the `(routing control ARN, state)` pairs it
@@ -419,7 +456,8 @@ impl DataPlane<'_> {
     ///
     /// This is the WRITE PATH of this API, stated once for every operation that moves a
     /// switch: resolve every routing control the transaction names against the control
-    /// plane's registry ([`DataPlane::cluster_for_update`]), evaluate the deployed safety
+    /// plane's registry as the endpoint the request reached serves it
+    /// ([`DataPlane::cluster_for_update`]), evaluate the deployed safety
     /// rules over the state the transaction would leave
     /// ([`DataPlane::safety_rule_violation`], with the rules `overridden` names left out of
     /// it), then commit each pair through [`DataPlane::set_state`]. A single update is the
@@ -432,13 +470,16 @@ impl DataPlane<'_> {
     /// observes the registry in between.
     pub fn update_states(
         &mut self,
+        addressed: Option<AddressedCluster<'_>>,
         proposed: &[(String, RoutingControlState)],
         overridden: Option<&[String]>,
     ) -> Result<Vec<CommittedTransition>, RoutingControlUpdateRefusal> {
-        // An ARN the control plane minted nothing for addresses no resource at all, which
-        // is answered before any rule is consulted.
+        // An ARN this endpoint serves no routing control for addresses no resource at all,
+        // which is answered before any rule is consulted: one the control plane minted
+        // nothing for, and one hosted on a cluster other than the one whose endpoint the
+        // request reached.
         for (routing_control_arn, _) in proposed {
-            self.cluster_for_update(routing_control_arn)?;
+            self.cluster_for_update(addressed, routing_control_arn)?;
         }
 
         // The safety rules of the control panels hosting those controls are the standing
@@ -452,7 +493,8 @@ impl DataPlane<'_> {
         // Commit: every ARN resolved above, under these same guards, so each write lands.
         let mut committed = Vec::with_capacity(proposed.len());
         for (routing_control_arn, new_state) in proposed {
-            if let Some(previous_state) = self.set_state(routing_control_arn, *new_state) {
+            if let Some(previous_state) = self.set_state(addressed, routing_control_arn, *new_state)
+            {
                 committed.push(CommittedTransition {
                     routing_control_arn: routing_control_arn.clone(),
                     previous_state,

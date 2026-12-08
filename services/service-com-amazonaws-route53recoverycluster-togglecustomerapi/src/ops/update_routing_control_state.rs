@@ -5,10 +5,15 @@
 //! `crate::state`, so a later read reports it. This is
 //! the ONLY file to touch for this operation.
 //!
-//! An ARN no control-plane routing control was minted for is a
+//! An ARN this cluster endpoint serves no routing control for is a
 //! `ResourceNotFoundException`, and a state outside the modelled `On`/`Off` value
 //! set is a `ValidationException` (400). The status a refusal is stated at is this API's
 //! ([`crate::service::error_status`]).
+//!
+//! WHICH cluster the update is about comes from the ADDRESS it was sent to: a client
+//! reaches this cluster (data) plane at an endpoint of ONE cluster
+//! ([`crate::service::cluster_endpoint`]), so a switch another cluster hosts is not one
+//! this endpoint can move and is as unknown here as one the control plane never minted.
 //!
 //! WHETHER the request names the resources it addresses at all is settled before any
 //! lookup, by [`crate::service::resource_arn`]: a `RoutingControlArn` that is not the ARN of
@@ -242,15 +247,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // WHICH cluster this update is about: the one whose endpoint the request was sent
+        // to, read from the request's own address before any store is consulted. A cluster
+        // endpoint of this API serves its own cluster, so a switch another cluster hosts is
+        // not one this endpoint can move — it is as unknown here as one the control plane
+        // never minted — and a request that named no cluster reached this emulator's own
+        // endpoint rather than a cluster's, and is held to none.
+        let addressed = crate::service::cluster_endpoint::AddressedCluster::of(ctx.parts());
+
         // Resolve, gate and move the switch under ONE pair of guards, so neither the
         // control nor a rule guarding it can change between the checks and the write.
         let mut plane = stores.lock();
 
         // A single update is the ONE-ENTRY case of this API's write path, so it drives the
         // same sequence a batch does ([`crate::state::DataPlane::update_states`]): resolve
-        // the control against the registry, gate on the deployed safety rules, commit.
+        // the control against the registry as this endpoint serves it, gate on the deployed
+        // safety rules, commit.
         let committed = plane
             .update_states(
+                addressed,
                 &[(input.routing_control_arn.clone(), new_state)],
                 input.safety_rules_to_override.as_deref(),
             )

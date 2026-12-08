@@ -45,6 +45,12 @@
 //! ([`bring_the_schedule_forward`]) — so the strategies keep the window and bake time they
 //! declare, nothing waits those minutes out, and no assertion is about how long anything
 //! took.
+//!
+//! Each table's rows share ONE function, whose handler reports to the queue the association's
+//! own parameter ([`OBSERVATION_QUEUE`]) names rather than to one written into its source: the
+//! runs of one function version are served in the execution environment the first of them
+//! stands up, so a table of rows pays for one interpreter instead of one each, while every row
+//! keeps the queue of its own that its assertions read.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -139,10 +145,19 @@ fn action_role() -> String {
     )
 }
 
+/// The parameter every association below supplies the queue its actions report to in.
+///
+/// A parameter rather than a queue written into the handler's source, so that ONE function
+/// serves every row of a table while each row still observes its own queue: the event hands
+/// a target "the association's parameter values" under `Parameters`
+/// (`crate::extension_action_points` pins that member), which is where the handler below
+/// reads the queue to report to.
+const OBSERVATION_QUEUE: &str = "ObservationQueue";
+
 /// The handler every action target below runs: it forwards the WHOLE event it was handed and
-/// the request id of its OWN run into the queue beside it — the only place a client observes
-/// either — and answers an empty document, which asks for nothing.
-fn forwarding_source(queue_url: &str) -> String {
+/// the request id of its OWN run into the queue the invoking association named — the only
+/// place a client observes either — and answers an empty document, which asks for nothing.
+fn forwarding_source() -> String {
     format!(
         "import json\n\
          \n\
@@ -153,7 +168,7 @@ fn forwarding_source(queue_url: &str) -> String {
          \n\
          def lambda_handler(event, context):\n\
          \x20   QUEUES.send_message(\n\
-         \x20       QueueUrl={queue_url:?},\n\
+         \x20       QueueUrl=event[\"Parameters\"][{OBSERVATION_QUEUE:?}],\n\
          \x20       MessageBody=json.dumps(\n\
          \x20           {{\"Event\": event, \"RequestId\": context.aws_request_id}}\n\
          \x20       ),\n\
@@ -188,7 +203,8 @@ fn gate_source() -> String {
 }
 
 /// An extension binding one action at each of `action_points`, all of them naming the
-/// function `function_arn` under `role_arn`. Answers `(id, name)`.
+/// function `function_arn` under `role_arn`, and declaring the one parameter its associations
+/// name the queue to report to in ([`OBSERVATION_QUEUE`]). Answers `(id, name)`.
 async fn given_lambda_extension(
     router: &MultiServiceRouter,
     case: &str,
@@ -210,7 +226,16 @@ async fn given_lambda_extension(
             )
         })
         .collect();
-    let created = create_extension(router, &json!({ "Name": name, "Actions": actions }), None).await;
+    let created = create_extension(
+        router,
+        &json!({
+            "Name": name,
+            "Actions": actions,
+            "Parameters": { OBSERVATION_QUEUE: { "Required": true, "Dynamic": false } },
+        }),
+        None,
+    )
+    .await;
     assert_eq!(
         created.status,
         201,
@@ -467,6 +492,19 @@ struct Point {
 #[tokio::test]
 async fn each_lifecycle_action_point_runs_the_function_its_uri_names() {
     let (router, engine) = emulator();
+    // ONE function is the target of every row's action: the rows are then served in the
+    // execution environment the first of their runs stands up, and each still reports to a
+    // queue of its own, which the association supplies ([`OBSERVATION_QUEUE`]). It is created
+    // before the fixtures beside it because standing that environment up is work Lambda starts
+    // while the function is being provisioned, which the rest of this setup then runs beside.
+    let function = given_function(
+        &router,
+        &engine,
+        "the fixture",
+        "lifecycle-target",
+        &forwarding_source(),
+    )
+    .await;
     let application = create_application(&router, "lifecycle-runs").await;
     let profile = create_profile(&router, &application, "lifecycle-runs-profile").await;
     let version = given_version(&router, &application, &profile, "the fixture", CONTENT).await;
@@ -559,14 +597,6 @@ async fn each_lifecycle_action_point_runs_the_function_its_uri_names() {
     for (index, row) in rows.iter().enumerate() {
         let case = row.case;
         let (queue_url, _) = given_queue(&router, &format!("lifecycle-runs-{index}")).await;
-        let function = given_function(
-            &router,
-            &engine,
-            case,
-            &format!("lifecycle-target-{index}"),
-            &forwarding_source(&queue_url),
-        )
-        .await;
         let (extension, extension_name) = given_lambda_extension(
             &router,
             case,
@@ -584,7 +614,7 @@ async fn each_lifecycle_action_point_runs_the_function_its_uri_names() {
             case,
             &extension,
             &arn(&format!("application/{application}/environment/{bound_to}")),
-            &Value::Null,
+            &json!({ OBSERVATION_QUEUE: queue_url }),
         )
         .await;
         let strategy = given_strategy(
@@ -712,6 +742,14 @@ async fn each_lifecycle_action_point_runs_the_function_its_uri_names() {
                 "case {case:?}: the event carries the configuration being rolled out, got \
                  {event}"
             );
+            // The parameter values the association supplied, which is where the handler read
+            // the queue this very observation arrived on.
+            assert_eq!(
+                event["Parameters"][OBSERVATION_QUEUE],
+                json!(queue_url),
+                "case {case:?}: the event hands the target the parameter values its \
+                 association supplied, got {event}"
+            );
             // "A system-generated ID for this invocation"
             // (`smithy_query(query="shape",shape="ActionInvocation")`), whose member targets
             // the model's `Id` shape.
@@ -821,7 +859,7 @@ async fn a_validator_refusal_runs_no_lifecycle_action_point() {
         &engine,
         "the fixture",
         "gated-lifecycle-observer",
-        &forwarding_source(&queue_url),
+        &forwarding_source(),
     )
     .await;
     let gate = given_function(
@@ -853,7 +891,7 @@ async fn a_validator_refusal_runs_no_lifecycle_action_point() {
         "the fixture",
         &extension,
         &arn(&format!("application/{application}")),
-        &Value::Null,
+        &json!({ OBSERVATION_QUEUE: queue_url }),
     )
     .await;
     let strategy = given_strategy(&router, "gated-lifecycle-paced", ROLLOUT_MINUTES, 0).await;

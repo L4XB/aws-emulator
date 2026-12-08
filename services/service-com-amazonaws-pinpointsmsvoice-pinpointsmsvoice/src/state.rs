@@ -355,8 +355,11 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// rather than failing, so a request with no or a malformed authorization header is served
 /// in the default region instead of being refused. Only that default lives here.
 ///
-/// The value is a partition key of this store and nothing else — it reaches no response,
-/// no ARN and no endpoint — so it is used exactly as signed.
+/// The value is a partition key of this store: it reaches no response and no ARN, so it is
+/// used exactly as signed. The one place it can reach an ENDPOINT — the Region a voice
+/// event's publication addresses a destination's client in — reads it as a Region LABEL
+/// first ([`voice_events::endpoint_region`]), because an authority is the one place a Region
+/// is not just data.
 pub fn request_region(parts: &::http::request::Parts) -> String {
     ::emulator_server::sigv4_credential_scope(&parts.headers)
         .map_or_else(|| DEFAULT_REGION.to_string(), |scope| scope.region)

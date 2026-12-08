@@ -43,10 +43,10 @@
 //! ([`::smithy_server_runtime::OperationContext::callback`]) — no socket is opened, no name is
 //! resolved and nothing outside this process is reachable from it. The ARN a caller stored
 //! therefore selects a resource OF THIS EMULATOR and can never be an address: each client's
-//! endpoint is built from the Region alone, read off that ARN's Region field through the
-//! shared ARN reader ([`::service_common::arn::region_of`], which admits only a `[a-z0-9-]`
-//! label, so nothing in it can re-point or truncate an authority) and falling back to the
-//! Region the send itself was signed for.
+//! endpoint is built from the Region alone, and WHICHEVER value that Region comes from — the
+//! destination ARN's own Region field or the Region the send was signed for — is read as a
+//! `[a-z0-9-]` LABEL before it gets there ([`endpoint_region`]), so nothing in it can
+//! re-point or truncate an authority.
 //!
 //! Delivery is BEST EFFORT, as every publication to a customer-owned destination is: a topic,
 //! stream or group the account does not hold takes nothing and is traced, and never fails the
@@ -235,23 +235,52 @@ pub fn log_stream(configuration_set_name: &str, event_destination_name: &str) ->
 
 /// The service namespace an Amazon SNS topic ARN carries, which is also the host its in-process
 /// endpoint is addressed by.
-const SNS_VENDOR: &str = "sns";
+pub const SNS_VENDOR: &str = "sns";
 
 /// The service namespace an Amazon Data Firehose ARN carries.
-const FIREHOSE_VENDOR: &str = "firehose";
+pub const FIREHOSE_VENDOR: &str = "firehose";
 
 /// The resource type a delivery stream's ARN names
 /// (`arn:<partition>:firehose:<region>:<account>:deliverystream/<name>`).
 const DELIVERY_STREAM_RESOURCE_TYPE: &str = "deliverystream";
 
 /// The service namespace a CloudWatch Logs log group ARN carries.
-const LOGS_VENDOR: &str = "logs";
+pub const LOGS_VENDOR: &str = "logs";
+
+/// The Region the client reaching the target `arn` names is addressed in: the Region that ARN
+/// carries, the Region the send was signed for where the ARN names none, and [`DEFAULT_REGION`]
+/// where neither is a Region label.
+///
+/// The one reading of that Region for all three destination kinds, because a Region ends up in
+/// the endpoint URL's AUTHORITY of every client below — the one place a Region is not just
+/// data, since a value carrying `/`, `@`, `:`, `?` or `#` would re-point or truncate that
+/// authority. BOTH candidates are therefore held to the same `[a-z0-9-]` label grammar, the one
+/// this workspace states once in [`::service_common::arn::region_label`]: the ARN's own field
+/// through [`::service_common::arn::region_of`], and the signing Region through `region_label`
+/// itself — it is read out of the SigV4 credential scope, whose parser admits any non-empty
+/// field, so this service's store uses it exactly as signed
+/// ([`crate::state::request_region`]) and nothing puts it in an authority unread. A value
+/// outside the grammar names no Region any endpoint has, so the publication is addressed in
+/// this service's own [`DEFAULT_REGION`] rather than at a host the request's text chose.
+///
+/// [`DEFAULT_REGION`]: crate::state::DEFAULT_REGION
+#[must_use]
+pub fn endpoint_region<'value>(
+    arn: &'value str,
+    vendor: &str,
+    signed_for: &'value str,
+) -> &'value str {
+    ::service_common::arn::region_of(arn, vendor)
+        .or_else(|| ::service_common::arn::region_label(signed_for))
+        .unwrap_or(super::DEFAULT_REGION)
+}
 
 /// Publish `events` to every event destination of `destinations` that reports them.
 ///
 /// `region` is the Region the send was signed for, which is where a destination whose ARN names
-/// none is reached. Each destination takes the records of exactly the events it reports
-/// ([`reports`]), in the order the call reached them, once per destination kind it names.
+/// none is reached — as a Region LABEL, which is what [`endpoint_region`] holds every value
+/// reaching a client's endpoint to. Each destination takes the records of exactly the events it
+/// reports ([`reports`]), in the order the call reached them, once per destination kind it names.
 ///
 /// The fan-out one send can cause is bounded by the store it reads: a configuration set holds at
 /// most `ops::create_configuration_set_event_destination`'s
@@ -303,7 +332,7 @@ async fn published_to_topic(
         );
         return;
     };
-    let topic_region = ::service_common::arn::region_of(topic_arn, SNS_VENDOR).unwrap_or(region);
+    let topic_region = endpoint_region(topic_arn, SNS_VENDOR, region);
     let client = ::service_common::sns_client::sns_client(ctx.callback(), topic_region);
     for record in records {
         if let Err(error) = client
@@ -367,8 +396,7 @@ async fn published_to_stream(
     if batch.is_empty() {
         return;
     }
-    let stream_region =
-        ::service_common::arn::region_of(stream_arn, FIREHOSE_VENDOR).unwrap_or(region);
+    let stream_region = endpoint_region(stream_arn, FIREHOSE_VENDOR, region);
     if let Err(error) = ::service_common::firehose_client::firehose_client(
         ctx.callback(),
         stream_region,
@@ -416,8 +444,7 @@ async fn published_to_log_group(
         );
         return;
     };
-    let log_region =
-        ::service_common::arn::region_of(log_group_arn, LOGS_VENDOR).unwrap_or(region);
+    let log_region = endpoint_region(log_group_arn, LOGS_VENDOR, region);
     let stream = log_stream(configuration_set_name, &destination.name);
     let written = ::service_common::cloudwatch_logs::delivered_into_held_group(
         ctx,

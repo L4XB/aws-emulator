@@ -583,8 +583,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut guard = state.lock();
         guard.advance_clock(now);
 
+        // The task this run places needs a cluster to run in: a reference that does not
+        // resolve to one leaves nothing to place into, which is the condition
+        // `ClusterNotFoundException` is modelled for, and the cluster's own stored state
+        // picks which of its two sentences says so
+        // ([`crate::state::workload_cluster_refusal_message`]).
         let Some(cluster) = guard.active_cluster(&region, &cluster_name) else {
-            return Err(crate::refuse_cluster_scope!(
+            return Err(crate::refuse_workload_cluster_scope!(
                 RunTaskErrorModeled,
                 guard.cluster(&region, &cluster_name)
             )

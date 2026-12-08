@@ -163,7 +163,8 @@ use crate::ops::types::{
 mod cluster_refusal;
 pub use cluster_refusal::{
     cluster_not_active_message, cluster_scope_refusal, names_an_inactive_cluster,
-    ClusterScopeRefusal, CLUSTER_INACTIVE_FOR_TAGGING_MESSAGE, CLUSTER_NOT_ACTIVE_MESSAGE,
+    workload_cluster_refusal_message, ClusterScopeRefusal, CLUSTER_INACTIVE_FOR_TAGGING_MESSAGE,
+    CLUSTER_INACTIVE_MESSAGE, CLUSTER_NOT_ACTIVE_MESSAGE,
 };
 
 /// Whether a repeated `CreateCluster` asks for the cluster already stored under the name

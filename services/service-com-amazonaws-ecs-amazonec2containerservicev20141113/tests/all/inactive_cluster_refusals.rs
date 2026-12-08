@@ -2,17 +2,23 @@
 
 //! WHICH refusal a `cluster` an operation cannot act in earns, driven end to end over HTTP.
 //!
-//! The rule under test: a cluster-scoped operation resolves the `cluster` it names to a record
-//! it may act IN, and the cluster's own stored state decides which of two different errors it
-//! is refused with. A record this account still holds, deleted and so left `INACTIVE`
-//! (`Cluster$status`: "The cluster has been deleted. Clusters with an INACTIVE status may
-//! remain discoverable in your account for a period of time"), is refused as a CLIENT error
-//! stating the cluster was not ACTIVE — it was found, and it is not usable; a reference that
-//! resolves to no record at all is refused as the cluster that was not found. Both sentences
-//! are fixed text with no variable part, so the same request earns a different answer only
-//! because the cluster behind it is in a different state — and the error SHAPE is what a client
-//! branches on for telling "you deleted this, re-create it or wait" from "you named a cluster
-//! this account and Region never held".
+//! The rule under test: a cluster-scoped operation that ADMINISTERS the cluster resolves the
+//! `cluster` it names to a record it may act IN, and the cluster's own stored state decides
+//! which of two different errors it is refused with. A record this account still holds,
+//! deleted and so left `INACTIVE` (`Cluster$status`: "The cluster has been deleted. Clusters
+//! with an INACTIVE status may remain discoverable in your account for a period of time"), is
+//! refused as a CLIENT error stating the cluster was not ACTIVE — it was found, and it is not
+//! usable; a reference that resolves to no record at all is refused as the cluster that was
+//! not found. Both sentences are fixed text with no variable part, so the same request earns a
+//! different answer only because the cluster behind it is in a different state — and the error
+//! SHAPE is what a client branches on for telling "you deleted this, re-create it or wait"
+//! from "you named a cluster this account and Region never held".
+//!
+//! A call that asks for work to be RUN in the cluster is NOT one of these: it could not
+//! resolve a cluster to run that work in, which is the condition it models
+//! `ClusterNotFoundException` for, so it reports the tombstone under that error with the
+//! sentence saying the referenced cluster was inactive
+//! (`crate::workload_cluster_resolution` owns that half of the rule).
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front
 //! door a client uses, so nothing reaches into the state struct and a response that is not
@@ -44,31 +50,21 @@ const FAMILY: &str = "inactiveclusterfamily";
 /// `cluster` reference the row is testing.
 type Row = (&'static str, fn(&str) -> Value);
 
-/// The implemented operations that resolve a `cluster` to WORK IN — a create, an update, a
-/// delete, a launch, a cluster-level write and the listing of the container instances
+/// The implemented operations that resolve a `cluster` to ADMINISTER — an update and a delete
+/// of what the cluster holds, a cluster-level write and the listing of the container instances
 /// registered INTO the cluster: the rule belongs to the cluster-resolution step, so it is the
 /// same answer whichever of them asked. A read that answers ABOUT the record is NOT one of
 /// them: a describe answers the names it cannot resolve in its `failures` channel, and the
 /// listings of the cluster's own tasks and services answer with the records there are left to
 /// list, so those resolve the tombstone instead of refusing it (`crate::cluster_tombstone`).
-const ROWS: [Row; 6] = [
-    ("CreateService", |cluster| {
-        json!({
-            "cluster": cluster,
-            "serviceName": "web",
-            "taskDefinition": FAMILY,
-            "desiredCount": 0,
-            "launchType": "EC2",
-        })
-    }),
+/// A call that asks for work to be RUN in the cluster is not one of them either
+/// (`crate::workload_cluster_resolution`).
+const ROWS: [Row; 4] = [
     ("UpdateService", |cluster| {
         json!({ "cluster": cluster, "service": "web", "desiredCount": 1 })
     }),
     ("DeleteService", |cluster| {
         json!({ "cluster": cluster, "service": "web" })
-    }),
-    ("RunTask", |cluster| {
-        json!({ "cluster": cluster, "taskDefinition": FAMILY })
     }),
     ("PutClusterCapacityProviders", |cluster| {
         json!({
@@ -208,15 +204,10 @@ async fn a_request_that_names_no_cluster_is_answered_for_the_default_cluster_it_
     // "If you do not specify a cluster, the default cluster is assumed": the request
     // carries no `cluster` member at all, so whichever sentence comes back was selected
     // by the state of the cluster the reference RESOLVED to, not by anything sent.
-    let request = json!({
-        "serviceName": "web",
-        "taskDefinition": FAMILY,
-        "desiredCount": 0,
-        "launchType": "EC2",
-    });
+    let request = json!({ "service": "web", "desiredCount": 1 });
 
     let case = "no default cluster has ever been created";
-    let (code, message) = refusal(&router, "CreateService", request.clone(), case).await;
+    let (code, message) = refusal(&router, "UpdateService", request.clone(), case).await;
     assert_eq!(
         code, NOT_FOUND_CODE,
         "case {case:?}: expected a {NOT_FOUND_CODE}, got {code:?} with {message:?}"
@@ -236,7 +227,7 @@ async fn a_request_that_names_no_cluster_is_answered_for_the_default_cluster_it_
     .await;
 
     let case = "the default cluster was created and then deleted";
-    let (code, message) = refusal(&router, "CreateService", request, case).await;
+    let (code, message) = refusal(&router, "UpdateService", request, case).await;
     assert_eq!(
         code, NOT_ACTIVE_CODE,
         "case {case:?}: expected a {NOT_ACTIVE_CODE}, got {code:?} with {message:?}"
@@ -274,10 +265,14 @@ async fn a_cluster_created_over_a_tombstone_is_a_cluster_an_operation_can_work_i
         case,
     )
     .await;
+    // A create asks for work to be RUN in the cluster, so the tombstone is reported as the
+    // cluster it could not resolve to run that work in
+    // (`crate::workload_cluster_resolution`).
     assert_eq!(
         (code.as_str(), message.as_str()),
-        (NOT_ACTIVE_CODE, NOT_ACTIVE),
-        "case {case:?}: expected {NOT_ACTIVE:?}, got {code:?} with {message:?}"
+        (NOT_FOUND_CODE, "The referenced cluster was inactive."),
+        "case {case:?}: expected the referenced cluster to be reported inactive, got {code:?} \
+         with {message:?}"
     );
 
     // Creating the cluster again over the tombstone makes it a cluster to act in: the

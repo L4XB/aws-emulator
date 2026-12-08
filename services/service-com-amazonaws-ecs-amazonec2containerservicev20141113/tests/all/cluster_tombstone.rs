@@ -974,28 +974,20 @@ async fn a_tombstoned_cluster_is_no_longer_a_cluster_an_operation_can_work_in() 
     .await;
 
     // "The cluster has been deleted": the tombstone is discoverable, but it is not a
-    // cluster anything can run, register or write resources in — every one of those
+    // cluster anything can register or write resources in — every one of those
     // operations refuses it as the CLIENT error that says the cluster was not ACTIVE, which
     // is what tells it apart from a name that never existed, answered as the cluster that
-    // was not found. Rows: every implemented operation that
-    // resolves a `cluster` to WORK IN. The READS that answer ABOUT the record answer instead —
+    // was not found. Rows: every implemented operation that ADMINISTERS the cluster a
+    // `cluster` resolves to. A call that asks for work to be RUN in it is not one of them:
+    // it could not resolve a cluster to run that work in, so it reports the tombstone under
+    // the cluster error it models for exactly that (`crate::workload_cluster_resolution`).
+    // The READS that answer ABOUT the record answer instead —
     // the describes that answer per NAME report its names as `MISSING` failures, and the
     // listings of the cluster's own tasks and services answer with the records there are left
     // to list: their own tables below. A call whose own SUBJECT is a task the request
     // references is not one of them either: the tombstone resolves, so such a call goes on to
     // resolve its subject and reports THAT (`crate::task_subject_cluster_scope`).
-    let rows: [TombstoneRow; 5] = [
-        ("RunTask", |cluster| {
-            json!({ "cluster": cluster, "taskDefinition": "gonefamily" })
-        }),
-        ("CreateService", |cluster| {
-            json!({
-                "cluster": cluster,
-                "serviceName": "web",
-                "taskDefinition": "gonefamily",
-                "desiredCount": 1,
-            })
-        }),
+    let rows: [TombstoneRow; 3] = [
         ("UpdateService", |cluster| {
             json!({ "cluster": cluster, "service": "web" })
         }),

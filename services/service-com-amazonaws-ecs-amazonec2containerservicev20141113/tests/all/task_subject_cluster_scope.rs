@@ -63,15 +63,14 @@ const EXECUTE_TASK_NOT_FOUND: &str =
 /// `ClusterNotFoundException$message` for a `cluster` reference that resolves to no record.
 const CLUSTER_NOT_FOUND: &str = "Cluster not found.";
 
-/// The refusal a call that works IN the cluster earns for a record this account still holds
-/// as a tombstone: the cluster is there and is not in a status such a call may act in
-/// (`crate::cluster_tombstone` owns that rule).
-const CLUSTER_NOT_ACTIVE: &str = "Cluster was not ACTIVE.";
+/// The refusal a call that RUNS WORK in the cluster earns for a record this account still
+/// holds as a tombstone: the cluster is there, it is the deleted one, and so there is no
+/// cluster to run that work in (`crate::workload_cluster_resolution` owns that rule).
+const CLUSTER_INACTIVE: &str = "The referenced cluster was inactive.";
 
 /// The error codes the conditions carry.
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 const CLUSTER_NOT_FOUND_CODE: &str = "ClusterNotFoundException";
-const CLIENT_EXCEPTION: &str = "ClientException";
 
 /// The ARN of a cluster of this account and Region, for a row that names the cluster in the
 /// other documented form ("the short name or full Amazon Resource Name (ARN) of the
@@ -226,7 +225,7 @@ async fn a_call_that_works_in_the_cluster_still_reports_the_tombstone() {
 
     // The other half of the rule: a call that CREATES something in the cluster, or places a
     // task into it, has the cluster itself as the thing it cannot do anything with — so it is
-    // refused for the cluster, in the error the record's own state earns.
+    // refused for the cluster, in the error a cluster it cannot run work in earns.
     let requests: [(&str, Value); 2] = [
         (
             "CreateService",
@@ -248,8 +247,9 @@ async fn a_call_that_works_in_the_cluster_still_reports_the_tombstone() {
         let (code, message) = refusal(&router, operation, request, &case).await;
         assert_eq!(
             (code.as_str(), message.as_str()),
-            (CLIENT_EXCEPTION, CLUSTER_NOT_ACTIVE),
-            "case {case:?}: expected the cluster-not-active refusal, got {code} with {message:?}"
+            (CLUSTER_NOT_FOUND_CODE, CLUSTER_INACTIVE),
+            "case {case:?}: expected the referenced cluster to be reported inactive, got {code} \
+             with {message:?}"
         );
     }
 }

@@ -840,12 +840,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.record_subnet_placements(placements);
 
         // "Runs and maintains your desired number of tasks ... in the specified cluster":
-        // a cluster this account does not hold as one to act in holds no service either.
-        // The refusal is read off the cluster's OWN stored state — a deleted record is
-        // still there and reported as a cluster that is not ACTIVE, a name that resolves to
-        // nothing as a cluster that was not found — so a client can tell the two apart.
+        // a cluster this account does not hold as one to act in runs no tasks, so there is
+        // no cluster for this service's scheduler to place into — the condition
+        // `ClusterNotFoundException` is modelled for. WHICH of its two sentences is read off
+        // the cluster's OWN stored state ([`crate::state::workload_cluster_refusal_message`]):
+        // a deleted record is still there and is reported as the referenced cluster having
+        // been inactive, a name that resolves to nothing as a cluster that was not found.
         let Some(cluster) = guard.active_cluster(&region, &cluster_name) else {
-            return Err(crate::refuse_cluster_scope!(
+            return Err(crate::refuse_workload_cluster_scope!(
                 CreateServiceErrorModeled,
                 guard.cluster(&region, &cluster_name)
             )

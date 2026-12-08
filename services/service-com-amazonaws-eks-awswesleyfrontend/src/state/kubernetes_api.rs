@@ -97,7 +97,7 @@ use super::kubernetes_autoscaling::{self as autoscaling, HORIZONTAL_POD_AUTOSCAL
 use super::kubernetes_container_run;
 use super::kubernetes_endpoint_slices::{self as endpoint_slices, ENDPOINT_SLICES_RESOURCE};
 use super::kubernetes_endpoints::ENDPOINTS_RESOURCE;
-use super::kubernetes_events::EVENT_FIELD_SELECTORS;
+use super::kubernetes_events::{self as events, EVENT_FIELD_SELECTORS};
 use super::kubernetes_image_pull;
 use super::kubernetes_impersonation as impersonation;
 use super::kubernetes_lists::ListRequest;
@@ -925,6 +925,27 @@ async fn settle_pod_clock(
     kubernetes_container_run::settle_due_runs(state, key, now).await;
 }
 
+/// Materialise the moves the clock already owes this service's CONTROL PLANE: the
+/// statuses its clusters, node groups, Fargate profiles and add-ons move through at the
+/// instants stored on their own records
+/// ([`ServiceStore::materialize_due_transitions`]).
+///
+/// Taken on every request to a cluster's Kubernetes API address, because that address
+/// REPORTS those records: the nodes of a cluster are the instances its ACTIVE node groups
+/// registered ([`super::kubernetes_nodes`]), and the add-ons it runs decide the workloads
+/// and the credential delivery its pods are admitted with. Each of those moves was owed at
+/// the same instant whether or not anybody called and whichever API they called, so a
+/// client that talks only to this address reads the same cluster as one that also polls the
+/// control plane — and a pod waiting for the capacity a node group was owed is placed by the
+/// next request either way.
+///
+/// Called with no store guard held, like every other settling step of this module, and
+/// idempotent: a move already materialised is left exactly as it stands.
+fn settle_control_plane(state: &::engine::ServiceState<ServiceStore>, now: SystemTime) {
+    let mut store = state.lock();
+    store.materialize_due_transitions(now);
+}
+
 /// Settle everything this cluster's persistent storage is owed at `now`, for a caller
 /// that holds no handle on the plane: the handle is read off the store and released, and
 /// the pass runs with no store of this service held ([`settle_owed_storage`]).
@@ -1023,6 +1044,9 @@ pub fn serve(
 ) -> Served {
     let received_at = SystemTime::now();
     let attributes = rbac::request_attributes(request.method, request.path);
+    // The CONTROL PLANE's own clock-owed moves, taken before anything of this cluster is
+    // read ([`settle_control_plane`]).
+    settle_control_plane(state, received_at);
     // The pulls the clock already owes this cluster's pods: the kubelet of the node
     // that took a pod fetches the images its containers run, which the registry each
     // reference names decides ([`kubernetes_image_pull`]). It runs here, before the
@@ -1325,6 +1349,7 @@ fn route(
                         workloads::api_group_entry(),
                         autoscaling::api_group_entry(),
                         endpoint_slices::api_group_entry(),
+                        events::api_group_entry(),
                         storage_classes::api_group_entry(),
                         rbac::api_group_entry(),
                         self_review::api_group_entry(),
@@ -1424,6 +1449,24 @@ fn route(
                 && *version == endpoint_slices::DISCOVERY_GROUP_VERSION =>
         {
             return route_discovery(state, key, request, rest, now);
+        }
+        // The EVENTS of the cluster in the group they have had their own resource in
+        // since they were moved out of the core group, which is the one a current client
+        // reads them through ([`super::kubernetes_events`]).
+        ["apis", group] if *group == events::EVENTS_API_GROUP => {
+            return Ok((200, events::api_group_document()));
+        }
+        ["apis", group, version]
+            if *group == events::EVENTS_API_GROUP
+                && *version == events::EVENTS_API_VERSION =>
+        {
+            return Ok((200, events::api_resource_list_document()));
+        }
+        ["apis", group, version, rest @ ..]
+            if *group == events::EVENTS_API_GROUP
+                && *version == events::EVENTS_API_VERSION =>
+        {
+            return route_events(state, key, request, rest, now);
         }
         // The STORAGE CLASSES a claim on persistent storage names, which is the entry
         // point of every dynamic-provisioning flow
@@ -2266,6 +2309,53 @@ fn route_discovery(
             )?,
         )),
         Some(name) => Ok((200, objects.endpoint_slice_json(namespace, name)?)),
+    }
+}
+
+/// Route one request to `events.k8s.io/v1`: the EVENTS of the cluster, each of them in a
+/// namespace.
+///
+/// `rest` is the path under the group version, so an event is addressed as
+/// `["namespaces", ns, "events"]` or with its name after that. They are the cluster's own
+/// record of what its components did rather than a client's objects, so the collection is
+/// READ: a verb that would write one is a verb this resource does not serve. What is
+/// answered is the same recorded event the core group's own resource answers
+/// ([`super::kubernetes_events`]), rendered in this group's vocabulary.
+fn route_events(
+    state: &::engine::ServiceState<ServiceStore>,
+    key: &(String, String),
+    request: &ApiRequest<'_>,
+    rest: &[&str],
+    now: SystemTime,
+) -> Result<(u16, ::serde_json::Value), ApiRefusal> {
+    let (method, path) = (request.method, request.path);
+    let (namespace, name) = match rest {
+        ["namespaces", namespace, resource] if *resource == events::EVENTS_RESOURCE => {
+            (*namespace, None)
+        }
+        ["namespaces", namespace, resource, name] if *resource == events::EVENTS_RESOURCE => {
+            (*namespace, Some(*name))
+        }
+        _ => return Err(ApiRefusal::no_such_path(path)),
+    };
+    if method != ::http::Method::GET.as_str() {
+        return Err(ApiRefusal::method_not_allowed(method, path));
+    }
+    let list_request = ListRequest::from_query(request.query);
+    let mut store = state.lock();
+    // Everything this cluster is owed first, the scheduling and kubelet events its own
+    // components recorded among them: what a read reports is what the cluster has done.
+    settled(&mut store, key, now)?;
+    let objects = &plane_mut(&mut store, key)?.objects;
+    match name {
+        None => Ok((
+            200,
+            objects.events_api_event_list_json(
+                namespace,
+                &selected(list_request?, events::EVENTS_API_FIELD_SELECTORS)?,
+            )?,
+        )),
+        Some(name) => Ok((200, objects.events_api_event_json(namespace, name)?)),
     }
 }
 

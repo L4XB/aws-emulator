@@ -1,17 +1,25 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: eks.eks-deployment-pod-is-reachable-through-a-cluster-service eks.eks-irsa-projected-token-assumed-inside-the-pod-and-sub-condition-denied eks.nodegroup-taint-effect-is-translated-and-repels-an-untolerating-pod eks.eks-pod-identity-credentials-are-scoped-and-an-unallowed-bucket-is-denied
+Issue-Trace-Ids: eks.eks-deployment-pod-is-reachable-through-a-cluster-service eks.eks-pod-identity-credentials-are-scoped-and-an-unallowed-bucket-is-denied
 Issue-Shape-Id: com.amazonaws.eks#AWSWesleyFrontend
 Issue-Key: eks.eks-deployment-pod-is-reachable-through-a-cluster-service|_wait_for#23|Timeout|val = fn()
-Issue-Key: eks.eks-irsa-projected-token-assumed-inside-the-pod-and-sub-condition-denied|_wait_for#34|Timeout|return val
-Issue-Key: eks.nodegroup-taint-effect-is-translated-and-repels-an-untolerating-pod|_hold_while#41|Timeout|val = fn()
 Issue-Key: eks.eks-pod-identity-credentials-are-scoped-and-an-unallowed-bucket-is-denied|run#46|AssertionError|assert "(AccessDenied)" in sec["DENIED"][0], (
 Issue-Commit: 218b7cc94d822c7e3dcca44975848e243a26449c
 
 # eks: 4 net-new root causes in the served cluster data plane — three in-pod/Node flows reach no verdict inside the check budget, and a pod-identity-scoped S3 refusal carries no AccessDenied error payload
 
 > _Note: this issue was identified against the code base at commit `218b7cc94d822c7e3dcca44975848e243a26449c`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+> _Resolution note: CAUSES 1 and 4 are fixed and replay green, and this report is filed for
+> those two. CAUSES 2 and 3 are NOT fixed: they are SPLIT OUT, unchanged apart from a note, into
+> `issues/things-that-do-not-work/20261207T210000Z-eks-2-root-causes-still-open-irsa-in-pod-and-nodegroup-taint-reach-no-verdict.md`,
+> which carries their trace ids and their replay keys, so each of them stays open and owned by a
+> report rather than being closed with the causes that are fixed. Cause 1 was fixed by settling
+> the control plane's clock-owed moves on every request to a cluster's Kubernetes API (a client
+> that talks only to that address no longer sees a cluster whose node group is mid-move with no
+> nodes) and by giving a pod's container the two HTTP clients a workload probes with, which carry
+> a request to the pods standing ready behind a Service address; cause 4 was already served._
 
 ## Operation
 DescribeCluster
@@ -26,14 +34,19 @@ Why: a client that applies a Deployment and a ClusterIP Service and then waits o
 Fix: the served Kubernetes API surface of the EKS crate — the pod/replica lifecycle that must advance Deployment status (replicas → updatedReplicas → readyReplicas), the Endpoints controller that must publish the selected pods' IPs, and the in-cluster Service address that must route to them.
 Traces: eks.eks-deployment-pod-is-reachable-through-a-cluster-service
 
-=== Cause 2 of 4: the IRSA flow (projected service-account token → AssumeRoleWithWebIdentity inside the pod) reaches no verdict ===
+=== Cause 2 of 4 (SPLIT OUT, still open): the IRSA flow (projected service-account token → AssumeRoleWithWebIdentity inside the pod) reaches no verdict ===
+This cause is NOT fixed. It is carried, unchanged, by
+`issues/things-that-do-not-work/20261207T210000Z-eks-2-root-causes-still-open-irsa-in-pod-and-nodegroup-taint-reach-no-verdict.md`,
+which owns its trace id and its replay key; what follows is kept here only so this report reads
+whole.
 AWS: recorded behavior only for the in-pod half; the modeled half is that DescribeCluster returns identity.oidc.issuer and certificateAuthority.data, and that an IAM OIDC provider registered on that issuer lets sts:AssumeRoleWithWebIdentity exchange the pod's projected token for the role named by the ServiceAccount annotation. The recording's flow: a pod with a ServiceAccount whose role trust policy requires StringEquals on <issuer-host>:sub = system:serviceaccount:<ns>:<sa> and <issuer-host>:aud = sts.amazonaws.com gets AWS_WEB_IDENTITY_TOKEN_FILE projected, its in-container SDK reaches a terminal phase (Succeeded/Failed), GET /api/v1/namespaces/<ns>/pods/<pod>/log returns 200, the allowed pod writes its S3 object, and the pod whose subject fails the trust condition gets AccessDenied and leaves no object.
 Emulator: the check is killed at the 60 s harness cap ('Check timed out after 60.0s'); no in-pod section (TOKENFILE / WHOAMI / PUT) is ever read, so neither the positive exchange nor the sub-condition denial is answered.
 Why: IRSA is the documented way a workload gets AWS credentials on EKS. A client that relies on it gets neither credentials nor a refusal — the pod never terminates and its logs never become readable, so nothing distinguishes a trust-policy denial from a stuck cluster.
 Fix: the served cluster data plane — projection of the service-account token volume into an admitted pod, the pod lifecycle that must reach a terminal phase, the pods/log subresource, and the issuer/JWKS material the STS web-identity exchange validates against.
 Traces: eks.eks-irsa-projected-token-assumed-inside-the-pod-and-sub-condition-denied
 
-=== Cause 3 of 4: a managed node group's taint never reaches a verdict — neither the Node object's spec.taints translation nor the Pending/FailedScheduling repulsion is observable ===
+=== Cause 3 of 4 (SPLIT OUT, still open): a managed node group's taint never reaches a verdict — neither the Node object's spec.taints translation nor the Pending/FailedScheduling repulsion is observable ===
+This cause is NOT fixed either, and is carried by the same split-out report.
 AWS: Smithy: CreateNodegroup takes taints: [Taint{key (@length 1-63), value (@length 0-63), effect: TaintEffect}] and TaintEffect's values are NO_SCHEDULE | NO_EXECUTE | PREFER_NO_SCHEDULE; DescribeNodegroup returns nodegroup.taints in exactly that API spelling. Recorded behavior for the translation: the Node the node group registers carries the same key/value with the KUBERNETES spelling of the effect (NO_SCHEDULE → NoSchedule, NO_EXECUTE → NoExecute, PREFER_NO_SCHEDULE → PreferNoSchedule), a pod without a matching toleration stays phase Pending with a PodScheduled condition of status False and a FailedScheduling Event whose message mentions the untolerated taint, its tolerating twin runs to Succeeded, and removing the taint via UpdateNodegroupConfig lets the pending pod schedule.
 Emulator: the check is killed at the 60 s harness cap ('Check timed out after 60.0s'), so the node group never leaves CREATING into ACTIVE, or no Node labelled eks.amazonaws.com/nodegroup=<ng> ever registers with the cluster, or the pods never reach a phase — no assertion about the taint is ever evaluated.
 Why: node taints are the supported way to reserve a node group's capacity. A client gets no decision at all: an untolerating pod is neither repelled with a diagnosable FailedScheduling Event nor scheduled, and nothing proves the API enum was translated rather than copied verbatim into the Node.

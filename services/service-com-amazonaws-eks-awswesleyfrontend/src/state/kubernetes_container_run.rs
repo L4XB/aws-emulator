@@ -121,6 +121,7 @@ use super::kubernetes_container_aws_cli::{
     self as container_aws_cli, ContainerAwsDelivery, PodContainerAwsCli, ProjectedIdentity,
     ProjectedTokenFile,
 };
+use super::kubernetes_container_http_client::PodNetwork;
 use super::kubernetes_events::{
     EventObject, RecordedEvent, EVENT_SOURCE_KUBELET, EVENT_TYPE_NORMAL, EVENT_TYPE_WARNING,
     INVOLVED_KIND_POD,
@@ -512,6 +513,10 @@ struct DueRun {
     /// and the register this emulator's workloads publish one in, read off the pod and the
     /// engine while the store was held ([`super::kubernetes_pod_servers`]).
     serving: PodServing,
+    /// What this pod's containers REACH inside the cluster: the routes its Services hold and
+    /// the register the serving pods are published in, read off the cluster's objects and the
+    /// engine while the store was held ([`super::kubernetes_container_http_client`]).
+    network: PodNetwork,
     /// Where what this pod's containers write is DELIVERED, and `None` for a pod nothing
     /// delivers the output of — a pod that is not on Fargate capacity, and one on a cluster
     /// whose `aws-logging` ConfigMap configures no destination
@@ -883,6 +888,14 @@ fn due_runs(
                 serving: PodServing::new(
                     pod.address.as_ref().map(|held| held.address.clone()),
                 ),
+                // What this pod's containers reach inside the cluster: the Services of this
+                // cluster carry a request to the pods standing ready behind them, and the
+                // servers those pods run are the ones published in that register.
+                network: PodNetwork::of(
+                    &plane.objects,
+                    PodDns::of(&plane.objects, namespace, &pod.spec),
+                    plane.serving.clone(),
+                ),
                 logs,
                 cluster_name: key.1.clone(),
                 // WHO the projected tokens of this pod are issued for: the account the pod
@@ -1098,6 +1111,25 @@ fn declared_variables(container: &::serde_json::Value) -> BTreeMap<String, Strin
         .collect()
 }
 
+/// What the pod's own ENVIRONMENT puts inside one of its containers, beside the shell's own
+/// catalog: the resolver the kubelet configured it with
+/// ([`super::kubernetes_cluster_dns`]), where a SERVER its program starts is reached
+/// ([`super::kubernetes_pod_servers`]), the name the pod's containers report as their own
+/// ([`super::kubernetes_pod_hostname`]) and what they reach inside the cluster
+/// ([`super::kubernetes_container_http_client`]).
+///
+/// Carried as one value rather than as a parameter each, because they are one thing: what the
+/// node put in the container for the program it is about to start. Every one of them is a
+/// SNAPSHOT read off the cluster while the store was held, so performing the program takes no
+/// lock of this service.
+#[derive(Debug, Clone, Copy)]
+pub struct PodEnvironment<'a> {
+    pub dns: &'a PodDns,
+    pub serving: &'a PodServing,
+    pub hostname: &'a PodHostname,
+    pub network: &'a PodNetwork,
+}
+
 /// The command name the session would be given for `program`, when that name is one the
 /// session's catalog performs — and `None` for a vector naming a program it provides none
 /// for, which is a program nothing starts.
@@ -1107,24 +1139,26 @@ fn declared_variables(container: &::serde_json::Value) -> BTreeMap<String, Strin
 /// is the command name. The catalog is the session's own: its built-in utilities, the
 /// text filters it performs, and the file utilities a session working over a tree
 /// provides (which is how `sh -c` is performed) — beside the programs the pod's own
-/// ENVIRONMENT installs into the container: the resolver a pod with cluster DNS runs
-/// ([`super::kubernetes_cluster_dns`]), the static web SERVERS a container's command
-/// starts ([`super::kubernetes_pod_servers`]) and the AWS CLI a container reaches the
+/// ENVIRONMENT installs into the container ([`PodEnvironment`]): the resolver a pod with
+/// cluster DNS runs ([`super::kubernetes_cluster_dns`]), the static web SERVERS a
+/// container's command starts ([`super::kubernetes_pod_servers`]), the HTTP clients it
+/// fetches the cluster's own Services with
+/// ([`super::kubernetes_container_http_client`]) and the AWS CLI a container reaches the
 /// account's services with ([`super::kubernetes_container_aws_cli`]).
 #[must_use]
 pub fn performable_program<'a>(
     program: &'a [String],
-    dns: &PodDns,
-    hostname: &PodHostname,
+    environment: PodEnvironment<'_>,
 ) -> Option<&'a str> {
     let executable = program.first()?;
     let name = executable.rsplit('/').next().unwrap_or(executable);
     let performed = BUILT_IN_COMMANDS.contains(&name)
         || VOLUME_COMMANDS.contains(&name)
         || ::service_common::posix_shell_text_filters::TEXT_FILTER_COMMANDS.contains(&name)
-        || dns.performs(name)
+        || environment.dns.performs(name)
         || container_aws_cli::is_the_aws_cli(name)
-        || hostname.performs(name)
+        || environment.hostname.performs(name)
+        || environment.network.performs(name)
         || kubernetes_pod_servers::starts_a_server(program);
     performed.then_some(name)
 }
@@ -1153,9 +1187,9 @@ pub fn performable_program<'a>(
 /// ([`WrittenVolume`]) for the volume to keep. A mount the container declared READ-ONLY
 /// keeps nothing: the volume is not written through it.
 ///
-/// `hostname` is the name the pod's containers report as their own
-/// ([`super::kubernetes_pod_hostname`]): the program that answers it is installed beside
-/// the shell's catalog, and the name is in the environment the program runs with.
+/// `pod` is what the pod's own environment put in the container ([`PodEnvironment`]): the
+/// resolver it looks names up through, where a server its program starts is reached, the name
+/// it reports as its own and what it reaches inside the cluster.
 ///
 /// `aws` is what the node's kubelet put in the container to reach AWS with
 /// ([`ContainerAwsDelivery`]): the projected service account tokens it wrote into the
@@ -1164,13 +1198,11 @@ pub fn performable_program<'a>(
 pub fn run_declared_program(
     program: &[String],
     variables: &BTreeMap<String, String>,
-    dns: &PodDns,
-    serving: &PodServing,
+    pod: PodEnvironment<'_>,
     aws: ContainerAwsDelivery<'_>,
-    hostname: &PodHostname,
     mounts: &[ClaimMount],
 ) -> (ContainerRun, ContainerLogFile, Vec<WrittenVolume>) {
-    let Some(name) = performable_program(program, dns, hostname) else {
+    let Some(name) = performable_program(program, pod) else {
         return (
             ContainerRun::NotPerformed,
             ContainerLogFile::default(),
@@ -1197,7 +1229,7 @@ pub fn run_declared_program(
     // writes into every container of the pod beside it — a variable the container
     // declared itself is left as the manifest declared it.
     let mut environment = variables.clone();
-    let (variable, value) = hostname.variable();
+    let (variable, value) = pod.hostname.variable();
     environment.entry(variable).or_insert(value);
     let mut session = ShellSession::new(environment, config)
         .with_file_utilities()
@@ -1219,13 +1251,18 @@ pub fn run_declared_program(
     // both the session and this function reach it, because a server does not return and the
     // kubelet has to report the container that is running it.
     let started: Arc<Mutex<Vec<StartedServer>>> = Arc::new(Mutex::new(Vec::new()));
-    let servers = serving.programs(Arc::clone(&started));
+    let servers = pod.serving.programs(Arc::clone(&started));
     // The program that answers the pod's own hostname, which every container of a pod has.
-    let programs = ::service_common::posix_shell_session::layered(servers, hostname.programs());
-    let programs = match dns.programs() {
+    let programs =
+        ::service_common::posix_shell_session::layered(servers, pod.hostname.programs());
+    let programs = match pod.dns.programs() {
         Some(resolver) => ::service_common::posix_shell_session::layered(programs, resolver),
         None => programs,
     };
+    // ... the HTTP client the container FETCHES with, which reaches the Services and the pods
+    // of this cluster ([`super::kubernetes_container_http_client`]).
+    let programs =
+        ::service_common::posix_shell_session::layered(programs, pod.network.programs());
     // ... and the AWS CLI, whose calls are signed as the credential this container's own
     // variables resolve ([`super::kubernetes_container_aws_cli`]). It is asked LAST, so a
     // name the pod's own environment already provides stays that program's.
@@ -1234,7 +1271,7 @@ pub fn run_declared_program(
         None => programs,
     };
     session = session.with_environment_programs(programs);
-    if let Some(written) = dns.resolv_conf() {
+    if let Some(written) = pod.dns.resolv_conf() {
         let _ = session.put_file(RESOLV_CONF_PATH, &written);
     }
     // The projected service account tokens the node's kubelet wrote into this container,
@@ -1370,13 +1407,16 @@ fn attempt(
             let (outcome, file, wrote) = run_declared_program(
                 &container.program,
                 &container.variables,
-                &run.dns,
-                &run.serving,
+                PodEnvironment {
+                    dns: &run.dns,
+                    serving: &run.serving,
+                    hostname: &run.hostname,
+                    network: &run.network,
+                },
                 ContainerAwsDelivery {
                     tokens: &container.tokens,
                     cli: run.aws.as_ref(),
                 },
-                &run.hostname,
                 &container.mounts,
             );
             left.extend(wrote);

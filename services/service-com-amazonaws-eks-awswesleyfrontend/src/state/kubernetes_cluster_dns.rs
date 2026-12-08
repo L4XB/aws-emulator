@@ -422,6 +422,27 @@ impl PodDns {
     pub fn performs(&self, name: &str) -> bool {
         self.config.is_some() && command_base_name(name) == LOOKUP_CLIENT
     }
+
+    /// The addresses this pod's resolver answers `name` with — the first of the names it
+    /// completes `name` to that the cluster's DNS holds a record of, following the aliases it
+    /// holds — and NO address for a name it answers none for.
+    ///
+    /// The same reading the lookup client inside the container answers out of
+    /// ([`ClusterResolver::looked_up`]), so a program that resolves a name and a program that
+    /// FETCHES it cannot disagree about where that name points
+    /// ([`super::kubernetes_container_http_client`]). A pod with no resolver configuration
+    /// resolves nothing at all, exactly as it runs no lookup client.
+    #[must_use]
+    pub fn resolved(&self, name: &str) -> Vec<String> {
+        let Some(config) = self.config.as_ref() else {
+            return Vec::new();
+        };
+        config
+            .candidates(name)
+            .into_iter()
+            .find_map(|candidate| self.records.answer(&candidate))
+            .unwrap_or_default()
+    }
 }
 
 /// The address the DNS Service of the cluster `objects` holds, and `None` for a cluster that

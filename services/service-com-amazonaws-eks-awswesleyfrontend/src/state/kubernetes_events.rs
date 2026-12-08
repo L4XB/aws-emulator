@@ -301,3 +301,200 @@ pub const EVENT_FIELD_SELECTORS: &[(&str, &str)] = &[
     ("source", "source.component"),
     ("type", "type"),
 ];
+
+// ---------------------------------------------------------------------------
+// The `events.k8s.io/v1` reading of the same events.
+// ---------------------------------------------------------------------------
+
+/// The API group an `Event` has had its OWN resource in since it was moved out of the
+/// core group, and the version of it a cluster serves.
+///
+/// One event, two readings: the core group's `Event` above and this group's, which is
+/// the one a current client reads (`kubectl get events`, the `EventsV1` client). The
+/// members were RENAMED when the resource moved — `message` became `note`,
+/// `involvedObject` became `regarding`, and the fields the core shape carried were kept
+/// under `deprecated…` names — so the same recorded event is rendered in each group's own
+/// vocabulary rather than stored twice.
+pub const EVENTS_API_GROUP: &str = "events.k8s.io";
+/// See [`EVENTS_API_GROUP`].
+pub const EVENTS_API_VERSION: &str = "v1";
+
+/// The resource this group serves, under the group version a client addresses it by.
+pub const EVENTS_RESOURCE: &str = "events";
+
+/// `apiVersion` of an object of that group.
+fn events_api_version() -> String {
+    format!("{EVENTS_API_GROUP}/{EVENTS_API_VERSION}")
+}
+
+/// The component the modern shape reports as having recorded the event, where the core
+/// shape reports it under `source.component`: `reportingController` is "the name of the
+/// controller that emitted this Event".
+impl EventObject {
+    /// This event as the `events.k8s.io/v1` `Event` document a client reads.
+    ///
+    /// The SAME event the core reading renders ([`Self::to_json`]), in this group's own
+    /// vocabulary: `regarding` is "the object this Event is about", `note` is "a
+    /// human-readable description of the status of this operation", `eventTime` is "the
+    /// time when this Event was first observed", and the members the core shape carried
+    /// are reported under the `deprecated…` names this group kept them under.
+    #[must_use]
+    pub fn to_events_api_json(&self, namespace: &str) -> ::serde_json::Value {
+        let at = rfc3339_seconds(self.at);
+        let mut regarding = ::serde_json::json!({
+            "kind": self.involved_kind,
+            "namespace": namespace,
+            "name": self.involved_name,
+            "uid": self.involved_uid,
+            "apiVersion": CORE_API_VERSION,
+        });
+        if let Some(field_path) = &self.field_path {
+            regarding["fieldPath"] = ::serde_json::json!(field_path);
+        }
+        let mut source = ::serde_json::json!({ "component": self.component });
+        if let Some(host) = &self.host {
+            source["host"] = ::serde_json::json!(host);
+        }
+        let mut document = ::serde_json::json!({
+            "kind": EVENT_KIND,
+            "apiVersion": events_api_version(),
+            "metadata": {
+                "name": self.name,
+                "namespace": namespace,
+                "uid": self.uid,
+                "resourceVersion": super::kubernetes_resource_versions::rendered(
+                    self.resource_version,
+                ),
+                "creationTimestamp": at,
+            },
+            // "eventTime: Required. Time when this Event was first observed" — a
+            // `MicroTime`, which is written to the microsecond.
+            "eventTime": micro_time(&at),
+            "regarding": regarding,
+            "reason": self.reason,
+            "note": self.message,
+            "type": self.event_type,
+            "reportingController": self.component,
+            "deprecatedSource": source,
+            "deprecatedFirstTimestamp": at,
+            "deprecatedLastTimestamp": at,
+            // One event per thing that happened, so nothing is aggregated into it.
+            "deprecatedCount": 1,
+        });
+        if let Some(host) = &self.host {
+            document["reportingInstance"] = ::serde_json::json!(host);
+        }
+        document
+    }
+}
+
+/// `at` — an instant written to the second — as the `MicroTime` the modern shape's
+/// `eventTime` is: the same instant, with the microseconds it is written to.
+fn micro_time(at: &str) -> String {
+    format!("{}.000000Z", at.trim_end_matches('Z'))
+}
+
+impl super::kubernetes_objects::ClusterObjects {
+    /// `GET /apis/events.k8s.io/v1/namespaces/{namespace}/events/{name}`.
+    pub fn events_api_event_json(
+        &self,
+        namespace: &str,
+        name: &str,
+    ) -> Result<::serde_json::Value, ApiRefusal> {
+        self.namespace(namespace)?
+            .events
+            .get(name)
+            .map(|event| event.to_events_api_json(namespace))
+            .ok_or_else(|| ApiRefusal::not_found(EVENTS_RESOURCE, name))
+    }
+
+    /// `GET /apis/events.k8s.io/v1/namespaces/{namespace}/events`: the namespace's
+    /// events as that group's own `EventList` — one chunk of it, narrowed by the
+    /// selectors the request carried, exactly as the core reading answers its own
+    /// collection ([`Self::event_list_json`]).
+    pub fn events_api_event_list_json(
+        &self,
+        namespace: &str,
+        request: &ListRequest,
+    ) -> Result<::serde_json::Value, ApiRefusal> {
+        let names: Vec<String> = self.namespace(namespace)?.events.keys().cloned().collect();
+        Ok(listed(EVENT_LIST_KIND, &names, request, |name| {
+            self.events_api_event_json(namespace, name).ok()
+        }))
+    }
+}
+
+/// The fields an event of THAT group may be selected by: the same fields the core
+/// reading indexes ([`EVENT_FIELD_SELECTORS`]), under the member names this group renamed
+/// them to — the object an event is about is `regarding`, and the component that recorded
+/// it is `reportingController`.
+pub const EVENTS_API_FIELD_SELECTORS: &[(&str, &str)] = &[
+    ("metadata.name", "metadata.name"),
+    ("metadata.namespace", "metadata.namespace"),
+    ("reason", "reason"),
+    ("regarding.apiVersion", "regarding.apiVersion"),
+    ("regarding.fieldPath", "regarding.fieldPath"),
+    ("regarding.kind", "regarding.kind"),
+    ("regarding.name", "regarding.name"),
+    ("regarding.namespace", "regarding.namespace"),
+    ("regarding.uid", "regarding.uid"),
+    ("reportingController", "reportingController"),
+    ("type", "type"),
+];
+
+/// The `groupVersion`/`version` pair this group's discovery documents name its one
+/// served version by.
+fn events_group_version() -> ::serde_json::Value {
+    ::serde_json::json!({
+        "groupVersion": events_api_version(),
+        "version": EVENTS_API_VERSION,
+    })
+}
+
+/// The `APIGroup` entry of the group in the `APIGroupList` served at `/apis`.
+#[must_use]
+pub fn api_group_entry() -> ::serde_json::Value {
+    ::serde_json::json!({
+        "name": EVENTS_API_GROUP,
+        "versions": [events_group_version()],
+        "preferredVersion": events_group_version(),
+    })
+}
+
+/// The `APIGroup` discovery document of the group, which a client reads before it
+/// addresses it.
+#[must_use]
+pub fn api_group_document() -> ::serde_json::Value {
+    ::serde_json::json!({
+        "kind": "APIGroup",
+        "apiVersion": CORE_API_VERSION,
+        "name": EVENTS_API_GROUP,
+        "versions": [events_group_version()],
+        "preferredVersion": events_group_version(),
+    })
+}
+
+/// The `APIResourceList` of `events.k8s.io/v1`: the resource this server serves in the
+/// group and the verbs it serves on it.
+///
+/// A Kubernetes client resolves the kind it was asked for against THIS document before it
+/// addresses anything — a resource the list does not name is one the client reports the
+/// server as not having at all — so the list names exactly the resource the routing
+/// serves. The events are the cluster's own record of what its components did rather than
+/// a client's objects, so the verbs are the ones a client READS them with.
+#[must_use]
+pub fn api_resource_list_document() -> ::serde_json::Value {
+    ::serde_json::json!({
+        "kind": "APIResourceList",
+        "apiVersion": CORE_API_VERSION,
+        "groupVersion": events_api_version(),
+        "resources": [{
+            "name": EVENTS_RESOURCE,
+            "singularName": "event",
+            "namespaced": true,
+            "kind": EVENT_KIND,
+            "shortNames": ["ev"],
+            "verbs": ["get", "list"],
+        }],
+    })
+}

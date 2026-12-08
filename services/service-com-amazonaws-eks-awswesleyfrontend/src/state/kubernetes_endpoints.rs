@@ -415,6 +415,75 @@ fn selects(service: &ServiceObject, pod: &PodObject) -> bool {
         .all(|(key, value)| pod.metadata.labels.get(key) == Some(value))
 }
 
+/// WHERE traffic a client inside the cluster sends to a Service's own address goes: for each
+/// `(the Service's address, the port it answers on)`, the pods standing READY behind that port
+/// with the port of each pod that the Service's `targetPort` resolves to on it.
+///
+/// This is what a Service DOES for a client in the cluster — "route service traffic to pods
+/// with label keys and values matching this selector" — read off the same backends the
+/// `Endpoints` object publishes ([`service_backends`]), so what a client fetches through a
+/// Service's address and what the endpoints controller reports behind it cannot disagree. A
+/// Service with no address of its own (a headless one, and an `ExternalName` alias) routes
+/// nothing: a client reaches the pods of a headless Service at their own addresses, which the
+/// cluster's DNS answers its name with.
+///
+/// Bounded by what the cluster holds, like the controller's own pass
+/// ([`ClusterObjects::materialize_service_endpoints`]): the namespaces of one cluster, the
+/// Services of each and the pods of each, every one of those ceilings enforced at the create
+/// that would exceed it.
+#[must_use]
+pub(super) fn service_routes(
+    objects: &ClusterObjects,
+) -> BTreeMap<(String, i64), Vec<(String, i64)>> {
+    let mut routed: BTreeMap<(String, i64), Vec<(String, i64)>> = BTreeMap::new();
+    for held in objects.namespaces.values() {
+        for service in held.services.values() {
+            let super::kubernetes_services::ClusterAddress::Allocated(address) = service.address
+            else {
+                continue;
+            };
+            let address = address.to_string();
+            for pod in held.pods.values() {
+                if pod.has_concluded() || !selects(service, pod) || !pod.is_ready() {
+                    continue;
+                }
+                let Some(held_address) = pod.address.as_ref() else {
+                    continue;
+                };
+                for (port, target) in service.ports.iter().filter_map(|port| {
+                    resolved_port(port, pod).map(|resolved| (port.port, resolved))
+                }) {
+                    routed
+                        .entry((address.clone(), port))
+                        .or_default()
+                        .push((held_address.address.clone(), target));
+                }
+            }
+        }
+    }
+    routed
+}
+
+/// The port of `pod` one `port` of a Service resolves to, and `None` for a port the pod offers
+/// nothing behind: "number or name of the port to access on the pods targeted by the service
+/// ... If this is a string, it will be looked up as a named port in the target Pod's container
+/// ports", and a Service port with no `targetPort` of its own targets the port number it
+/// answers on, which is the default the API server fills in.
+///
+/// The ONE reading of that resolution, taken by the ports a subset publishes
+/// ([`resolved_ports`]) and by the routes a client inside the cluster reaches those pods
+/// through ([`service_routes`]).
+fn resolved_port(
+    port: &super::kubernetes_services::ServicePortObject,
+    pod: &PodObject,
+) -> Option<i64> {
+    match &port.target_port {
+        ::serde_json::Value::Number(number) => number.as_i64(),
+        ::serde_json::Value::String(named) => named_container_port(pod, named),
+        _ => Some(port.port),
+    }
+}
+
 /// The ports `pod` offers for `service`: each of the Service's ports as
 /// `(name, port, protocol)`, with the `targetPort` resolved against the pod — a
 /// number taken as it is, and a name "looked up as a named port in the target Pod's
@@ -428,14 +497,7 @@ fn resolved_ports(service: &ServiceObject, pod: &PodObject) -> OfferedPorts {
         .ports
         .iter()
         .filter_map(|port| {
-            let resolved = match &port.target_port {
-                ::serde_json::Value::Number(number) => number.as_i64(),
-                ::serde_json::Value::String(named) => named_container_port(pod, named),
-                // A Service port with no `targetPort` of its own targets the port
-                // number it answers on, which is the default the API server fills
-                // in.
-                _ => Some(port.port),
-            }?;
+            let resolved = resolved_port(port, pod)?;
             Some((port.name.clone(), resolved, port.protocol.clone()))
         })
         .collect()

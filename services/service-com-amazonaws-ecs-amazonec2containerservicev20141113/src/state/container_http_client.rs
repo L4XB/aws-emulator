@@ -80,21 +80,25 @@
 //! address is ever used for here is comparing the HOST of a URL a program named against the
 //! task's own.
 //!
-//! The command line itself is read by the workspace's ONE reading of that client's invocation
-//! ([`::service_common::instance_metadata_service::Invocation`]), the same one a node's own
-//! metadata read is performed through, and the statuses it exits with are that client's
-//! documented ones. A request written in a form that reading does not perform runs nothing, like
-//! every other command a container's session cannot perform.
+//! The command line itself is read by the workspace's ONE reading of these clients' invocations
+//! ([`::service_common::instance_metadata_service::Invocation::read_for`]), the same one a node's
+//! own metadata read and a pod's own fetch are performed through — each client's own option
+//! grammar and its own exit statuses included
+//! ([`::service_common::instance_metadata_service::HttpClient`]). A request written in a form
+//! that reading does not perform runs nothing, like every other command a container's session
+//! cannot perform.
 //!
 //! # Bounds
 //!
-//! One request carries at most [`MAX_FETCHED_BYTES`], which is this emulator's bound and not a
-//! limit of either client: the document is a container's own, so what one fetch takes into this
-//! process is bounded here rather than by whatever the server holds.
+//! One request carries at most [`MAX_FETCHED_BYTES`], which is the workspace's bound for every
+//! guest that fetches and not a limit of either client: the document is a container's own, so
+//! what one fetch takes into this process is bounded there rather than by whatever the server
+//! holds.
 
 use ::service_common::instance_metadata_service::{
-    written_out, Invocation, TransferOutcome, COULD_NOT_CONNECT, HTTP_RETURNED_ERROR,
+    written_out, HttpClient, Invocation, TransferOutcome,
 };
+pub use ::service_common::instance_metadata_service::MAX_FETCHED_BYTES;
 use ::service_common::served_http_addresses::{ServedAddresses, ServesHttp};
 
 use super::container_credentials_endpoint::ContainerCredentialsEndpoint;
@@ -103,36 +107,11 @@ use super::task_reachability::{Reach, TaskNetwork};
 
 /// The HTTP client a container's session provides under its own name, the one every documented
 /// container health check is written with.
-pub const HTTP_CLIENT: &str = "curl";
+pub const HTTP_CLIENT: &str = ::service_common::instance_metadata_service::TRANSFER_CLIENT;
 
 /// The other client the same request is written with, which the images that ship no `curl` have
 /// instead.
-pub const HTTP_DOWNLOADER: &str = "wget";
-
-/// How many bytes ONE request carries.
-///
-/// THIS NUMBER IS THE EMULATOR'S, not a limit of either client: the bytes are the container's own
-/// document, so what one fetch takes into this process is bounded here. The same bound the
-/// container's other transfer program is held to ([`super::container_aws_cli::MAX_TRANSFERRED_BYTES`]).
-pub const MAX_FETCHED_BYTES: usize = 256 * 1024;
-
-/// The status `wget` exits with for an address it could not reach: "4   Network failure" (the GNU
-/// Wget manual's exit-status list), which is what nothing listening answers that client.
-const WGET_NETWORK_FAILURE: i32 = 4;
-
-/// The status it exits with for a response it reports as an error: "8   Server issued an error
-/// response" — which that client reports for every such response, having no option to be asked
-/// for one.
-const WGET_SERVER_ERROR: i32 = 8;
-
-/// The status `curl` exits with when the request was never answered because the packets went
-/// nowhere: "28  Operation timeout" (the curl manual's exit codes), which is what a destination
-/// whose security groups drop the connection leaves it waiting for.
-const CURL_OPERATION_TIMEOUT: i32 = 28;
-
-/// The status the downloader exits with for the same: "4   Network failure" (the GNU Wget
-/// manual's exit-status list), the one it reports for a connection it never got an answer on.
-const WGET_TIMEOUT: i32 = WGET_NETWORK_FAILURE;
+pub const HTTP_DOWNLOADER: &str = ::service_common::instance_metadata_service::DOWNLOADER_CLIENT;
 
 /// The status `curl` exits with for a document past the bytes it was given to carry: "63
 /// Maximum file size exceeded" (the curl manual's exit codes).
@@ -182,9 +161,10 @@ pub struct FetchedDocument {
 
 /// One REQUEST a container's session makes, as the words of either client state it.
 ///
-/// The two clients state the same request in their own option grammars, so each is read in its
-/// own ([`read_request`]) and what is CARRIED out of both is this: everything the answer is read
-/// against.
+/// The two clients state the same request in their own option grammars, and the workspace's one
+/// reading of those grammars answers both
+/// ([`::service_common::instance_metadata_service::Invocation::read_for`]); what is CARRIED out
+/// of it here is this, which is everything the answer below is read against.
 #[derive(Debug, Clone)]
 struct Request {
     /// The method the request is made with.
@@ -204,10 +184,13 @@ struct Request {
     /// so the two cannot be folded together without the document a probe pipes into another
     /// command going to a file instead.
     to_standard_output: bool,
+    /// Whether the invocation asked for the document to be SAVED under the address's own name,
+    /// which is what an invocation of the downloader naming no path asks for.
+    remote_name: bool,
     /// Whether the client reports an HTTP ERROR RESPONSE as a failure of its own.
     report_error: bool,
     /// Whether the client writes the document at all: the one invocation that asks only whether
-    /// the document is THERE writes none ([`WGET_SPIDER_FLAG`]).
+    /// the document is THERE writes none (`--spider`).
     wants_document: bool,
     /// The format the client writes once the transfer is over, where the invocation asked for
     /// one (`-w`/`--write-out`), and `None` otherwise. The downloader takes no such option, so a
@@ -234,213 +217,26 @@ impl Request {
 /// `arguments` as the request they state, for the client `program` names — `None` for a form
 /// that client's reading does not read, which fails closed like every other command a
 /// container's session cannot perform.
+///
+/// Both grammars are read by the workspace's one reading of them, so what this container
+/// performs and what another guest of this emulator performs for the same command line cannot
+/// differ.
 fn read_request(program: &str, arguments: &[String]) -> Option<Request> {
-    if program == HTTP_DOWNLOADER {
-        return read_downloader_request(arguments);
-    }
-    // The flag that asks for everything about the document BUT its body is read here, because it
-    // is the METHOD the request is made with, and then kept out of the words the shared reading
-    // is given.
-    let head = arguments
-        .iter()
-        .any(|word| CURL_HEAD_FLAGS.contains(&word.as_str()));
-    let rest: Vec<String> = arguments
-        .iter()
-        .filter(|word| !CURL_HEAD_FLAGS.contains(&word.as_str()))
-        .cloned()
-        .collect();
-    // The workspace's ONE reading of that client's command line.
-    let invocation = Invocation::read(&rest)?;
+    let client = HttpClient::invoked(program)?;
+    let invocation = Invocation::read_for(client, arguments)?;
+    let named = invocation.output.as_deref();
     Some(Request {
-        method: if head {
-            HEAD_METHOD.to_string()
-        } else {
-            invocation.method.clone()
-        },
+        method: invocation.method.clone(),
         url: invocation.url.clone(),
-        // That client writes what it fetched to its own output unless it was told to save it.
-        save_to: invocation
-            .output
-            .as_deref()
+        save_to: named
             .filter(|named| *named != STANDARD_OUTPUT_OPERAND)
             .map(ToString::to_string),
-        to_standard_output: invocation.output.as_deref() == Some(STANDARD_OUTPUT_OPERAND),
+        to_standard_output: named == Some(STANDARD_OUTPUT_OPERAND),
+        remote_name: invocation.remote_name,
         report_error: invocation.fail,
-        wants_document: true,
+        wants_document: !invocation.spider,
         write_out: invocation.write_out.clone(),
     })
-}
-
-/// The flags `curl` asks for everything about the document but its body with: "`-I`,
-/// `--head` — fetch the headers only", which is the method a static server answers with the
-/// document's own status and no body.
-const CURL_HEAD_FLAGS: [&str; 2] = ["-I", "--head"];
-
-/// That method's own name.
-const HEAD_METHOD: &str = "HEAD";
-
-/// The flag that asks the downloader only whether the document is THERE: "when invoked with
-/// this option, Wget will behave as a Web spider, which means that it will not download the
-/// pages, just check that they are there" (the GNU Wget manual).
-const WGET_SPIDER_FLAG: &str = "--spider";
-
-/// The option the downloader names the path it saves the document at with: "the documents will
-/// not be written to the appropriate files, but all will be concatenated together and written to
-/// `file`" (`-O file`, `--output-document=file`).
-const WGET_OUTPUT_OPTIONS: [&str; 2] = ["-O", "--output-document"];
-
-/// The option it names the METHOD with: "`--method=HTTP-Method` — for the purpose of RESTful
-/// scripting, Wget allows sending of other HTTP Methods".
-const WGET_METHOD_OPTION: &str = "--method";
-
-/// The valueless flags of the downloader that change nothing about what it was answered: how
-/// much it says about itself, whether it checks a certificate, and whether it resumes or keeps a
-/// file it already has.
-///
-/// The LONG spellings and the one short flag of two letters; every other short spelling is read
-/// as one letter of a cluster ([`WGET_IGNORED_SHORT_FLAGS`]).
-const WGET_IGNORED_FLAGS: [&str; 7] = [
-    "--quiet",
-    "--verbose",
-    "-nv",
-    "--no-verbose",
-    "--server-response",
-    "--no-check-certificate",
-    "--continue",
-];
-
-/// Its options that carry a value this client has nothing to do with — how long it would wait,
-/// how often it would try again, what it would call itself, and a header it would send.
-const WGET_IGNORED_VALUED_OPTIONS: [&str; 7] = [
-    "--timeout",
-    "--connect-timeout",
-    "--read-timeout",
-    "--tries",
-    "--waitretry",
-    "--user-agent",
-    "--header",
-];
-
-/// The SHORT spellings of the valueless flags above, as a cluster of them carries each
-/// ([`read_short_options`]): quiet, verbose, continue, and report the server's own response.
-const WGET_IGNORED_SHORT_FLAGS: [char; 4] = ['q', 'v', 'c', 'S'];
-
-/// The short spelling of [`WGET_OUTPUT_OPTIONS`].
-const WGET_OUTPUT_LETTER: char = 'O';
-
-/// The short spellings of the valued options above, each of which carries a value this client
-/// has nothing to do with: the timeout, the retry count, how long it would wait between tries,
-/// and what it would call itself.
-const WGET_IGNORED_SHORT_VALUED: [char; 4] = ['T', 't', 'w', 'U'];
-
-/// Read one CLUSTER of the downloader's short options — the letters of a word like `-qO-`, past
-/// its leading `-`.
-///
-/// An option that carries a VALUE takes the rest of the word where there is one and the next
-/// word otherwise, which is how that client reads both `-O file` and `-Ofile`; the rest of the
-/// word is then that value rather than more letters, so the cluster ends there. `None` for a
-/// letter this reading does not read, which is a form it performs nothing of.
-fn read_short_options(
-    cluster: &str,
-    words: &mut ::std::slice::Iter<'_, String>,
-    named_output: &mut Option<String>,
-) -> Option<()> {
-    for (at, letter) in cluster.char_indices() {
-        if WGET_IGNORED_SHORT_FLAGS.contains(&letter) {
-            continue;
-        }
-        let rest = &cluster[at + letter.len_utf8()..];
-        let value = if rest.is_empty() {
-            words.next()?.clone()
-        } else {
-            rest.to_string()
-        };
-        if letter == WGET_OUTPUT_LETTER {
-            *named_output = Some(value);
-        } else if !WGET_IGNORED_SHORT_VALUED.contains(&letter) {
-            return None;
-        }
-        // The value took the rest of the word, so this cluster is over.
-        return Some(());
-    }
-    Some(())
-}
-
-/// `arguments` as the request the DOWNLOADER states, in that client's own option grammar.
-///
-/// It saves what it fetched rather than writing it ("by default ... the output is written to a
-/// file whose name corresponds to the URL"), so an invocation naming no path still names where
-/// the document goes ([`saved_at`]) — while one naming [`STANDARD_OUTPUT_OPERAND`] asked for the
-/// document on standard output itself and saves nothing; and it reports every error response as
-/// a failure of its own, having no option to be asked for one.
-fn read_downloader_request(arguments: &[String]) -> Option<Request> {
-    let mut request = Request {
-        method: "GET".to_string(),
-        url: String::new(),
-        save_to: None,
-        to_standard_output: false,
-        report_error: true,
-        wants_document: true,
-        // The downloader has no write-out option of its own.
-        write_out: None,
-    };
-    let mut named_output: Option<String> = None;
-    let mut words = arguments.iter();
-    while let Some(word) = words.next() {
-        if word == STANDARD_OUTPUT_OPERAND || !word.starts_with('-') {
-            if !request.url.is_empty() {
-                return None;
-            }
-            request.url = word.clone();
-            continue;
-        }
-        if word == WGET_SPIDER_FLAG {
-            request.wants_document = false;
-            continue;
-        }
-        if WGET_IGNORED_FLAGS.contains(&word.as_str()) {
-            continue;
-        }
-        if !word.starts_with("--") {
-            // A CLUSTER of short options, which that client takes written as one word
-            // (`-qO-`), each of which may be the one carrying the rest of it as its value.
-            read_short_options(&word[1..], &mut words, &mut named_output)?;
-            continue;
-        }
-        // A long option's value joined to it by `=`, the other spelling every one of them is
-        // written in.
-        let (option, value) = match word.split_once('=') {
-            Some((option, value)) => (option.to_string(), Some(value.to_string())),
-            None => (word.clone(), None),
-        };
-        if WGET_IGNORED_VALUED_OPTIONS.contains(&option.as_str()) {
-            if value.is_none() {
-                words.next()?;
-            }
-            continue;
-        }
-        let value = match value {
-            Some(value) => value,
-            None => words.next()?.clone(),
-        };
-        if WGET_OUTPUT_OPTIONS.contains(&option.as_str()) {
-            named_output = Some(value);
-            continue;
-        }
-        if option == WGET_METHOD_OPTION {
-            request.method = value.to_ascii_uppercase();
-            continue;
-        }
-        // Every other option is one this reading does not read, which is a form it performs
-        // nothing of.
-        return None;
-    }
-    if request.url.is_empty() {
-        return None;
-    }
-    request.to_standard_output = named_output.as_deref() == Some(STANDARD_OUTPUT_OPERAND);
-    request.save_to = named_output.filter(|named| named != STANDARD_OUTPUT_OPERAND);
-    Some(request)
 }
 
 /// The HTTP client of ONE container's session: the requests that container's program and probe
@@ -591,7 +387,7 @@ impl ContainerHttpClient {
     /// ([`super::container_consumption`]).
     #[must_use]
     pub fn fetch(&self, program: &str, arguments: &[String]) -> Option<FetchedDocument> {
-        let downloader = program == HTTP_DOWNLOADER;
+        let client = HttpClient::invoked(program)?;
         let request = read_request(program, arguments)?;
         let (destination, port, path) = self.addressed(&request.url)?;
         // WHERE the request is answered from: the task's own endpoints for the link-local
@@ -623,7 +419,7 @@ impl ContainerHttpClient {
                             .as_ref()
                             .and_then(|metadata| metadata.serve(&request.method, &path))
                     });
-                return Some(self.answered(&request, &path, answered, downloader));
+                return Some(self.answered(&request, &path, answered, client));
             }
             // A task this emulator holds no address for is on no network of this emulator, so
             // its containers reach no workload at all: the request is one this session could
@@ -646,11 +442,7 @@ impl ContainerHttpClient {
                         self.accounting
                             .record_network_sent(request.method.len().saturating_add(path.len()));
                         return Some(FetchedDocument {
-                            status: if downloader {
-                                WGET_TIMEOUT
-                            } else {
-                                CURL_OPERATION_TIMEOUT
-                            },
+                            status: client.timed_out(),
                             document: None,
                             save_to: None,
                             written_out: request.written_out(&TransferOutcome::default()),
@@ -681,7 +473,7 @@ impl ContainerHttpClient {
         let answered = self
             .addresses
             .serve(&served_at, port, &request.method, &path);
-        Some(self.answered(&request, &path, answered, downloader))
+        Some(self.answered(&request, &path, answered, client))
     }
 
     /// What one invocation ANSWERS, given what the server it addressed answered: the status the
@@ -695,17 +487,14 @@ impl ContainerHttpClient {
         request: &Request,
         path: &str,
         answered: Option<::service_common::served_http_addresses::AddressAnswer>,
-        downloader: bool,
+        client: HttpClient,
     ) -> FetchedDocument {
+        let downloader = client == HttpClient::Downloader;
         let Some(answered) = answered else {
             // Nothing is listening there, so the request was never answered: the connection
             // could not be made.
             return FetchedDocument {
-                status: if downloader {
-                    WGET_NETWORK_FAILURE
-                } else {
-                    COULD_NOT_CONNECT
-                },
+                status: client.could_not_connect(),
                 document: None,
                 save_to: None,
                 written_out: request.written_out(&TransferOutcome::default()),
@@ -736,11 +525,7 @@ impl ContainerHttpClient {
         // (`-f`/`--fail`). Such a request writes no document.
         if answered.status >= 400 && request.report_error {
             return FetchedDocument {
-                status: if downloader {
-                    WGET_SERVER_ERROR
-                } else {
-                    HTTP_RETURNED_ERROR
-                },
+                status: client.http_returned_error(),
                 document: None,
                 save_to: None,
                 written_out: request.written_out(&outcome),
@@ -762,7 +547,7 @@ impl ContainerHttpClient {
             // the redirection or the container's output, and saves nothing.
             save_to: match (&request.save_to, request.wants_document) {
                 (Some(named), _) => Some(named.clone()),
-                (None, true) if downloader && !request.to_standard_output => {
+                (None, true) if request.remote_name && !request.to_standard_output => {
                     Some(saved_at(path))
                 }
                 (None, _) => None,
@@ -897,6 +682,17 @@ mod tests {
     use ::service_common::served_http_addresses::{AddressAnswer, ServesHttp};
 
     use super::*;
+
+    /// The statuses each of the two clients exits with for the outcomes the rows below drive,
+    /// as the workspace's one reading of those clients states them
+    /// ([`::service_common::instance_metadata_service::HttpClient`]): a connection nothing
+    /// accepted, a response the client reports as an error, and packets nothing carried.
+    const COULD_NOT_CONNECT: i32 = HttpClient::Transfer.could_not_connect();
+    const HTTP_RETURNED_ERROR: i32 = HttpClient::Transfer.http_returned_error();
+    const CURL_OPERATION_TIMEOUT: i32 = HttpClient::Transfer.timed_out();
+    const WGET_NETWORK_FAILURE: i32 = HttpClient::Downloader.could_not_connect();
+    const WGET_SERVER_ERROR: i32 = HttpClient::Downloader.http_returned_error();
+    const WGET_TIMEOUT: i32 = HttpClient::Downloader.timed_out();
 
     /// The address the task below is reached at, and the port its container serves on.
     const TASK_ADDRESS: &str = "10.4.1.9";

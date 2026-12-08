@@ -474,9 +474,13 @@ pub fn metadata_path(url: &str) -> Option<String> {
 /// The ONE reading of that client's command line this workspace has: a node's own metadata
 /// read is performed through it, and so is every other request one of this emulator's guests
 /// makes with the same client — a container's own health probe
-/// (`…ecs…::state::container_http_client`) and an instance guest's request to a server of its
-/// own machine (`…ec2…::state::guest_http_client`) — so one command line is read one way
-/// whatever answers it.
+/// (`…ecs…::state::container_http_client`), a pod's own fetch of a Service of its cluster
+/// (`…eks…::state::kubernetes_container_http_client`) and an instance guest's request to a
+/// server of its own machine (`…ec2…::state::guest_http_client`) — so one command line is read
+/// one way whatever answers it.
+///
+/// The two clients a guest ships state the SAME request in their own option grammars
+/// ([`HttpClient`]), and both are read into this one value ([`Invocation::read_for`]).
 #[derive(Debug, Default)]
 pub struct Invocation {
     /// The method the request is made with, `GET` where the invocation names none: the one
@@ -491,17 +495,152 @@ pub struct Invocation {
     /// that asked for one.
     pub output: Option<String>,
     /// Whether the invocation asked the client to REPORT an HTTP error as its own failure
-    /// (`-f`/`--fail`), which is the only thing that makes one a non-zero exit status.
+    /// (`-f`/`--fail`), which is the only thing that makes one a non-zero exit status. The
+    /// DOWNLOADER reports every such response as its own failure, having no option to be asked
+    /// for one, so an invocation of it carries this set.
     pub fail: bool,
-    /// Whether it asked the client to say nothing about itself (`-s`/`--silent`), which is
-    /// what keeps a diagnostic of the client's own out of a program's error stream.
+    /// Whether it asked the client to say nothing about itself (`-s`/`--silent`, and the
+    /// downloader's own `-q`/`--quiet`), which is what keeps a diagnostic of the client's own
+    /// out of a program's error stream.
     pub silent: bool,
     /// Whether it asked for the answer to be saved under the address's own last segment
-    /// (`-O`/`--remote-name`) rather than written to the program's output.
+    /// (`-O`/`--remote-name`) rather than written to the program's output. An invocation of the
+    /// DOWNLOADER that named no destination carries this set: that client SAVES what it
+    /// fetched — "the output is written to a file whose name corresponds to the URL".
     pub remote_name: bool,
     /// The format the client writes once the transfer is done (`-w`/`--write-out`), where the
-    /// invocation named one.
+    /// invocation named one. The downloader has no such option, so an invocation of it carries
+    /// none.
     pub write_out: Option<String>,
+    /// Whether the invocation asked only whether the document is THERE, which writes none of it:
+    /// "when invoked with this option, Wget will behave as a Web spider, which means that it
+    /// will not download the pages, just check that they are there" (`--spider`). The other
+    /// client has no such option.
+    pub spider: bool,
+}
+
+/// WHICH of the two HTTP clients a guest of this emulator ships an invocation is written for.
+///
+/// They state the same request in their own option grammars and they exit with their own
+/// statuses for the same outcome, so every reading of one — the command line
+/// ([`Invocation::read_for`]), the status a failure answers and the diagnostic it writes — is
+/// stated once here and asked of the client the command named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpClient {
+    /// The client every documented probe and metadata read is written with.
+    Transfer,
+    /// The DOWNLOADER the small images that ship no `curl` have instead.
+    Downloader,
+}
+
+/// The name each of them is invoked by.
+pub const TRANSFER_CLIENT: &str = "curl";
+/// See [`TRANSFER_CLIENT`].
+pub const DOWNLOADER_CLIENT: &str = "wget";
+
+/// The status the DOWNLOADER exits with for an address it could not reach: "4   Network
+/// failure" (the GNU Wget manual's exit-status list), which is also what it answers for a name
+/// it could not resolve and for packets nothing carried.
+const DOWNLOADER_NETWORK_FAILURE: i32 = 4;
+
+/// The status it exits with for a response it reports as an error: "8   Server issued an error
+/// response".
+const DOWNLOADER_SERVER_ERROR: i32 = 8;
+
+/// The status it exits with for every other failure of its own: "1   Generic error code", which
+/// is what it answers for a document it could not write.
+const DOWNLOADER_GENERIC_ERROR: i32 = 1;
+
+/// The status `curl` exits with for a host no resolver answered: "6  Couldn't resolve host"
+/// (the curl manual's exit codes).
+const TRANSFER_COULD_NOT_RESOLVE: i32 = 6;
+
+/// How many bytes of document ONE fetch of a guest's client carries into this process.
+///
+/// THE EMULATOR's figure, not a limit of either client: the bytes are a workload's own
+/// document and are held in this process while the transfer is performed, so what one request
+/// moves is bounded here — once, for every guest that fetches.
+pub const MAX_FETCHED_BYTES: usize = 256 * 1024;
+
+impl HttpClient {
+    /// WHICH client the command `name` invokes, and `None` for a command that invokes neither.
+    ///
+    /// A program named by its absolute path is the same program: `/usr/bin/curl` and `curl` are
+    /// one, as a shell resolving a name on `PATH` finds.
+    #[must_use]
+    pub fn invoked(name: &str) -> Option<Self> {
+        match name.rsplit('/').next().unwrap_or(name) {
+            TRANSFER_CLIENT => Some(Self::Transfer),
+            DOWNLOADER_CLIENT => Some(Self::Downloader),
+            _ => None,
+        }
+    }
+
+    /// The name this client is invoked by, which is what it calls itself in a diagnostic.
+    #[must_use]
+    pub const fn program(self) -> &'static str {
+        match self {
+            Self::Transfer => TRANSFER_CLIENT,
+            Self::Downloader => DOWNLOADER_CLIENT,
+        }
+    }
+
+    /// The status it exits with for a connection nothing accepted.
+    #[must_use]
+    pub const fn could_not_connect(self) -> i32 {
+        match self {
+            Self::Transfer => COULD_NOT_CONNECT,
+            Self::Downloader => DOWNLOADER_NETWORK_FAILURE,
+        }
+    }
+
+    /// The status it exits with for a host no resolver answered.
+    #[must_use]
+    pub const fn could_not_resolve(self) -> i32 {
+        match self {
+            Self::Transfer => TRANSFER_COULD_NOT_RESOLVE,
+            Self::Downloader => DOWNLOADER_NETWORK_FAILURE,
+        }
+    }
+
+    /// The status it exits with for packets NOTHING CARRIED, which is what tells a dropped
+    /// packet from a refused connection.
+    #[must_use]
+    pub const fn timed_out(self) -> i32 {
+        match self {
+            Self::Transfer => OPERATION_TIMED_OUT,
+            Self::Downloader => DOWNLOADER_NETWORK_FAILURE,
+        }
+    }
+
+    /// The status it exits with for a response it reports as an error.
+    #[must_use]
+    pub const fn http_returned_error(self) -> i32 {
+        match self {
+            Self::Transfer => HTTP_RETURNED_ERROR,
+            Self::Downloader => DOWNLOADER_SERVER_ERROR,
+        }
+    }
+
+    /// The status it exits with for a document it could not write, and for one past the bytes
+    /// this emulator carries ([`MAX_FETCHED_BYTES`]).
+    #[must_use]
+    pub const fn write_error(self) -> i32 {
+        match self {
+            Self::Transfer => WRITE_ERROR,
+            Self::Downloader => DOWNLOADER_GENERIC_ERROR,
+        }
+    }
+
+    /// The client's own diagnostic line for `said`, as that client writes one: `curl` names the
+    /// status it is exiting with in it (`curl: (7) …`) and the downloader does not.
+    #[must_use]
+    pub fn diagnostic(self, status: i32, said: &str) -> String {
+        match self {
+            Self::Transfer => format!("{}: ({status}) {said}", self.program()),
+            Self::Downloader => format!("{}: {said}", self.program()),
+        }
+    }
 }
 
 /// The options that carry a VALUE and are read: the method, a header, where the answer is
@@ -741,6 +880,246 @@ impl Invocation {
             .find(|(carried, _)| carried == name)
             .map(|(_, value)| value.clone())
     }
+
+    /// `arguments` as one invocation of `client`, or `None` for a form that client does not
+    /// perform.
+    ///
+    /// The two clients state the same request in their own option grammars, so each is read in
+    /// its own and what comes out is the one [`Invocation`] every caller of this reading
+    /// answers against: the DOWNLOADER's grammar is read by [`Self::read_downloader`] and the
+    /// other client's by [`Self::read`].
+    ///
+    /// Fails CLOSED, like every other command a guest's session cannot perform.
+    #[must_use]
+    pub fn read_for(client: HttpClient, arguments: &[String]) -> Option<Self> {
+        match client {
+            HttpClient::Transfer => Self::read(arguments),
+            HttpClient::Downloader => Self::read_downloader(arguments),
+        }
+    }
+
+    /// `arguments` as one invocation of the DOWNLOADER, in that client's own option grammar.
+    ///
+    /// What it spells differently is read here and the rest is left to [`Self::read`], so one
+    /// request is read one way whichever client stated it:
+    ///
+    /// * it SAVES what it fetched — "by default … the output is written to a file whose name
+    ///   corresponds to the URL" — so an invocation naming no destination is one that saves it
+    ///   under the address's own name ([`Self::remote_name`]), while `-O` NAMES that
+    ///   destination (where the other client's `-O` asks for the address's own name) and `-O -`
+    ///   asks for the document on standard output itself;
+    /// * it takes its own options for how long it would wait, how often it would try again,
+    ///   what it would call itself and a header it would send, each of which carries a value
+    ///   this reading has nothing to do with;
+    /// * it writes its short options as ONE WORD (`-qO-`), each letter an option, the one that
+    ///   carries a value taking the rest of the word or the word after it
+    ///   ([`read_downloader_cluster`]);
+    /// * it names a method with `--method`, asks only whether the document is there with
+    ///   `--spider`, and is kept quiet with `-q`;
+    /// * it reports every error response as its own failure, having no option to be asked for
+    ///   one.
+    ///
+    /// Fails CLOSED on an option this client does not have: a word the grammar above does not
+    /// read is NOT handed to the other client's reading — the real downloader answers
+    /// "unrecognized option" for one — so such an invocation performs nothing, like every other
+    /// command a guest's session cannot run. The only words handed on are the operands and the
+    /// two this client spells differently from the shared reading.
+    #[must_use]
+    pub fn read_downloader(arguments: &[String]) -> Option<Self> {
+        let mut rest: Vec<String> = Vec::new();
+        let mut named_output: Option<String> = None;
+        let mut spider = false;
+        let mut words = arguments.iter();
+        while let Some(word) = words.next() {
+            if word == STANDARD_OUTPUT_OPERAND || !word.starts_with('-') {
+                rest.push(word.clone());
+                continue;
+            }
+            // A long option's value joined to it by `=`, the other spelling it is written in.
+            let (option, value) = match word.starts_with("--").then(|| word.split_once('=')) {
+                Some(Some((option, value))) => (option.to_string(), Some(value.to_string())),
+                _ => (word.clone(), None),
+            };
+            if option == DOWNLOADER_SPIDER_FLAG {
+                spider = true;
+                continue;
+            }
+            if DOWNLOADER_FLAGS.contains(&option.as_str()) {
+                continue;
+            }
+            // What this client spells its own way and the shared reading spells another: the
+            // flag that keeps it quiet, and the option that names the method.
+            if DOWNLOADER_QUIET_FLAGS.contains(&option.as_str()) {
+                rest.push(SILENT_FLAGS[0].to_string());
+                continue;
+            }
+            if option == DOWNLOADER_METHOD_OPTION {
+                let named = match value {
+                    Some(value) => value,
+                    None => words.next()?.clone(),
+                };
+                rest.push(VALUED_OPTIONS[0].to_string());
+                rest.push(named);
+                continue;
+            }
+            if DOWNLOADER_VALUED_OPTIONS.contains(&option.as_str()) {
+                if value.is_none() {
+                    words.next()?;
+                }
+                continue;
+            }
+            if DOWNLOADER_OUTPUT_OPTIONS.contains(&option.as_str()) {
+                named_output = Some(match value {
+                    Some(value) => value,
+                    None => words.next()?.clone(),
+                });
+                continue;
+            }
+            // A CLUSTER of its short options, read on a COPY of the walk so a word carrying a
+            // letter this reading does not read is refused whole rather than half-read.
+            if !word.starts_with("--") && word.len() > 1 {
+                let mut attempt = words.clone();
+                if let Some(cluster) = read_downloader_cluster(&word[1..], &mut attempt) {
+                    words = attempt;
+                    if cluster.output.is_some() {
+                        named_output = cluster.output;
+                    }
+                    rest.extend(cluster.rest);
+                    continue;
+                }
+            }
+            // Every other word is an option this client does not have, which it answers
+            // "unrecognized option" for: the invocation performs nothing.
+            return None;
+        }
+        let mut invocation = Self::read(&rest)?;
+        // This client reports every error response as its own failure, and SAVES what it
+        // fetched unless it was asked for the document on standard output itself.
+        invocation.fail = true;
+        invocation.spider = spider;
+        invocation.write_out = None;
+        match named_output.as_deref() {
+            Some(STANDARD_OUTPUT_OPERAND) => {
+                invocation.output = Some(STANDARD_OUTPUT_OPERAND.to_string());
+                invocation.remote_name = false;
+            }
+            Some(_) => {
+                invocation.output = named_output;
+                invocation.remote_name = false;
+            }
+            None => {
+                invocation.output = None;
+                invocation.remote_name = true;
+            }
+        }
+        Some(invocation)
+    }
+}
+
+/// The operand that asks a client for the document on its own output rather than saving it,
+/// which is how both clients spell that.
+const STANDARD_OUTPUT_OPERAND: &str = "-";
+
+/// The downloader's valueless flags that change nothing about what it was answered: whether it
+/// checks a certificate, whether it keeps a file it has, and how much it reports about the
+/// server's own response.
+const DOWNLOADER_FLAGS: &[&str] = &[
+    "-v",
+    "--verbose",
+    "-S",
+    "--server-response",
+    "--no-check-certificate",
+    "-c",
+    "--continue",
+];
+
+/// Its flags that ask it to say NOTHING about itself: "-q, --quiet — turn off Wget's output",
+/// and the one that turns off everything but the errors.
+const DOWNLOADER_QUIET_FLAGS: &[&str] = &["-q", "--quiet", "-nv", "--no-verbose"];
+
+/// Its flag that asks only whether the document is THERE.
+const DOWNLOADER_SPIDER_FLAG: &str = "--spider";
+
+/// The option it names the METHOD with: "--method=HTTP-Method — for the purpose of RESTful
+/// scripting, Wget allows sending of other HTTP Methods".
+const DOWNLOADER_METHOD_OPTION: &str = "--method";
+
+/// Its options that carry a value this reading has nothing to do with: how long it would wait,
+/// how often it would try again, what it would call itself, and a header it would send.
+const DOWNLOADER_VALUED_OPTIONS: &[&str] = &[
+    "-T",
+    "--timeout",
+    "--connect-timeout",
+    "--read-timeout",
+    "--dns-timeout",
+    "-t",
+    "--tries",
+    "-w",
+    "--waitretry",
+    "--wait",
+    "-U",
+    "--user-agent",
+    "--header",
+];
+
+/// The options it names the path it writes the document at with.
+const DOWNLOADER_OUTPUT_OPTIONS: &[&str] = &["-O", "--output-document"];
+
+/// The SHORT spellings of the flags above, as the letters of a cluster carry them.
+const DOWNLOADER_SHORT_FLAGS: &[char] = &['v', 'c', 'S'];
+/// The letters that keep it quiet ([`DOWNLOADER_QUIET_FLAGS`]).
+const DOWNLOADER_SHORT_QUIET: &[char] = &['q'];
+/// The letter that names where the document is written ([`DOWNLOADER_OUTPUT_OPTIONS`]).
+const DOWNLOADER_SHORT_OUTPUT: char = 'O';
+/// The letters whose value this reading has nothing to do with
+/// ([`DOWNLOADER_VALUED_OPTIONS`]).
+const DOWNLOADER_SHORT_VALUED: &[char] = &['T', 't', 'w', 'U'];
+
+/// What ONE cluster of the downloader's short options stated.
+#[derive(Debug, Default)]
+struct DownloaderCluster {
+    /// The path it named the document written at, where one of its letters did.
+    output: Option<String>,
+    /// The words the rest of the reading is to be given for the letters this client spells
+    /// another way.
+    rest: Vec<String>,
+}
+
+/// Read ONE cluster of the downloader's short options — the letters of a word like `-qO-`, past
+/// its leading `-` — and `None` for a letter this reading does not read, which is an option
+/// this client does not have: the whole invocation then performs nothing.
+///
+/// An option that carries a VALUE takes the rest of the word where there is one and the next
+/// word otherwise, which is how this client reads both `-O file` and `-Ofile`; the rest of the
+/// word is then that value rather than more letters, so the cluster ends there.
+fn read_downloader_cluster(
+    cluster: &str,
+    words: &mut ::std::slice::Iter<'_, String>,
+) -> Option<DownloaderCluster> {
+    let mut read = DownloaderCluster::default();
+    for (at, letter) in cluster.char_indices() {
+        if DOWNLOADER_SHORT_FLAGS.contains(&letter) {
+            continue;
+        }
+        if DOWNLOADER_SHORT_QUIET.contains(&letter) {
+            read.rest.push(SILENT_FLAGS[0].to_string());
+            continue;
+        }
+        let remainder = &cluster[at + letter.len_utf8()..];
+        let value = if remainder.is_empty() {
+            words.next()?.clone()
+        } else {
+            remainder.to_string()
+        };
+        if letter == DOWNLOADER_SHORT_OUTPUT {
+            read.output = Some(value);
+        } else if !DOWNLOADER_SHORT_VALUED.contains(&letter) {
+            return None;
+        }
+        // The value took the rest of the word, so this cluster is over.
+        return Some(read);
+    }
+    Some(read)
 }
 
 /// What ONE request this client made came to, as the variables a write-out format name it.

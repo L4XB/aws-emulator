@@ -220,17 +220,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `Sort$SortBy` names the attribute to order by and `Sort$SortOrder`
-        // the direction, whose default is DESCENDING.
+        // the direction, whose default is DESCENDING. The attribute is the one
+        // `Sort$SortBy` decision `crate::state::sort_attribute` makes for every
+        // list of this service — an absent member takes the first attribute
+        // this list publishes, one outside them is refused — over the
+        // attributes this list publishes.
         let sort = input.sort.unwrap_or_default();
-        let sort_by = sort
-            .sort_by
-            .unwrap_or_else(|| crate::state::CHANGE_SET_SORT_BY[0].to_string());
-        if !crate::state::CHANGE_SET_SORT_BY.contains(&sort_by.as_str()) {
-            return Err(ListChangeSetsErrorModeled::ValidationException(
-                crate::state::invalid_sort_by(&sort_by),
-            )
-            .into());
-        }
+        let sort_by =
+            match crate::state::sort_attribute(crate::state::CHANGE_SET_SORT_BY, sort.sort_by) {
+                Ok(sort_by) => sort_by,
+                Err(fault) => {
+                    return Err(ListChangeSetsErrorModeled::ValidationException(fault).into())
+                }
+            };
         // `Sort$SortOrder` is a modelled enum, already refused at the boundary
         // if it carried anything else; its documented default is DESCENDING.
         let sort_order = sort

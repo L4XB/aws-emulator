@@ -294,21 +294,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Err(fault) => return Err(ListEntitiesErrorModeled::ValidationException(fault).into()),
         };
 
-        let sort = input.sort.unwrap_or_default();
-        let sort_by = sort
-            .sort_by
-            .unwrap_or_else(|| crate::state::ENTITY_SORT_BY[0].to_string());
         // `Sort$SortBy` publishes `LastModifiedDate` and `EntityId` for every
         // type and adds "each `EntityType` might support additional fields",
         // which the model names in that type's own sort enum — so the set a
-        // request is judged against is the one belonging to the type it lists.
+        // request is judged against is the one belonging to the type it lists,
+        // and the attribute is then the one `Sort$SortBy` decision
+        // `crate::state::sort_attribute` makes for every list of this service:
+        // an absent member takes the first attribute this list publishes, one
+        // outside them is refused.
+        let sort = input.sort.unwrap_or_default();
         let sort_attributes = crate::state::entity_sort_attributes(&input.entity_type);
-        if !sort_attributes.contains(&sort_by.as_str()) {
-            return Err(ListEntitiesErrorModeled::ValidationException(
-                crate::state::invalid_sort_by(&sort_by),
-            )
-            .into());
-        }
+        let sort_by = match crate::state::sort_attribute(&sort_attributes, sort.sort_by) {
+            Ok(sort_by) => sort_by,
+            Err(fault) => return Err(ListEntitiesErrorModeled::ValidationException(fault).into()),
+        };
         // `Sort$SortOrder` is a modelled enum, already refused at the boundary
         // if it carried anything else; its documented default is DESCENDING.
         let sort_order = sort

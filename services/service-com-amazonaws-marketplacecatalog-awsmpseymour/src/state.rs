@@ -55,6 +55,10 @@ pub use delivery_option_ids::*;
 mod details_merge;
 pub use details_merge::*;
 
+/// The attribute a list orders its page by, defaulted and judged in one place.
+mod sort_attribute;
+pub use sort_attribute::*;
+
 /// The only catalog this service serves.
 ///
 /// Every operation's `Catalog` member documents "Fixed value: AWSMarketplace",

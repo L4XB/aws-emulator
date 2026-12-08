@@ -64,12 +64,15 @@ const REASON_OTHER: &str = "other";
 const UNINITIALIZED: &str = "UninitializedAccountException";
 
 /// One answer, as the wire carries it.
+///
+/// Shared with the sibling suites that drive this harness, for the same reason
+/// [`Emulator`] is.
 #[derive(Debug)]
-struct Answer {
-    status: u16,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
     error_type: Option<String>,
     content_length: Option<String>,
-    body: Vec<u8>,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Answer {
@@ -84,7 +87,7 @@ impl Answer {
     }
 
     /// The body as text, for a message naming what actually arrived.
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).to_string()
     }
 }
@@ -161,13 +164,13 @@ impl Emulator {
     }
 
     /// `InitializeService` for the caller's own account.
-    async fn initialize(&self) -> Answer {
+    pub(crate) async fn initialize(&self) -> Answer {
         self.post("InitializeService", &json!({})).await
     }
 
     /// One awsQuery call against the IAM service beside this one, answered with the status
     /// and the XML body.
-    async fn iam(&self, action: &str, params: &[(&str, &str)]) -> (u16, String) {
+    pub(crate) async fn iam(&self, action: &str, params: &[(&str, &str)]) -> (u16, String) {
         let mut body = format!("Action={action}&Version=2010-05-08");
         for (name, value) in params {
             body.push('&');
@@ -203,7 +206,7 @@ impl Emulator {
 
     /// The roles IAM reports the instance profile `name` as holding, by name — empty when
     /// it holds none, and `None` when IAM holds no such profile.
-    async fn instance_profile_roles(&self, name: &str) -> Option<Vec<String>> {
+    pub(crate) async fn instance_profile_roles(&self, name: &str) -> Option<Vec<String>> {
         let (status, body) = self
             .iam("GetInstanceProfile", &[("InstanceProfileName", name)])
             .await;
@@ -399,7 +402,7 @@ fn error_code(body: &Value) -> &str {
 /// Assert that `answer` is the modelled refusal carrying `expected_message`: the status,
 /// the error-type header, the body's own `__type`, the modelled reason, the sentence, and
 /// a body whose length any stated framing tells the truth about.
-fn assert_refusal(case: &str, answer: &Answer, expected_message: &str) {
+pub(crate) fn assert_refusal(case: &str, answer: &Answer, expected_message: &str) {
     let body = answer.json();
     assert_eq!(
         answer.status, VALIDATION_STATUS,
@@ -447,7 +450,7 @@ fn assert_refusal(case: &str, answer: &Answer, expected_message: &str) {
 
 /// Assert the account was NOT initialized: an operation whose model declares the account
 /// gate still answers it.
-async fn assert_uninitialized(case: &str, emulator: &Emulator) {
+pub(crate) async fn assert_uninitialized(case: &str, emulator: &Emulator) {
     let answer = emulator
         .post("CreateApplication", &json!({"name": "after-a-failed-init"}))
         .await;

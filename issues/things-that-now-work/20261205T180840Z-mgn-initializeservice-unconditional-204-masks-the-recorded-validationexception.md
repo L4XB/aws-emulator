@@ -66,3 +66,38 @@ Model support (smithy_query on services/service-com-amazonaws-mgn-applicationmig
 3. Observe step task#1: POST /InitializeService against the mgn endpoint.
 4. The emulator answers HTTP 204, empty body, with neither x-amzn-errortype nor content-length; the recorded AWS response for the same step is HTTP 400 with x-amzn-errortype: ValidationException, a content-length matching the body, and a com.amazon.mgn#ValidationException body (reason OTHER, message "Failed to create SLR or instance profiles").
 5. After the fix, re-replay mgn-account-bootstrap#task#1 and confirm the 400 / ValidationException path - status, errortype header, __type, reason and message - is produced, with content-length matching the emitted body.
+
+## Resolution (Cause 1 of 1 declined for the replayed instance; what an attempt counts as established is tightened)
+
+The handler defect this report describes is not in the tree: `InitializeService` attempts the creation
+of the IAM resources an initialized account holds — this service's service-linked role and the two
+server instance profiles — in the IAM service that OWNS them, records the account only once IAM
+reports every one of them, and answers an attempt that could not establish them with the modelled
+`ValidationException`: HTTP 400, `x-amzn-errortype: ValidationException`, a body carrying the `__type`
+discriminator and the modelled `reason`, and the sentence whose variable part names WHICH kind could
+not be created, framed with that body's own `content-length`.
+
+Cause 1 is DECLINED for the REPLAYED instance. The recorded 400 is a fact about the recorded account
+and identity — theirs could not create those resources — while on this emulator the same call presents
+the account's own published credential against an IAM store holding no obstruction, so IAM reports the
+service-linked role and both instance profiles afterwards and the model's own success code for that is
+204. Reporting a failure for work that succeeded would be a refusal fitted to one recording. Every
+state that DOES make the attempt fail is served as the modelled refusal with the recorded wording: a
+caller whose policies do not allow the IAM writes, an account at IAM's role or instance-profile quota,
+and — new here — an account that already holds an instance profile under one of those names bound to a
+role of its own.
+
+What this change tightens is what the attempt counts as ESTABLISHED. The read concluded "established"
+from a profile of that name holding ANY role, so an account whose profile was bound to a role of its
+own was answered 204 for a resource the initialization had not established and whose role this
+service's servers do not run under. It now requires the profile to hold the role an instance assumes
+through it — the role of the profile's own name, matched the way IAM names an entity, without regard to
+ASCII case — so the account's own binding is left untouched and the attempt is the modelled refusal
+naming the instance profiles. The service-linked-role read is unchanged: IAM reserves that path for a
+service's own linked role, and AWS lets such a role carry a custom suffix, so any role filed there is
+the resource.
+
+Tests added: `tests/all/initialization_establishes_each_profiles_own_role.rs`, a table over what the
+account already holds under that name (the profile's own role, a role of the account's own, no role at
+all), driving the shared harness end to end over HTTP and reading the result back through IAM's own
+API.

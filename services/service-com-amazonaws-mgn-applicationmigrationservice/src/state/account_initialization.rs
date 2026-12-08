@@ -336,12 +336,19 @@ async fn establish_instance_profile<Eng: Send + Sync + 'static>(
     }
 }
 
-/// Whether IAM reports an instance profile `name` of this account that HOLDS a role.
+/// Whether IAM reports an instance profile `name` of this account HOLDING the role an
+/// instance assumes through it — the role of the profile's own name, the profile and the
+/// role being one resource under one name (see [`SERVER_INSTANCE_PROFILES`]).
 ///
-/// A profile holding no role hands an instance nothing to assume, so it is not yet the
-/// resource an initialized account needs. `Some(false)` only where IAM answered that it
-/// holds no such entity; `None` for every other answer, which is a question this emulator
-/// could not put (see the module docs).
+/// A profile holding no role hands an instance nothing to assume, and one holding some
+/// OTHER role hands it a role this service's servers do not run under, so neither is the
+/// resource an initialized account needs: what the account holds has to be what the
+/// initialization would establish, not merely something filed under its name. The name is
+/// compared without regard to ASCII case, IAM naming one entity whatever case it is spelled
+/// in (`CreateRole$RoleName`: "names are not distinguished by case").
+///
+/// `Some(false)` only where IAM ANSWERED about the account's records; `None` for every
+/// answer that is a question this emulator could not put (see the module docs).
 async fn reported_instance_profile(client: &::aws_sdk_iam::Client, name: &str) -> Option<bool> {
     match client
         .get_instance_profile()
@@ -349,11 +356,12 @@ async fn reported_instance_profile(client: &::aws_sdk_iam::Client, name: &str) -
         .send()
         .await
     {
-        Ok(reported) => Some(
-            reported
-                .instance_profile()
-                .is_some_and(|profile| !profile.roles().is_empty()),
-        ),
+        Ok(reported) => Some(reported.instance_profile().is_some_and(|profile| {
+            profile
+                .roles()
+                .iter()
+                .any(|role| role.role_name().eq_ignore_ascii_case(name))
+        })),
         Err(error) => {
             let no_such_entity = error
                 .as_service_error()

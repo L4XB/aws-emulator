@@ -271,27 +271,20 @@ async fn available_cluster(
             text(&settled, "Port")
         )
     });
-    // The writer endpoint is a HOST beside the cluster's one `Port`; the READ path is answered
-    // on a socket of its own, which that `Port` does not name — so the reader endpoint carries
-    // the whole authority of that socket, and this is the address a client dials it at.
+    // Both endpoint members are HOSTS the cluster mints beside its one `Port`; the READ path is
+    // answered on a socket of its own, which no member of the cluster names — the core binds
+    // every listener of a resource on ONE interface and the model gives the pair one `Port` — so
+    // the port that socket answers on is read where the listener itself lives.
     let reader_member = text(&settled, "ReaderEndpoint");
     crate::db_clusters::assert_served_endpoint_pair(
         row.case,
         &text(&settled, "Endpoint"),
         &reader_member,
     );
-    let (reader_host, reader_port) =
-        crate::db_clusters::dialable_endpoint(&reader_member, writer_port);
-    assert_eq!(
-        reader_port,
-        reader_listener_port(engine, row),
-        "case {:?}: the port the reader endpoint publishes must be the one the cluster's \
-         read-only listener answers on",
-        row.case
-    );
+    let reader_port = reader_listener_port(engine, row);
     (
         (text(&settled, "Endpoint"), writer_port),
-        (reader_host, reader_port),
+        (reader_member, reader_port),
     )
 }
 
@@ -334,15 +327,18 @@ async fn a_clusters_reader_endpoint_serves_the_writers_rows_and_refuses_every_wr
     for row in CLUSTERS {
         let (writer, reader) = available_cluster(&router, &engine, row).await;
         assert_eq!(
-            reader.0, writer.0,
-            "case {:?}: both paths of a served cluster are answered on the one interface its \
-             listeners are bound on, got {:?} and {:?}",
-            row.case, writer.0, reader.0
+            reader.0,
+            writer.0.replacen(".cluster-", ".cluster-ro-", 1),
+            "case {:?}: the read path is the name the cluster mints under its own role label, \
+             got {:?} beside the writer's {:?}",
+            row.case,
+            reader.0,
+            writer.0
         );
         assert_ne!(
             reader.1, writer.1,
-            "case {:?}: the reader endpoint is a listener of its own, got the writer's port \
-             {} for both",
+            "case {:?}: the read path is answered on a listener of its own, got the writer's \
+             port {} for both",
             row.case, writer.1
         );
         // The cluster's writer endpoint is "the connection endpoint for the primary instance

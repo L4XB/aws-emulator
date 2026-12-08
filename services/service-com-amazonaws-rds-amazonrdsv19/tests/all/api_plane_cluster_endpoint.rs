@@ -64,6 +64,9 @@ enum Expected {
     /// the zone the interface that listener is bound on is named in, with the listener's port
     /// beside them.
     OwnListener,
+    /// A plane answered on a socket of the cluster's own that no name of the cluster's leads to
+    /// — its DOCUMENT wire: the address that socket is answered at, for both members.
+    OwnDocumentSocket,
     /// The DNS form of the engine's own control plane, with the port given.
     DnsName(&'static str, &'static str),
 }
@@ -128,7 +131,7 @@ const ADDRESS_CASES: &[AddressCase] = &[
         engine: "docdb",
         endpoint: "https://127.0.0.1:9297/",
         extra: &[],
-        expected: Expected::OwnListener,
+        expected: Expected::OwnDocumentSocket,
     },
     AddressCase {
         name: "an Aurora PostgreSQL cluster, whose native wire this emulator serves",
@@ -190,6 +193,16 @@ fn assert_published_address(
                 port.parse::<u16>().is_ok_and(|port| port != 0),
                 "case {case:?}: expected the port the cluster's listener answers on, got \
                  {port:?} in {cluster}"
+            );
+        }
+        Expected::OwnDocumentSocket => {
+            // A plane answered on one socket for both paths, under no name of the cluster's
+            // own: that socket's address is what both members publish.
+            crate::db_clusters::assert_served_address_pair(&case, &endpoint, &reader);
+            assert!(
+                port.parse::<u16>().is_ok_and(|port| port != 0),
+                "case {case:?}: expected the port the cluster's wire answers on, got {port:?} \
+                 in {cluster}"
             );
         }
         Expected::DnsName(domain, expected_port) => {

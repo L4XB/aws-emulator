@@ -682,10 +682,16 @@ async fn open_the_green_endpoint<Eng: Send + Sync + 'static>(
     let mut store = state.lock();
     let served = endpoint.endpoint.clone();
     let served_reader = endpoint.reader.clone();
+    let mut endpoint = endpoint;
     if green.is_cluster {
         if let Some(record) = store.db_clusters.get_mut(&green.key) {
             record.served_endpoint = Some(served);
             record.served_reader_endpoint = served_reader;
+            // The two NAMES the green cluster publishes for its endpoints are also addresses
+            // the planes behind them answer at, so the pair a client composes from a published
+            // name and the cluster's one `Port` reaches the plane that name stands for.
+            let record = record.clone();
+            crate::state::announce_cluster_endpoint_names(engine, &record, &mut endpoint);
         }
         store
             .db_cluster_engine_endpoints

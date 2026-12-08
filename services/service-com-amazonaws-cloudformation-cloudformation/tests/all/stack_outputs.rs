@@ -1096,31 +1096,31 @@ fn output_cases() -> Vec<OutputCase> {
                 (
                     // The cluster's engine is one this emulator SERVES a native wire for, so
                     // the endpoint members Amazon RDS publishes — and so the stack's outputs
-                    // carry — are the ADDRESS that data plane is answered at, beside the port
-                    // the core assigned the cluster's own listener: a client resolves and dials
-                    // exactly what the control plane published, and the only addresses that
-                    // reach this process are the ones the core bound its listeners on. (That
-                    // the endpoint ANSWERS there is pinned in the RDS crate's own
-                    // `cluster_endpoint_is_an_own_address` suite.)
+                    // carry — are the two NAMES the cluster mints from its own identifier,
+                    // under the zone the interface its listeners are bound on is named in: a
+                    // client resolves and dials exactly what the control plane published, and
+                    // that zone resolves to this process. (That the endpoint ANSWERS there is
+                    // pinned in the RDS crate's own `cluster_endpoint_is_an_own_address` suite.)
                     "ClusterEndpoint",
                     Expected::Form {
-                        described: "the loopback host the cluster's engine listener is bound to",
-                        check: |value| value == "127.0.0.1",
+                        described: "the writer name the cluster mints from its own identifier",
+                        check: |value| {
+                            value.starts_with("probe-app-cluster.cluster-")
+                                && !value.contains(".cluster-ro-")
+                                && !value.contains(':')
+                        },
                     },
                 ),
                 (
-                    // The cluster's READ path is answered on a listener of its own, which the
-                    // cluster's one `Port` does not name, so the member — and the output that
-                    // carries it — names that socket itself: the loopback host its listeners
-                    // are bound on with the port the core assigned the read-only one.
+                    // The cluster's READ path is told apart from its write path by the NAME it
+                    // is published under — the same identifier and suffix under the cluster's
+                    // own read-only label — with the port left to the one `Port` member.
                     "ClusterReaderEndpoint",
                     Expected::Form {
-                        described: "the authority of the socket its read path is answered on, \
-                                    on the same loopback host",
+                        described: "the reader name the cluster mints under its read-only label",
                         check: |value| {
-                            value.strip_prefix("127.0.0.1:").is_some_and(|port| {
-                                port.parse::<u16>().is_ok_and(|port| port > 0)
-                            })
+                            value.starts_with("probe-app-cluster.cluster-ro-")
+                                && !value.contains(':')
                         },
                     },
                 ),

@@ -525,7 +525,7 @@ pub use master_user_credentials::*;
 pub use data_plane::{
     captured_data_bytes, capture_cluster_data, capture_cluster_storage, capture_endpoint_storage,
     capture_instance_storage,
-    cluster_endpoint::cluster_engine_wire,
+    cluster_endpoint::{announce_cluster_endpoint_names, cluster_engine_wire},
     engine_wire, open_engine_endpoint,
     proxy_endpoint::{
         open_proxy_endpoint, proxy_engine_port, proxy_engine_wire, wire_engine_port,

@@ -94,14 +94,28 @@ async fn polled_available_instance(
     the_resource(case, &body, "DBInstance")
 }
 
+/// What a cluster's data plane is, which is what decides the form of the addresses it
+/// publishes.
+#[derive(Debug, PartialEq, Eq)]
+enum Plane {
+    /// The engine's own native WIRE, answered on listeners of the cluster's own: the cluster
+    /// publishes the two NAMES it mints, in the zone those listeners are reached in.
+    NativeWire,
+    /// The DOCUMENT wire, answered on one socket for both paths under no name of the cluster's
+    /// own: the cluster publishes that socket's address in both members.
+    DocumentWire,
+    /// No plane of this emulator's at all: the cluster keeps the names AWS publishes for it.
+    Unserved,
+}
+
 /// One cluster the endpoint rules are asserted on.
 struct EndpointCase {
     case: &'static str,
     identifier: &'static str,
     engine: &'static str,
-    /// Whether this emulator serves the engine's native wire, which is what decides the form
+    /// What this emulator answers the cluster's sessions on, which is what decides the form
     /// of the addresses the cluster publishes.
-    served: bool,
+    plane: Plane,
     /// The members this row adds beyond the required ones.
     extra: &'static [(&'static str, &'static str)],
 }
@@ -120,21 +134,21 @@ const ENDPOINT_CASES: &[EndpointCase] = &[
         case: "an Aurora MySQL cluster",
         identifier: "emu-envelope-mysql",
         engine: "aurora-mysql",
-        served: true,
+        plane: Plane::NativeWire,
         extra: &[],
     },
     EndpointCase {
         case: "an Aurora PostgreSQL cluster",
         identifier: "emu-envelope-pg",
         engine: "aurora-postgresql",
-        served: true,
+        plane: Plane::NativeWire,
         extra: &[],
     },
     EndpointCase {
         case: "a Multi-AZ DB cluster, the other cluster type",
         identifier: "emu-envelope-multiaz",
         engine: "postgres",
-        served: true,
+        plane: Plane::NativeWire,
         extra: MULTI_AZ_SETTINGS,
     },
     EndpointCase {
@@ -144,14 +158,14 @@ const ENDPOINT_CASES: &[EndpointCase] = &[
         // An Amazon Neptune cluster's data plane is its graph API, served at the address THIS
         // emulator is reached at — and these requests are addressed to this service's own AWS
         // host, which is no address of this process's.
-        served: false,
+        plane: Plane::Unserved,
         extra: &[],
     },
     EndpointCase {
         case: "a cluster whose data plane is the document wire",
         identifier: "emu-envelope-docdb",
         engine: "docdb",
-        served: true,
+        plane: Plane::DocumentWire,
         extra: &[],
     },
 ];
@@ -181,15 +195,27 @@ fn the_published_address(case: &str, row: &EndpointCase, which: &str, cluster: &
              got {value:?}"
         );
     }
-    if row.served {
-        // A cluster whose engine wire this emulator serves publishes, for both members, the
-        // address that wire is answered on.
-        crate::db_clusters::assert_served_endpoint_pair(
-            &format!("{case} ({which})"),
-            &endpoint,
-            &reader,
-        );
-        return;
+    match row.plane {
+        // A cluster whose engine wire this emulator serves publishes the two NAMES it mints, in
+        // the zone the listeners answering that wire are reached in.
+        Plane::NativeWire => {
+            crate::db_clusters::assert_served_endpoint_pair(
+                &format!("{case} ({which})"),
+                &endpoint,
+                &reader,
+            );
+            return;
+        }
+        // A plane answered on one socket for both paths publishes that socket's address.
+        Plane::DocumentWire => {
+            crate::db_clusters::assert_served_address_pair(
+                &format!("{case} ({which})"),
+                &endpoint,
+                &reader,
+            );
+            return;
+        }
+        Plane::Unserved => {}
     }
     assert!(
         endpoint.starts_with(&format!("{}.cluster-", row.identifier)),

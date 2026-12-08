@@ -796,12 +796,12 @@ async fn the_endpoint_answers_nothing_once_the_instance_is_deleted() {
 #[tokio::test]
 async fn a_documentdb_cluster_publishes_endpoints_that_serve_its_documents() {
     // RULE: a cluster's own endpoint members — `DBCluster$Endpoint`, "the connection endpoint
-    // for the primary instance of the DB cluster", and `DBCluster$ReaderEndpoint` — are the
-    // DNS names the cluster MINTS from its own identifier under its role labels, in the zone
-    // this emulator answers that cluster's document wire in, and the one `Port` the cluster
-    // publishes beside them completes the address a client composes, which is an address that
-    // plane answers at. The rows span the port the create asked for: none, so the engine's
-    // documented default stands, and one of its own.
+    // for the primary instance of the DB cluster", and `DBCluster$ReaderEndpoint` — carry the
+    // ADDRESS this emulator answers that cluster's DOCUMENT wire at, one socket serving both
+    // paths under no name of the cluster's own, and the one `Port` the cluster publishes beside
+    // them completes the address a client composes, which is an address that plane answers at.
+    // The rows span the port the create asked for: none, so the engine's documented default
+    // stands, and one of its own.
     let (router, engine) = emulator_with_engine();
     for (case, cluster, member, asked_port, expected_port) in [
         (
@@ -840,7 +840,7 @@ async fn a_documentdb_cluster_publishes_endpoints_that_serve_its_documents() {
         );
         // The pair the cluster publishes: the ADDRESS this emulator answers its document wire
         // at, each a bare host with the port left to `Port`.
-        crate::db_clusters::assert_served_endpoint_pair(case, &writer, &reader);
+        crate::db_clusters::assert_served_address_pair(case, &writer, &reader);
         for (member_name, host) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
             let resolved: Vec<std::net::SocketAddr> =
                 ::tokio::net::lookup_host((host.as_str(), 0_u16))

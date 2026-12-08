@@ -1184,6 +1184,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 plane.publishes_port(&*self.engine, port);
             }
         }
+        // A rename MOVES the NAMES the cluster publishes for its two endpoints, and a moved
+        // `Port` moves the pair a client composes from them, so the planes behind those names
+        // re-record the addresses they answer at — withdrawing the names this cluster published
+        // before ([`crate::state::announce_cluster_endpoint_names`]). The SOCKETS do not move
+        // here either: the core owns the ports it bound.
+        let republished = store.db_clusters.get(&renamed_key).cloned();
+        if let Some(record) = republished {
+            if let Some(endpoint) = store.db_cluster_engine_endpoints.get_mut(&renamed_key) {
+                crate::state::announce_cluster_endpoint_names(&*self.engine, &record, endpoint);
+            }
+        }
         drop(store);
         // A modification can turn the Aurora Serverless v2 capacity of a cluster on, change its
         // minimum to or from 0 ACUs, or change the idle period before an auto-pause: the series

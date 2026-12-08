@@ -288,10 +288,18 @@ async fn every_published_connection_address_is_one_this_emulator_answers_on() {
     for row in RESOURCES {
         let (host, port) = published_address(&router, row).await;
 
-        // What the rule says: the host is one this emulator answers on — the address of the
-        // interface the core bound that resource's own listener on — and the port is the one
+        // What the rule says: the host is one this emulator answers on — for a cluster, the NAME
+        // it mints in the zone the interface the core bound its listeners on is named in; for
+        // every other resource the address of that interface itself — and the port is the one
         // that listener landed on.
-        crate::db_clusters::assert_own_endpoint_host(row.case, "published", &host);
+        match row.kind {
+            Kind::Cluster => {
+                crate::db_clusters::assert_own_endpoint_name(row.case, "published", &host);
+            }
+            Kind::Instance | Kind::CustomEndpoint => {
+                crate::db_clusters::assert_own_endpoint_host(row.case, "published", &host);
+            }
+        }
         let resolved: Vec<std::net::SocketAddr> =
             tokio::net::lookup_host((host.as_str(), port))
                 .await

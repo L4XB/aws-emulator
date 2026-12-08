@@ -32,7 +32,9 @@
 use std::net::SocketAddr;
 
 use crate::db_cluster_engine_endpoint::MULTI_AZ_SETTINGS;
-use crate::db_clusters::{assert_endpoint_name_pair, assert_served_endpoint_pair, the_cluster};
+use crate::db_clusters::{
+    assert_endpoint_name_pair, assert_served_address_pair, assert_served_endpoint_pair, the_cluster,
+};
 use crate::db_instance_engine_endpoint::{
     wire_login as login, Wire, DATABASE, MASTER_PASSWORD, MASTER_USER,
 };
@@ -52,6 +54,9 @@ struct ClusterRow {
     /// whose data plane this emulator serves, which mints its pair in the zone that plane is
     /// answered in.
     unserved_domain: Option<&'static str>,
+    /// Whether this row's plane is answered at an ADDRESS no name of the cluster's own leads to
+    /// — the document wire — which is what such a cluster publishes in both members.
+    answered_at_an_address: bool,
     /// The parameters the create adds beyond the identifier, engine, database and master user.
     extra: &'static [(&'static str, &'static str)],
 }
@@ -63,6 +68,7 @@ const CLUSTERS: &[ClusterRow] = &[
         engine: "aurora-postgresql",
         wire: Some(Wire::Postgres),
         unserved_domain: None,
+        answered_at_an_address: false,
         extra: &[
             ("ServerlessV2ScalingConfiguration.MinCapacity", "0.5"),
             ("ServerlessV2ScalingConfiguration.MaxCapacity", "1.0"),
@@ -74,6 +80,7 @@ const CLUSTERS: &[ClusterRow] = &[
         engine: "aurora-mysql",
         wire: Some(Wire::MySql),
         unserved_domain: None,
+        answered_at_an_address: false,
         extra: &[],
     },
     ClusterRow {
@@ -82,6 +89,7 @@ const CLUSTERS: &[ClusterRow] = &[
         engine: "postgres",
         wire: Some(Wire::Postgres),
         unserved_domain: None,
+        answered_at_an_address: false,
         extra: MULTI_AZ_SETTINGS,
     },
     ClusterRow {
@@ -92,6 +100,7 @@ const CLUSTERS: &[ClusterRow] = &[
         // read rather than dialled; `tests/all/docdb_document_plane.rs` drives a session on it.
         wire: None,
         unserved_domain: None,
+        answered_at_an_address: true,
         extra: &[],
     },
     ClusterRow {
@@ -107,6 +116,7 @@ const CLUSTERS: &[ClusterRow] = &[
         // The endpoint domain of the control plane that owns the engine, which is where the
         // names such a cluster publishes sit.
         unserved_domain: Some("neptune.amazonaws.com"),
+        answered_at_an_address: false,
         extra: &[],
     },
 ];
@@ -134,6 +144,12 @@ fn published(case: &str, which: &str, cluster: &str) -> (String, String, u16) {
 fn assert_published_hosts(row: &ClusterRow, which: &str, cluster: &str) -> (String, String, u16) {
     let case = format!("{} ({which})", row.case);
     let (writer, reader, port) = published(&case, which, cluster);
+    if row.answered_at_an_address {
+        // A plane answered at one socket for both paths, under no name of the cluster's own:
+        // the address that socket is answered at is what both members publish.
+        assert_served_address_pair(&case, &writer, &reader);
+        return (writer, reader, port);
+    }
     match row.unserved_domain {
         // A cluster with no plane of this emulator's keeps the published AWS form for both
         // members: there is no local plane to lead a client to.

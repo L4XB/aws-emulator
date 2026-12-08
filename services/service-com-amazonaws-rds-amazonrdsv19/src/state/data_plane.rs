@@ -341,10 +341,11 @@ pub struct DbEngineEndpoint {
     /// cluster's reader endpoint. `None` for a resource that opens only the one listener
     /// ([`EndpointRole`]).
     ///
-    /// The control plane publishes the HOST of this listener as the cluster's
+    /// The control plane publishes the NAME the cluster mints for its read path as its
     /// `ReaderEndpoint` and ONE `Port` for both endpoints — its engine endpoint's — which is
     /// all the modelled envelope carries for the pair
-    /// ([`crate::state::DbClusterRecord::reader_endpoint`]).
+    /// ([`crate::state::DbClusterRecord::reader_endpoint`]), so the two sockets are told apart
+    /// by the name a client dialled ([`DbEngineEndpoint::answer_at_announced_names`]).
     pub reader: Option<ServedEndpoint>,
     /// Which protocol the listener speaks.
     pub wire: EngineWire,
@@ -367,6 +368,19 @@ pub struct DbEngineEndpoint {
     /// same handler as the listener itself (`service_common::dialable_data_planes`). Dropping
     /// them withdraws the addresses, exactly as dropping the listeners above closes the ports.
     _dialable: Vec<::service_common::dialable_data_planes::OpenedPlanes>,
+    /// The same records for the NAMES the control plane publishes for this endpoint's two
+    /// planes ([`DbEngineEndpoint::answer_at_announced_names`]), held apart from the addresses
+    /// the core bound because a name MOVES: a cluster this service renames publishes names of
+    /// its new identifier, and replacing these records withdraws the ones it published before.
+    _announced: Vec<::service_common::dialable_data_planes::OpenedPlanes>,
+    /// What a connection to this endpoint is SERVED by, at either end: the same protocol
+    /// handler the core runs for every connection accepted on the listener above, kept so the
+    /// addresses the control plane publishes for it can be recorded as addresses it answers at
+    /// once they are known ([`DbEngineEndpoint::answer_at_announced_names`]).
+    writing: Arc<dyn ::service_common::dialable_data_planes::DialablePlane>,
+    /// The same for the READ-ONLY endpoint where this engine has one, whose sessions may not
+    /// write.
+    reading: Option<Arc<dyn ::service_common::dialable_data_planes::DialablePlane>>,
 }
 
 /// Written by hand rather than derived: the endpoint holds a core `ResourceListener` and a
@@ -394,6 +408,46 @@ impl DbEngineEndpoint {
     #[must_use]
     pub fn sessions(&self) -> pg_sessions::SessionRegistry {
         self.sessions.clone()
+    }
+
+    /// Also answer this endpoint's planes at the NAMES the control plane publishes for them:
+    /// `writer` is the pair a client composes from the cluster's `Endpoint` and its one `Port`,
+    /// and `reader` the pair it composes from `ReaderEndpoint` and that same `Port`
+    /// ([`crate::state::DbClusterRecord::endpoint`],
+    /// [`crate::state::DbClusterRecord::reader_endpoint`]).
+    ///
+    /// What needs it is the READ path: the core binds every listener of a resource on ONE
+    /// interface (`vendor/server/src/listeners.rs`) and the cluster publishes ONE `Port`, so the
+    /// port a client composes names the WRITE path's socket and the NAME is the only thing that
+    /// tells the two paths apart. Recording each name as an address its own plane answers at is
+    /// what makes the published pair reach that plane: an in-process client of this emulator
+    /// that read `ReaderEndpoint` out of the control plane opens its connection on the read-only
+    /// plane rather than on the writer's socket (`service_common::dialable_data_planes`, whose
+    /// register resolves an address as the client wrote it before any spelling of the interface).
+    ///
+    /// The records are held beside the listeners, so they are withdrawn when the endpoint is
+    /// dropped exactly as the ports are closed, and a second call REPLACES them — which is what
+    /// a cluster whose names have moved needs (`ModifyDBCluster` renaming it), the names it
+    /// published before being withdrawn with the records that held them.
+    pub(crate) fn answer_at_announced_names<Eng: Send + Sync + 'static>(
+        &mut self,
+        engine: &Eng,
+        writer: Option<String>,
+        reader: Option<String>,
+    ) {
+        let planes = [
+            writer.zip(Some(Arc::clone(&self.writing))),
+            reader.zip(self.reading.clone()),
+        ];
+        let mut announced = Vec::new();
+        for (authority, plane) in planes.into_iter().flatten() {
+            if let Some(records) =
+                ::service_common::dialable_data_planes::DialablePlanes::of(engine)
+            {
+                announced.push(records.opening([authority], SIGNING_NAME, &plane));
+            }
+        }
+        self._announced = announced;
     }
 
     /// End every session open on this endpoint, leaving the port bound.
@@ -887,6 +941,9 @@ pub async fn open_engine_endpoint<Eng: Send + Sync + 'static>(
         _listener: listener,
         _reader_listener: reader_listener,
         _dialable: dialable,
+        _announced: Vec::new(),
+        writing,
+        reading,
     })
 }
 

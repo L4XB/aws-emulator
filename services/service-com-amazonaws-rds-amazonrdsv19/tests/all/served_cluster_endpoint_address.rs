@@ -2,12 +2,12 @@
 
 //! WHERE a client opens a session on a DB cluster whose engine wire this emulator serves.
 //!
-//! The rule under test: the endpoint member a client DIALS carries the ADDRESS this emulator
-//! answers that cluster's engine wire at — the address the core reports for the listener it
-//! opened for the cluster — beside that listener's port in the one `DBCluster$Port` ("the port
-//! that the database engine is listening on"). So the pair the client composes REACHES the
-//! plane that serves it, which a name announced beneath this emulator's address, or one in a
-//! zone AWS serves, would not.
+//! The rule under test: the endpoint member a client DIALS is the NAME the cluster mints from
+//! its own identifier in the zone this emulator ANSWERS that cluster's engine wire in, beside
+//! that listener's port in the one `DBCluster$Port` ("the port that the database engine is
+//! listening on"). So the name RESOLVES to the address the core reports for the listener it
+//! opened for the cluster, and the pair the client composes REACHES the plane that serves it —
+//! which a name in a zone AWS serves would not.
 //!
 //! A cluster this emulator serves NO data plane for has no such address and publishes the DNS
 //! names the cluster mints from its own identifier under the published AWS domain — there is no
@@ -188,9 +188,9 @@ async fn a_served_clusters_published_endpoint_is_the_address_its_engine_listener
             row.case
         );
 
-        // And what that address IS: the listener's own, both members of it — the published port
-        // is the port the core assigned the cluster's listener, and the published host is the
-        // address that listener is answered at, so what the client dials is the plane itself.
+        // And what that address IS: the published port is the port the core assigned the
+        // cluster's listener, and each published NAME resolves to the address that listener is
+        // answered at — so what the client dials is the plane itself.
         let reader = text(&settled, "ReaderEndpoint");
         assert_served_endpoint_pair(row.case, &endpoint, &reader);
         let listener = listener_address(&engine, row.case, row.identifier);
@@ -199,35 +199,29 @@ async fn a_served_clusters_published_endpoint_is_the_address_its_engine_listener
             "case {:?}: expected the port the cluster's own listener answers on ({}), got {port}",
             row.case, listener.1
         );
-        for (which, name) in [("writer", &endpoint), ("reader", &reader)] {
-            let (host, _) = crate::db_clusters::split_authority(name);
-            assert_eq!(
-                host, listener.0,
-                "case {:?}: expected the {which} endpoint to name the address the cluster's own \
-                 listeners are answered at ({}), got {name:?}",
-                row.case, listener.0
-            );
-        }
-        let resolved: Vec<std::net::SocketAddr> =
-            tokio::net::lookup_host((endpoint.as_str(), port))
-                .await
-                .unwrap_or_else(|error| {
-                    panic!(
-                        "case {:?}: the published endpoint {endpoint:?} must resolve, got {error}",
-                        row.case
-                    )
-                })
-                .collect();
         let bound: IpAddr = listener
             .0
             .parse()
             .unwrap_or_else(|_| panic!("case {:?}: the listener is bound on an address", row.case));
-        assert!(
-            resolved.contains(&std::net::SocketAddr::new(bound, port)),
-            "case {:?}: expected the published pair to resolve to the cluster's own listener \
-             {bound}:{port}, got {resolved:?}",
-            row.case
-        );
+        for (which, name) in [("writer", &endpoint), ("reader", &reader)] {
+            let resolved: Vec<std::net::SocketAddr> =
+                tokio::net::lookup_host((name.as_str(), port))
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "case {:?}: the published {which} endpoint {name:?} must resolve, got \
+                             {error}",
+                            row.case
+                        )
+                    })
+                    .collect();
+            assert!(
+                resolved.contains(&std::net::SocketAddr::new(bound, port)),
+                "case {:?}: expected the published {which} pair to resolve to the cluster's own \
+                 listener {bound}:{port}, got {resolved:?}",
+                row.case
+            );
+        }
 
         // `DescribeDBClusterEndpoints` reports the same writer address, for the cluster class
         // that report "only applies to".

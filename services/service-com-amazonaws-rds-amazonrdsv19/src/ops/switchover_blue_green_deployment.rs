@@ -233,7 +233,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // state fault — "the blue/green deployment can't be switched over … because there is
         // an invalid configuration in the green environment" — and nothing is written for it.
         let (source_arn, target_arn) = match target_is_cluster {
-            true => switch_over_clusters(&mut store, &region, &blue_identifier, &green_identifier)?,
+            true => switch_over_clusters(
+                &*self.engine,
+                &mut store,
+                &region,
+                &blue_identifier,
+                &green_identifier,
+            )?,
             false => {
                 switch_over_instances(&mut store, &region, &blue_identifier, &green_identifier)?
             }
@@ -338,7 +344,8 @@ fn switch_over_instances(
 
 /// [`switch_over_instances`] for a deployment whose two databases are DB CLUSTERS: the same
 /// exchange on the cluster records, each keeping its own engine endpoints.
-fn switch_over_clusters(
+fn switch_over_clusters<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     store: &mut crate::state::ComAmazonawsRdsAmazonrdsv19State,
     region: &str,
     blue_identifier: &str,
@@ -405,6 +412,18 @@ fn switch_over_clusters(
     ));
     store.db_clusters.insert(blue_key.clone(), green);
     store.move_cluster_engine_endpoint(&green_key, &blue_key);
+    // Each cluster now publishes the NAMES of the identifier it carries now, so the planes
+    // behind those names re-record the addresses they answer at and the names each cluster
+    // published before are withdrawn with the records that held them
+    // ([`crate::state::announce_cluster_endpoint_names`]).
+    for key in [&retired_key, &blue_key] {
+        let Some(record) = store.db_clusters.get(key).cloned() else {
+            continue;
+        };
+        if let Some(endpoint) = store.db_cluster_engine_endpoints.get_mut(key) {
+            crate::state::announce_cluster_endpoint_names(engine, &record, endpoint);
+        }
+    }
 
     Ok((
         crate::state::db_cluster_arn(region, &retired_identifier),

@@ -360,40 +360,62 @@ pub(crate) fn assert_endpoint_name_pair(
     );
 }
 
-/// RULE: a cluster whose data plane this emulator SERVES publishes, for every endpoint member
-/// in front of that plane, the ADDRESS that plane is ANSWERED at — the address the core reports
-/// for the listener it opened for the cluster's engine. An endpoint member is a value a client
-/// RESOLVES and DIALS, so it has to be an address this emulator is reached at; a name announced
-/// beneath it is a host no client can be told to connect to, however well the name is formed.
+/// RULE: a cluster whose data plane this emulator SERVES publishes, in each of its two endpoint
+/// members, the DNS host NAME the CLUSTER mints from its own identifier — the writer under
+/// `cluster-`, the reader under `cluster-ro-` — over one server-assigned label and ONE shared
+/// suffix, the zone this emulator ANSWERS that cluster's plane in: the zone RFC 6761 reserves
+/// for the interface the core bound its listeners on, so each name is one a client resolves to
+/// that interface and the pair it forms with the cluster's one `Port` is an address this process
+/// is reached at. Neither member carries a port of its own.
 ///
-/// Both members name the one interface the core binds every listener of a resource on
-/// (`vendor/server/src/listeners.rs`), so the two differ only in the PORT their own socket
-/// answers on: the cluster's one `Port` member is the WRITER's, so the reader endpoint carries
-/// the whole authority of the READ path's own socket where that path has one of its own —
-/// `<host>:<port>`, as a custom endpoint of the same cluster and a DB proxy's endpoint carry
-/// theirs — and is the same single address for a plane answered at one socket for both paths (a
-/// document wire, a plane served as an AWS API).
+/// So the two names differ in the ROLE label and in nothing else, which is the one thing in the
+/// answer that tells a read path from a write path.
 ///
 /// `pub(crate)` so every suite that reads a served cluster's endpoints asserts the one rule
-/// rather than a copy of it. A cluster this emulator serves NO plane for has no such address and
-/// publishes the names it mints from its own identifier instead
-/// ([`assert_endpoint_name_pair`]).
+/// rather than a copy of it. A cluster this emulator serves NO plane for mints its names under
+/// the endpoint domain of the control plane that owns its engine instead
+/// ([`assert_endpoint_name_pair`]), and a cluster whose plane is answered at an address no name
+/// leads to publishes that address ([`assert_own_endpoint_host`]).
 pub(crate) fn assert_served_endpoint_pair(case: &str, writer: &str, reader: &str) {
-    assert_own_endpoint_host(case, "writer", writer);
-    let (reader_host, reader_port) = split_authority(reader);
-    assert_own_endpoint_host(case, "reader", &reader_host);
-    assert_eq!(
-        writer, reader_host,
-        "case {case:?}: both paths of a served cluster are answered on the one interface its \
-         listeners are bound on, got {writer:?} and {reader:?}"
+    assert_own_endpoint_name(case, "writer", writer);
+    assert_own_endpoint_name(case, "reader", reader);
+    assert!(
+        writer.contains(".cluster-") && !writer.contains(".cluster-ro-"),
+        "case {case:?}: expected a writer endpoint carrying the cluster's own `cluster-` label, \
+         got {writer:?}"
     );
-    if let Some(port) = reader_port {
+    assert_eq!(
+        writer.replacen(".cluster-", ".cluster-ro-", 1),
+        reader,
+        "case {case:?}: the two names of one cluster must differ in their role label and in \
+         nothing else, got {writer:?} and {reader:?}"
+    );
+}
+
+/// RULE: an endpoint member of a SERVED cluster is a NAME a client of this emulator resolves to
+/// the interface the core bound the cluster's listeners on — a name under the zone RFC 6761
+/// reserves for that interface — and never a name in a zone AWS itself serves, which resolves
+/// nowhere near this process. It carries no port of its own either: the cluster's one `Port`
+/// member carries it.
+///
+/// `pub(crate)` so the suites that read ONE of the two members assert the same rule.
+pub(crate) fn assert_own_endpoint_name(case: &str, which: &str, name: &str) {
+    assert!(
+        service_common::data_plane_addressing::names_the_loopback_interface(name),
+        "case {case:?}: expected the {which} endpoint to be a name a resolver answers with the \
+         interface this emulator answers the cluster's data plane on, got {name:?}"
+    );
+    for aws_zone in service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(
-            port > 0,
-            "case {case:?}: the reader endpoint's own authority carries the port its socket \
-             answers on, got {reader:?}"
+            !name.ends_with(aws_zone),
+            "case {case:?}: a served cluster announces no name in a zone AWS serves \
+             ({aws_zone}), got a {which} endpoint of {name:?}"
         );
     }
+    assert!(
+        !name.contains(':'),
+        "case {case:?}: an endpoint member carries no port of its own, got {name:?}"
+    );
 }
 
 /// The `(host, port)` an endpoint member names: its host, and the port it carries of its own
@@ -453,13 +475,16 @@ pub(crate) fn cluster_listener_address(
     (endpoint.endpoint.host.clone(), port)
 }
 
-/// RULE: an endpoint member of a SERVED cluster is an address a client of this emulator can
-/// resolve and dial — a spelling of the interface the core bound its listeners on, which is
-/// what the core reports a listener is dialable at — and never a name announced beneath it or
-/// in a zone AWS itself serves, neither of which this process answers on. It carries no port of
-/// its own either: the cluster's one `Port` member carries it.
+/// RULE: an endpoint member in front of a plane this emulator answers at an ADDRESS no name
+/// leads to — a cluster's DOCUMENT wire, a plane served as an AWS API at this process's own
+/// front door, a member instance's own listener, a custom endpoint's, a proxy's — is that
+/// address: a spelling of the interface the core bound its listeners on, which is what the core
+/// reports a listener is dialable at, and never a name announced beneath it or in a zone AWS
+/// itself serves, neither of which this process answers on. It carries no port of its own
+/// either: the port is reported in the member of its own beside it.
 ///
-/// `pub(crate)` so the suites that read ONE of the two members assert the same rule.
+/// `pub(crate)` so the suites that read ONE such member assert the same rule. A cluster's own
+/// two endpoints are the NAMES the cluster mints ([`assert_own_endpoint_name`]).
 pub(crate) fn assert_own_endpoint_host(case: &str, which: &str, host: &str) {
     assert!(
         service_common::data_plane_addressing::names_the_loopback_interface(host),
@@ -491,6 +516,25 @@ pub(crate) fn assert_own_endpoint_host(case: &str, which: &str, host: &str) {
     assert!(
         !host.contains(':') || host.contains("::"),
         "case {case:?}: an endpoint member carries no port of its own, got {host:?}"
+    );
+}
+
+/// RULE: a cluster whose plane this emulator answers at an ADDRESS no name of the cluster's own
+/// leads to — its DOCUMENT wire, and a plane served as an AWS API at this process's own front
+/// door, which the core answers only on the interface it bound — publishes THAT address in both
+/// of its endpoint members: one plane answered at one socket for both paths, so the two members
+/// are the same address and neither carries a port, the cluster's one `Port` naming it.
+///
+/// `pub(crate)` so every suite that reads such a cluster's endpoints asserts the one rule rather
+/// than a copy of it. A cluster whose own engine wire this emulator serves publishes the NAMES
+/// it mints instead ([`assert_served_endpoint_pair`]).
+pub(crate) fn assert_served_address_pair(case: &str, writer: &str, reader: &str) {
+    assert_own_endpoint_host(case, "writer", writer);
+    assert_own_endpoint_host(case, "reader", reader);
+    assert_eq!(
+        writer, reader,
+        "case {case:?}: a plane answered at one socket for both paths publishes one address, \
+         got {writer:?} and {reader:?}"
     );
 }
 

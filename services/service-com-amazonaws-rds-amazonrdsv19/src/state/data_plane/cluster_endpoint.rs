@@ -66,6 +66,42 @@ pub fn cluster_engine_wire(engine: &str) -> Option<EngineWire> {
     }
 }
 
+/// Record the NAMES the cluster `record` publishes for its two endpoints as addresses the
+/// planes behind them answer at, so the pair a client composes from a published name and the
+/// cluster's one `Port` reaches the plane that name stands for.
+///
+/// What needs it is the READ path: the core binds every listener of a resource on ONE interface
+/// (`vendor/server/src/listeners.rs`) and the model gives the cluster ONE `Port`
+/// ([`DbClusterRecord::published_port`]), so the port a client composes names the WRITE path's
+/// socket and the NAME is the only thing that tells the two paths apart
+/// ([`DbClusterRecord::reader_endpoint`]). Each name is recorded against its own plane
+/// ([`super::DbEngineEndpoint::answer_at_announced_names`]), so a client of this emulator that
+/// read `ReaderEndpoint` out of the control plane opens its session on the read-only plane.
+///
+/// Called with the cluster's `served_endpoint` already set, by every operation that opens a
+/// cluster's engine endpoint: the names are the record's own, so what is recorded here and what
+/// the control plane publishes cannot drift. Nothing is recorded for a cluster that publishes
+/// the ADDRESS its plane is answered at ([`DbClusterRecord::publishes_minted_endpoint_names`]),
+/// which the listener itself already answers at.
+pub fn announce_cluster_endpoint_names<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    record: &DbClusterRecord,
+    endpoint: &mut super::DbEngineEndpoint,
+) {
+    if !record.publishes_minted_endpoint_names() {
+        return;
+    }
+    let port = u16::try_from(record.published_port()).unwrap_or_default();
+    let announced = |host: String| {
+        ::service_common::data_plane_addressing::host_port_authority(&host, port)
+    };
+    endpoint.answer_at_announced_names(
+        engine,
+        Some(announced(record.endpoint())),
+        Some(announced(record.reader_endpoint())),
+    );
+}
+
 impl ComAmazonawsRdsAmazonrdsv19State {
     /// The DB cluster in `region` whose `DbClusterResourceId` is `resource_id`.
     ///

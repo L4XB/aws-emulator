@@ -2,13 +2,13 @@
 
 //! What a client is handed to DIAL by every operation that brings a DB CLUSTER into being.
 //!
-//! The rule under test: an endpoint member a client DIALS carries the ADDRESS this emulator
-//! answers that cluster's plane at — the address the core reports for the listener it opened for
-//! the cluster's engine — beside the one `DBCluster$Port` ("the port that the database engine is
-//! listening on"), which is the port the core assigned that listener. Because the client
-//! resolves and dials exactly what the control plane published, the published host has to be an
-//! address this process is reached at: a name announced beneath it, or one in a zone AWS serves,
-//! resolves nowhere near the plane that answers the session.
+//! The rule under test: an endpoint member a client DIALS is the NAME the cluster mints from its
+//! own identifier, which RESOLVES to the address this emulator answers that cluster's plane at —
+//! the address the core reports for the listener it opened for the cluster's engine — beside the
+//! one `DBCluster$Port` ("the port that the database engine is listening on"), which is the port
+//! the core assigned that listener. Because the client resolves and dials exactly what the
+//! control plane published, the published name has to lead to an address this process is reached
+//! at: a name in a zone AWS serves resolves nowhere near the plane that answers the session.
 //!
 //! The rows span what the rule generalises over: the OPERATIONS that mint a cluster — the
 //! create, the restore of a snapshot, the point-in-time restore of a live cluster, and the
@@ -178,19 +178,9 @@ async fn assert_dialable(
     let writer = text(&settled, "Endpoint");
     let reader = text(&settled, "ReaderEndpoint");
     let port = text(&settled, "Port");
-    // The pair the cluster published: the ADDRESS this emulator answers its plane at, which is
-    // the listener's own — never a name announced beneath it, and never one in a zone AWS
-    // serves.
+    // The pair the cluster published: the NAMES the cluster mints, in the zone the interface
+    // this emulator answers its plane on is named in — never a name in a zone AWS serves.
     assert_served_endpoint_pair(case, &writer, &reader);
-    for (which, name) in [("writer", &writer), ("reader", &reader)] {
-        let (host, _) = crate::db_clusters::split_authority(name);
-        assert_eq!(
-            host,
-            listener_address(engine, case, identifier).0,
-            "case {case:?}: expected the {which} endpoint to name the address of the listeners \
-             this emulator opened for the cluster, got {name:?}"
-        );
-    }
     // And the pair LEADS to THIS cluster's own listener, read where that listener lives: the
     // published port is its port, and both names resolve to the address it is answered at.
     let listener = listener_address(engine, case, identifier);

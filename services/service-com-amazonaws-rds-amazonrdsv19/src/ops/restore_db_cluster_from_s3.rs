@@ -1137,7 +1137,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // XtraBackup copy of another server's data files, which nothing in this emulator can
         // decode, so no row is claimed for it. What the cluster reports is its own — the
         // control plane's record and the endpoint a client can open a session on.
-        let endpoint = match crate::state::cluster_engine_wire(&record.engine) {
+        let mut endpoint = match crate::state::cluster_engine_wire(&record.engine) {
             Some(wire) => Some(
                 crate::state::open_engine_endpoint(
                     &*self.engine,
@@ -1177,6 +1177,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::open_cluster_document_plane(&*self.engine, &state, &record).await;
         if let Some(plane) = &document_plane {
             record.served_document_host = Some(crate::state::published_cluster_host(plane));
+        }
+        // The two NAMES the cluster publishes for its endpoints are also addresses the planes
+        // behind them answer at, so the pair a client composes from a published name and the
+        // cluster's one `Port` reaches the plane that name stands for — the read-only plane for
+        // the reader's name, which no port of the cluster's own names.
+        if let Some(endpoint) = endpoint.as_mut() {
+            crate::state::announce_cluster_endpoint_names(&*self.engine, &record, endpoint);
         }
 
         // Another request may have taken this identifier while this one was minting and

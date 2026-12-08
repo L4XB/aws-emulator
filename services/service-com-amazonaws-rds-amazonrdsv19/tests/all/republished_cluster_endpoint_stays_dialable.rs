@@ -4,14 +4,14 @@
 //! after the cluster has been CHANGED?
 //!
 //! The rule under test: **every answer that reports a DB cluster whose engine wire this emulator
-//! serves publishes, for each endpoint member in front of that plane, the ADDRESS the plane is
-//! answered at — the address of the listener the core opened for that cluster — beside the one
+//! serves publishes, for each of the cluster's two endpoint members, the NAME the cluster MINTS
+//! from the identifier it carries NOW — which resolves to the address the plane is answered at,
+//! the address of the listener the core opened for that cluster — beside the one
 //! `DBCluster$Port` ("the port that the database engine is listening on") that listener answers
 //! on. `DBCluster$Endpoint` is "the connection endpoint for the primary instance of the DB
-//! cluster": a value a client RESOLVES and DIALS, so it has to be an address this process is
-//! reached at, whatever has happened to the cluster since it was created. A name announced
-//! beneath that address resolves nowhere near the plane that serves the session, however well
-//! formed it is.**
+//! cluster": a value a client RESOLVES and DIALS, so it has to lead to an address this process is
+//! reached at, whatever has happened to the cluster since it was created. A name in a zone AWS
+//! serves resolves nowhere near the plane that serves the session, however well formed it is.**
 //!
 //! WHY it matters: a client reads the pair once and keeps dialling it. Every cross-surface flow
 //! over a cluster — comparing what the Data API wrote against what a native session reads,
@@ -143,10 +143,11 @@ async fn available_member(
     .await;
 }
 
-/// RULE: the pair `cluster` published is the address this emulator answers that cluster's engine
-/// wire at — both endpoint members carry the listener's host, the one `Port` carries its port,
-/// the pair resolves to the interface the core binds its listeners on, and the register an
-/// in-process client of this emulator dials through finds this service's plane at it.
+/// RULE: the pair `cluster` published leads to the address this emulator answers that cluster's
+/// engine wire at — both endpoint members are the NAMES the cluster mints, which resolve to the
+/// interface the core binds its listeners on, the one `Port` carries that listener's port, and
+/// the register an in-process client of this emulator dials through finds this service's plane
+/// at the pair.
 async fn assert_published_pair_is_the_clusters_own_address(
     engine: &Arc<engine::InMemoryEngine>,
     case: &str,
@@ -163,53 +164,56 @@ async fn assert_published_pair_is_the_clusters_own_address(
              {published_port:?}"
         )
     });
-    // The WRITER's socket is the one the cluster's `Port` names, and the READ path is answered
-    // on a socket of its own, which that `Port` does not name — so its member carries the
-    // authority of that socket, on the same interface. Neither is a name announced beneath it
-    // or in a zone AWS itself serves.
+    // The two names the cluster mints, differing in their role label alone, each in the zone the
+    // interface its listeners are bound on is named in — and neither in a zone AWS itself serves.
     assert_served_endpoint_pair(&format!("{case} ({step})"), &writer, &reader);
     // The address of the listener this emulator opened for the cluster, read through the one
-    // lookup this test target shares: the interface every member in front of that plane names.
+    // lookup this test target shares: the interface every published name leads to.
     let (listener_host, listener_port) =
         cluster_listener_address(engine, &format!("{case} ({step})"), identifier);
     assert_eq!(
-        (writer.as_str(), port),
-        (listener_host.as_str(), listener_port),
-        "case {case:?} ({step}): expected the pair to be the address of the listener this \
-         emulator opened for the cluster, got {writer}:{port}"
+        port, listener_port,
+        "case {case:?} ({step}): expected the port of the listener this emulator opened for the \
+         cluster, got {port}"
     );
-    let (reader_host, reader_port) = crate::db_clusters::dialable_endpoint(&reader, port);
-    assert_eq!(
-        reader_host, listener_host,
-        "case {case:?} ({step}): expected the reader endpoint to name that same interface, got \
-         {reader:?}"
-    );
-    assert_ne!(
-        reader_port, port,
-        "case {case:?} ({step}): expected the reader endpoint to name the socket the read path \
-         is answered on rather than the writer's, got {reader:?}"
+    assert!(
+        writer.starts_with(&format!("{identifier}.cluster-")),
+        "case {case:?} ({step}): expected the writer name the cluster mints from the identifier \
+         it carries now, got {writer:?}"
     );
 
-    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((writer.as_str(), port))
-        .await
-        .unwrap_or_else(|error| {
-            panic!("case {case:?} ({step}): the pair {writer}:{port} must resolve, got {error}")
-        })
-        .collect();
+    for (which, name) in [("writer", &writer), ("reader", &reader)] {
+        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), port))
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "case {case:?} ({step}): the {which} pair {name}:{port} must resolve, got \
+                     {error}"
+                )
+            })
+            .collect();
+        assert!(
+            !resolved.is_empty() && resolved.iter().all(|address| address.ip().is_loopback()),
+            "case {case:?} ({step}): the published {which} pair must resolve to the interface \
+             this emulator's listeners are bound on, got {resolved:?}"
+        );
+    }
     assert!(
-        !resolved.is_empty() && resolved.iter().all(|address| address.ip().is_loopback()),
-        "case {case:?} ({step}): the published pair must resolve to the interface this emulator's \
-         listeners are bound on, got {resolved:?}"
+        listener_host.parse::<std::net::IpAddr>().is_ok(),
+        "case {case:?} ({step}): expected the core to report the listener at an address, got \
+         {listener_host:?}"
     );
     let planes = service_common::dialable_data_planes::DialablePlanes::of(&**engine)
         .expect("the engine vends the records of the planes it has opened");
-    let dialed = planes.dialable(&writer, port);
-    assert_eq!(
-        dialed.as_ref().map(|dialed| dialed.served_by.as_str()),
-        Some("rds"),
-        "case {case:?} ({step}): the published pair {writer}:{port} must resolve to a plane this \
-         emulator serves, got {dialed:?}"
-    );
+    for (which, name) in [("writer", &writer), ("reader", &reader)] {
+        let dialed = planes.dialable(name, port);
+        assert_eq!(
+            dialed.as_ref().map(|dialed| dialed.served_by.as_str()),
+            Some("rds"),
+            "case {case:?} ({step}): the published {which} pair {name}:{port} must resolve to a \
+             plane this emulator serves, got {dialed:?}"
+        );
+    }
     Pair { host: writer, port }
 }
 
@@ -338,9 +342,19 @@ async fn a_renamed_cluster_republishes_the_address_its_own_listener_answers_on()
     )
     .await;
     assert_eq!(
-        (&acknowledged, &republished),
-        (&first, &first),
-        "case {case:?}: a rename moves the cluster's name and not the address it is reached at"
+        acknowledged, republished,
+        "case {case:?}: the rename's own answer and the read under the new name must publish one \
+         pair"
+    );
+    assert_eq!(
+        republished.port, first.port,
+        "case {case:?}: a rename moves the cluster's NAME and not the socket it is reached on"
+    );
+    assert_ne!(
+        republished.host, first.host,
+        "case {case:?}: the names the cluster mints carry the identifier it holds now, so a \
+         rename moves them, got {:?} for both",
+        republished.host
     );
     assert_still_reads(case, "a rename", wire, &republished, "kept").await;
 
@@ -375,7 +389,7 @@ async fn a_renamed_cluster_republishes_the_address_its_own_listener_answers_on()
     )
     .await;
     assert_eq!(
-        &still, &first,
+        &still, &republished,
         "case {case:?}: turning the Data API endpoint off moves no address of the cluster's \
          native wire"
     );
@@ -421,7 +435,7 @@ async fn a_renamed_cluster_republishes_the_address_its_own_listener_answers_on()
     )
     .await;
     assert_eq!(
-        &after_rewind, &first,
+        &after_rewind, &republished,
         "case {case:?}: a rewind of the cluster's data moves no address it is reached at"
     );
     round_trip_through(case, "a rewind", wire, &after_rewind, "after_rewind").await;

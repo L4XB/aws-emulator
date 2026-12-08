@@ -4,13 +4,14 @@
 //! actually reach?
 //!
 //! The rule under test: **every endpoint member a DB cluster publishes in front of a data plane
-//! this emulator SERVES carries the ADDRESS that plane is answered at — the address the core
-//! reports for the listener it opened — because such a member is a value a client resolves and
-//! DIALS, and the only addresses that reach this process are the ones the core bound its
-//! listeners on. A host announced beneath one of those addresses is not an address this emulator
-//! is reached at, so no client can be told to connect to it.** A cluster this emulator serves no
-//! plane for has no such address and keeps the DNS name AWS publishes for it, there being no
-//! local plane to lead a client to.
+//! this emulator SERVES is a value a client RESOLVES and then DIALS, so it has to lead to the
+//! address that plane is answered at — the address the core reports for the listener it opened.
+//! The cluster's own two endpoints are the NAMES it mints from its own identifier, under the zone
+//! RFC 6761 reserves for the interface those listeners are bound on, so each resolves to that
+//! interface; a member in front of a plane no name of the cluster's own leads to carries that
+//! plane's address itself. A host in a zone AWS serves is neither, so no client can be told to
+//! connect to it.** A cluster this emulator serves no plane for keeps the DNS name AWS publishes
+//! for it, there being no local plane to lead a client to.
 //!
 //! WHY it matters: a client reads `DBCluster$Endpoint` ("the connection endpoint for the primary
 //! instance of the DB cluster") with `DBCluster$Port` and opens a database session on the pair,
@@ -30,7 +31,7 @@
 use std::net::SocketAddr;
 
 use crate::db_cluster_engine_endpoint::MULTI_AZ_SETTINGS;
-use crate::db_clusters::{assert_own_endpoint_host, the_cluster};
+use crate::db_clusters::{assert_own_endpoint_name, the_cluster};
 use crate::db_instance_engine_endpoint::{
     wire_login, Wire, DATABASE, MASTER_PASSWORD, MASTER_USER,
 };
@@ -245,15 +246,25 @@ async fn every_published_cluster_endpoint_is_an_address_this_emulator_answers_on
             );
         }
         for (which, member) in &published {
-            // Each member names the one interface the cluster's listeners are bound on; the
-            // read path's own socket is not the one `Port` names, so its members carry that
-            // socket's port with the host.
-            let (host, _) = crate::db_clusters::split_authority(member);
-            assert_own_endpoint_host(row.case, which, &host);
-            assert_eq!(
-                host, bound,
-                "case {:?}: expected {which} to publish the address the cluster's plane is \
-                 answered at ({bound}), got {member:?}",
+            // Each member is a name that leads to the one interface the cluster's listeners are
+            // bound on, carrying no port of its own: the cluster's one `Port` names the socket a
+            // client composes the address with.
+            assert_own_endpoint_name(row.case, which, member);
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((member.as_str(), port))
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "case {:?}: the {which} endpoint {member:?} must resolve, got {error}",
+                        row.case
+                    )
+                })
+                .collect();
+            assert!(
+                resolved
+                    .iter()
+                    .any(|address| address.ip().to_string() == bound),
+                "case {:?}: expected {which} to lead to the address the cluster's plane is \
+                 answered at ({bound}), got {resolved:?} for {member:?}",
                 row.case
             );
         }

@@ -262,27 +262,33 @@ fn published(row: &Row, which: &str, cluster: &str) -> (String, String, u16) {
         "case {case:?}: expected a port a client can dial, got {port}"
     );
 
-    // What each member carries: the ADDRESS the plane is answered at for a cluster this
-    // emulator serves one for, and otherwise the two names the CLUSTER mints — its identifier,
-    // the discriminating role label, and one shared label and suffix behind it, so that pair is
-    // distinct and nothing but the label differs.
-    match row.minted_suffix {
-        None => assert_served_endpoint_pair(&case, &writer, &reader),
-        Some(suffix) => {
+    // What each member carries: the two names the CLUSTER mints — its identifier, the
+    // discriminating role label, and one shared label and suffix behind it, so that pair is
+    // distinct and nothing but the label differs — in the zone the plane that answers the
+    // cluster's sessions is reached in. A plane answered at an address no name of the cluster's
+    // own leads to is published as that address instead.
+    match row.plane {
+        Plane::OwnListener => assert_served_endpoint_pair(&case, &writer, &reader),
+        Plane::ServedHere => {
+            crate::db_clusters::assert_served_address_pair(&case, &writer, &reader);
+        }
+        Plane::None => {
+            let suffix = row
+                .minted_suffix
+                .unwrap_or_else(|| panic!("case {case:?}: the row names the suffix AWS publishes"));
             assert_endpoint_name_pair(&case, row.identifier, REGION, suffix, &writer, &reader);
         }
     }
     // The WRITER's socket is the one the cluster's `Port` names, so its member leaves the port
-    // to `Port`; the read path's own socket is not, so its member carries that port itself
-    // ([`assert_served_endpoint_pair`]) — and neither glues the writer's port on.
+    // to `Port`; the read path's own socket is not named by any member at all, so neither name
+    // carries a port.
     assert!(
         !writer.contains(&reported_port) && !writer.contains(':'),
         "case {case:?}: <Endpoint> leaves the port to <Port>, got {writer:?}"
     );
     assert!(
-        !reader.ends_with(&format!(":{reported_port}")),
-        "case {case:?}: <ReaderEndpoint> names the socket the read path is answered on rather \
-         than the writer's port, got {reader:?}"
+        !reader.contains(':'),
+        "case {case:?}: <ReaderEndpoint> leaves the port to <Port> too, got {reader:?}"
     );
     // The zone is reported beside the names rather than glued onto either, and it is the one
     // Amazon Route 53 publishes for this Region and the control plane that owns the cluster's

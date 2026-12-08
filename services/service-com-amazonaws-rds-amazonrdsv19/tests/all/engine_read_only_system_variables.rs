@@ -248,19 +248,20 @@ async fn an_aurora_mysql_clusters_two_endpoints_report_which_of_them_writes() {
         )
     });
     let writer = (text(&settled, "Endpoint"), writer_port);
-    // The READ path is answered on a socket of its own, which the cluster's one `Port` does
-    // not name — so its endpoint member carries that socket's whole authority, and this is
-    // what a client dials it at. It is still the listener the store holds for the read path,
-    // which is what the published port is checked against.
-    let reader = crate::db_clusters::dialable_endpoint(
-        &text(&settled, "ReaderEndpoint"),
-        writer_port,
+    // The READ path is answered on a socket of its own, which no member of the cluster names —
+    // the cluster publishes ONE `Port`, the writer's — so the port that socket answers on is
+    // read where the listener itself lives, beside the NAME the cluster mints for the read path.
+    let reader = (
+        text(&settled, "ReaderEndpoint"),
+        reader_listener_port(&engine, case, identifier),
     );
     assert_eq!(
-        reader.1,
-        reader_listener_port(&engine, case, identifier),
-        "case {case:?}: the reader endpoint must publish the port the cluster's read-only \
-         listener answers on"
+        reader.0,
+        writer.0.replacen(".cluster-", ".cluster-ro-", 1),
+        "case {case:?}: the read path is the name the cluster mints under its own role label, \
+         got {:?} beside the writer's {:?}",
+        reader.0,
+        writer.0
     );
 
     // The writer endpoint is "the connection endpoint for the primary instance of the DB

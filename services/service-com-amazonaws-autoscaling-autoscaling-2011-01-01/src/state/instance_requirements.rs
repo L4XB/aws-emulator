@@ -320,10 +320,7 @@ fn satisfies(record: &ec2::InstanceTypeRecord, requirements: &InstanceRequiremen
     }
     // "Indicates whether instance types must provide On-Demand Instance hibernation
     // support" (`$RequireHibernateSupport`).
-    if requirements.require_hibernate_support == Some(true) && !record.hibernation_supported {
-        return false;
-    }
-    true
+    requirements.require_hibernate_support != Some(true) || record.hibernation_supported
 }
 
 /// The GiB of memory one vCPU of `record`'s type carries, which is what

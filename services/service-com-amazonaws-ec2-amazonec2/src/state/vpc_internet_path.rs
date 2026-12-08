@@ -930,10 +930,9 @@ impl ComAmazonawsEc2Amazonec2State {
         };
         let held = attachments.len();
         attachments.retain(|attachment| attachment.vpc_id.as_deref() != Some(vpc_id));
-        if attachments.len() == held {
-            return false;
-        }
-        true
+        // A retain that took nothing means this VPC held no attachment on the gateway, so
+        // nothing was written.
+        attachments.len() != held
     }
 
     /// Whether another route table fits inside the store's ceiling

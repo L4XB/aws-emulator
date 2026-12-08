@@ -260,10 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // at all — "include aggregated child events in the result" — so
                 // without it a listing reports only the events that are not
                 // aggregated under another.
-                if record.is_child() && !input.include_child_events.unwrap_or(false) {
-                    return false;
-                }
-                true
+                !record.is_child() || input.include_child_events.unwrap_or(false)
             })
             .collect();
 

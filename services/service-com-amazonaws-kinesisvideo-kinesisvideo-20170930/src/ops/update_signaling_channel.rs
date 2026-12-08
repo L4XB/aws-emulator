@@ -3,7 +3,10 @@
 //! @op UpdateSignalingChannel
 //! Replaces the `SingleMasterConfiguration` of the stored signaling channel the
 //! `ChannelARN` names, guarded by `CurrentVersion`: a version that is not the stored one
-//! is the modeled `VersionMismatchException` and the record is left untouched. A
+//! is the modeled `VersionMismatchException` and the record is left untouched. The
+//! configuration, and the channel message's time-to-live inside it, are what the model
+//! documents as required for a `SINGLE_MASTER` channel, so a request that names neither is
+//! the modeled `InvalidArgumentException` (400) and nothing is written. A
 //! successful update re-mints the channel's `Version` and leaves it in the non-terminal
 //! `UPDATING` status — the model calls this "an asynchronous operation [that] takes time
 //! to complete" — with the clock owing it `ACTIVE` after
@@ -211,6 +214,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // "This parameter and the channel message's time-to-live are required for channels
+        // with the `SINGLE_MASTER` channel type" — and every channel this service holds is
+        // of that type ([`crate::state::SUPPORTED_CHANNEL_TYPES`]). The configuration is the
+        // WHOLE of what this call writes and its time-to-live is the whole of that
+        // configuration, and neither can be inferred: this operation models no member that
+        // asks for "the configured default", and the stored window is whatever an earlier
+        // call left. So a request that names no configuration, or one that names a
+        // configuration without the window inside it, names no update at all and is a bad
+        // argument rather than an empty success that re-mints the `Version` and drives the
+        // record into a non-terminal status. Checked before the version guard, which
+        // compares the request against the store, because these two members are read off the
+        // request alone. The same rule, worded the same way, as the sibling endpoint
+        // announcement's own documented-required structure.
+        let configuration = input.single_master_configuration.as_ref();
+        let Some(message_ttl_seconds) = configuration.and_then(|c| c.message_ttl_seconds) else {
+            let member = if configuration.is_none() {
+                SINGLE_MASTER_CONFIGURATION_MEMBER
+            } else {
+                MESSAGE_TTL_SECONDS_MEMBER
+            };
+            return Err(
+                UpdateSignalingChannelErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(crate::state::member_required_for_channel_type_message(
+                            member,
+                            &channel.channel_type,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
         // The optimistic-concurrency check: `CurrentVersion` is REQUIRED here, and one
         // that is not the stored version means the caller is acting on a stale read, so
         // the record is left exactly as it was.
@@ -228,11 +264,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let channel_name = channel.channel_name.clone();
 
-        // The update is the whole `SingleMasterConfiguration`; a call that names none
-        // changes no configuration member, so only the version and the status move.
-        let message_ttl_seconds = input
-            .single_master_configuration
-            .and_then(|configuration| configuration.message_ttl_seconds);
+        // The update is the whole `SingleMasterConfiguration`, whose one member the request
+        // is already known to carry.
         let version = store.mint_version();
         let Some(channel) = store
             .region_mut(&region)
@@ -248,9 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        if let Some(message_ttl_seconds) = message_ttl_seconds {
-            channel.message_ttl_seconds = message_ttl_seconds;
-        }
+        channel.message_ttl_seconds = message_ttl_seconds;
         channel.version = version;
         channel.status = crate::state::STATUS_UPDATING.to_string();
         channel.activates_at =
@@ -277,3 +308,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(UpdateSignalingChannelOutput {})
     }
 }
+
+/// The input member this operation's update IS, named in the refusal of a request that
+/// leaves it unnamed: the model's own member name
+/// (`UpdateSignalingChannelInput$SingleMasterConfiguration`), so the refusal names what is
+/// missing rather than describing it.
+const SINGLE_MASTER_CONFIGURATION_MEMBER: &str = "SingleMasterConfiguration";
+
+/// The one member of that structure — the channel message's time-to-live
+/// (`SingleMasterConfiguration$MessageTtlSeconds`) — named the same way in the refusal of
+/// a configuration that carries no window.
+const MESSAGE_TTL_SECONDS_MEMBER: &str = "MessageTtlSeconds";

@@ -412,8 +412,8 @@ pub fn secondary_availability_zone(cluster_identifier: &str, primary: &str) -> S
     let Some(count) = ::std::num::NonZeroUsize::new(zones.len()) else {
         return primary.to_string();
     };
-    let index = digest_byte(&format!("multi-az-secondary/{cluster_identifier}")) as usize
-        % count.get();
+    let index =
+        digest_byte(&format!("multi-az-secondary/{cluster_identifier}")) as usize % count;
     zones[index].clone()
 }
 

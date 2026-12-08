@@ -487,6 +487,23 @@ pub const STREAM_NOT_ACTIVE_MESSAGE: &str = "The requested stream is not active.
 /// maps, so the two are not interchangeable.
 pub const CHANNEL_NOT_ACTIVE_MESSAGE: &str = "The requested channel is not active.";
 
+/// How this service words the `InvalidArgumentException` of a request that left a member
+/// the model documents as REQUIRED FOR a channel of a given type unnamed.
+///
+/// A member the model leaves OPTIONAL but documents as required for the type of the
+/// channel addressed cannot be inferred from anything else the request carries, so a
+/// request that omits it asks for nothing this operation can do and is a bad argument
+/// rather than an empty success. One sentence for that whole class, stated once so every
+/// operation of the channel surface words it one way: the refused MEMBER's own name from
+/// the model, and the TYPE of the channel the request addressed, read off the stored
+/// record. No caller-supplied bytes belong in it, as in every refusal of a value on this
+/// service. The REQUIREMENT the failure carries is its code
+/// (`InvalidArgumentException`) and its HTTP 400.
+#[must_use]
+pub fn member_required_for_channel_type_message(member: &str, channel_type: &str) -> String {
+    format!("{member} is required for {channel_type} channels.")
+}
+
 /// How this service words the `InvalidArgumentException` for a request that did not name
 /// EXACTLY one identifier of the stream it addresses — it named neither, or it named both.
 ///

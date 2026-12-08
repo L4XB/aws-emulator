@@ -234,10 +234,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 GetSignalingChannelEndpointErrorModeled::InvalidArgumentException(
                     InvalidArgumentException {
-                        message: Some(format!(
-                            "SingleMasterChannelEndpointConfiguration is required for \
-                             {channel_type} channels."
-                        )),
+                        message: Some(
+                            crate::state::member_required_for_channel_type_message(
+                                SINGLE_MASTER_CHANNEL_ENDPOINT_CONFIGURATION_MEMBER,
+                                &channel_type,
+                            ),
+                        ),
                     },
                 )
                 .into(),
@@ -252,9 +254,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 GetSignalingChannelEndpointErrorModeled::InvalidArgumentException(
                     InvalidArgumentException {
-                        message: Some(format!(
-                            "Protocols is required for {channel_type} channels."
-                        )),
+                        message: Some(
+                            crate::state::member_required_for_channel_type_message(
+                                PROTOCOLS_MEMBER,
+                                &channel_type,
+                            ),
+                        ),
                     },
                 )
                 .into(),
@@ -408,6 +413,17 @@ const PROTOCOL_WEBRTC: &str = "WEBRTC";
 /// (`MediaStorageConfiguration`), so the refusal names what is missing rather than
 /// describing it.
 const MEDIA_STORAGE_CONFIGURATION_MEMBER: &str = "MediaStorageConfiguration";
+
+/// The input structure this operation resolves an endpoint FROM, named in the refusal of a
+/// request that leaves it unnamed: the model's own member name
+/// (`GetSignalingChannelEndpointInput$SingleMasterChannelEndpointConfiguration`).
+const SINGLE_MASTER_CHANNEL_ENDPOINT_CONFIGURATION_MEMBER: &str =
+    "SingleMasterChannelEndpointConfiguration";
+
+/// The member of that structure naming the protocols to resolve an endpoint for
+/// (`SingleMasterChannelEndpointConfiguration$Protocols`), named the same way in the
+/// refusal of a configuration that names none.
+const PROTOCOLS_MEMBER: &str = "Protocols";
 
 /// The `ChannelProtocol` value whose endpoint is the channel's WebSocket data plane — the
 /// one a master and a viewer complete an opening handshake against. From

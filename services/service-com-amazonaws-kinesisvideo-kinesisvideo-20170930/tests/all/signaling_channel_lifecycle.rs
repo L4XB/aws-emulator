@@ -2523,6 +2523,176 @@ async fn an_endpoint_request_missing_a_member_names_it_and_the_channel_type() {
     }
 }
 
+/// A `MessageTtlSeconds` an update that is expected to be SERVED names, inside the
+/// modeled `@range` 5..120 (`smithy_query(query="shape",
+/// shape="SingleMasterConfiguration")`): the window a refused row's follow-up write
+/// carries, to show the member it was refused for was the only reason.
+const SERVED_TTL: i64 = 45;
+
+/// RULE: a member the model leaves optional but documents as REQUIRED FOR the type of the
+/// channel addressed cannot be inferred from anything else the request carries, so an
+/// update that leaves the `SingleMasterConfiguration` — or the channel message's
+/// time-to-live inside it — unnamed names no update at all and is refused with
+/// `InvalidArgumentException` (HTTP 400) naming that member and the type of the channel,
+/// read off the stored record; nothing of the record moves, neither its configuration, nor
+/// its `Version`, nor its status. The rows differ along the FORM the configuration arrives
+/// in — absent, present and empty, present with the window unnamed, and present with each
+/// published bound of the window and a value between them — so a row carrying the window is
+/// served and the refusal is shown to be about the MEMBER rather than about the channel or
+/// the version it quotes.
+#[tokio::test]
+async fn an_update_missing_its_documented_required_configuration_is_a_bad_argument() {
+    let router = harness();
+
+    // The channel types a stored record can carry — the subset of the modeled
+    // `ChannelType` values this service serves (`kvs::state::SUPPORTED_CHANNEL_TYPES`),
+    // since a create naming any other is refused — so the sentence's channel type is shown
+    // to come from the addressed record rather than being fixed.
+    for channel_type in kvs::state::SUPPORTED_CHANNEL_TYPES {
+        // (case, the configuration the update carries, the member the refusal must name,
+        // or `None` for a row the rule serves)
+        let rows: Vec<(&str, Option<serde_json::Value>, Option<&str>)> = vec![
+            (
+                "no configuration at all",
+                None,
+                Some("SingleMasterConfiguration"),
+            ),
+            (
+                "a configuration with no members",
+                Some(serde_json::json!({})),
+                Some("MessageTtlSeconds"),
+            ),
+            (
+                "the published minimum time-to-live",
+                Some(serde_json::json!({ "MessageTtlSeconds": 5 })),
+                None,
+            ),
+            (
+                "a time-to-live between the published bounds",
+                Some(serde_json::json!({ "MessageTtlSeconds": 73 })),
+                None,
+            ),
+            (
+                "the published maximum time-to-live",
+                Some(serde_json::json!({ "MessageTtlSeconds": 120 })),
+                None,
+            ),
+        ];
+
+        for (index, (case, configuration, missing)) in rows.into_iter().enumerate() {
+            let name = format!("update-required-member-{channel_type}-{index}");
+            let arn = create_channel_with(
+                &router,
+                &name,
+                serde_json::json!({ "ChannelType": channel_type }),
+            )
+            .await;
+            // A write of a stored channel is served in `ACTIVE` only, so every row reaches
+            // the request's own members from that status and quotes the LIVE version.
+            let live = wait_until_active(&router, &name).await;
+            let before = describe_channel(&router, &name).await;
+
+            let mut request = serde_json::json!({
+                "ChannelARN": arn.clone(),
+                "CurrentVersion": live.clone(),
+            });
+            if let (Some(target), Some(configuration)) =
+                (request.as_object_mut(), configuration.clone())
+            {
+                target.insert("SingleMasterConfiguration".to_string(), configuration);
+            }
+            let answer = call(&router, "/updateSignalingChannel", request).await;
+
+            let Some(member) = missing else {
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case:?} on a {channel_type} channel: expected HTTP 200, got {} {:?}",
+                    answer.status, answer.body
+                );
+                // The served write moved the record: the window it named, and a version no
+                // longer the one it quoted.
+                let written = configuration
+                    .as_ref()
+                    .and_then(|configuration| configuration["MessageTtlSeconds"].as_i64())
+                    .unwrap_or_default();
+                let after = describe_channel(&router, &name).await;
+                assert_eq!(
+                    after["SingleMasterConfiguration"]["MessageTtlSeconds"],
+                    serde_json::json!(written),
+                    "case {case:?} on a {channel_type} channel: expected the stored \
+                     MessageTtlSeconds to be {written}, got {after:?}"
+                );
+                assert_ne!(
+                    after["Version"],
+                    serde_json::json!(live.clone()),
+                    "case {case:?} on a {channel_type} channel: a served update re-mints the \
+                     Version, got {after:?}"
+                );
+                continue;
+            };
+
+            let expected = format!("{member} is required for {channel_type} channels.");
+            assert_eq!(
+                (answer.status, answer.error_code().as_str()),
+                (400, "InvalidArgumentException"),
+                "case {case:?} on a {channel_type} channel: expected HTTP 400 \
+                 InvalidArgumentException, got {} {:?}",
+                answer.status,
+                answer.body
+            );
+            let actual = answer.message();
+            assert_eq!(
+                actual, expected,
+                "case {case:?} on a {channel_type} channel: expected Message {expected:?}, got \
+                 {actual:?}"
+            );
+            assert_eq!(
+                answer.error_type, "InvalidArgumentException",
+                "case {case:?} on a {channel_type} channel: a restJson1 error names its shape \
+                 in x-amzn-errortype, got {:?}",
+                answer.error_type
+            );
+
+            // The refusal wrote nothing: the window the channel carries, the version a
+            // caller has to quote and the status the next caller reads are the ones it had.
+            let after = describe_channel(&router, &name).await;
+            assert_eq!(
+                (
+                    after["SingleMasterConfiguration"]["MessageTtlSeconds"].clone(),
+                    after["Version"].clone(),
+                    after["ChannelStatus"].clone()
+                ),
+                (
+                    before["SingleMasterConfiguration"]["MessageTtlSeconds"].clone(),
+                    serde_json::json!(live.clone()),
+                    serde_json::json!("ACTIVE")
+                ),
+                "case {case:?} on a {channel_type} channel: a refused update must change \
+                 nothing, expected {before:?}, got {after:?}"
+            );
+
+            // And the member is the only reason the row was refused: the same call, quoting
+            // the same version, naming a window inside the published range, is served.
+            let answer = call(
+                &router,
+                "/updateSignalingChannel",
+                serde_json::json!({
+                    "ChannelARN": arn,
+                    "CurrentVersion": live,
+                    "SingleMasterConfiguration": { "MessageTtlSeconds": SERVED_TTL }
+                }),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?} on a {channel_type} channel: the same update naming the window \
+                 must be served, got {} {:?}",
+                answer.status, answer.body
+            );
+        }
+    }
+}
+
 /// RULE: an operation keyed on a bare `ResourceARN` addresses whichever resource kind
 /// that ARN's resource segment names, so an ARN that resolves to no stored resource is
 /// refused with HTTP 404 `ResourceNotFoundException` whose sentence names THAT kind.
@@ -3111,9 +3281,14 @@ async fn an_update_is_served_only_for_a_channel_in_active_status() {
             "case {case:?}: a refused update must change nothing, got {info:?}"
         );
 
-        // And the gate is on the STATUS alone: the very same write, quoting the very same
-        // version, is served once the record is back in the one status it is served in.
+        // And the gate is on the STATUS alone: the same write, quoting the very same
+        // version, is served once the record is back in the one status it is served in. A
+        // row that named no configuration names the window here, because THAT request is
+        // refused in `ACTIVE` too — by the operation's own argument rule, which the suite
+        // above states — so the status gate is read on a request that passes it.
         set_channel_status(&engine, &name, kvs::state::STATUS_ACTIVE);
+        request["SingleMasterConfiguration"] =
+            serde_json::json!({ "MessageTtlSeconds": ttl.unwrap_or(SERVED_TTL) });
         let answer = call(&router, "/updateSignalingChannel", request).await;
         assert_eq!(
             answer.status, 200,

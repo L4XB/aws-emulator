@@ -329,6 +329,11 @@ impl UsageRecord {
     /// The share of the offer's limit the account has used, as a percentage.
     /// Zero when the offer carries no limit, because no share of nothing is
     /// defined.
+    ///
+    /// This crate's one statement of the value the `USAGE_PERCENTAGE` dimension
+    /// compares: [`Self::dimension_value`] answers that dimension with it, so
+    /// `GetFreeTierUsage` evaluates every numeric comparison through it, and the
+    /// suites that pin those comparisons call it here instead of restating it.
     pub fn usage_percentage(&self) -> f64 {
         if self.limit == 0.0 {
             return 0.0;
@@ -338,6 +343,11 @@ impl UsageRecord {
 
     /// This record's value for one `Dimension`, or `None` when the dimension
     /// names nothing this record carries.
+    ///
+    /// This crate's one statement of which member each `Dimension` reads, and
+    /// so of what a filter compares a record by ([`crate::ops`]'s usage
+    /// reporting evaluates every comparison through it); the suites that pin
+    /// those comparisons call it here instead of restating the mapping.
     pub fn dimension_value(&self, key: &str) -> Option<DimensionValue> {
         let text = match key {
             "SERVICE" => &self.service,

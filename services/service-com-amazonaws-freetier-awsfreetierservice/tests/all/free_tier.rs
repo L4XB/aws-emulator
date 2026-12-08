@@ -17,9 +17,9 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_freetier_awsfreetierservice::state::{
-    ComAmazonawsFreetierAwsfreetierserviceState, ACTIVITY_STATUS_COMPLETED,
-    ACTIVITY_STATUS_IN_PROGRESS, PLAN_STATUS_ACTIVE, PLAN_STATUS_EXPIRED, PLAN_TYPE_FREE,
-    PLAN_TYPE_PAID,
+    ComAmazonawsFreetierAwsfreetierserviceState, DimensionValue, UsageRecord,
+    ACTIVITY_STATUS_COMPLETED, ACTIVITY_STATUS_IN_PROGRESS, PLAN_STATUS_ACTIVE,
+    PLAN_STATUS_EXPIRED, PLAN_TYPE_FREE, PLAN_TYPE_PAID,
 };
 use service_com_amazonaws_freetier_awsfreetierservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -978,7 +978,7 @@ async fn activity_text_is_reported_in_the_requested_language() {
 // ---------------------------------------------------------------------------
 
 /// A usage record's identity, for comparing sets of records.
-fn usage_key(record: &Value) -> String {
+pub(crate) fn usage_key(record: &Value) -> String {
     format!(
         "{}|{}|{}",
         text(record, "service"),
@@ -988,7 +988,7 @@ fn usage_key(record: &Value) -> String {
 }
 
 /// Every usage record the account holds, in report order.
-async fn usages(router: &MultiServiceRouter) -> Vec<Value> {
+pub(crate) async fn usages(router: &MultiServiceRouter) -> Vec<Value> {
     ok(router, "GetFreeTierUsage", &json!({"maxResults": 1000}))
         .await["freeTierUsages"]
         .as_array()
@@ -996,34 +996,73 @@ async fn usages(router: &MultiServiceRouter) -> Vec<Value> {
         .clone()
 }
 
-/// The value one `Dimension` takes on a reported record: text for every
-/// dimension but `USAGE_PERCENTAGE`, which is the share of the offer's limit
-/// the account has used.
-fn dimension_of(record: &Value, key: &str) -> Result<String, f64> {
-    match key {
-        "SERVICE" => Ok(text(record, "service")),
-        "OPERATION" => Ok(text(record, "operation")),
-        "USAGE_TYPE" => Ok(text(record, "usageType")),
-        "REGION" => Ok(text(record, "region")),
-        "FREE_TIER_TYPE" => Ok(text(record, "freeTierType")),
-        "DESCRIPTION" => Ok(text(record, "description")),
-        "USAGE_PERCENTAGE" => {
-            let actual = record["actualUsageAmount"].as_f64().unwrap_or_default();
-            let limit = record["limit"].as_f64().unwrap_or_default();
-            Err(if limit == 0.0 {
-                0.0
-            } else {
-                actual / limit * 100.0
-            })
-        }
-        other => panic!("{other} is not a modelled Dimension"),
+/// The modelled bounds of one filter value: `Value` is 1..20 characters and
+/// matches `^[ a-zA-Z0-9\-\:\.\_\/\,\$\(\)]*$`
+/// (`smithy_query(query="shape",shape="Value")`).
+///
+/// The test tree's ONE statement of that length bound, so a suite that cuts a
+/// probe to fit it, or that spells the clause a refusal lists it in, reads it
+/// here instead of restating it.
+pub(crate) const MAX_VALUE_LENGTH: usize = 20;
+
+/// Whether `probe` is a value the model admits: inside [`MAX_VALUE_LENGTH`]
+/// characters, not empty, and written in the characters the pattern above
+/// allows.
+///
+/// The one reading of that question, for a suite that cuts its probe out of
+/// what the service itself reported rather than spelling it by hand.
+pub(crate) fn admitted_value(probe: &str) -> bool {
+    (1..=MAX_VALUE_LENGTH).contains(&probe.chars().count())
+        && probe
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || " -:._/,$()".contains(character))
+}
+
+/// The double at `member`, or the modelled default when the response omits it
+/// (`FreeTierUsage$actualUsageAmount` and its numeric siblings carry a default
+/// of `0`).
+pub(crate) fn number(payload: &Value, member: &str) -> f64 {
+    payload[member].as_f64().unwrap_or_default()
+}
+
+/// One reported usage record as the crate's own [`UsageRecord`], built from the
+/// members the response carries.
+///
+/// The test tree's seam onto the crate's statement of what a record is worth on
+/// a dimension — [`UsageRecord::dimension_value`], and the percentage
+/// [`UsageRecord::usage_percentage`] computes for the one numeric dimension — so
+/// a suite ASKS for that value instead of restating either rule and then
+/// pinning the handler against its own reimplementation.
+pub(crate) fn reported_record(record: &Value) -> UsageRecord {
+    UsageRecord {
+        service: text(record, "service"),
+        operation: text(record, "operation"),
+        usage_type: text(record, "usageType"),
+        region: text(record, "region"),
+        actual_usage_amount: number(record, "actualUsageAmount"),
+        forecasted_usage_amount: number(record, "forecastedUsageAmount"),
+        limit: number(record, "limit"),
+        unit: text(record, "unit"),
+        description: text(record, "description"),
+        free_tier_type: text(record, "freeTierType"),
+    }
+}
+
+/// The value one `Dimension` takes on a reported record, asked of the crate
+/// through [`reported_record`]: `Ok` for the dimensions whose value is text,
+/// `Err` for the one whose value is a magnitude.
+pub(crate) fn dimension_of(record: &Value, key: &str) -> Result<String, f64> {
+    match reported_record(record).dimension_value(key) {
+        Some(DimensionValue::Text(value)) => Ok(value),
+        Some(DimensionValue::Number(magnitude)) => Err(magnitude),
+        None => panic!("{key} is not a modelled Dimension"),
     }
 }
 
 /// The records a `Dimensions` filter must select, computed from the reported
 /// records by the rule the model documents: a record matches when its value for
 /// the dimension matches at least one of `Values` under the single match option.
-fn expected_for_dimension(
+pub(crate) fn expected_for_dimension(
     records: &[Value],
     key: &str,
     option: &str,
@@ -1053,7 +1092,7 @@ fn expected_for_dimension(
 }
 
 /// Ask `GetFreeTierUsage` for every record a filter selects.
-async fn filtered(router: &MultiServiceRouter, filter: &Value) -> BTreeSet<String> {
+pub(crate) async fn filtered(router: &MultiServiceRouter, filter: &Value) -> BTreeSet<String> {
     let payload = ok(
         router,
         "GetFreeTierUsage",

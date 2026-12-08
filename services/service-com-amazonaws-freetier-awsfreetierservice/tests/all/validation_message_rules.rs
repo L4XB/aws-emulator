@@ -62,12 +62,14 @@ use service_com_amazonaws_freetier_awsfreetierservice::state::{
 };
 use service_com_amazonaws_freetier_awsfreetierservice::EmulatedService;
 
-use crate::free_tier::{call, error_code, harness, ok, text, ACTIVITIES_PAGE_SIZE_CEILING};
+use crate::free_tier::{
+    call, error_code, harness, ok, text, ACTIVITIES_PAGE_SIZE_CEILING, MAX_VALUE_LENGTH,
+};
 
-/// The modelled `Value` constraints, from
-/// `smithy_query(query="shape", shape="Values,Value")`: the list's member targets `Value`,
-/// a string of 1..20 characters matching `^[ a-zA-Z0-9\-\:\.\_\/\,\$\(\)]*$`.
-const MAX_VALUE_LENGTH: usize = 20;
+// The modelled `Value` constraints, from
+// `smithy_query(query="shape", shape="Values,Value")`: the list's member targets `Value`,
+// a string of 1..20 characters matching `^[ a-zA-Z0-9\-\:\.\_\/\,\$\(\)]*$`. Its length
+// bound is the test tree's one statement of it (`crate::free_tier::MAX_VALUE_LENGTH`).
 
 /// The requirements a clause lists for one element of `Values`: every constraint that
 /// member's element shape declares — the length maximum, the length minimum and the

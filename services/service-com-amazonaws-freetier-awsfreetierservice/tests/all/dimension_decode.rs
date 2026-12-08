@@ -32,7 +32,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::free_tier::{call, error_code, harness, ok, text};
+use crate::free_tier::{call, error_code, harness, ok, reported_record, text, MAX_VALUE_LENGTH};
 
 /// The `Dimension` whose record value is a magnitude, and the two match options
 /// that compare magnitudes.
@@ -64,16 +64,12 @@ async fn all_records(router: &MultiServiceRouter) -> Vec<Value> {
 }
 
 /// The share of its limit a reported record has used, as a percentage — the
-/// value `USAGE_PERCENTAGE` compares, recomputed from the members the response
-/// carries so the expectation is derived and not transcribed.
+/// value `USAGE_PERCENTAGE` compares, asked of the crate's own statement of it
+/// (`crate::state::UsageRecord::usage_percentage`, reached through
+/// [`reported_record`]) so the expectation follows the rule the handler
+/// evaluates rather than a copy of it.
 fn percentage(record: &Value) -> f64 {
-    let actual = record["actualUsageAmount"].as_f64().unwrap_or_default();
-    let limit = record["limit"].as_f64().unwrap_or_default();
-    if limit == 0.0 {
-        0.0
-    } else {
-        actual / limit * 100.0
-    }
+    reported_record(record).usage_percentage()
 }
 
 /// The records a filter selects, by identity.
@@ -116,12 +112,12 @@ async fn refuses(router: &MultiServiceRouter, case: &str, filter: &Value) {
     );
 }
 
-/// The modelled bounds of one filter value: `Value` is 1..20 characters and
-/// matches a pattern that admits the space but no other whitespace and no
-/// leading `+` (`smithy_query(query="shape",shape="Value")`). Every probe below
-/// stays inside them, so each row is a value the service accepts and then has
-/// to read.
-const MAX_VALUE_LENGTH: usize = 20;
+// The modelled bounds of one filter value — `Value` is 1..20 characters and
+// matches a pattern that admits the space but no other whitespace and no
+// leading `+` (`smithy_query(query="shape",shape="Value")`) — are the test
+// tree's one statement of them (`crate::free_tier::MAX_VALUE_LENGTH`). Every
+// probe below stays inside them, so each row is a value the service accepts and
+// then has to read.
 
 /// Spellings that all name `magnitude`: the shortest form that round-trips, the
 /// same padded with spaces before, after and on both sides, and the scientific

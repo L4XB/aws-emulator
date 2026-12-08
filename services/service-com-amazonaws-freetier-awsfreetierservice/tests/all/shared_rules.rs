@@ -20,12 +20,29 @@
 //!    modelled `LanguageCode` enum names no language the catalog could be read
 //!    in and is refused, in one wording. Driven through `GetAccountActivity`
 //!    AND `ListAccountActivities`.
+//! 3. What a usage record is worth on one `Dimension`
+//!    (`crate::state::UsageRecord::dimension_value`, and the percentage
+//!    `UsageRecord::usage_percentage` computes for the one dimension whose
+//!    value is a magnitude): a `Dimensions` comparison selects exactly the
+//!    records that value matches. Driven through `GetFreeTierUsage` for every
+//!    `Dimension` the model declares, with the expectation ASKED of the crate
+//!    rather than recomputed beside it.
+
+use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_freetier_awsfreetierservice::ops::types::LANGUAGE_CODE_VALUES;
+use service_com_amazonaws_freetier_awsfreetierservice::ops::types::{
+    DIMENSION_VALUES, LANGUAGE_CODE_VALUES, MATCH_OPTION_VALUES,
+};
+use service_com_amazonaws_freetier_awsfreetierservice::state::{
+    ComAmazonawsFreetierAwsfreetierserviceState, DimensionValue, UsageRecord,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::free_tier::{call, error_code, harness, ok, text, ACTIVITIES_PAGE_SIZE_CEILING};
+use crate::free_tier::{
+    admitted_value, call, error_code, expected_for_dimension, filtered, harness, ok,
+    reported_record, text, usage_key, ACTIVITIES_PAGE_SIZE_CEILING, MAX_VALUE_LENGTH,
+};
 
 /// The largest page `ListAccountActivities` serves
 /// ([`ACTIVITIES_PAGE_SIZE_CEILING`]), which both paginated operations accept,
@@ -242,5 +259,273 @@ async fn both_activity_readers_check_the_language_code_by_one_rule() {
                  with {payload}"
             );
         }
+    }
+}
+
+// A probe cut from a reported record is one the service accepts only while it
+// stays inside the modelled `Value` bounds, so every cut below is kept only
+// while `crate::free_tier::admitted_value` — the test tree's one reading of
+// those bounds — admits it.
+
+/// Probes cut from one text dimension's value on a record, each with the match
+/// option it is cut for: the whole value (`EQUALS`), its leading characters
+/// (`STARTS_WITH`), its trailing characters (`ENDS_WITH`) and an inner run
+/// (`CONTAINS`) — keeping only the cuts a `Value` can hold. Every one of them
+/// holds of the record it was cut from, which is what the flag says.
+fn text_probes(value: &str) -> Vec<(&'static str, String, bool)> {
+    let characters: Vec<char> = value.chars().collect();
+    let head: String = characters.iter().take(MAX_VALUE_LENGTH).collect();
+    let tail: String = characters[characters.len().saturating_sub(MAX_VALUE_LENGTH)..]
+        .iter()
+        .collect();
+    let inner: String = characters
+        .iter()
+        .skip(characters.len() / 2)
+        .take(MAX_VALUE_LENGTH)
+        .collect();
+    [
+        ("EQUALS", value.to_string()),
+        ("STARTS_WITH", head),
+        ("ENDS_WITH", tail),
+        ("CONTAINS", inner),
+    ]
+    .into_iter()
+    .filter(|(_, probe)| admitted_value(probe))
+    .map(|(option, probe)| (option, probe, true))
+    .collect()
+}
+
+/// A spelling of `magnitude` a `Value` can hold: the plain form where it fits,
+/// else the scientific one, else the most decimals that fit.
+fn probe_spelling(magnitude: f64) -> String {
+    let mut candidates = vec![format!("{magnitude}"), format!("{magnitude:e}")];
+    candidates.extend((0..=6).rev().map(|places| format!("{magnitude:.places$}")));
+    candidates
+        .into_iter()
+        .find(|spelling| admitted_value(spelling))
+        .unwrap_or_else(|| {
+            panic!("case {magnitude}: no spelling of it is a value the model admits")
+        })
+}
+
+/// Probes cut from the one dimension whose value is a magnitude, each with a
+/// match option that compares magnitudes. The flag says whether the record the
+/// probe was cut from must be among those it selects.
+///
+/// A spelling that reads back as the magnitude it spells is compared under both
+/// options, and selects that record under both; one the modelled length left
+/// shorter than the magnitude names no magnitude a record holds, so it is kept
+/// only for the option that ORDERS magnitudes rather than the one that equates
+/// them.
+fn magnitude_probes(magnitude: f64) -> Vec<(&'static str, String, bool)> {
+    let spelling = probe_spelling(magnitude);
+    let read = spelling.trim().parse::<f64>().unwrap_or_else(|error| {
+        panic!("case {spelling:?}: a probe spelling must name a magnitude: {error}")
+    });
+    let exact = read.to_bits() == magnitude.to_bits();
+    ["EQUALS", "GREATER_THAN_OR_EQUAL"]
+        .into_iter()
+        .filter(|option| exact || *option == "GREATER_THAN_OR_EQUAL")
+        .map(|option| (option, spelling.clone(), exact))
+        .collect()
+}
+
+/// `GetFreeTierUsage` compares a record on a dimension by the ONE value this
+/// crate states for it — `crate::state::UsageRecord::dimension_value`, and the
+/// percentage `UsageRecord::usage_percentage` computes for the one dimension
+/// whose value is a magnitude — so a probe cut from the value the crate reports
+/// for a record selects exactly the records that same value matches.
+///
+/// The rows span every `Dimension` the model declares
+/// (`shared_types::DIMENSION_VALUES`) and every record the account reports,
+/// with the probes differing in form along what the comparison generalises over
+/// — the whole value, a prefix, a suffix, an inner run, and for the numeric
+/// dimension a magnitude under each option that applies to one. The expectation
+/// is ASKED of the crate (`crate::free_tier::dimension_of`) rather than
+/// recomputed here, so a change to either statement moves both sides together.
+#[tokio::test]
+async fn every_dimension_filters_by_the_value_the_crate_states_for_it() {
+    let router = harness().0;
+    let records = whole_collection(&router, "GetFreeTierUsage", "freeTierUsages").await;
+    assert!(
+        records.len() > 1,
+        "case setup: the account must hold several usage records for a filter to narrow, got {}",
+        records.len()
+    );
+
+    let mut selecting: BTreeSet<&str> = BTreeSet::new();
+    for key in DIMENSION_VALUES {
+        for record in &records {
+            let value = reported_record(record)
+                .dimension_value(key)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {key}: every modelled Dimension names a member of a usage record, \
+                         got none"
+                    )
+                });
+            let probes = match value {
+                DimensionValue::Text(written) => text_probes(&written),
+                DimensionValue::Number(magnitude) => magnitude_probes(magnitude),
+            };
+            assert!(
+                !probes.is_empty(),
+                "case {key} on {}: at least one cut of its value must be a value the model admits",
+                usage_key(record)
+            );
+
+            for (option, probe, selects_source) in probes {
+                assert!(
+                    MATCH_OPTION_VALUES.contains(&option),
+                    "case {key} {option}: the probe must name a modelled MatchOption"
+                );
+                let expected = expected_for_dimension(&records, key, option, &[probe.as_str()]);
+                if selects_source {
+                    assert!(
+                        expected.contains(&usage_key(record)),
+                        "case {key} {option} {probe:?}: a probe cut from a record must select that \
+                         record, got {expected:?}"
+                    );
+                    selecting.insert(key);
+                }
+                let got = filtered(
+                    &router,
+                    &json!({"Dimensions": {"Key": key, "Values": [&probe], "MatchOptions": [option]}}),
+                )
+                .await;
+                assert_eq!(
+                    got, expected,
+                    "case {key} {option} {probe:?}: expected {expected:?}, got {got:?}"
+                );
+            }
+        }
+    }
+
+    let declared: BTreeSet<&str> = DIMENSION_VALUES.iter().copied().collect();
+    assert_eq!(
+        selecting, declared,
+        "case setup: every dimension must contribute a probe that selects its own record, got \
+         {selecting:?} of {declared:?}"
+    );
+}
+
+/// Usage records whose share of their limit is written out by hand beside the
+/// two members it is taken from, so the magnitude the numeric dimension
+/// compares is anchored to arithmetic stated HERE and not to the helper the
+/// suites above ask for it: the share of the limit the account has used, as a
+/// percentage, and zero where the offer carries no limit.
+///
+/// The rows differ in where the share falls: a fraction of the limit, a
+/// fraction that is not a whole percentage, the whole limit, past the limit,
+/// and an offer carrying no limit at all. Each share is a magnitude a double
+/// holds exactly, so the comparison that equates magnitudes is exact.
+const ANCHORS: [(&str, f64, f64, &str); 5] = [
+    // (usage type, actualUsageAmount, limit, the share of the limit used)
+    ("anchor-quarter", 25.0, 100.0, "25"),
+    ("anchor-eighth", 1.0, 8.0, "12.5"),
+    ("anchor-whole", 400.0, 400.0, "100"),
+    ("anchor-past-the-limit", 300.0, 200.0, "150"),
+    ("anchor-no-limit", 7.0, 0.0, "0"),
+];
+
+/// The service and Region every anchor row carries, which with its usage type
+/// is the identity [`usage_key`] reports it under.
+const ANCHOR_SERVICE: &str = "AnchorService";
+const ANCHOR_REGION: &str = "us-east-1";
+
+/// One anchor row as a stored record.
+fn anchor_record(usage_type: &str, actual: f64, limit: f64) -> UsageRecord {
+    UsageRecord {
+        service: ANCHOR_SERVICE.to_string(),
+        operation: "AnchorUsage".to_string(),
+        usage_type: usage_type.to_string(),
+        region: ANCHOR_REGION.to_string(),
+        actual_usage_amount: actual,
+        forecasted_usage_amount: actual,
+        limit,
+        unit: "Hrs".to_string(),
+        description: "an offer whose share of its limit is stated by hand".to_string(),
+        free_tier_type: "Always Free".to_string(),
+    }
+}
+
+/// The identity one anchor row is reported under.
+fn anchor_key(usage_type: &str) -> String {
+    format!("{ANCHOR_SERVICE}|{usage_type}|{ANCHOR_REGION}")
+}
+
+/// `USAGE_PERCENTAGE` compares the share of the offer's limit the account has
+/// used, as a percentage, and zero where the offer carries no limit — pinned
+/// against shares written out by hand, so the one statement of that rule the
+/// suites above now ASK for is still held to arithmetic they do not share with
+/// it.
+#[tokio::test]
+async fn the_numeric_dimension_compares_a_hand_computed_share_of_the_limit() {
+    let (router, engine) = harness();
+    {
+        let state = engine.state::<ComAmazonawsFreetierAwsfreetierserviceState>();
+        let mut store = state.lock();
+        let records = store
+            .usages
+            .entry(::engine::emulator_account_id().to_string())
+            .or_default();
+        for (usage_type, actual, limit, _) in ANCHORS {
+            records.push(anchor_record(usage_type, actual, limit));
+        }
+    }
+
+    for (usage_type, actual, limit, share) in ANCHORS {
+        let selected = filtered(
+            &router,
+            &json!({
+                "Dimensions": {
+                    "Key": "USAGE_PERCENTAGE",
+                    "Values": [share],
+                    "MatchOptions": ["EQUALS"],
+                }
+            }),
+        )
+        .await;
+        assert!(
+            selected.contains(&anchor_key(usage_type)),
+            "case {usage_type}: {actual} of a limit of {limit} is {share}% of it, so the \
+             comparison against {share} must select that record, got {selected:?}"
+        );
+
+        // The rows whose share differs are not selected by this value, so the
+        // row above was selected by its share and not by the comparison
+        // admitting every record.
+        for (other, _, _, other_share) in ANCHORS {
+            if other_share != share {
+                assert!(
+                    !selected.contains(&anchor_key(other)),
+                    "case {usage_type}: the comparison against {share} must not select the row \
+                     whose share is {other_share}, got {selected:?}"
+                );
+            }
+        }
+    }
+
+    // An offer carrying no limit has no share of it, so nothing above zero
+    // selects that row — not the usage it accrued, and not a share of nothing.
+    let (no_limit, accrued, _, _) = ANCHORS[ANCHORS.len() - 1];
+    for above_zero in ["1", "7", "100"] {
+        let selected = filtered(
+            &router,
+            &json!({
+                "Dimensions": {
+                    "Key": "USAGE_PERCENTAGE",
+                    "Values": [above_zero],
+                    "MatchOptions": ["GREATER_THAN_OR_EQUAL"],
+                }
+            }),
+        )
+        .await;
+        assert!(
+            !selected.contains(&anchor_key(no_limit)),
+            "case {no_limit}: an offer with no limit has used no share of it, however much it \
+             accrued ({accrued}), so no comparison at or above {above_zero} selects it, got \
+             {selected:?}"
+        );
     }
 }

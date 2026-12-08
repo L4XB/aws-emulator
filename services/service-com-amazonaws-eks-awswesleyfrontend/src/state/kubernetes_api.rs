@@ -108,6 +108,7 @@ use super::kubernetes_objects::{
 use super::kubernetes_objects::{ApiRefusal, ClusterObjects};
 use super::kubernetes_openapi;
 use super::kubernetes_pod_addressing;
+use super::kubernetes_pod_exec::{self, PreparedExec};
 use super::kubernetes_pod_logs::{self, LogRequest};
 use super::kubernetes_persistent_volumes::{
     self as persistent_volumes, PERSISTENT_VOLUMES_RESOURCE, PERSISTENT_VOLUME_CLAIMS_RESOURCE,
@@ -115,6 +116,7 @@ use super::kubernetes_persistent_volumes::{
 };
 use super::kubernetes_protobuf;
 use super::kubernetes_rbac::{self as rbac, RbacResource};
+use super::kubernetes_remote_command::{self as remote_command, AgreedUpgrade};
 use super::kubernetes_self_subject_review as self_review;
 use super::kubernetes_service_account_tokens as service_account_tokens;
 use super::kubernetes_services::SERVICE_FIELD_SELECTORS;
@@ -515,7 +517,11 @@ impl NativeHandler for KubernetesApiSocket {
 
 impl KubernetesApiSocket {
     /// Serve one accepted connection: negotiate what the client opened with, then
-    /// speak HTTP/1.1 on it until the client closes it.
+    /// speak HTTP/1.1 on it until the client closes it — or until a request asks for
+    /// the connection to be SWITCHED to another protocol, which the server completes
+    /// once it has written the `101` (`with_upgrades`): a command run inside a pod's
+    /// container is carried on the switched connection
+    /// ([`super::kubernetes_pod_exec`]).
     async fn serve_connection(&self, conn: ListenerConn) {
         let Some(conn) = self.negotiated(conn).await else {
             return;
@@ -525,7 +531,7 @@ impl KubernetesApiSocket {
         let key = self.key.clone();
         let auth = self.auth.clone();
         let callback = self.callback.clone();
-        let service = ::hyper::service::service_fn(move |request: ::http::Request<_>| {
+        let service = ::hyper::service::service_fn(move |mut request: ::http::Request<_>| {
             let state = state.clone();
             let key = key.clone();
             let auth = auth.clone();
@@ -537,10 +543,15 @@ impl KubernetesApiSocket {
                 // cannot take the connection, the listener or the process down with
                 // it.
                 let facts = ::emulator_server::RequestFacts::from_request(&request);
+                // The connection itself, for a request that asks for the protocol to
+                // be switched: it is handed back once the `101` has been written, and
+                // taken HERE because the answer is decided from a request this then
+                // consumes.
+                let upgraded = ::hyper::upgrade::on(&mut request);
                 Ok::<_, ::std::convert::Infallible>(
                     ::emulator_server::contain_panics(
                         facts,
-                        answer(state, auth, callback, key, request),
+                        answer(state, auth, callback, key, request, upgraded),
                     )
                     .await,
                 )
@@ -550,6 +561,7 @@ impl KubernetesApiSocket {
             .timer(::hyper_util::rt::TokioTimer::new())
             .header_read_timeout(request_deadline())
             .serve_connection(io, service)
+            .with_upgrades()
             .await
         {
             // A connection the client dropped, or a request this emulator could
@@ -613,6 +625,7 @@ async fn answer(
     callback: ::smithy_server_runtime::EmbeddedEmulator,
     key: (String, String),
     request: ::http::Request<::hyper::body::Incoming>,
+    upgraded: ::hyper::upgrade::OnUpgrade,
 ) -> ::http::Response<Full<Bytes>> {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
@@ -654,6 +667,11 @@ async fn answer(
     // The media type the client wrote its body in, which is what says how the
     // body is read ([`read_manifest`]).
     let content_type = header_value(::http::header::CONTENT_TYPE).unwrap_or_default();
+    // WHETHER this client asked for the connection to be SWITCHED, and to which
+    // remote-command protocol: the one surface of this API server that is served on a
+    // switched connection is the command a client runs inside a pod's container
+    // ([`super::kubernetes_pod_exec`]).
+    let agreed = remote_command::agreed_upgrade(request.headers());
     // The in-flight permit is WAITED for rather than demanded: an API server queues a
     // request that arrives while it is already serving its maximum and answers
     // `429 Too Many Requests` only when it could not take it at all, which is what
@@ -730,6 +748,7 @@ async fn answer(
                 impersonate_groups: &impersonate_groups,
                 content_type: &content_type,
                 body: &body,
+                agreed_upgrade: agreed.as_ref(),
             },
         );
         // The audit record goes out once the answer is decided and this service's
@@ -748,6 +767,36 @@ async fn answer(
         // than left to the next one, because a client that admitted a pod reads the storage
         // behind its claim next ([`settle_owed_storage`]).
         settle_owed_cluster_storage(&state, &key, SystemTime::now());
+        // A request the routing prepared a COMMAND for is answered by SWITCHING the
+        // connection: the `101` goes out here and the command's descriptors are carried
+        // on the connection the server hands back afterwards
+        // ([`super::kubernetes_pod_exec::served`]).
+        if let (Some(prepared), Some(agreed)) = (served.command, agreed) {
+            let terminal = prepared.has_terminal();
+            let switched = remote_command::switching_protocols(&agreed);
+            let carried = kubernetes_pod_exec::served(
+                state.clone(),
+                key.clone(),
+                prepared,
+                agreed,
+                terminal,
+                upgraded,
+            );
+            match ::tokio::runtime::Handle::try_current() {
+                Ok(runtime) => {
+                    runtime.spawn(carried);
+                    return switched;
+                }
+                // Nothing can carry the command's descriptors on a thread with no
+                // runtime to hand the switched connection to, so the connection is not
+                // switched at all rather than switched and left silent.
+                Err(_) => {
+                    return rendered(&ApiRefusal::internal(
+                        "the connection could not be switched to carry the command",
+                    ));
+                }
+            }
+        }
         match served.body {
             Some(negotiated) => {
                 media_response(served.status, negotiated.content_type, negotiated.bytes)
@@ -807,6 +856,11 @@ pub struct ApiRequest<'request> {
     /// read.
     pub content_type: &'request str,
     pub body: &'request [u8],
+    /// WHAT this client asked the connection to be SWITCHED to, where it asked at all
+    /// ([`super::kubernetes_remote_command`]): the one surface served on a switched
+    /// connection is the command a client runs inside a pod's container, and a request
+    /// to it that asked for no switch is refused.
+    pub agreed_upgrade: Option<&'request AgreedUpgrade>,
 }
 
 /// How long the POD CLOCK waits between wake-ups at least: a step already due is still
@@ -1013,6 +1067,10 @@ pub struct Served {
     /// The audit record to deliver once this service's store is released, and `None`
     /// for a cluster that does not have the `audit` log type enabled.
     pub delivery: Option<AuditDelivery>,
+    /// The COMMAND this request is to be answered by switching the connection for, and
+    /// `None` for every request answered with a document
+    /// ([`super::kubernetes_pod_exec`]).
+    pub command: Option<PreparedExec>,
 }
 
 /// One answer written in an encoding the client chose: the content type it is
@@ -1044,6 +1102,10 @@ pub fn serve(
 ) -> Served {
     let received_at = SystemTime::now();
     let attributes = rbac::request_attributes(request.method, request.path);
+    // The COMMAND a request to a pod's `exec` subresource prepared, which is answered by
+    // switching the connection rather than with a document
+    // ([`super::kubernetes_pod_exec`]).
+    let mut command: Option<PreparedExec> = None;
     // The CONTROL PLANE's own clock-owed moves, taken before anything of this cluster is
     // read ([`settle_control_plane`]).
     settle_control_plane(state, received_at);
@@ -1094,6 +1156,7 @@ pub fn serve(
             document: refusal.to_status_json(),
             body: None,
             delivery: None,
+            command: None,
         };
     };
     // WHO the request speaks for: the credential its bearer token was built from,
@@ -1180,6 +1243,7 @@ pub fn serve(
                     false,
                     Err(refusal),
                     received_at,
+                    None,
                 ),
             };
             // The decision, or the `Status` a cluster this store no longer holds is
@@ -1206,7 +1270,7 @@ pub fn serve(
             };
             match decided {
                 Ok(true) => {
-                    let answer = route(state, auth, key, request, &acting);
+                    let answer = route(state, auth, key, request, &acting, &mut command);
                     (Some(acting), true, answer)
                 }
                 Ok(false) => {
@@ -1227,6 +1291,7 @@ pub fn serve(
         admitted,
         answer,
         received_at,
+        command,
     )
 }
 
@@ -1248,6 +1313,7 @@ fn answered(
     admitted: bool,
     answer: Result<(u16, ::serde_json::Value), ApiRefusal>,
     received_at: SystemTime,
+    command: Option<PreparedExec>,
 ) -> Served {
     let (status, document) = match answer {
         Ok((status, document)) => (status, document),
@@ -1295,6 +1361,9 @@ fn answered(
         document,
         body,
         delivery,
+        // A command is carried only for the answer that really is the switch the
+        // routing prepared it for: a request refused anywhere after it carries none.
+        command: command.filter(|_| status == ::http::StatusCode::SWITCHING_PROTOCOLS.as_u16()),
     }
 }
 
@@ -1310,6 +1379,7 @@ fn route(
     key: &(String, String),
     request: &ApiRequest<'_>,
     identity: &rbac::SubjectIdentity,
+    command: &mut Option<PreparedExec>,
 ) -> Result<(u16, ::serde_json::Value), ApiRefusal> {
     let ApiRequest {
         method,
@@ -1696,6 +1766,24 @@ fn route(
         )
         .ok_or_else(|| ApiRefusal::internal("the service account token could not be issued"))?;
         return Ok((201, plan.to_response(&token)));
+    }
+
+    // The `exec` subresource of a pod: a command a client runs INSIDE one of its
+    // containers, which is answered by SWITCHING the connection rather than with a
+    // document ([`super::kubernetes_pod_exec`]). It is routed here, before the store is
+    // locked, for the reason the token subresource above is: preparing the command takes
+    // this store under its own lock and the command itself is performed holding none.
+    if let ["namespaces", namespace, "pods", pod_name, subresource] = rest {
+        if *subresource == kubernetes_pod_exec::EXEC_SUBRESOURCE {
+            return kubernetes_pod_exec::routed(
+                state,
+                key,
+                request,
+                namespace,
+                pod_name,
+                command,
+            );
+        }
     }
 
     let mut store = state.lock();
@@ -2530,6 +2618,18 @@ fn core_api_resource_list() -> ::serde_json::Value {
                 true,
                 &[],
                 &["get"],
+            ),
+            // A command a client RUNS inside one of a pod's containers, addressed under
+            // the pod it runs in ([`super::kubernetes_pod_exec`]): a client CREATES one,
+            // and the API server also serves the request made as a read, so both verbs
+            // are advertised. The answer is the switched connection the command's
+            // descriptors travel on rather than an object.
+            resource(
+                &format!("pods/{}", kubernetes_pod_exec::EXEC_SUBRESOURCE),
+                "PodExecOptions",
+                true,
+                &[],
+                &["create", "get"],
             ),
             resource(
                 "configmaps",

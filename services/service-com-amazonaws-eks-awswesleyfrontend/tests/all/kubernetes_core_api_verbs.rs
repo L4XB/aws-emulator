@@ -33,9 +33,14 @@
 //! nothing but the published certificate authority, and one HTTP/1.1 exchange.
 
 use serde_json::json;
+use service_com_amazonaws_eks_awswesleyfrontend::state::kubernetes_pod_exec::EXEC_SUBRESOURCE;
 
 use crate::certificate_authority::REGION;
 use crate::kubernetes_api::{dial, emulator_with_pod_identity, provisioned_cluster, PODS_AUDIENCE};
+
+/// The status the one row served on a SWITCHED connection answers a request that asked
+/// for no switch with ([`ResourceProbe::upgraded`]).
+const UPGRADE_REQUIRED_STATUS: u16 = 400;
 
 /// The verbs each row of the catalog is probed on: the five the served resource
 /// list advertises between its rows (`create`, `get`, `list`, `update` and
@@ -63,6 +68,24 @@ struct ResourceProbe {
 }
 
 impl ResourceProbe {
+    /// Whether this resource is served only on a SWITCHED connection: the command a
+    /// client runs inside a pod's container is the one such row of this catalog, and
+    /// its descriptors have nowhere to go on a connection that stays HTTP — so every
+    /// verb it advertises answers the refusal a request that asked for no switch gets
+    /// rather than an object. The switch itself is driven over the published address in
+    /// [`crate::kubernetes_pod_exec`].
+    fn upgraded(&self) -> bool {
+        self.resource == format!("pods/{EXEC_SUBRESOURCE}")
+    }
+
+    /// The status a verb of this row answers.
+    fn expects(&self, verb: &str, object_exists: bool) -> u16 {
+        if self.upgraded() {
+            return UPGRADE_REQUIRED_STATUS;
+        }
+        expected_status(verb, object_exists)
+    }
+
     /// The `(method, path)` `verb` is asked for with.
     fn addressed(&self, verb: &str) -> (&'static str, &'static str) {
         match verb {
@@ -144,6 +167,18 @@ fn probes() -> Vec<ResourceProbe> {
             manifest: json!({}),
             list_path: "/api/v1/namespaces/default/pods/verb-probe-pod/log",
             object_path: "/api/v1/namespaces/default/pods/verb-probe-pod/log",
+            collection: false,
+        },
+        ResourceProbe {
+            // A command a client RUNS inside one of a pod's containers: a subresource of
+            // one object, so it has no collection of its own, and one served on a
+            // switched connection rather than with an object
+            // ([`ResourceProbe::upgraded`]).
+            resource: "pods/exec",
+            create_path: "/api/v1/namespaces/default/pods/verb-probe-pod/exec",
+            manifest: json!({}),
+            list_path: "/api/v1/namespaces/default/pods/verb-probe-pod/exec",
+            object_path: "/api/v1/namespaces/default/pods/verb-probe-pod/exec",
             collection: false,
         },
         ResourceProbe {
@@ -320,7 +355,7 @@ async fn every_verb_the_core_api_advertises_is_served() {
             let created = dial(&config, case, method, path, probe.body("create")).await;
             assert_eq!(
                 created.status,
-                expected_status("create", false),
+                probe.expects("create", false),
                 "case {case:?}: the create verb the server advertises must be served at \
                  {path:?}, got {created:?}"
             );
@@ -355,7 +390,7 @@ async fn every_verb_the_core_api_advertises_is_served() {
                 );
                 assert_eq!(
                     answered.status,
-                    expected_status(verb, creatable),
+                    probe.expects(verb, creatable),
                     "case {case:?}: expected the answer {verb:?} serves at {path:?}, got \
                      {answered:?}"
                 );

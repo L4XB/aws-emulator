@@ -201,7 +201,7 @@ impl ClusterObjects {
 /// it is refused naming the containers to choose from; a request naming a container
 /// the pod declares none of is refused naming it. Both are the API server's own
 /// sentences.
-fn chosen_container(
+pub(super) fn chosen_container(
     pod: &PodObject,
     name: &str,
     asked_for: Option<&str>,

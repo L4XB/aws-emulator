@@ -168,6 +168,17 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # Only the generated clients are needed; the emulator supplies the transport.
 aws-sdk-s3 = { version = "1", default-features = false }
 aws-sdk-sts = { version = "1", default-features = false }
+# The RFC 6455 WebSocket protocol, server side: the command a client runs inside a
+# pod's container travels on a connection this API server SWITCHES for it, and the
+# frames on that connection are this maintained implementation's rather than anything
+# hand-written (`src/state/kubernetes_remote_command.rs`). `handshake` only — the
+# `101` is answered by the HTTP server above and this crate opens no connection of its
+# own. The same version the sibling services that serve a WebSocket data plane
+# declare.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# The `Stream`/`Sink` halves of that connection, which is how a frame is read off it
+# and a message pushed to it.
+futures-util = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 # The integration-test target is rooted at `tests/all/main.rs`, which declares one

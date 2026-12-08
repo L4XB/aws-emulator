@@ -1075,7 +1075,7 @@ fn declared_program(container: &::serde_json::Value) -> Vec<String> {
 /// whichever side it came from: the manifest's own `command`/`args`, and the program an
 /// image's configuration declares — a document a caller pushed to a registry, so a vector
 /// past them names no program at all rather than one this process is made to carry.
-fn within_program_ceilings(program: Vec<String>) -> Vec<String> {
+pub(super) fn within_program_ceilings(program: Vec<String>) -> Vec<String> {
     if program.len() > MAX_PROGRAM_WORDS
         || program
             .iter()
@@ -1090,7 +1090,7 @@ fn within_program_ceilings(program: Vec<String>) -> Vec<String> {
 /// variables to set in the container", each entry a `name` and the `value` it holds. An
 /// entry whose value comes from somewhere else (`valueFrom`) states no value here, and is
 /// given as the empty value a variable with no value has.
-fn declared_variables(container: &::serde_json::Value) -> BTreeMap<String, String> {
+pub(super) fn declared_variables(container: &::serde_json::Value) -> BTreeMap<String, String> {
     container
         .get("env")
         .and_then(::serde_json::Value::as_array)
@@ -1202,84 +1202,22 @@ pub fn run_declared_program(
     aws: ContainerAwsDelivery<'_>,
     mounts: &[ClaimMount],
 ) -> (ContainerRun, ContainerLogFile, Vec<WrittenVolume>) {
-    let Some(name) = performable_program(program, pod) else {
+    let Some(line) = command_line(program, pod) else {
         return (
             ContainerRun::NotPerformed,
             ContainerLogFile::default(),
             Vec::new(),
         );
     };
-    let mut words: Vec<&str> = vec![name];
-    words.extend(program.iter().skip(1).map(String::as_str));
-    let line = ::shell_words::join(words);
-    let config = SessionConfig {
-        output: Some(OutputLimits {
-            lines: MAX_LOG_LINES_PER_CONTAINER,
-            line_bytes: MAX_LOG_LINE_BYTES,
-        }),
-        ..SessionConfig::default()
-    };
-    // A container has storage of its own — its writable layer and the volumes the pod
-    // mounts into it — so the session performs the file utilities over its own tree,
-    // which is also what makes `sh -c` a program it can run. What the node keeps for the
-    // container is ONE log file carrying both of its descriptors in the order it wrote
-    // them, so the session is told that its caller's API is one stream.
-    //
-    // The environment it runs with is the container's own, with the HOSTNAME the kubelet
-    // writes into every container of the pod beside it — a variable the container
-    // declared itself is left as the manifest declared it.
-    let mut environment = variables.clone();
-    let (variable, value) = pod.hostname.variable();
-    environment.entry(variable).or_insert(value);
-    let mut session = ShellSession::new(environment, config)
-        .with_file_utilities()
-        .reporting_one_stream();
-    // What the volumes the pod mounts into this container HOLD, put in that tree at the
-    // path each one is mounted at: the files are the volume's own
-    // ([`super::kubernetes_persistent_volumes`]), so a program reads what the pod before
-    // it left on the same claim.
-    for mount in mounts {
-        for (path, contents) in &mount.files {
-            let _ = session.put_file(&mounted_path(&mount.mount_path, path), contents);
-        }
-    }
-    // What the pod's own ENVIRONMENT installs into the container, beside the shell's catalog:
-    // the static web SERVERS a container's command starts
-    // ([`super::kubernetes_pod_servers`]) and the resolver the kubelet configured it with
-    // ([`super::kubernetes_cluster_dns`]) — a pod this emulator states no resolver
-    // configuration for gets the servers alone. What this container STARTED is recorded where
-    // both the session and this function reach it, because a server does not return and the
-    // kubelet has to report the container that is running it.
+    // What this container STARTED is recorded where both the session and this function
+    // reach it, because a server does not return and the kubelet has to report the
+    // container that is running it.
     let started: Arc<Mutex<Vec<StartedServer>>> = Arc::new(Mutex::new(Vec::new()));
-    let servers = pod.serving.programs(Arc::clone(&started));
-    // The program that answers the pod's own hostname, which every container of a pod has.
-    let programs =
-        ::service_common::posix_shell_session::layered(servers, pod.hostname.programs());
-    let programs = match pod.dns.programs() {
-        Some(resolver) => ::service_common::posix_shell_session::layered(programs, resolver),
-        None => programs,
-    };
-    // ... the HTTP client the container FETCHES with, which reaches the Services and the pods
-    // of this cluster ([`super::kubernetes_container_http_client`]).
-    let programs =
-        ::service_common::posix_shell_session::layered(programs, pod.network.programs());
-    // ... and the AWS CLI, whose calls are signed as the credential this container's own
-    // variables resolve ([`super::kubernetes_container_aws_cli`]). It is asked LAST, so a
-    // name the pod's own environment already provides stays that program's.
-    let programs = match aws.cli {
-        Some(cli) => ::service_common::posix_shell_session::layered(programs, cli.programs()),
-        None => programs,
-    };
-    session = session.with_environment_programs(programs);
-    if let Some(written) = pod.dns.resolv_conf() {
-        let _ = session.put_file(RESOLV_CONF_PATH, &written);
-    }
-    // The projected service account tokens the node's kubelet wrote into this container,
-    // readable at the paths the pod's own volume mounts make them readable at — which is
-    // what the credential-delivery variables the admission wrote point at.
-    for (path, token) in aws.tokens {
-        let _ = session.put_file(path, token);
-    }
+    // What the node keeps for the container is ONE log file carrying both of its
+    // descriptors in the order it wrote them, so the session is told that its caller's
+    // API is one stream.
+    let mut session =
+        container_session(variables, pod, aws, mounts, &started).reporting_one_stream();
     let status = session.run(&line);
     // An `exit` the program performed is the status it ended with, the way a shell takes
     // it.
@@ -1321,6 +1259,181 @@ pub fn run_declared_program(
         },
         left,
     )
+}
+
+/// The COMMAND LINE the session is given for the argument vector `program`, and `None`
+/// for a vector naming a program the container's session provides none of
+/// ([`performable_program`]) — which is a program nothing starts.
+///
+/// The ONE place a vector becomes a line, so a container's own declared program and a
+/// command a client runs inside that container are quoted alike: each word stays one
+/// word, whatever blanks or metacharacters it carries.
+#[must_use]
+fn command_line(program: &[String], pod: PodEnvironment<'_>) -> Option<String> {
+    let name = performable_program(program, pod)?;
+    let mut words: Vec<&str> = vec![name];
+    words.extend(program.iter().skip(1).map(String::as_str));
+    Some(::shell_words::join(words))
+}
+
+/// The SESSION a program of one container of a pod runs in: the container's own
+/// environment, its storage, the programs the pod's environment installs in it and the
+/// tokens the node's kubelet wrote into it.
+///
+/// The ONE construction of that session, so the program a container's manifest declares
+/// and a command a client runs inside the same container run in the same container: the
+/// same variables, the same files and the same catalog. What the caller chooses is only
+/// how it reads the program's two descriptors — a container's LOG FILE is one stream
+/// ([`ShellSession::reporting_one_stream`]), while a client running a command reads the
+/// two apart.
+///
+/// `started` is where a SERVER the program starts is recorded, because such a program
+/// does not return and the caller has to report what is running.
+fn container_session(
+    variables: &BTreeMap<String, String>,
+    pod: PodEnvironment<'_>,
+    aws: ContainerAwsDelivery<'_>,
+    mounts: &[ClaimMount],
+    started: &Arc<Mutex<Vec<StartedServer>>>,
+) -> ShellSession {
+    let config = SessionConfig {
+        output: Some(OutputLimits {
+            lines: MAX_LOG_LINES_PER_CONTAINER,
+            line_bytes: MAX_LOG_LINE_BYTES,
+        }),
+        ..SessionConfig::default()
+    };
+    // A container has storage of its own — its writable layer and the volumes the pod
+    // mounts into it — so the session performs the file utilities over its own tree,
+    // which is also what makes `sh -c` a program it can run.
+    //
+    // The environment it runs with is the container's own, with the HOSTNAME the kubelet
+    // writes into every container of the pod beside it — a variable the container
+    // declared itself is left as the manifest declared it.
+    let mut environment = variables.clone();
+    let (variable, value) = pod.hostname.variable();
+    environment.entry(variable).or_insert(value);
+    let mut session = ShellSession::new(environment, config).with_file_utilities();
+    // What the volumes the pod mounts into this container HOLD, put in that tree at the
+    // path each one is mounted at: the files are the volume's own
+    // ([`super::kubernetes_persistent_volumes`]), so a program reads what the pod before
+    // it left on the same claim.
+    for mount in mounts {
+        for (path, contents) in &mount.files {
+            let _ = session.put_file(&mounted_path(&mount.mount_path, path), contents);
+        }
+    }
+    // What the pod's own ENVIRONMENT installs into the container, beside the shell's catalog:
+    // the static web SERVERS a container's command starts
+    // ([`super::kubernetes_pod_servers`]) and the resolver the kubelet configured it with
+    // ([`super::kubernetes_cluster_dns`]) — a pod this emulator states no resolver
+    // configuration for gets the servers alone.
+    let servers = pod.serving.programs(Arc::clone(started));
+    // The program that answers the pod's own hostname, which every container of a pod has.
+    let programs =
+        ::service_common::posix_shell_session::layered(servers, pod.hostname.programs());
+    let programs = match pod.dns.programs() {
+        Some(resolver) => ::service_common::posix_shell_session::layered(programs, resolver),
+        None => programs,
+    };
+    // ... the HTTP client the container FETCHES with, which reaches the Services and the pods
+    // of this cluster ([`super::kubernetes_container_http_client`]).
+    let programs =
+        ::service_common::posix_shell_session::layered(programs, pod.network.programs());
+    // ... and the AWS CLI, whose calls are signed as the credential this container's own
+    // variables resolve ([`super::kubernetes_container_aws_cli`]). It is asked LAST, so a
+    // name the pod's own environment already provides stays that program's.
+    let programs = match aws.cli {
+        Some(cli) => ::service_common::posix_shell_session::layered(programs, cli.programs()),
+        None => programs,
+    };
+    session = session.with_environment_programs(programs);
+    if let Some(written) = pod.dns.resolv_conf() {
+        let _ = session.put_file(RESOLV_CONF_PATH, &written);
+    }
+    // The projected service account tokens the node's kubelet wrote into this container,
+    // readable at the paths the pod's own volume mounts make them readable at — which is
+    // what the credential-delivery variables the admission wrote point at.
+    for (path, token) in aws.tokens {
+        let _ = session.put_file(path, token);
+    }
+    session
+}
+
+/// What ONE command a client ran INSIDE a container wrote and what it came to.
+///
+/// The two descriptors are carried APART, as the bytes each one holds: a client running
+/// a command reads them as two streams of its own, unlike the node's log file, which is
+/// one stream carrying both ([`ContainerLogFile`]).
+#[derive(Debug, Clone, Default)]
+pub struct ContainerCommand {
+    pub standard_output: Vec<u8>,
+    pub standard_error: Vec<u8>,
+    /// The status the command exited with, and `None` for a command the container's
+    /// session provides no program for — nothing ran, so no status is claimed.
+    pub status: Option<i32>,
+}
+
+/// Run `program` inside a container of a pod whose containers the node has already
+/// started — the command a client runs through the pod's `exec` subresource
+/// ([`super::kubernetes_pod_exec`]) — and answer what it wrote on each descriptor,
+/// beside what it LEFT on the volumes that container mounts.
+///
+/// The same session the container's own program ran in ([`container_session`]): the
+/// container's variables, its storage, the programs its pod's environment installs and
+/// the projected tokens its node wrote into it — so a command run inside the container
+/// reaches exactly what that container reaches, and `aws` or a cluster Service resolve
+/// there exactly as they do for the container's own program.
+///
+/// `input` is the command's STANDARD INPUT, for a client that sends any; a command run
+/// without one reads nothing.
+///
+/// Pure computation over the caller's own words, like every other program this service
+/// performs: the session starts no process, opens no host file and reaches no network,
+/// and the work it performs is bounded by that session's own bounds.
+#[must_use]
+pub fn run_command(
+    program: &[String],
+    variables: &BTreeMap<String, String>,
+    pod: PodEnvironment<'_>,
+    aws: ContainerAwsDelivery<'_>,
+    mounts: &[ClaimMount],
+    input: Option<String>,
+) -> (ContainerCommand, Vec<WrittenVolume>) {
+    let Some(line) = command_line(program, pod) else {
+        return (ContainerCommand::default(), Vec::new());
+    };
+    let started: Arc<Mutex<Vec<StartedServer>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut session =
+        container_session(variables, pod, aws, mounts, &started).reporting_both_streams();
+    if let Some(input) = input {
+        session = session.with_standard_input(input);
+    }
+    let status = session.run(&line);
+    // An `exit` the command performed is the status it ended with, the way a shell takes
+    // it.
+    let status = session.exit_status().unwrap_or(status);
+    let command = ContainerCommand {
+        standard_output: written_bytes(session.output(), session.output_ends_with_newline()),
+        standard_error: written_bytes(session.errors(), session.errors_end_with_newline()),
+        status: Some(status),
+    };
+    (command, volume_writes(&session, mounts))
+}
+
+/// The lines a program wrote as the BYTES of that descriptor: each line as it was
+/// written, ended the way the program ended it — a program whose last write carried no
+/// newline (`printf '%s' value`) wrote none, and the bytes are what a client reads.
+#[must_use]
+fn written_bytes(lines: &[String], newline_terminated: bool) -> Vec<u8> {
+    let mut written = String::new();
+    for (at, line) in lines.iter().enumerate() {
+        written.push_str(line);
+        if at + 1 < lines.len() || newline_terminated {
+            written.push('\n');
+        }
+    }
+    written.into_bytes()
 }
 
 /// The path inside the container at which the file `path` of a volume mounted at

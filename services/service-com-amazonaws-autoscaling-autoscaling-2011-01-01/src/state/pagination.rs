@@ -2,30 +2,32 @@
 
 //! How a paginated read of this service pages over the list it answers from.
 //!
-//! One list, one position in it: a `NextToken` this service issues names the offset the next
-//! page starts at ([`encode_next_token`], [`decode_next_token`]), so a token it never issued
-//! resumes nothing and is refused instead — in the wording the read that was asked for states
-//! it. How large a page is comes from that request's own `MaxRecords`, bounded by what the
+//! One list, one position in it: a `NextToken` this service issues CARRIES the position the
+//! next page starts at without stating it ([`encode_next_token`], [`decode_next_token`]), so a
+//! token it never issued resumes nothing and is refused instead — in the wording the read that
+//! was asked for states it. How large a page is comes from that request's own `MaxRecords`, bounded by what the
 //! model documents for the member and by the cap the read holds its pages to
 //! ([`page_limit`], [`max_records_out_of_range_within`]), so no read answers more than it says
 //! it does.
 
 use super::*;
 
-/// Decode a `NextToken` into the offset it names, or `None` when the token is not
+use ::base64::Engine as _;
+
+/// Decode a `NextToken` into the position it carries, or `None` when the token is not
 /// one this service issued.
 ///
-/// The paginated describes in this service page over a name-ordered list, so an
-/// issued token is the offset the next page starts at, behind a marker: anything
-/// without the marker, and the offset 0 (the first page is reached with no token
-/// at all, so no token for it is ever issued), is not a token this service gave
-/// out.
+/// A pagination token is OPAQUE, so the ONLY tokens that decode are the exact byte strings
+/// this service hands out: the position read out of the payload is re-encoded and the result
+/// has to equal the token presented, character for character. That identity check is what
+/// refuses every other spelling of the same position — a payload `str::parse::<usize>()` also
+/// accepts (a leading `+`, leading zeros) and every other encoding of the same payload — none of
+/// which any call of this service ever handed out. The position 0 is refused with them: the
+/// first page is reached with no token at all, so no token for it is ever issued.
 pub fn decode_next_token(token: &str) -> Option<usize> {
-    token
-        .strip_prefix(NEXT_TOKEN_MARKER)?
-        .parse::<usize>()
-        .ok()
-        .filter(|offset| *offset > 0)
+    let payload = String::from_utf8(NEXT_TOKEN_CODEC.decode(token).ok()?).ok()?;
+    let offset: usize = payload.strip_prefix(NEXT_TOKEN_PAYLOAD)?.parse().ok()?;
+    (offset > 0 && encode_next_token(offset) == token).then_some(offset)
 }
 
 /// The message a paginated read refuses an unusable `NextToken` with in the PAST tense,
@@ -99,19 +101,42 @@ pub fn invalid_pagination_token_message(token: &str) -> String {
     format!("The pagination token '{token}' is invalid")
 }
 
-/// Encode the offset the next page starts at as a `NextToken`.
+/// Encode the position the next page starts at as the `NextToken` a read hands back.
+///
+/// "The token for the next set of items to return. (You received this token from a previous
+/// call.)" (`DescribeScalingActivitiesType$NextToken`) is the whole of what a caller is told
+/// about a token: it is a CURSOR this service resolves back into a position
+/// ([`decode_next_token`]) and nothing a caller reads, counts or constructs. So the position
+/// travels inside the token's payload rather than as a number a caller can see — a client that
+/// read one as a counter would walk a list this service never promised to page that way — and
+/// the payload is written under the marker below, so a string from anywhere else decodes to
+/// nothing.
 pub fn encode_next_token(offset: usize) -> String {
-    format!("{NEXT_TOKEN_MARKER}{offset}")
+    NEXT_TOKEN_CODEC.encode(format!("{NEXT_TOKEN_PAYLOAD}{offset}"))
 }
 
-/// The marker every `NextToken` this service issues carries, so a token it never
-/// issued is refused rather than read as an offset.
-const NEXT_TOKEN_MARKER: &str = "next-";
+/// The codec a token's payload travels under: the one every continuation token of this service
+/// is written and read with, so a token is one string of printable characters whatever its
+/// payload holds.
+///
+/// URL-safe and unpadded, so the token a caller received survives being sent back verbatim — in
+/// a form-encoded body or a query string — without an escape of the caller's for this service to
+/// resume from the wrong position.
+const NEXT_TOKEN_CODEC: ::base64::engine::general_purpose::GeneralPurpose =
+    ::base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+/// The marker the payload of every `NextToken` this service issues carries, so a token it
+/// never issued is refused rather than read as a position.
+const NEXT_TOKEN_PAYLOAD: &str = "autoscaling:offset:";
 
 /// One page of a name-ordered list, plus the `NextToken` that follows it.
 ///
 /// `max_records` is the request's `MaxRecords`; absent or out of range it falls
 /// back to [`DEFAULT_MAX_RECORDS`], and it is capped at [`MAX_MAX_RECORDS`].
+///
+/// A token follows the page only when items remain BEYOND it: "this value is null when there
+/// are no more items to return" (`ActivitiesType$NextToken`), so a page that holds everything
+/// the read selected advertises no continuation.
 pub fn page<T: Clone>(items: &[T], offset: usize, max_records: Option<i32>) -> (Vec<T>, Option<String>) {
     let limit = page_limit(max_records);
     let start = offset.min(items.len());

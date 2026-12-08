@@ -548,9 +548,9 @@ pub struct FailedLifecycleStep<'a> {
     /// That group's ARN, which the event's envelope names it by.
     pub group_arn: &'a str,
     /// The ATTEMPT the step made, where one was made: the instance the account's Amazon EC2
-    /// store minted and took back, which the activity's description names
-    /// ([`super::GroupLaunchOutcome::unplaced_steps`]). `None` for a step no instance was
-    /// ever minted for.
+    /// store minted and took back, which the activity states the placement of and the event
+    /// reporting the step names ([`super::GroupLaunchOutcome::unplaced_steps`]). `None` for a
+    /// step no instance was ever minted for.
     pub instance_id: Option<&'a str>,
     /// `Activity$Description`: what the step set out to do.
     pub description: String,

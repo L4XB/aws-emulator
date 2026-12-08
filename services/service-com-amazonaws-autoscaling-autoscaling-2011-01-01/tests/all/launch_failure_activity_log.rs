@@ -227,6 +227,17 @@ fn expected_details(subnet: &SeededSubnet) -> String {
     )
 }
 
+/// The same placement, as the document the answer to a termination request that RESTATES a
+/// step already under way states it in: the subnet the instance was placed in and the name of
+/// its zone, and no reading of the zone's id (`terminate_answer_placement_members` holds that
+/// projection to its own table).
+fn expected_restated_details(subnet: &SeededSubnet) -> String {
+    format!(
+        "{{\"Subnet ID\":\"{}\",\"Availability Zone\":\"{}\"}}",
+        subnet.id, subnet.zone
+    )
+}
+
 /// Create one launch template over Amazon EC2's own wire, stating the published image and
 /// instance type every group here is configured with, and answer its name.
 async fn create_template(router: &MultiServiceRouter, name: &str) {
@@ -935,7 +946,7 @@ async fn a_termination_is_answered_with_its_activity_even_when_already_under_way
         );
         assert_eq!(
             restated.details,
-            expected_details(&subnets[0]),
+            expected_restated_details(&subnets[0]),
             "case {case:?}: the restated termination states the instance's placement, got \
              {restated:?}"
         );

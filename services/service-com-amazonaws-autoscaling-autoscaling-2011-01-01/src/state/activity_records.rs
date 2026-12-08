@@ -20,7 +20,10 @@
 //! that Availability Zone, read from the placement the instance actually has rather than
 //! from what the group asked for. So every activity this service records for an instance
 //! carries that document, and one that is about the group itself carries none — there is
-//! no one placement for it to report.
+//! no one placement for it to report. The model fixes no members for it, so which of them one
+//! ANSWER states is that answer's own: a termination request that RESTATES a step it found
+//! already under way is answered with the subnet and the zone's name alone
+//! ([`AnsweredTermination`]), out of that same stored placement.
 //!
 //! `Activity$StatusCode` is a value of `ScalingActivityStatusCode` and `Activity$Progress`
 //! is the percentage of the way through
@@ -365,7 +368,7 @@ impl AutoScalingState {
         &self,
         group_name: &str,
         instance_ids: &[String],
-    ) -> Vec<StoredActivity> {
+    ) -> Vec<AnsweredTermination> {
         let Some(group) = self.groups.get(group_name) else {
             return Vec::new();
         };
@@ -422,13 +425,15 @@ impl AutoScalingState {
                 progress: ActivityMilestone::Begun.progress(),
                 // Where the instance it is taking out of service is, as the activity of that
                 // step recorded it — read from the step's own record, so the placement this
-                // answers and the placement a read of the log reports are one value.
+                // answers and the placement a read of the log reports are one place
+                // ([`AnsweredTermination::to_activity`] states which members each of the two
+                // carries).
                 details: recorded.details.clone(),
                 completes_at: None,
                 completes_as: None,
             });
         }
-        reported
+        reported.into_iter().map(AnsweredTermination::restated).collect()
     }
 
     /// Append a scaling activity that placed NOTHING: the capacity change asked for an
@@ -588,24 +593,127 @@ fn description_of(instance_id: &str) -> String {
 /// value is known, under the keys Amazon EC2 Auto Scaling names them by and in the order
 /// it writes them.
 ///
-/// Written member by member rather than through a JSON object, whose members would come out
-/// in the order their keys sort in: the document's order is the service's own.
+/// Written member by member through [`details_document`] rather than through a JSON object,
+/// whose members would come out in the order their keys sort in: the document's order is the
+/// service's own.
 fn placement_details(
     zone_id: Option<&str>,
     subnet_id: Option<&str>,
     zone: Option<&str>,
 ) -> Option<String> {
-    let members: Vec<String> = [
+    details_document(&[
         (DETAILS_AVAILABILITY_ZONE_ID, zone_id),
         (DETAILS_SUBNET_ID, subnet_id),
         (DETAILS_AVAILABILITY_ZONE, zone),
-    ]
-    .into_iter()
-    .filter_map(|(key, value)| {
-        value.map(|value| format!("{}:{}", json_text(key), json_text(value)))
-    })
-    .collect();
+    ])
+}
+
+/// One `Activity$Details` document: the members whose value is known, in the order given.
+///
+/// THE ONE writer of that document, so every projection of it states its members the same way
+/// and in an order of this service's own choosing rather than the order their keys sort in.
+fn details_document(members: &[(&str, Option<&str>)]) -> Option<String> {
+    let members: Vec<String> = members
+        .iter()
+        .filter_map(|(key, value)| {
+            value.map(|value| format!("{}:{}", json_text(key), json_text(value)))
+        })
+        .collect();
     (!members.is_empty()).then(|| format!("{{{}}}", members.join(",")))
+}
+
+/// One member of a stored placement document, by the key it is written under — `None` when the
+/// document does not carry that member, and for a document that is not one
+/// [`details_document`] wrote.
+fn details_member(details: &str, key: &str) -> Option<String> {
+    match ::serde_json::from_str::<::serde_json::Value>(details).ok()? {
+        ::serde_json::Value::Object(members) => match members.get(key) {
+            Some(::serde_json::Value::String(value)) => Some(value.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl StoredActivity {
+    /// The placement document the ANSWER to a termination request that merely RESTATES a step
+    /// states: the subnet the instance was placed in and the NAME of that subnet's Availability
+    /// Zone, in that order, out of the placement the step's own record holds.
+    ///
+    /// `Activity$Details` is "the details about the activity"
+    /// (`smithy_query(query="doc",shape="Activity",member="Details")`) and the model fixes no
+    /// members for it, so WHICH of them one answer states is that answer's own
+    /// ([`AnsweredTermination::to_activity`] decides between the two).
+    fn restated_placement(&self) -> Option<String> {
+        let details = self.details.as_deref()?;
+        details_document(&[
+            (
+                DETAILS_SUBNET_ID,
+                details_member(details, DETAILS_SUBNET_ID).as_deref(),
+            ),
+            (
+                DETAILS_AVAILABILITY_ZONE,
+                details_member(details, DETAILS_AVAILABILITY_ZONE).as_deref(),
+            ),
+        ])
+    }
+}
+
+/// One activity a termination request is ANSWERED with, and which of the two things that answer
+/// is: the step this call RECORDED, or a report of a step it found ALREADY UNDER WAY
+/// ([`AutoScalingState::restated_termination_activities`]).
+///
+/// The two answers are not the same statement. A call that recorded the step answers with that
+/// record: the activity as the log holds it, placement document and all. A call that recorded
+/// nothing answers with a report of the step it found — no reason of its own, the milestone a
+/// step that has begun is at, and the instance's placement stated as the subnet and the name of
+/// its Availability Zone alone. Both placements are read from the ONE record the step was
+/// written under, so the two can never name different places.
+#[derive(Debug, Clone)]
+pub struct AnsweredTermination {
+    /// The step itself, as this service holds (or found) it.
+    activity: StoredActivity,
+    /// Whether this answer RESTATES a step the call recorded nothing for.
+    restated: bool,
+}
+
+impl AnsweredTermination {
+    /// The answer to a termination this call RECORDED.
+    #[must_use]
+    pub(crate) fn recorded(activity: StoredActivity) -> Self {
+        Self {
+            activity,
+            restated: false,
+        }
+    }
+
+    /// The answer to a termination this call found already under way.
+    #[must_use]
+    pub(crate) fn restated(activity: StoredActivity) -> Self {
+        Self {
+            activity,
+            restated: true,
+        }
+    }
+
+    /// This answer as the API reports it — the `Activity` shape, through the ONE projection of a
+    /// stored activity ([`StoredActivity::to_activity`]) with the placement document this answer
+    /// states ([`StoredActivity::restated_placement`]).
+    ///
+    /// No `AutoScalingGroupState` either way: this answer reports the step it is about, not the
+    /// state of the groups of the account, so there is no deleted-group reading for it to
+    /// distinguish.
+    #[must_use]
+    pub fn to_activity(&self) -> Activity {
+        let activity = self.activity.to_activity(None);
+        if !self.restated {
+            return activity;
+        }
+        Activity {
+            details: self.activity.restated_placement(),
+            ..activity
+        }
+    }
 }
 
 /// One JSON string literal, escaped the way JSON escapes it.

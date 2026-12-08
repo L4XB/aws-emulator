@@ -439,7 +439,8 @@ mod reference_catalogs;
 pub use reference_catalogs::*;
 
 pub use activity_records::{
-    user_requested_instance_move_cause, ActivityMilestone, ActivityRecord, TAKEN_OUT_OF_SERVICE,
+    user_requested_instance_move_cause, ActivityMilestone, ActivityRecord, AnsweredTermination,
+    TAKEN_OUT_OF_SERVICE,
 };
 
 /// How long a lifecycle transition this service owes takes to come due: NO span at all,
@@ -741,19 +742,42 @@ pub fn launch_failure_reason(reason: &str) -> String {
 /// `StatusMessage`, named as the status reason.
 ///
 /// The activity of a launch that SUCCEEDED names the instance it launched
-/// (`lifecycle_events::InstanceLifecycle::description`); a launch that failed has no
-/// instance to name, so it names the reason instead. The reason follows the sentence that
-/// states what the launch set out to do on the SEPARATOR this service's activity text
-/// joins clauses with ([`activity_records`]), the way Amazon EC2 Auto Scaling writes it, and
-/// the description ends with the launch that was not made ([`launch_failure_reason`], the one
-/// place a reason is closed with that sentence) — which a `StatusMessage` stating why the
-/// instance did not reach SERVICE, rather than why the launch could not be made, does not say
-/// on its own.
+/// (`lifecycle_events::InstanceLifecycle::description`); a launch that brought no instance into
+/// service names the reason instead. The reason follows the sentence that states what the launch
+/// set out to do on the SEPARATOR this service's activity text joins clauses with
+/// ([`activity_records`]), the way Amazon EC2 Auto Scaling writes it, and the description ends
+/// with the launch that was not made ([`launch_failure_reason`], the one place a reason is closed
+/// with that sentence) — which a `StatusMessage` stating why the launch could not be made does
+/// not say on its own.
 pub fn failed_launch_description(status_message: &str) -> String {
+    launch_attempt_description(&launch_failure_reason(status_message))
+}
+
+/// What the activity of a launch Amazon EC2 MADE and then took back describes: the instance
+/// that launch produced, and the reason it never came into service named as the status reason.
+///
+/// Such a launch WAS made — Amazon EC2 accepted it and withdrew the instance once it could not
+/// be brought into service — so the narrative names the instance the attempt produced, exactly
+/// as a launch that carried through does ([`InstanceLifecycle::description`]), and then why
+/// nothing came of it. Its reason is already the whole account of what became of the attempt, so
+/// the sentence that states a launch was never made ([`LAUNCH_FAILED_SENTENCE`]) is not part of
+/// it.
+pub fn withdrawn_launch_description(instance_id: &str, status_message: &str) -> String {
     format!(
-        "Launching a new EC2 instance.  Status Reason: {}",
-        launch_failure_reason(status_message)
+        "{}.  Status Reason: {}",
+        InstanceLifecycle::Launched.description(instance_id),
+        status_message.trim_end()
     )
+}
+
+/// THE ONE wording of the narrative of a launch that brought no instance into service: what the
+/// launch set out to do, and `reason` named as its status reason.
+///
+/// What differs between the two kinds of such a launch is the REASON each states
+/// ([`failed_launch_description`], [`withdrawn_launch_description`]), never the narrative around
+/// it.
+fn launch_attempt_description(reason: &str) -> String {
+    format!("Launching a new EC2 instance.  Status Reason: {reason}")
 }
 
 /// Why a launch placed nothing, and the terminal `ScalingActivityStatusCode` the activity of
@@ -3034,6 +3058,10 @@ impl AutoScalingState {
     /// others takes an instance out of service twice or decrements the capacity twice.
     /// Answers no activity when the call has nothing left to take out of service, since
     /// nothing was owed.
+    ///
+    /// Each answer states WHICH of the two things it is — the step this call recorded, or a
+    /// report of one it found already under way ([`AnsweredTermination`]) — because the two are
+    /// answered with different statements of the step.
     pub fn terminate_instances_in_group<Eng: Send + Sync + 'static>(
         &mut self,
         engine: &Eng,
@@ -3041,7 +3069,7 @@ impl AutoScalingState {
         instance_ids: &[String],
         should_decrement: bool,
         now: SystemTime,
-    ) -> Vec<StoredActivity> {
+    ) -> Vec<AnsweredTermination> {
         let Some(group) = self.groups.get(group_name) else {
             return Vec::new();
         };
@@ -3118,9 +3146,10 @@ impl AutoScalingState {
                 )
             })
             .collect();
-        let mut activities: Vec<StoredActivity> = activity_ids
+        let mut activities: Vec<AnsweredTermination> = activity_ids
             .iter()
             .filter_map(|activity_id| self.activity(activity_id).cloned())
+            .map(AnsweredTermination::recorded)
             .collect();
         // An instance this call named whose termination was ALREADY under way is reported
         // too, after the ones this call started: the answer carries one activity per
@@ -3880,17 +3909,27 @@ impl GroupLaunchOutcome {
     }
 
     /// What the activity of each unplaced unit DESCRIBES and the ATTEMPT it was made for, one
-    /// per unit: the instance of the attempt where Amazon EC2 made one and took it back — the
-    /// launch WAS made, so the activity names the instance it launched, exactly as a launch
-    /// that carried through does ([`InstanceLifecycle::description`]) — and the reason the
-    /// launch was not made where no attempt was made at all
-    /// ([`failed_launch_description`]), which names no instance.
+    /// per unit.
+    ///
+    /// A unit of capacity that brought NO instance into service is described by the launch it
+    /// set out to make and the reason that launch could not complete, named as the status
+    /// reason — whether Amazon EC2 refused the attempt outright
+    /// ([`failed_launch_description`]) or accepted one and took it back before it reached
+    /// service ([`withdrawn_launch_description`], which states the reason as it stands: that
+    /// launch WAS made). The description of a launch that CARRIED THROUGH is the one that names
+    /// the instance it placed ([`InstanceLifecycle::description`]), so a client reading the
+    /// narrative of an activity is never handed the live-instance line for capacity the group
+    /// never got.
+    ///
+    /// The attempt itself is still reported where Amazon EC2 made one: it is the instance the
+    /// step was about, so the activity states where it was placed and the event reporting the
+    /// step names it ([`AutoScalingState::record_failed_lifecycle_step`]).
     fn unplaced_steps(&self, message: &str) -> Vec<(Option<String>, String)> {
         (0..self.unplaced)
             .map(|index| match self.withdrawn_ids.get(index) {
                 Some(instance_id) => (
                     Some(instance_id.clone()),
-                    InstanceLifecycle::Launched.description(instance_id),
+                    withdrawn_launch_description(instance_id, message),
                 ),
                 None => (None, failed_launch_description(message)),
             })

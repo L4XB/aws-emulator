@@ -24,6 +24,9 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# `base64`: the payload of the opaque continuation cursor a paginated read hands back travels
+# under this codec rather than one written here (see `state::pagination`).
+base64 = "0.22"
 # Mints the `<RequestId>` the awsQuery error envelope carries (see
 # `service::query_error_envelope`), the same v4 UUID form the framework's query
 # renderer puts in a successful response's `ResponseMetadata/RequestId`.
@@ -130,7 +133,6 @@ service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # `RunInstances$UserData` and `RequestLaunchTemplateData$UserData` are base64, and the suite
 # whose group must hold instances a Classic Load Balancer's health checks ANSWER launches them
 # from a template carrying the program that starts their server.
-base64 = "0.22"
 # AWS Lambda and CloudWatch Logs are mounted beside them for the suite whose lifecycle hook
 # names a FUNCTION as its notification target: the test message is delivered by invoking that
 # function, and the lines the running handler printed are read out of its own log group.

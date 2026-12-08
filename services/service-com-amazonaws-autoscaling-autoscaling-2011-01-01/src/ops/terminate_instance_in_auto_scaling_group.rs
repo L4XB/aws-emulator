@@ -288,10 +288,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 now,
             )
             .iter()
-            // This answer reports the activity it just recorded, not the state of the
-            // groups of the account: there is no deleted-group reading for it to
-            // distinguish, so it reports no `AutoScalingGroupState`.
-            .map(|activity| activity.to_activity(None))
+            // Each answer states the step it is about as THAT answer states one: the record
+            // this call wrote for a termination it made, and a report of the step for one it
+            // found already under way (`crate::state::activity_records`). Neither reports an
+            // `AutoScalingGroupState`: this answer is about the step, not about the state of
+            // the groups of the account.
+            .map(crate::state::AnsweredTermination::to_activity)
             .collect();
 
         crate::state::audit(

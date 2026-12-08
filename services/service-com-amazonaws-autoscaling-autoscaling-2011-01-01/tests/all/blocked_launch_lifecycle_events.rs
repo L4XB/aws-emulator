@@ -85,6 +85,29 @@ const UNUSABLE_KEY_MESSAGE: &str = "Instance became unhealthy while waiting for 
                                     Client.InvalidKMSKey.InvalidState: The KMS key provided is \
                                     in an incorrect state";
 
+/// What the activity of a launch that was never MADE describes: the launch the group set out to
+/// make, and the reason it could not be made named as the status reason, closed with the launch
+/// that was therefore not made.
+///
+/// Written out here rather than taken from the implementation, whose literal a case that
+/// re-used it would assert nothing about. A reason that is already a closed sentence carries
+/// the closing sentence straight after it; one that is not is closed first.
+fn refused_launch_description(message: &str) -> String {
+    let reason = if message.ends_with('.') {
+        format!("{message} Launching EC2 instance failed.")
+    } else {
+        format!("{message}. Launching EC2 instance failed.")
+    };
+    format!("Launching a new EC2 instance.  Status Reason: {reason}")
+}
+
+/// What the activity of a launch Amazon EC2 MADE and then took back describes: the instance the
+/// attempt produced, and the reason nothing came of it named as the status reason. Written out
+/// here for the same reason.
+fn withdrawn_launch_description(instance_id: &str, message: &str) -> String {
+    format!("Launching a new EC2 instance: {instance_id}.  Status Reason: {message}")
+}
+
 /// How long a poll keeps looking for a publication the clock already owes: the lifecycle span
 /// the service owes a transition, with ample margin for a loaded test machine. A poll waits
 /// for the CONDITION and returns as soon as it holds, so the margin costs nothing when the
@@ -531,8 +554,9 @@ async fn a_launch_that_places_nothing_is_published_as_unsuccessful() {
             "case {case:?}: the event must carry the activity's cause, got {event}"
         );
 
-        // The attempt the step made, where Amazon EC2 made one: the event names it, and so
-        // does the activity's description.
+        // The attempt the step made, where Amazon EC2 made one: the event names it, and so does
+        // the activity's narrative — which states the reason as its status reason either way,
+        // and names no instance when no attempt was made at all.
         let instance_id = detail_text(case, &event, "EC2InstanceId");
         let description = detail_text(case, &event, "Description");
         if row.cause.mints_an_attempt() {
@@ -541,10 +565,11 @@ async fn a_launch_that_places_nothing_is_published_as_unsuccessful() {
                 "case {case:?}: a launch Amazon EC2 took back names the attempt it minted, got \
                  {event}"
             );
-            assert!(
-                description.contains(&instance_id),
-                "case {case:?}: the activity's description must name the instance the event \
-                 does, got {event}"
+            assert_eq!(
+                description,
+                withdrawn_launch_description(&instance_id, &expected_message),
+                "case {case:?}: the activity must name the attempt and the reason nothing came \
+                 of it, got {event}"
             );
             assert_eq!(
                 event["resources"],
@@ -552,6 +577,12 @@ async fn a_launch_that_places_nothing_is_published_as_unsuccessful() {
                 "case {case:?}: the envelope must name the group and the attempt, got {event}"
             );
         } else {
+            assert_eq!(
+                description,
+                refused_launch_description(&expected_message),
+                "case {case:?}: the activity must describe the launch and name the reason as its \
+                 status reason, got {event}"
+            );
             assert!(
                 instance_id.is_empty(),
                 "case {case:?}: a launch no attempt was made for names no instance, got {event}"

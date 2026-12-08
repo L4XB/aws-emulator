@@ -89,7 +89,7 @@
 //! answered from that record, and the mapping is released with the record, so no
 //! kind's token map can outlive its records — the three steps differ only in
 //! which collection the record is resolved in and where that record carries its
-//! id, exactly as [`classify_id_miss`], [`record_named`] and
+//! id, exactly as [`classify_id_miss`], [`record_named`], [`remove_record`] and
 //! [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::mint_unused_id`] factor
 //! the store's sibling per-kind rules.
 //!
@@ -121,7 +121,7 @@ use crate::ops::types::{
     ComponentProperty, ComponentSummary, ComponentVariant, FieldConfig, Form, FormCTA,
     FormDataTypeConfig, FormStyle, FormSummary, InvalidParameterException,
     ResourceConflictException, ResourceNotFoundException, SectionalElement, Theme, ThemeSummary,
-    ThemeValues,
+    ThemeValue, ThemeValues,
 };
 
 /// The largest page an entity list serves, and the page size it uses when the
@@ -379,7 +379,7 @@ pub type EnvironmentKey = (String, String);
 /// remember, release — and the
 /// per-kind methods of the store differ only in which collection the record is
 /// resolved in and where that record carries its id — the same shape
-/// [`classify_id_miss`], [`record_named`] and
+/// [`classify_id_miss`], [`record_named`], [`remove_record`] and
 /// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::mint_unused_id`] factor
 /// the store's sibling per-kind rules into.
 #[derive(Debug, Default)]
@@ -483,7 +483,11 @@ impl StoredComponent {
             name: self.name.clone(),
             component_type: self.component_type.clone(),
             properties: self.properties.clone(),
-            children: self.children.clone(),
+            // `children` nests itself to whatever depth the request that stored
+            // it carried, so the tree is copied level by level rather than
+            // through the derived `Clone` of a type that nests itself — the
+            // same reason [`reserved_name_in_children`] walks it with a queue.
+            children: self.children.as_deref().map(copied_component_children),
             variants: self.variants.clone(),
             overrides: self.overrides.clone(),
             binding_properties: self.binding_properties.clone(),
@@ -939,24 +943,23 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     }
 
     /// Remove the component `id` names, and forget every client token that named
-    /// it so the token map cannot outlive the record.
+    /// it so the token map cannot outlive the record. [`remove_record`] is where
+    /// that routine lives, for this kind and for its counterparts
+    /// [`Self::remove_form`] and [`Self::remove_theme`] alike.
     pub fn remove_component(
         &mut self,
         app_id: &str,
         environment_name: &str,
         id: &str,
     ) -> Option<StoredComponent> {
-        let key = (app_id.to_string(), environment_name.to_string());
-        let components = self.components.get_mut(&key)?;
-        let index = components
-            .iter()
-            .position(|component| component.id == id)?;
-        let removed = components.remove(index);
-        if components.is_empty() {
-            self.components.remove(&key);
-        }
-        self.component_tokens.release(&key, id);
-        Some(removed)
+        remove_record(
+            &mut self.components,
+            &mut self.component_tokens,
+            app_id,
+            environment_name,
+            id,
+            |component| &component.id,
+        )
     }
 
     /// The component one `clientToken` already created in the app environment
@@ -1109,22 +1112,22 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
 
     /// Remove the form `id` names from the app environment the request addressed,
     /// and forget every client token that named it so the token map cannot outlive
-    /// the record (the same bookkeeping [`Self::remove_component`] does).
+    /// the record — the one routine [`remove_record`] holds, the same bookkeeping
+    /// its counterparts [`Self::remove_component`] and [`Self::remove_theme`] do.
     pub fn remove_form(
         &mut self,
         app_id: &str,
         environment_name: &str,
         id: &str,
     ) -> Option<StoredForm> {
-        let key = (app_id.to_string(), environment_name.to_string());
-        let forms = self.forms.get_mut(&key)?;
-        let index = forms.iter().position(|form| form.id == id)?;
-        let removed = forms.remove(index);
-        if forms.is_empty() {
-            self.forms.remove(&key);
-        }
-        self.form_tokens.release(&key, id);
-        Some(removed)
+        remove_record(
+            &mut self.forms,
+            &mut self.form_tokens,
+            app_id,
+            environment_name,
+            id,
+            |form| &form.id,
+        )
     }
 
     /// The live form called `name` in one app environment, if there is one.
@@ -1314,24 +1317,24 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     }
 
     /// Remove the theme `id` names, and forget every client token that named it
-    /// so the token map cannot outlive the record — the same way
-    /// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::remove_component`]
-    /// releases a component.
+    /// so the token map cannot outlive the record — through [`remove_record`],
+    /// which is the one place that routine lives, so a theme is released exactly
+    /// as its counterparts [`Self::remove_component`] and [`Self::remove_form`]
+    /// release a component and a form.
     pub fn remove_theme(
         &mut self,
         app_id: &str,
         environment_name: &str,
         id: &str,
     ) -> Option<StoredTheme> {
-        let key = (app_id.to_string(), environment_name.to_string());
-        let themes = self.themes.get_mut(&key)?;
-        let index = themes.iter().position(|theme| theme.id == id)?;
-        let removed = themes.remove(index);
-        if themes.is_empty() {
-            self.themes.remove(&key);
-        }
-        self.theme_tokens.release(&key, id);
-        Some(removed)
+        remove_record(
+            &mut self.themes,
+            &mut self.theme_tokens,
+            app_id,
+            environment_name,
+            id,
+            |theme| &theme.id,
+        )
     }
 
     /// The theme one `clientToken` already created in the app environment the
@@ -1529,8 +1532,9 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     /// is addressed by (appId, environmentName, id) mints its id the same way, so
     /// the per-kind methods above ([`Self::mint_component_id`] and its
     /// counterparts) differ only in which collection they search and where the
-    /// record carries its id — the same shape [`classify_id_miss`] and
-    /// [`record_named`] factor the two sibling rules into. `collections` reads the
+    /// record carries its id — the same shape [`classify_id_miss`],
+    /// [`record_named`] and [`remove_record`] factor the sibling rules into.
+    /// `collections` reads the
     /// kind's collection out of the store, because the candidate is drawn from the
     /// store itself between the checks.
     fn mint_unused_id<T>(
@@ -1665,6 +1669,45 @@ fn classify_id_miss<T>(
     } else {
         IdMiss::Absent
     }
+}
+
+/// Take the record `id` names out of one of this store's (appId,
+/// environmentName)-keyed collections, and forget every client token of that
+/// kind which named it, reporting the record removed — or `None`, having changed
+/// nothing, when that app environment holds no record of the kind carrying the
+/// id.
+///
+/// The one place the removal rule lives: every resource of this service that is
+/// addressed by (appId, environmentName, id) is removed the same way — out of
+/// its environment's collection, the collection's entry dropped once that
+/// environment holds no record of the kind any more, and the kind's
+/// [`ClientTokens`] released for the removed id so a token map cannot outlive
+/// the records its entries name. So the per-kind methods above
+/// ([`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::remove_component`] and
+/// its counterparts) differ only in which collection the record is taken out of,
+/// which token map is released and where the record carries its id — the same
+/// shape [`classify_id_miss`], [`record_named`] and
+/// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::mint_unused_id`] factor
+/// the store's sibling per-kind rules into. `collections` and `tokens` are
+/// borrowed rather than read off the store, because the two live in different
+/// fields of it and this routine writes both.
+fn remove_record<T>(
+    collections: &mut HashMap<EnvironmentKey, Vec<T>>,
+    tokens: &mut ClientTokens,
+    app_id: &str,
+    environment_name: &str,
+    id: &str,
+    record_id: impl Fn(&T) -> &str,
+) -> Option<T> {
+    let key = (app_id.to_string(), environment_name.to_string());
+    let records = collections.get_mut(&key)?;
+    let index = records.iter().position(|record| record_id(record) == id)?;
+    let removed = records.remove(index);
+    if records.is_empty() {
+        collections.remove(&key);
+    }
+    tokens.release(&key, id);
+    Some(removed)
 }
 
 /// The record called `name` among those one app environment holds, if there is
@@ -1884,19 +1927,99 @@ pub fn invalid_entity_name(name: &str) -> Option<InvalidParameterException> {
 /// The walk is level by level through an explicit queue rather than by recursion — the
 /// way [`reserved_name_in_children`] walks a component's `children` tree, and for the
 /// same reason: the tree's depth is whatever the request nested, so no payload can drive
-/// this walk into the call stack.
+/// this walk into the call stack. The COPY is built the same way, one level at a time
+/// through [`theme_values_level`]: cloning a whole `ThemeValues` would descend the tree
+/// through the derived `Clone` of a type that nests itself, which is the descent this
+/// walk exists to avoid.
 fn reported_theme_values(values: &[ThemeValues]) -> Vec<ThemeValues> {
-    let mut reported = values.to_vec();
-    let mut pending: VecDeque<&mut Vec<ThemeValues>> = VecDeque::new();
-    pending.push_back(&mut reported);
-    while let Some(level) = pending.pop_front() {
-        for entry in level {
-            if let Some(value) = entry.value.as_mut() {
-                pending.push_back(value.children.get_or_insert_with(Vec::new));
-            }
+    let mut reported = theme_values_level(values);
+    let mut pending: VecDeque<(&[ThemeValues], &mut Vec<ThemeValues>)> = VecDeque::new();
+    pending.push_back((values, &mut reported));
+    while let Some((stored, copied)) = pending.pop_front() {
+        for (entry, copy) in stored.iter().zip(copied.iter_mut()) {
+            // A copy carries a `value` exactly when the stored entry does, so the
+            // children of the two levels line up entry for entry.
+            let (Some(children), Some(value)) = (
+                entry
+                    .value
+                    .as_ref()
+                    .and_then(|value| value.children.as_deref()),
+                copy.value.as_mut(),
+            ) else {
+                continue;
+            };
+            let under = value.children.get_or_insert_with(Vec::new);
+            *under = theme_values_level(children);
+            pending.push_back((children, under));
         }
     }
     reported
+}
+
+/// ONE level of a `ThemeValues` list, copied without the levels under it: each value
+/// carries the empty `children` list, which [`reported_theme_values`] then fills with the
+/// level below — so a copy of a theme tree does not descend its `children` axis, however
+/// deeply the request that stored it nested.
+fn theme_values_level(values: &[ThemeValues]) -> Vec<ThemeValues> {
+    values
+        .iter()
+        .map(|entry| ThemeValues {
+            key: entry.key.clone(),
+            value: entry.value.as_ref().map(|value| ThemeValue {
+                value: value.value.clone(),
+                children: Some(Vec::new()),
+            }),
+        })
+        .collect()
+}
+
+/// A component's `children` tree, copied level by level: every child of every depth as it
+/// is stored, nested `children` and all.
+///
+/// The copy is made the way [`reported_theme_values`] copies a theme's values, and for the
+/// reason [`reserved_name_in_children`] states: `ComponentChild` nests itself to whatever
+/// depth the request that stored the tree carried, so copying a child through the derived
+/// `Clone` of that type would descend the `children` axis one call frame per level. One
+/// level is copied at a time through [`component_children_level`] instead, and the queue
+/// below fills each copied level with the one under it. The members a child carries
+/// BESIDE its own children — its properties and its events — are copied as they stand:
+/// what bounds their nesting is the codec that read the request, which refuses a body
+/// nested past its own limit.
+fn copied_component_children(children: &[ComponentChild]) -> Vec<ComponentChild> {
+    let mut copied = component_children_level(children);
+    let mut pending: VecDeque<(&[ComponentChild], &mut Vec<ComponentChild>)> = VecDeque::new();
+    pending.push_back((children, &mut copied));
+    while let Some((stored, level)) = pending.pop_front() {
+        for (child, copy) in stored.iter().zip(level.iter_mut()) {
+            // A copy carries a `children` list exactly when the stored child does, so the
+            // two levels line up child for child.
+            let (Some(nested), Some(under)) = (child.children.as_deref(), copy.children.as_mut())
+            else {
+                continue;
+            };
+            *under = component_children_level(nested);
+            pending.push_back((nested, under));
+        }
+    }
+    copied
+}
+
+/// ONE level of a `children` list, copied without the levels under it: a child that nests
+/// a list carries the empty one, which [`copied_component_children`] then fills with the
+/// level below, and a child that nests none keeps the absence it is stored with — the
+/// distinction `Component$children` reports.
+fn component_children_level(children: &[ComponentChild]) -> Vec<ComponentChild> {
+    children
+        .iter()
+        .map(|child| ComponentChild {
+            component_type: child.component_type.clone(),
+            name: child.name.clone(),
+            properties: child.properties.clone(),
+            children: child.children.as_ref().map(|_| Vec::new()),
+            events: child.events.clone(),
+            source_id: child.source_id.clone(),
+        })
+        .collect()
 }
 
 /// Which collection of an app environment a page of records was served over.

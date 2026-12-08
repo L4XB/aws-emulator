@@ -131,6 +131,10 @@ impl RegisteredConnectionTypeEntry {
             // connector the SERVICE ships is categorised by the catalog instead, which
             // records what kind of source each of them reaches.
             categories: vec![self.integration_type.clone()],
+            // This service documents the connectors it ships; an account's own connector is
+            // documented wherever that account documents it, so the catalog names no section
+            // of this service's documentation for it.
+            documentation_url: None,
         }
     }
 

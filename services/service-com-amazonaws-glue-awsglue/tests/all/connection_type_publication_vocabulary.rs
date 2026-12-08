@@ -5,12 +5,13 @@
 //!
 //! The rule under test: a connection type's publication is the catalog's own data about that
 //! type, in the form the catalog publishes it — `Vendor` is the vendor id of the connector,
-//! which for every connector the service itself ships is the connection type's own name, and
-//! each entry of `Categories` ("categories help users filter and find appropriate connection
-//! types based on their use cases", `ConnectionTypeBrief$Categories`) is one TOKEN of the
-//! catalog's filtering vocabulary rather than a rendered label, so it is one word of
-//! upper-case text. A listing of the types and a read of ONE type publish the same values,
-//! because both are composed from that one catalog record.
+//! which is the connection type's own token where the vendor of the source publishes that
+//! connector and the service's own id where the service maintains it, and each entry of
+//! `Categories` ("categories help users filter and find appropriate connection types based on
+//! their use cases", `ConnectionTypeBrief$Categories`) is one TOKEN of the catalog's filtering
+//! vocabulary rather than a rendered label, so it is one word of upper-case text. A listing of
+//! the types and a read of ONE type publish the same values, because both are composed from
+//! that one catalog record.
 //!
 //! The suites are tables whose rows differ along what the rule generalises over: the family a
 //! type is reached by (a SaaS source read over the vendor's REST API, a relational engine
@@ -40,6 +41,26 @@ struct Row {
     connection_type: &'static str,
     /// The one category token both reads must publish for it.
     category: &'static str,
+}
+
+/// The category token of a source read through its own vendor's API, which is what says the
+/// connector reaching it is one that vendor publishes.
+const CATEGORY_SAAS: &str = "SAAS";
+
+/// The vendor id the catalog publishes for a connector the SERVICE maintains, as against one
+/// the vendor of the source publishes.
+const CONNECTOR_VENDOR_SELF: &str = "AWS";
+
+/// The vendor id the catalog publishes for `connection_type`, which `categories` is what
+/// decides: a source read through its own vendor's API is reached by a connector that vendor
+/// publishes, so the id is the type's own token; every other source is reached by a connector
+/// the service maintains, published under the service's own id.
+fn published_vendor(connection_type: &str, categories: &[String]) -> String {
+    if categories.iter().any(|category| category == CATEGORY_SAAS) {
+        connection_type.to_string()
+    } else {
+        CONNECTOR_VENDOR_SELF.to_string()
+    }
 }
 
 /// One row per family the catalog reaches a source by, each a type of that family: the two
@@ -187,10 +208,14 @@ async fn a_types_vendor_and_categories_are_published_in_the_catalogs_own_vocabul
             });
         for (surface, body) in [("the listing", brief), ("the read", &read)] {
             assert_eq!(
-                body.get("Vendor").and_then(Value::as_str),
-                Some(row.connection_type),
-                "case {case}: {surface} publishes the vendor id of the connector, which for a \
-                 connector the service ships is the type's own name, got {body}"
+                body.get("Vendor").and_then(Value::as_str).map(str::to_string),
+                Some(published_vendor(
+                    row.connection_type,
+                    &[row.category.to_string()]
+                )),
+                "case {case}: {surface} publishes the vendor id of the connector, which is the \
+                 type's own token where its vendor publishes the connector and the service's \
+                 own id where the service maintains it, got {body}"
             );
             assert_eq!(
                 string_list(body, "Categories"),
@@ -202,9 +227,9 @@ async fn a_types_vendor_and_categories_are_published_in_the_catalogs_own_vocabul
     }
 }
 
-/// And the vocabulary holds for EVERY type the service serves: each brief publishes a vendor
-/// id equal to the type's own name and at least one category, every category is a token, and
-/// a read of that type publishes the same two values.
+/// And the vocabulary holds for EVERY type the service serves: each brief publishes the vendor
+/// id its categories say the connector is published under and at least one category, every
+/// category is a token, and a read of that type publishes the same two values.
 #[tokio::test]
 async fn every_listed_type_publishes_token_categories_and_its_connectors_vendor_id() {
     let router = emulator();
@@ -216,12 +241,12 @@ async fn every_listed_type_publishes_token_categories_and_its_connectors_vendor_
     for brief in &briefs {
         let connection_type = brief["ConnectionType"].as_str().unwrap_or_default();
         let case = connection_type;
+        let categories = string_list(brief, "Categories");
         assert_eq!(
-            brief.get("Vendor").and_then(Value::as_str),
-            Some(connection_type),
+            brief.get("Vendor").and_then(Value::as_str).map(str::to_string),
+            Some(published_vendor(connection_type, &categories)),
             "case {case}: a brief publishes the vendor id of its connector, got {brief}"
         );
-        let categories = string_list(brief, "Categories");
         assert!(
             !categories.is_empty(),
             "case {case}: a brief publishes the categories the type belongs to, got {brief}"

@@ -87,10 +87,23 @@ here is a stub, because the value is written by its own generated type.
   an account registered additionally answers the authentication the connector declared,
   which is the declaration the credential descriptors are composed from.
 - **Where they are filled**: the catalog's display-name table
-  (`crate::state::connection_type_display_name`) for the name, the connection type's own name
-  for the vendor id, the family's own category tokens for the categories,
-  `crate::state::connection_type_logo_url` for the logo, and the stored registration for the
-  declaration.
+  (`crate::state::connection_type_display_name`) for the name,
+  `crate::state::ConnectionFamily::vendor` for the vendor id, the family's own category tokens
+  for the categories, `crate::state::connection_type_logo_url` for the logo, and the stored
+  registration for the declaration.
+
+## Where the service's documentation describes a connection type
+
+`ConnectionTypeBrief$DocumentationUrl`
+
+- **What AWS does**: a listing of the connection types answers, for a type whose connector the
+  service maintains and therefore documents itself, the section of its own
+  connection-properties documentation that describes what a connection of the type is
+  configured with; for a connector the source's own vendor publishes and documents it answers
+  none. The snapshot binds no such member.
+- **Where it is filled**: `crate::state::connection_type_documentation_url`, from the type's own
+  name, for the types `crate::state::ConnectionFamily::vendor_published` reports the service's
+  own vendor id for.
 
 ## The catalog, database and resource identity the catalog answers with
 

@@ -15,6 +15,13 @@
 //! a type's VARIANTS are published neither by the model (the `ConnectionType` enum documents
 //! no value) nor by a registration, so none is reported rather than invented per type.
 //!
+//! A brief carries one member BEYOND the modelled ones: where this service's own documentation
+//! describes what a connection of the type is configured with, which the catalog publishes for
+//! the connectors the service maintains and documents itself
+//! ([`crate::state::connection_type_documentation_url`]) and for no other. It is declared from
+//! this crate's overlay model, like the capability flags beside it
+//! (`smithy-model/LOCAL-ADDITIONS.md`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -126,6 +133,9 @@ impl Listed<'_> {
             vendor: summary.vendor,
             categories: Some(summary.categories),
             logo_url: Some(logo_url),
+            // Where this service's own documentation describes the configuration of the type,
+            // which the catalog publishes for a connector it maintains and documents itself.
+            documentation_url: summary.documentation_url,
             // See the module header: nothing the service records states the variants of a
             // connection type.
             connection_type_variants: None,

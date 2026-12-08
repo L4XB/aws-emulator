@@ -42,7 +42,8 @@ use crate::wire::{emulator, ok, string_list};
 struct CatalogRow {
     /// The type asked about.
     connection_type: &'static str,
-    /// The data source the description must name.
+    /// The product the description must name: the data source the catalog records for the
+    /// type, as the catalog names it.
     source: &'static str,
     /// The authentication types the catalog records, in the order they are reported.
     authentication_types: &'static [&'static str],
@@ -110,7 +111,9 @@ const CATALOG_ROWS: &[CatalogRow] = &[
     },
     CatalogRow {
         connection_type: "NETWORK",
-        source: "the resources of a VPC",
+        // A VPC path reaches no product at all, so the catalog's own entry for it names the
+        // type as it is displayed and nothing else.
+        source: "Network",
         authentication_types: &[],
     },
     CatalogRow {

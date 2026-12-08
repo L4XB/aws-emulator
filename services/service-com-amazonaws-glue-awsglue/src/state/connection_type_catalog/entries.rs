@@ -31,6 +31,9 @@ use super::*;
 
 /// A connector reached with the OAuth2 authorization server the vendor runs.
 const OAUTH2_ONLY: &[&str] = &[AUTHENTICATION_TYPE_OAUTH2];
+/// A connector reached either through the vendor's OAuth2 authorization server or with a
+/// vendor API token, whichever the caller holds.
+const OAUTH2_OR_API_TOKEN: &[&str] = &[AUTHENTICATION_TYPE_OAUTH2, AUTHENTICATION_TYPE_CUSTOM];
 /// A connector reached either with an account's own credentials or through the vendor's
 /// OAuth2 authorization server.
 const BASIC_OR_OAUTH2: &[&str] = &[AUTHENTICATION_TYPE_BASIC, AUTHENTICATION_TYPE_OAUTH2];
@@ -241,7 +244,12 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         ConnectionFamily::RestSource,
         BASIC_ONLY,
     ),
-    entry("ASANA", "Asana", ConnectionFamily::RestSource, OAUTH2_ONLY),
+    entry(
+        "ASANA",
+        "Asana",
+        ConnectionFamily::RestSource,
+        OAUTH2_OR_API_TOKEN,
+    ),
     entry("STRIPE", "Stripe", ConnectionFamily::RestSource, BASIC_ONLY),
     entry(
         "SMARTSHEET",
@@ -393,7 +401,7 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         "AZURECOSMOS",
         "Azure Cosmos DB",
         ConnectionFamily::DocumentStore,
-        BASIC_ONLY,
+        API_TOKEN,
     ),
     entry(
         "AZURESQL",

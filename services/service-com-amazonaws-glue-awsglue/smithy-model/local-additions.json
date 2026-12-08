@@ -179,6 +179,27 @@
       "type": "string",
       "traits": { "smithy.api#length": { "min": 1, "max": 128 } }
     },
+    "com.amazonaws.glue#ConnectionTypeBrief": {
+      "type": "structure",
+      "members": {
+        "ConnectionType": { "target": "com.amazonaws.glue#NameString" },
+        "DisplayName": { "target": "com.amazonaws.glue#DisplayName" },
+        "Vendor": { "target": "com.amazonaws.glue#Vendor" },
+        "Description": { "target": "com.amazonaws.glue#Description" },
+        "Categories": { "target": "com.amazonaws.glue#ListOfString" },
+        "Capabilities": { "target": "com.amazonaws.glue#Capabilities" },
+        "LogoUrl": { "target": "com.amazonaws.glue#UrlString" },
+        "ConnectionTypeVariants": {
+          "target": "com.amazonaws.glue#ConnectionTypeVariantList"
+        },
+        "DocumentationUrl": { "target": "com.amazonaws.glue#UrlString" }
+      }
+    },
+    "com.amazonaws.glue#ConnectionTypeVariantList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.glue#ConnectionTypeVariant" }
+    },
+    "com.amazonaws.glue#ConnectionTypeVariant": { "type": "structure", "members": {} },
     "com.amazonaws.glue#UrlString": { "type": "string" },
     "com.amazonaws.glue#AuthConfiguration": {
       "type": "structure",

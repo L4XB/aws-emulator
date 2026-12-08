@@ -25,7 +25,10 @@ pub struct ListConnectionTypesOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#ConnectionTypeBrief")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#ConnectionTypeBrief",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionTypeBrief {
     pub connection_type: Option<String>,
@@ -36,6 +39,12 @@ pub struct ConnectionTypeBrief {
     pub capabilities: Option<Capabilities>,
     pub logo_url: Option<String>,
     pub connection_type_variants: Option<Vec<ConnectionTypeVariant>>,
+    /// Declared from this crate's overlay model (`smithy-model/local-additions.json`), like
+    /// the capability flags of [`Capabilities`]: the catalog publishes where its own
+    /// documentation describes the configuration of a connection type it maintains the
+    /// connector of, and the snapshot binds no such member. Filled by
+    /// `crate::state::connection_type_documentation_url`.
+    pub documentation_url: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#ConnectionTypeVariant")]

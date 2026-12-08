@@ -296,6 +296,10 @@ pub struct ConnectionTypeSummary {
     pub vendor: Option<String>,
     /// The categories the type belongs to, as the catalog's own category tokens.
     pub categories: Vec<String>,
+    /// Where the service's own documentation describes what a connection of this type is
+    /// configured with, or `None` for a connector the service neither maintains nor
+    /// documents — one the source's own vendor publishes, or one an account registered.
+    pub documentation_url: Option<String>,
 }
 
 /// Everything the service knows about `connection_type`, or `None` when it serves no such
@@ -356,31 +360,42 @@ impl ConnectionTypeEntry {
     /// connection of it connects to, and what it supports — the summary a LISTING reports
     /// and a read of this one type is composed from.
     ///
-    /// The DISPLAY NAME is the product as its vendor writes it, which the catalog records per
-    /// type ([`connection_type_display_name`]). The VENDOR is the vendor id of the connector
-    /// rather than prose naming an organisation, and for a connector the service itself ships
-    /// that id is the connection type's own name — the one the connector is published and
-    /// addressed under — so it is read off the type rather than recorded a second time.
+    /// The DISPLAY NAME is the product as the catalog publishes it, which it records per type
+    /// ([`connection_type_display_name`]). The VENDOR is the vendor id of the connector rather
+    /// than prose naming an organisation, and which id that is follows from who publishes the
+    /// connector ([`ConnectionFamily::vendor`]). The DOCUMENTATION ADDRESS is published for a
+    /// type the service maintains the connector of, which is a type its own documentation
+    /// describes the configuration of ([`connection_type_documentation_url`]).
     pub fn summary(&self) -> ConnectionTypeSummary {
         ConnectionTypeSummary {
             connection_type: self.connection_type.to_string(),
             description: Some(self.published_description()),
             capabilities: self.capabilities(),
             display_name: Some(connection_type_display_name(self.connection_type).to_string()),
-            vendor: Some(self.connection_type.to_string()),
+            vendor: Some(self.family.vendor(self.connection_type)),
             categories: self.family.categories(),
+            documentation_url: (!self.family.vendor_published())
+                .then(|| connection_type_documentation_url(self.connection_type)),
         }
     }
 
-    /// What the catalog publishes about the product a connection of this type reaches: the
-    /// published text recorded for the type ([`connection_type_description`]), and otherwise
-    /// what the catalog does state about it — the product its entry names, reached the way
-    /// its family reaches a source.
+    /// What the catalog publishes about the product a connection of this type reaches.
+    ///
+    /// A type the service MAINTAINS the connector of is described by the catalog's own entry
+    /// line over the name it is displayed under ([`catalog_entry_description`]), which is what
+    /// the catalog states about such a type. A connector the source's own VENDOR publishes is
+    /// described by that vendor's published account of the product, which the catalog records
+    /// per type ([`connection_type_description`]) and, for a type whose text it does not hold,
+    /// falls back to what the catalog does state about it — the product its entry names,
+    /// reached the way its family reaches a source.
     fn published_description(&self) -> String {
-        connection_type_description(self.connection_type).map_or_else(
-            || self.family.describe(self.source),
-            ToString::to_string,
-        )
+        if let Some(published) = connection_type_description(self.connection_type) {
+            return published.to_string();
+        }
+        if self.family.vendor_published() {
+            return self.family.describe(self.source);
+        }
+        catalog_entry_description(connection_type_display_name(self.connection_type))
     }
 }
 
@@ -814,6 +829,33 @@ impl ConnectionFamily {
             }
         };
         vec![category.to_string()]
+    }
+
+    /// Whether a connector of this family is published by the VENDOR of the source it reaches,
+    /// as against being one this service maintains itself.
+    ///
+    /// A source read through the vendor's OWN API is reached by a connector that vendor
+    /// publishes and documents: the catalog publishes it under that vendor's id and names no
+    /// section of this service's own documentation for it. Every other way of reaching a source
+    /// is a connector this service ships, maintains and documents, whatever product sits at the
+    /// other end — so the catalog publishes those under this service's own vendor id
+    /// ([`CONNECTOR_VENDOR_SELF`]).
+    pub fn vendor_published(self) -> bool {
+        matches!(self, Self::RestSource)
+    }
+
+    /// The vendor id the catalog publishes for a connector of this family reaching
+    /// `connection_type`'s source ("the name of the vendor or provider that created or
+    /// maintains this connection type", `ConnectionTypeBrief$Vendor`): the connection type's own
+    /// token where that vendor publishes the connector, because that token is the id the
+    /// connector is published under, and this service's own id where it maintains the connector
+    /// itself ([`vendor_published`](Self::vendor_published)).
+    pub fn vendor(self, connection_type: &str) -> String {
+        if self.vendor_published() {
+            connection_type.to_string()
+        } else {
+            CONNECTOR_VENDOR_SELF.to_string()
+        }
     }
 }
 

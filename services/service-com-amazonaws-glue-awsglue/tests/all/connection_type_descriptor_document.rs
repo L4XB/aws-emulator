@@ -93,6 +93,24 @@ const PUBLISHED_CAPABILITY_FLAGS: [&str; 3] = [
 /// The asset every type the catalog publishes no logo of its own for resolves to.
 const DEFAULT_LOGO_ASSET: &str = "DEFAULTLOGO.svg";
 
+/// The category token of a source read through its own vendor's API, which is what says the
+/// connector reaching it is one that vendor publishes.
+const CATEGORY_SAAS: &str = "SAAS";
+
+/// The vendor id the catalog publishes for a connector the SERVICE maintains.
+const CONNECTOR_VENDOR_SELF: &str = "AWS";
+
+/// The vendor id the catalog publishes for the type of `row`: the connection type's own token
+/// where the connector is published by the vendor of the source it reaches (a SaaS source), and
+/// the service's own id where the service maintains the connector itself.
+fn published_vendor(row: &Row) -> &'static str {
+    if row.category == CATEGORY_SAAS {
+        row.connection_type
+    } else {
+        CONNECTOR_VENDOR_SELF
+    }
+}
+
 /// One row per kind of connection type the service ships: the families it is reached by and
 /// the credentials it takes, spanning the types the recorded call asked about and types it
 /// did not.
@@ -479,9 +497,10 @@ async fn a_connection_types_publication_is_reported_by_both_reads() {
         );
         assert_eq!(
             read.get("Vendor").and_then(Value::as_str),
-            Some(row.connection_type),
-            "case {case}: the read must publish the vendor id of the connector, which for a \
-             connector the service ships is the type's own name, got {read}"
+            Some(published_vendor(row)),
+            "case {case}: the read must publish the vendor id of the connector, which is the \
+             type's own token where its vendor publishes the connector and the service's own id \
+             where the service maintains it, got {read}"
         );
         assert_eq!(
             string_list(&read, "Categories"),

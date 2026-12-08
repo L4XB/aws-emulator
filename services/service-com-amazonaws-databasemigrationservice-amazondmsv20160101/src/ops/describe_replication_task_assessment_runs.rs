@@ -3,8 +3,9 @@
 //! @op DescribeReplicationTaskAssessmentRuns
 //! IMPLEMENTED: reports the premigration assessment runs `StartReplicationTaskAssessmentRun`
 //! persisted in [`crate::state`], narrowed by the filter names this report publishes and
-//! paged the way every DMS report pages. The notes below are the scaffold's, kept for the
-//! next reader.
+//! paged the way every DMS report pages. A filter that selects nothing raises the one error
+//! this report models, in the sentence of the collection the filter's values address. The
+//! notes below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -166,26 +167,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::advance_task_runs(&*self.engine, ctx.callback(), now).await;
         let store = state.lock();
 
-        // A filter value that names a replication task the account does not hold names no
-        // assessment run either, and the absent TASK is what the caller has to be told
-        // about: that is the one error this report models.
+        // A `replication-task-arn` filter's values select replication TASKS, which the
+        // runs are then narrowed by, so a filter that selects no task at all is answered
+        // about the tasks it failed to select rather than about the runs it would have
+        // narrowed: the collection the values address is what the caller is told nothing
+        // was found in.
         for filter in &filters {
             if filter.name != TASK_ARN_FILTER {
                 continue;
             }
-            if let Some(absent) = filter
+            if !filter
                 .values
                 .iter()
-                .find(|arn| !store.replication_tasks.contains_key(arn.as_str()))
+                .any(|arn| store.replication_tasks.contains_key(arn.as_str()))
             {
-                return Err(
-                    DescribeReplicationTaskAssessmentRunsErrorModeled::ResourceNotFoundFault(
-                        ResourceNotFoundFault {
-                            message: Some(crate::state::replication_task_not_found_message(absent)),
-                        },
-                    )
-                    .into(),
-                );
+                return Err(not_found(NO_TASK_MATCH_MESSAGE));
             }
         }
 
@@ -194,6 +190,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .filter(|record| matches_filters(&store, record, &filters))
             .collect();
+
+        // A FILTERED report that narrows to nothing is a premigration assessment run DMS
+        // could not find, not an empty answer: it raises the one error this operation
+        // models rather than serializing an empty list, so a client probing for a run by
+        // filter sees the error path it branches on. An UNFILTERED report answers with
+        // what the account holds, which may legitimately be nothing.
+        if !filters.is_empty() && matching.is_empty() {
+            return Err(not_found(NO_RUN_MATCH_MESSAGE));
+        }
 
         let (page, marker) =
             crate::state::paginate(&matching, input.marker.as_ref(), size, |record| {
@@ -211,6 +216,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             marker,
         })
     }
+}
+
+/// What DMS says when the `Filters` a request carried select no premigration assessment
+/// run.
+///
+/// WHOLLY fixed text for this error class: nothing of the request or of the account
+/// appears in it — not the filter names, not their values and not a count — so a caller
+/// matching this refusal matches a literal string.
+const NO_RUN_MATCH_MESSAGE: &str = "No assessment runs found matching provided filters";
+
+/// What DMS says when a [`TASK_ARN_FILTER`] filter selects no replication task of the
+/// account, which is a verdict about the TASKS the values addressed and not about the
+/// runs. Wholly fixed text too, trailing period included.
+const NO_TASK_MATCH_MESSAGE: &str = "No replication tasks found using provided filter.";
+
+/// The one error this report models, raised for every collection a filter selects nothing
+/// in.
+fn not_found(message: &str) -> DescribeReplicationTaskAssessmentRunsError {
+    DescribeReplicationTaskAssessmentRunsErrorModeled::ResourceNotFoundFault(
+        ResourceNotFoundFault {
+            message: Some(message.to_string()),
+        },
+    )
+    .into()
 }
 
 /// The filter names the `Filters` member doc publishes: "Valid filter names:

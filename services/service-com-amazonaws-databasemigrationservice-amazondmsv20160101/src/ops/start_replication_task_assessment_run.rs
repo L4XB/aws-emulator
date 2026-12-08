@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartReplicationTaskAssessmentRun
-//! IMPLEMENTED: resolves the result location against Amazon S3, the result encryption key
-//! against KMS and the service access role against IAM, then mints a premigration
+//! IMPLEMENTED: resolves the service access role against IAM, then the result location
+//! against Amazon S3 and the result encryption key against KMS, then mints a premigration
 //! assessment run for the replication task the request names and persists it in
 //! [`crate::state`], so `DescribeReplicationTaskAssessmentRuns` reads the same record. The
 //! notes below are the scaffold's, kept for the next reader.
@@ -237,6 +237,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx);
+
+        // The run acts AS the service access role the request names — "the role must allow
+        // the iam:PassRole action" (`ServiceAccessRoleArn` doc) — so the role is resolved
+        // against the account's IAM records FIRST: it is the identity every other resource
+        // this request points DMS at would be reached as, so a role DMS cannot assume is
+        // the verdict, and the result location is never judged on behalf of an identity
+        // DMS could not take on.
+        if ::service_common::iam_role::role_is_unassumable(
+            ctx,
+            &region,
+            &input.service_access_role_arn,
+            crate::state::DMS_SERVICE_PRINCIPAL,
+        )
+        .await
+        {
+            return Err(
+                StartReplicationTaskAssessmentRunErrorModeled::AccessDeniedFault(
+                    AccessDeniedFault {
+                        message: Some(assume_role_denied_message(
+                            &input.service_access_role_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let encrypts_with_kms = input
             .result_encryption_mode
             .as_deref()
@@ -250,13 +277,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The run has to be able to STORE its results where the request points it, so the
         // result location is resolved — against Amazon S3, which holds the bucket, and
-        // against KMS, which holds the key the results would be encrypted under — before
-        // anything else about the request is judged. A location that cannot take the
-        // write is refused with the modelled `S3AccessDeniedFault` and nothing is
-        // persisted: the write of the results is what fails, whichever half of the
-        // location the owning service answered for. An emulator with no Amazon S3 or no
-        // KMS to ask, and an answer that could not be read, ground no refusal: each
-        // reading is silent unless the owning service ANSWERED.
+        // against KMS, which holds the key the results would be encrypted under — once the
+        // role the write would be made as is one DMS can take on. The two halves fail
+        // DIFFERENTLY: a bucket Amazon S3 holds nothing under is the object store's absent
+        // resource, while a key the results cannot be encrypted with denies the write
+        // itself. Nothing is persisted either way. An emulator with no Amazon S3 or no KMS
+        // to ask, and an answer that could not be read, ground no refusal: each reading is
+        // silent unless the owning service ANSWERED.
         if ::service_common::s3_client::bucket_is_absent(
             ctx,
             &region,
@@ -264,10 +291,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await
         {
-            return Err(result_location_denied(
-                &input.service_access_role_arn,
-                &input.result_location_bucket,
-            ));
+            return Err(bucket_not_found(&input.result_location_bucket));
         }
         if let Some(key_arn) = &encryption_key {
             if ::service_common::kms_key::key_is_absent(ctx, &region, key_arn).await {
@@ -291,30 +315,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (key_arn, false) => key_arn,
         };
 
-        // The run acts AS the service access role the request names — "the role must allow
-        // the iam:PassRole action" (`ServiceAccessRoleArn` doc) — so the role is resolved
-        // against the account's IAM records before the run is persisted, the same reading
-        // every DMS member that names a role DMS acts as goes through.
-        if ::service_common::iam_role::role_is_unassumable(
-            ctx,
-            &region,
-            &input.service_access_role_arn,
-            crate::state::DMS_SERVICE_PRINCIPAL,
-        )
-        .await
-        {
-            return Err(
-                StartReplicationTaskAssessmentRunErrorModeled::AccessDeniedFault(
-                    AccessDeniedFault {
-                        message: Some(crate::state::role_not_configured_message(
-                            &input.service_access_role_arn,
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
-
         let now = ::std::time::SystemTime::now();
         // The task's own run is owed whatever the clock has made due before its status is
         // read, so a task whose full load has finished reads `stopped` here — a status an
@@ -324,9 +324,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(now);
 
         let Some(task) = store.replication_tasks.get(&input.replication_task_arn) else {
-            return Err(not_found(
-                crate::state::replication_task_not_found_message(&input.replication_task_arn),
-            ));
+            return Err(not_found(task_not_found_message(
+                &input.replication_task_arn,
+            )));
         };
         // The assessment happens BESIDE the migration: a task that is on a run, or one
         // that has not finished being created, cannot be assessed.
@@ -442,9 +442,26 @@ fn store_unavailable() -> StartReplicationTaskAssessmentRunError {
     invalid_state("the dms emulator is mounted on an engine that holds no state for it".to_string())
 }
 
+/// The error this operation models for a `ResultLocationBucket` Amazon S3 holds nothing
+/// under: "a specified Amazon S3 bucket, bucket folder, or other object can't be found"
+/// is what `S3ResourceNotFoundFault` is modelled for, and an absent bucket is that, not
+/// an insufficient privilege on a bucket that exists.
+///
+/// Fixed text — "Bucket '" and "' not found" — around the one variable part, the bucket
+/// name echoed from the request. The sentence names no role: whose write it was is
+/// irrelevant to a bucket that is not there.
+fn bucket_not_found(bucket: &str) -> StartReplicationTaskAssessmentRunError {
+    StartReplicationTaskAssessmentRunErrorModeled::S3ResourceNotFoundFault(
+        S3ResourceNotFoundFault {
+            message: Some(crate::state::result_bucket_not_found_message(bucket)),
+        },
+    )
+    .into()
+}
+
 /// The error this operation models for a result location the run's results cannot be
-/// written to — the bucket Amazon S3 does not hold, and the encryption key KMS does not
-/// hold, which are the same failure to a caller: the write of the results is refused.
+/// written to: the encryption key KMS does not hold, without which the write of the
+/// results is refused.
 ///
 /// What the RECORDED refusal establishes: an assessment run whose `ResultKmsKeyArn` names
 /// a key the account does not hold is answered `S3AccessDeniedFault`, not one of the KMS
@@ -461,6 +478,31 @@ fn result_location_denied(
         )),
     })
     .into()
+}
+
+/// What DMS answers a `ReplicationTaskArn` that is written as an ARN of this service but
+/// names no replication task of the account.
+///
+/// The premigration-assessment path words this verdict in its OWN sentence: fixed text
+/// "Replication Task with ARN " and " could not be found." — the terminating period
+/// included — around the ARN the request carried, exactly as carried. Each DMS operation
+/// addressed by a replication-task ARN words this verdict its own way (`StartReplicationTask`
+/// and [`crate::state::replication_task_not_found_message`] are the other two), and a
+/// client matching this operation's text has to read this operation's words.
+fn task_not_found_message(arn: &str) -> String {
+    format!("Replication Task with ARN {arn} could not be found.")
+}
+
+/// What DMS answers a `ServiceAccessRoleArn` it cannot assume: the role the run would be
+/// made as is not one DMS can take on.
+///
+/// Fixed text — "DMS was not able to assume role '" and "'." — around the one variable
+/// part, the role ARN echoed from the request's `ServiceAccessRoleArn`. This is the
+/// `AccessDeniedFault` verdict about the IDENTITY, which is a different verdict from
+/// [`crate::state::result_location_inaccessible_message`]: that one is about what an
+/// assumable role may do to the result location.
+fn assume_role_denied_message(role_arn: &str) -> String {
+    format!("DMS was not able to assume role '{role_arn}'.")
 }
 
 /// The error this operation models for an ARN that names nothing.

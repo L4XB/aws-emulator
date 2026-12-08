@@ -239,6 +239,17 @@ pub fn assessment_run_name_in_use_message(name: &str, task_arn: &str) -> String 
     format!("Assessment run {name} already exists for replication task {task_arn}")
 }
 
+/// What DMS answers a `ResultLocationBucket` Amazon S3 holds nothing under.
+///
+/// Fixed text — "Bucket '" and "' not found" — around the one variable part, the bucket
+/// name taken from the request's `ResultLocationBucket`. This is the ABSENT-bucket
+/// verdict, which is a different verdict from
+/// [`result_location_inaccessible_message`]: that one is about a write the location
+/// would not take, this one about a location that is not there, so it names no role.
+pub fn result_bucket_not_found_message(bucket: &str) -> String {
+    format!("Bucket '{bucket}' not found")
+}
+
 /// What DMS answers when the results of an assessment run cannot be written to the result
 /// location the request points it at.
 ///
@@ -246,9 +257,10 @@ pub fn assessment_run_name_in_use_message(name: &str, task_arn: &str) -> String 
 /// role, so the sentence opens with that role, quoted, and names the object-store action it
 /// could not perform and the bucket it could not perform it on. Both variable parts come
 /// from the request — the role from `ServiceAccessRoleArn`, the bucket from
-/// `ResultLocationBucket` — and nothing of what made the write fail (an absent bucket, an
-/// absent encryption key) appears beyond that: what the caller is told is which role could
-/// not store results where.
+/// `ResultLocationBucket` — and nothing of what made the write fail (an absent encryption
+/// key) appears beyond that: what the caller is told is which role could not store results
+/// where. A bucket that is not there at all is not this verdict but
+/// [`result_bucket_not_found_message`].
 pub fn result_location_inaccessible_message(role_arn: &str, bucket: &str) -> String {
     format!("Role '{role_arn}' is not authorized to perform PutObject on the bucket '{bucket}'")
 }

@@ -7,11 +7,13 @@
 //! The rule under test: a premigration assessment run is accepted only if the result
 //! location the request points DMS at can take the write of the run's results — the bucket
 //! has to be one Amazon S3 holds, and the key the results would be encrypted under one KMS
-//! holds — and a location that cannot take that write is refused with the modelled
-//! `S3AccessDeniedFault` (HTTP 400), in a sentence naming the service access role the write
-//! would be made as and the bucket it could not be made on, with nothing persisted. A run
-//! that IS accepted is held under its own ARN, answered in its `starting` status, and
-//! arrives at the status it completes in on the clock alone.
+//! holds. The two halves fail DIFFERENTLY: a bucket the object store holds nothing under is
+//! refused with the modelled `S3ResourceNotFoundFault` (HTTP 400) naming that bucket, while
+//! a key the results cannot be encrypted with denies the write itself and is refused with
+//! `S3AccessDeniedFault` (HTTP 400) in a sentence naming the service access role the write
+//! would be made as and the bucket it could not be made on. Nothing is persisted either
+//! way. A run that IS accepted is held under its own ARN, answered in its `starting`
+//! status, and arrives at the status it completes in on the clock alone.
 //!
 //! The rows span what the rule generalises over: WHICH half of the location fails (the
 //! bucket, the encryption key, both), whether the request asks for encryption at all and
@@ -22,6 +24,18 @@
 //! the rows resolve against is created through the owning service's own operations, so a
 //! bucket exists only because S3 answered for it, a key only because KMS did and a role only
 //! because IAM did.
+//!
+//! Two further rules are asserted here, over their own tables:
+//!
+//! * the REPORT resolves each filter against the collection its values address, and a filter
+//!   that selects nothing raises the one error it models in the sentence of that collection —
+//!   the replication-tasks sentence when a `replication-task-arn` filter selects no task of
+//!   the account, the assessment-runs sentence when the filters select no run — while an
+//!   UNFILTERED report answers with what the account holds;
+//! * the START resolves the service access role it would act as BEFORE any resource it would
+//!   reach as that role, so a role DMS cannot assume is an `AccessDeniedFault` naming that
+//!   role whatever else the request gets wrong, and the result location's own refusal and the
+//!   absent task's are only reached by a request whose role DMS can take on.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,8 +50,27 @@ use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 
 use crate::migration_task_slice::{error_code, table_mappings, text, ACCOUNT, REGION};
 
-/// The error code DMS answers a result location that cannot take the run's results with.
+/// The error code DMS answers a result location whose bucket exists but cannot take the
+/// run's results with.
 const S3_ACCESS_DENIED: &str = "S3AccessDeniedFault";
+
+/// The error code DMS answers a `ResultLocationBucket` Amazon S3 holds nothing under with.
+const S3_RESOURCE_NOT_FOUND: &str = "S3ResourceNotFoundFault";
+
+/// The error code DMS answers a filter that selects no record, and an ARN that names no
+/// resource of the account, with.
+const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundFault";
+
+/// The error code DMS answers a service access role it cannot assume with.
+const ACCESS_DENIED: &str = "AccessDeniedFault";
+
+/// What the report says when the `Filters` a request carried select no premigration
+/// assessment run — wholly fixed text for that error class.
+const NO_RUN_MATCH: &str = "No assessment runs found matching provided filters";
+
+/// What the report says when a `replication-task-arn` filter selects no replication task
+/// of the account: a verdict about the TASKS the values addressed, wholly fixed text too.
+const NO_TASK_MATCH: &str = "No replication tasks found using provided filter.";
 
 /// How long a case waits for a clock-owed transition before giving up. Generous: what is
 /// waited for is the CONDITION, so a loaded host takes as long as it needs.
@@ -279,19 +312,41 @@ impl Harness {
     }
 
     /// The assessment runs the account holds for the task `arn` names, oldest first.
+    ///
+    /// A filtered report that narrows to nothing is refused rather than answered with an
+    /// empty list, so a task that holds no run reads as no runs here — the refusal itself
+    /// is asserted on in [`a_filter_that_selects_nothing_is_refused`].
     async fn runs_of_task(&self, case: &str, arn: &str) -> Vec<Value> {
-        let described = self
-            .dms_ok(
-                case,
+        let (status, described) = self
+            .dms(
                 "DescribeReplicationTaskAssessmentRuns",
                 &json!({ "Filters": [{ "Name": "replication-task-arn", "Values": [arn] }] }),
             )
             .await;
+        if status == 400 && error_code(&described) == RESOURCE_NOT_FOUND {
+            return Vec::new();
+        }
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the runs of {arn} to be reported, got {status} {described}"
+        );
         described
             .pointer("/ReplicationTaskAssessmentRuns")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// The replication instance the task `arn` names runs on, as the account reports it.
+    async fn instance_of_task(&self, case: &str, arn: &str) -> String {
+        let described = self
+            .dms_ok(
+                case,
+                "DescribeReplicationTasks",
+                &json!({ "Filters": [{ "Name": "replication-task-arn", "Values": [arn] }] }),
+            )
+            .await;
+        text(&described, "/ReplicationTasks/0/ReplicationInstanceArn")
     }
 
     /// Look again until `condition` holds, or the budget passes.
@@ -499,24 +554,32 @@ async fn the_result_location_decides_whether_an_assessment_run_starts() {
                 row.case
             );
         } else {
+            // Which half of the location failed decides the fault: a bucket the object
+            // store holds nothing under is its absent resource, while a bucket it DOES
+            // hold with a key the results cannot be encrypted under denies the write.
+            let (expected_code, expected_message) = if row.bucket_is_held {
+                (
+                    S3_ACCESS_DENIED,
+                    format!(
+                        "Role '{role}' is not authorized to perform PutObject on the bucket \
+                         '{bucket}'"
+                    ),
+                )
+            } else {
+                (S3_RESOURCE_NOT_FOUND, format!("Bucket '{bucket}' not found"))
+            };
             let code = error_code(&response);
             assert_eq!(
                 (status, code.as_str()),
-                (400, S3_ACCESS_DENIED),
-                "case {:?}: expected the start to be refused with {S3_ACCESS_DENIED}, got \
+                (400, expected_code),
+                "case {:?}: expected the start to be refused with {expected_code}, got \
                  {status} {response}",
                 row.case
             );
-            let message = text(&response, "/message");
-            assert!(
-                message.starts_with("Role '") && message.contains(&role),
-                "case {:?}: expected the refusal to open with the role the write would be \
-                 made as, got {message:?}",
-                row.case
-            );
-            assert!(
-                message.contains(&bucket),
-                "case {:?}: expected the refusal to name the bucket {bucket}, got {message:?}",
+            assert_eq!(
+                text(&response, "/message"),
+                expected_message,
+                "case {:?}: expected the fault's own sentence, got {response}",
                 row.case
             );
             assert!(
@@ -816,6 +879,345 @@ async fn a_start_that_cannot_be_served_is_refused_and_persists_nothing() {
                 "case {case:?}: a refused start must persist nothing, the account holds \
                  {held:?} for {task_arn}"
             );
+        }
+    }
+}
+
+/// What a row expects of the report.
+enum Expected {
+    /// The report answers 200 and names exactly these runs, oldest first.
+    Runs(Vec<&'static str>),
+    /// The report is refused `ResourceNotFoundFault` with exactly this message.
+    Refused(&'static str),
+}
+
+#[tokio::test]
+async fn a_filter_that_selects_nothing_is_refused() {
+    let harness = Harness::new();
+    let case = "setup";
+    let role = harness.role("dms-premigration-assessment").await;
+    let bucket = harness.bucket(case, "dms-assessment-results").await;
+    // One task that holds a run, and one that holds none, so a row can select a task the
+    // account DOES hold and still select no run through it.
+    let assessed = harness.task(case, "assessed-task", "full-load").await;
+    let unassessed = harness.task(case, "unassessed-task", "full-load").await;
+    let instance = harness.instance_of_task(case, &assessed).await;
+    let started = harness
+        .dms_ok(
+            case,
+            "StartReplicationTaskAssessmentRun",
+            &json!({
+                "ReplicationTaskArn": assessed,
+                "ServiceAccessRoleArn": role,
+                "ResultLocationBucket": bucket,
+                "AssessmentRunName": "only-run",
+            }),
+        )
+        .await;
+    let run_arn = text(
+        &started,
+        "/ReplicationTaskAssessmentRun/ReplicationTaskAssessmentRunArn",
+    );
+
+    // A well-formed DMS ARN of each resource type the filters address that the account
+    // holds nothing under.
+    let absent_run = format!("arn:aws:dms:{REGION}:{ACCOUNT}:assessment-run:{}", "Z".repeat(26));
+    let absent_task = format!("arn:aws:dms:{REGION}:{ACCOUNT}:task:{}", "Z".repeat(26));
+    let absent_instance = format!("arn:aws:dms:{REGION}:{ACCOUNT}:rep:{}", "Z".repeat(26));
+    // A status of the published `ReplicationTaskAssessmentRun$Status` set that a run of
+    // this emulator never reaches, so a `status` filter on it selects no run.
+    let unreached_status = "failed";
+
+    let rows: Vec<(&str, Value, Expected)> = vec![
+        (
+            "no filters at all",
+            json!({}),
+            Expected::Runs(vec!["only-run"]),
+        ),
+        (
+            "the run's own ARN",
+            json!({ "Filters": [{
+                "Name": "replication-task-assessment-run-arn",
+                "Values": [&run_arn],
+            }] }),
+            Expected::Runs(vec!["only-run"]),
+        ),
+        (
+            "an assessment-run ARN the account holds nothing under",
+            json!({ "Filters": [{
+                "Name": "replication-task-assessment-run-arn",
+                "Values": [&absent_run],
+            }] }),
+            Expected::Refused(NO_RUN_MATCH),
+        ),
+        (
+            "the ARN of the task that holds the run",
+            json!({ "Filters": [{ "Name": "replication-task-arn", "Values": [&assessed] }] }),
+            Expected::Runs(vec!["only-run"]),
+        ),
+        (
+            "the ARN of a task the account holds that holds no run",
+            json!({ "Filters": [{ "Name": "replication-task-arn", "Values": [&unassessed] }] }),
+            Expected::Refused(NO_RUN_MATCH),
+        ),
+        (
+            "an ARN naming no replication task of the account",
+            json!({ "Filters": [{ "Name": "replication-task-arn", "Values": [&absent_task] }] }),
+            Expected::Refused(NO_TASK_MATCH),
+        ),
+        (
+            "two task ARNs, one of which the account holds",
+            json!({ "Filters": [{
+                "Name": "replication-task-arn",
+                "Values": [&absent_task, &assessed],
+            }] }),
+            Expected::Runs(vec!["only-run"]),
+        ),
+        (
+            "the statuses a started run passes through",
+            json!({ "Filters": [{
+                "Name": "status",
+                "Values": [ASSESSMENT_RUN_STARTING, ASSESSMENT_RUN_WARNING],
+            }] }),
+            Expected::Runs(vec!["only-run"]),
+        ),
+        (
+            "a published status the run is not in",
+            json!({ "Filters": [{ "Name": "status", "Values": [unreached_status] }] }),
+            Expected::Refused(NO_RUN_MATCH),
+        ),
+        (
+            "the ARN of the instance the assessed task runs on",
+            json!({ "Filters": [{ "Name": "replication-instance-arn", "Values": [&instance] }] }),
+            Expected::Runs(vec!["only-run"]),
+        ),
+        (
+            "a replication-instance ARN the account holds nothing under",
+            json!({ "Filters": [{
+                "Name": "replication-instance-arn",
+                "Values": [&absent_instance],
+            }] }),
+            Expected::Refused(NO_RUN_MATCH),
+        ),
+        (
+            "two filters that each select something, but not the same run",
+            json!({ "Filters": [
+                { "Name": "replication-task-arn", "Values": [&assessed] },
+                { "Name": "status", "Values": [unreached_status] },
+            ] }),
+            Expected::Refused(NO_RUN_MATCH),
+        ),
+    ];
+
+    for (row, request, expected) in rows {
+        let (status, response) = harness
+            .dms("DescribeReplicationTaskAssessmentRuns", &request)
+            .await;
+        match expected {
+            Expected::Runs(names) => {
+                assert_eq!(
+                    status, 200,
+                    "case {row:?}: expected the report to answer, got {status} {response}"
+                );
+                let reported: Vec<String> = response
+                    .pointer("/ReplicationTaskAssessmentRuns")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|run| text(run, "/AssessmentRunName"))
+                    .collect();
+                assert_eq!(
+                    reported, names,
+                    "case {row:?}: expected the report to name {names:?}, got {reported:?}"
+                );
+            }
+            Expected::Refused(message) => {
+                let code = error_code(&response);
+                assert_eq!(
+                    (status, code.as_str()),
+                    (400, RESOURCE_NOT_FOUND),
+                    "case {row:?}: expected the report to be refused with \
+                     {RESOURCE_NOT_FOUND}, got {status} {response}"
+                );
+                assert_eq!(
+                    text(&response, "/message"),
+                    message,
+                    "case {row:?}: expected the refusal's own sentence, got {response}"
+                );
+            }
+        }
+    }
+}
+
+/// One start a row makes, and the fault it must be answered with.
+struct PreFlightRow {
+    /// What this row varies.
+    case: &'static str,
+    /// The `ServiceAccessRoleArn` the row names.
+    role: String,
+    /// The `ResultLocationBucket` the row names.
+    bucket: String,
+    /// The `ReplicationTaskArn` the row names.
+    task: String,
+    /// Whether the row asks for `SSE_KMS` under a key KMS holds nothing under.
+    absent_key: bool,
+    /// The error code and message the start must be refused with, or `None` where it must
+    /// be accepted.
+    refused: Option<(&'static str, String)>,
+}
+
+#[tokio::test]
+async fn the_start_resolves_the_role_before_what_it_would_reach_as_that_role() {
+    let harness = Harness::new();
+    let case = "setup";
+    let role = harness.role("dms-premigration-assessment").await;
+    let held_bucket = harness.bucket(case, "dms-assessment-results").await;
+    let task = harness.task(case, "assessed-task", "full-load").await;
+    let absent_task = format!("arn:aws:dms:{REGION}:{ACCOUNT}:task:{}", "Z".repeat(26));
+    let absent_bucket = "dms-assessment-absent".to_string();
+    // Two well-formed role ARNs of this account IAM holds nothing under, so the refusal is
+    // read for more than one value and its variable part is shown to come from the request.
+    let absent_roles = [
+        format!("{role}-absent"),
+        format!("arn:aws:iam::{ACCOUNT}:role/service-role/dms-assessment-missing"),
+    ];
+
+    let mut rows = vec![PreFlightRow {
+        case: "a role IAM holds nothing under, and a bucket Amazon S3 holds nothing under",
+        role: absent_roles[0].clone(),
+        bucket: absent_bucket.clone(),
+        task: task.clone(),
+        absent_key: false,
+        refused: Some((
+            ACCESS_DENIED,
+            format!("DMS was not able to assume role '{}'.", absent_roles[0]),
+        )),
+    }];
+    rows.push(PreFlightRow {
+        case: "a second role IAM holds nothing under, with a bucket it does hold",
+        role: absent_roles[1].clone(),
+        bucket: held_bucket.clone(),
+        task: task.clone(),
+        absent_key: false,
+        refused: Some((
+            ACCESS_DENIED,
+            format!("DMS was not able to assume role '{}'.", absent_roles[1]),
+        )),
+    });
+    rows.push(PreFlightRow {
+        case: "a role IAM holds nothing under, and an ARN naming no replication task",
+        role: absent_roles[0].clone(),
+        bucket: held_bucket.clone(),
+        task: absent_task.clone(),
+        absent_key: false,
+        refused: Some((
+            ACCESS_DENIED,
+            format!("DMS was not able to assume role '{}'.", absent_roles[0]),
+        )),
+    });
+    rows.push(PreFlightRow {
+        case: "a role IAM holds nothing under, and a key KMS holds nothing under",
+        role: absent_roles[0].clone(),
+        bucket: held_bucket.clone(),
+        task: task.clone(),
+        absent_key: true,
+        refused: Some((
+            ACCESS_DENIED,
+            format!("DMS was not able to assume role '{}'.", absent_roles[0]),
+        )),
+    });
+    rows.push(PreFlightRow {
+        case: "a role DMS can assume, and a bucket Amazon S3 holds nothing under",
+        role: role.clone(),
+        bucket: absent_bucket.clone(),
+        task: task.clone(),
+        absent_key: false,
+        refused: Some((
+            S3_RESOURCE_NOT_FOUND,
+            format!("Bucket '{absent_bucket}' not found"),
+        )),
+    });
+    rows.push(PreFlightRow {
+        case: "a role DMS can assume, and an ARN naming no replication task",
+        role: role.clone(),
+        bucket: held_bucket.clone(),
+        task: absent_task.clone(),
+        absent_key: false,
+        refused: Some((
+            RESOURCE_NOT_FOUND,
+            format!("Replication Task with ARN {absent_task} could not be found."),
+        )),
+    });
+    rows.push(PreFlightRow {
+        case: "a role DMS can assume, a bucket Amazon S3 holds and a task of the account",
+        role: role.clone(),
+        bucket: held_bucket.clone(),
+        task: task.clone(),
+        absent_key: false,
+        refused: None,
+    });
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let name = format!("pre-flight-{index}");
+        let mut request = json!({
+            "ReplicationTaskArn": row.task,
+            "ServiceAccessRoleArn": row.role,
+            "ResultLocationBucket": row.bucket,
+            "AssessmentRunName": name,
+        });
+        if row.absent_key {
+            request["ResultEncryptionMode"] = json!("SSE_KMS");
+            request["ResultKmsKeyArn"] =
+                json!(format!("arn:aws:kms:{REGION}:{ACCOUNT}:key/{}", "0".repeat(32)));
+        }
+
+        let (status, response) = harness
+            .dms("StartReplicationTaskAssessmentRun", &request)
+            .await;
+        let held: Vec<String> = harness
+            .runs_of_task(row.case, &task)
+            .await
+            .iter()
+            .map(|run| text(run, "/AssessmentRunName"))
+            .collect();
+
+        match &row.refused {
+            Some((expected_code, expected_message)) => {
+                let code = error_code(&response);
+                assert_eq!(
+                    (status, code.as_str()),
+                    (400, *expected_code),
+                    "case {:?}: expected the start to be refused with {expected_code}, got \
+                     {status} {response}",
+                    row.case
+                );
+                assert_eq!(
+                    text(&response, "/message"),
+                    *expected_message,
+                    "case {:?}: expected the fault's own sentence, got {response}",
+                    row.case
+                );
+                assert!(
+                    !held.contains(&name),
+                    "case {:?}: a refused start must persist nothing, the account holds \
+                     {held:?}",
+                    row.case
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {:?}: expected the run to start, got {status} {response}",
+                    row.case
+                );
+                assert!(
+                    held.contains(&name),
+                    "case {:?}: an accepted run must be read back through the report, the \
+                     account holds {held:?}",
+                    row.case
+                );
+            }
         }
     }
 }

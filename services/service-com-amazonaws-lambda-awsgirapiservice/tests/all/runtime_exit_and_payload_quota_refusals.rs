@@ -5,11 +5,13 @@
 //!
 //! The rules under test:
 //!
-//! * a request whose payload is past the quota published for it is refused `413` with AWS's
-//!   payload sentence — `<size> byte payload is too large for the <InvocationType> invocation
-//!   type (limit <limit> bytes)`, naming the size the request actually carried, the invocation
-//!   type whose cap it passed and that cap, which together are what a caller acts on (send
-//!   less, or change invocation type);
+//! * an oversize invocation is refused `413` in the sentence of the ceiling that refused it:
+//!   one that NAMED its invocation type passed the cap of that type and carries AWS's payload
+//!   sentence — `<size> byte payload is too large for the <InvocationType> invocation type
+//!   (limit <limit> bytes)`, naming the size the request actually carried, the invocation type
+//!   whose cap it passed and that cap, which together are what a caller acts on (send less, or
+//!   change invocation type) — while one that named no type is held to the request-size ceiling
+//!   published for the operation and carries that ceiling's own sentence;
 //! * a run whose RUNTIME ended instead of answering the invocation — a handler reaching the
 //!   language's own exit, which on a managed runtime takes the runtime process with it — is
 //!   the PLATFORM's failure and not the handler's: the invocation is answered with the
@@ -274,12 +276,15 @@ fn payload_of(bytes: usize) -> Vec<u8> {
 /// The handler every quota row would have run, had its payload been carried at all.
 const ECHO: &str = "def lambda_handler(event, context):\n    return {'ok': True}\n";
 
-/// RULE: a payload past the quota of the invocation it was submitted for is refused 413 with
-/// AWS's payload sentence — the size submitted, the invocation type whose cap it passed and
-/// that cap — whatever the invocation type and however far past the quota it is.
+/// RULE: an oversize invocation is refused 413 in the sentence of the ceiling that refused it:
+/// one that NAMED its invocation type passed the cap of that type and is refused with AWS's
+/// payload sentence — the size submitted, that invocation type and that cap — whatever the
+/// type and however far past the cap it is, while one that named no type is held to the
+/// request-size ceiling published for the operation and refused naming that ceiling and the
+/// operation.
 ///
-/// The rows span both quotas the model publishes and the size classes around each: under it,
-/// exactly it, one byte over it, and far over it.
+/// The rows span both caps the model publishes, the ceiling the operation publishes, and the
+/// size classes around each: under it, exactly it, one byte over it, and far over it.
 #[tokio::test]
 async fn a_payload_past_its_quota_is_refused_with_the_size_the_type_and_the_cap() {
     let _stream = one_invocation_stream_at_a_time().await;
@@ -290,9 +295,20 @@ async fn a_payload_past_its_quota_is_refused_with_the_size_the_type_and_the_cap(
     /// The invocation type an invocation naming none is: "RequestResponse (default) – Invoke
     /// the function synchronously" (the model's own `InvocationType` documentation).
     const DEFAULT_TYPE: &str = "RequestResponse";
-    // (case, the invocation type the request names, the payload's size, the quota it is held
-    // to when the request is refused)
-    let cases: &[(&str, Option<&str>, usize, Option<usize>)] = &[
+    /// The name AWS's request-size refusal for an invocation states: the invoke ACTION, not
+    /// the modelled name (`Invoke`) of the operation that serves it.
+    const INVOKE_ACTION: &str = "InvokeFunction";
+    /// Which ceiling a row's request passes, and so which sentence must refuse it.
+    enum Refused {
+        /// The cap of the invocation type the request NAMED, which that sentence states.
+        PayloadCap(usize),
+        /// The request-size ceiling published for the operation, which is what refuses a
+        /// request that named no invocation type.
+        OperationCeiling(usize),
+    }
+    // (case, the invocation type the request names, the payload's size, the ceiling it is
+    // refused against when the request is refused)
+    let cases: &[(&str, Option<&str>, usize, Option<Refused>)] = &[
         ("no type named, far under the synchronous quota", None, 32, None),
         (
             "no type named, exactly the synchronous quota",
@@ -301,22 +317,22 @@ async fn a_payload_past_its_quota_is_refused_with_the_size_the_type_and_the_cap(
             None,
         ),
         (
-            "no type named, one byte over the synchronous quota",
+            "no type named, one byte over the operation's request ceiling",
             None,
             SYNCHRONOUS_QUOTA + 1,
-            Some(SYNCHRONOUS_QUOTA),
+            Some(Refused::OperationCeiling(SYNCHRONOUS_QUOTA)),
         ),
         (
             "RequestResponse, far over its quota",
             Some("RequestResponse"),
             SYNCHRONOUS_QUOTA + 4_096,
-            Some(SYNCHRONOUS_QUOTA),
+            Some(Refused::PayloadCap(SYNCHRONOUS_QUOTA)),
         ),
         (
             "DryRun, one byte over the synchronous quota",
             Some("DryRun"),
             SYNCHRONOUS_QUOTA + 1,
-            Some(SYNCHRONOUS_QUOTA),
+            Some(Refused::PayloadCap(SYNCHRONOUS_QUOTA)),
         ),
         (
             "Event, exactly its own quota",
@@ -328,13 +344,13 @@ async fn a_payload_past_its_quota_is_refused_with_the_size_the_type_and_the_cap(
             "Event, one byte over its own quota",
             Some("Event"),
             ASYNCHRONOUS_QUOTA + 1,
-            Some(ASYNCHRONOUS_QUOTA),
+            Some(Refused::PayloadCap(ASYNCHRONOUS_QUOTA)),
         ),
         (
             "Event, far over its own quota",
             Some("Event"),
             ASYNCHRONOUS_QUOTA + 9_000,
-            Some(ASYNCHRONOUS_QUOTA),
+            Some(Refused::PayloadCap(ASYNCHRONOUS_QUOTA)),
         ),
     ];
 
@@ -357,7 +373,7 @@ async fn a_payload_past_its_quota_is_refused_with_the_size_the_type_and_the_cap(
                 answered.status,
                 answered.text()
             ),
-            Some(quota) => {
+            Some(Refused::PayloadCap(quota)) => {
                 assert_eq!(
                     answered.status,
                     TOO_LARGE_STATUS,
@@ -387,6 +403,33 @@ async fn a_payload_past_its_quota_is_refused_with_the_size_the_type_and_the_cap(
                 assert!(
                     answered.message().contains(&bytes.to_string()),
                     "case {case:?}: the sentence must name the size submitted, got {:?}",
+                    answered.message()
+                );
+            }
+            // The operation's own ceiling names the ceiling and the operation and nothing of
+            // the request: no invocation type was chosen for it to name.
+            Some(Refused::OperationCeiling(ceiling)) => {
+                assert_eq!(
+                    answered.status,
+                    TOO_LARGE_STATUS,
+                    "case {case:?}: expected the status the model declares, got {} {}",
+                    answered.status,
+                    answered.text()
+                );
+                assert_eq!(
+                    answered.error_code(),
+                    TOO_LARGE_CODE,
+                    "case {case:?}: expected the error code AWS answers, got {}",
+                    answered.error_code()
+                );
+                let expected = format!(
+                    "Request must be smaller than {ceiling} bytes for the {INVOKE_ACTION} \
+                     operation"
+                );
+                assert_eq!(
+                    answered.message(),
+                    expected,
+                    "case {case:?}: expected {expected:?}, got {:?}",
                     answered.message()
                 );
             }

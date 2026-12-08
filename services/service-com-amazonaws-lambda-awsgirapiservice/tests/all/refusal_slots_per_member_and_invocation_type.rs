@@ -249,8 +249,8 @@ async fn each_reported_member_keeps_its_own_shapes_clause_order() {
 /// RequestResponse`).
 const EVENT: &str = "Event";
 
-/// The per-OPERATION request-size sentence, which an invocation's payload is never refused
-/// with: its cap is the invocation type's, not the operation's.
+/// The per-OPERATION request-size sentence, which an invocation that NAMED its invocation type
+/// is never refused with: the cap it passed is that type's, not the operation's.
 const PER_OPERATION_SENTENCE: &str = "Request must be smaller than";
 
 /// One row of the payload table: how a failing assertion names it, the function name the
@@ -292,7 +292,7 @@ const ADDRESSED: &[Addressed] = &[
 ];
 
 /// RULE 2: the payload cap is read off the request's own bytes, so an invocation past the cap
-/// of its type is refused the same sentence — the size, the type and that type's cap —
+/// of the type it NAMED is refused the same sentence — the size, the type and that type's cap —
 /// whatever it addressed, and never in the per-operation request-size sentence.
 #[tokio::test]
 async fn an_oversize_payload_is_refused_before_what_it_addressed_is_resolved() {

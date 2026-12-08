@@ -4,12 +4,14 @@
 //!
 //! Four rules are under test, each over a table of inputs the recorded case is one row of:
 //!
-//! 1. **An invocation whose payload is past the quota for its invocation type is refused in
-//!    AWS's own payload sentence** — `<size> byte payload is too large for the
-//!    <InvocationType> invocation type (limit <limit> bytes)` — naming the size the request
-//!    actually carried, the invocation type whose cap it passed and that cap. The rows span
-//!    the invocation type (named, defaulted) and the size
-//!    class (under, exactly at, one byte over, far over each type's own quota).
+//! 1. **An oversize invocation is refused in the sentence of the ceiling that refused it** —
+//!    one that NAMED its invocation type passed the cap of that type and carries AWS's own
+//!    payload sentence, `<size> byte payload is too large for the <InvocationType> invocation
+//!    type (limit <limit> bytes)`, naming the size the request actually carried, that
+//!    invocation type and that cap, while one that named no type is held to the request-size
+//!    ceiling published for the operation and carries `Request must be smaller than <ceiling>
+//!    bytes for the <operation> operation`. The rows span the invocation type (named, not
+//!    named) and the size class (under, exactly at, one byte over, far over each ceiling).
 //! 2. **A Lambda function is a REGIONAL resource, so a `FunctionName` given as a full ARN
 //!    whose Region field is not the endpoint's names a function this endpoint cannot reach**
 //!    and is refused with the modelled 404 naming the two Regions that disagree —
@@ -295,9 +297,10 @@ async fn invoke(
     .await
 }
 
-/// RULE 1: a payload past the quota for its invocation type is refused in the sentence AWS
-/// states a payload refusal in — the size submitted, that invocation type and its cap — one
-/// row per invocation type and size class.
+/// RULE 1: an oversize invocation is refused in the sentence of the ceiling that refused it —
+/// the size submitted, the invocation type the request NAMED and that type's cap for a request
+/// that named one; the ceiling and the operation for a request that named none — one row per
+/// invocation type and size class.
 #[tokio::test]
 async fn a_payload_past_its_invocation_types_quota_names_the_size_the_type_and_the_cap() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -305,7 +308,9 @@ async fn a_payload_past_its_invocation_types_quota_names_the_size_the_type_and_t
     create_function_in(&router, REGION, "quota-probe", ECHO_SOURCE).await;
 
     // Each row is a JSON payload of exactly `bytes` bytes, so the size the refusal states is
-    // the size the request carried.
+    // the size the request carried. The last slot is the name the sentence must state: the
+    // invocation type the request named, or — for a request that named none — the operation
+    // whose request ceiling refused it.
     let cases: &[(&str, Option<&str>, usize, Option<&str>)] = &[
         (
             "no type named, far under the synchronous quota",
@@ -320,10 +325,13 @@ async fn a_payload_past_its_invocation_types_quota_names_the_size_the_type_and_t
             None,
         ),
         (
-            "no type named, one byte over the synchronous quota",
+            "no type named, one byte over the operation's request ceiling",
             None,
             SYNCHRONOUS_QUOTA + 1,
-            Some("RequestResponse"),
+            // A request that named no invocation type named no cap of a type: the sentence
+            // states the ceiling published for the operation, under the name AWS states it
+            // against (the invoke action, not the modelled operation name).
+            Some("InvokeFunction"),
         ),
         (
             "RequestResponse, one byte over its quota",
@@ -379,18 +387,26 @@ async fn a_payload_past_its_invocation_types_quota_names_the_size_the_type_and_t
                 answer.status,
                 answer.text()
             ),
-            Some(invocation_type) => {
-                let limit = if *invocation_type == "Event" {
+            Some(named) => {
+                let limit = if *named == "Event" {
                     ASYNCHRONOUS_QUOTA
                 } else {
                     SYNCHRONOUS_QUOTA
                 };
                 // AWS states a payload refusal as the size the request carried, the
-                // invocation type whose cap it passed, and that cap.
-                let expected = format!(
-                    "{bytes} byte payload is too large for the {invocation_type} invocation \
-                     type (limit {limit} bytes)"
-                );
+                // invocation type whose cap it passed, and that cap; a request that named no
+                // type passed the operation's own ceiling instead, which is stated as that
+                // ceiling and the operation.
+                let expected = if kind.is_none() {
+                    format!(
+                        "Request must be smaller than {limit} bytes for the {named} operation"
+                    )
+                } else {
+                    format!(
+                        "{bytes} byte payload is too large for the {named} invocation type \
+                         (limit {limit} bytes)"
+                    )
+                };
                 assert_eq!(
                     answer.status,
                     413,

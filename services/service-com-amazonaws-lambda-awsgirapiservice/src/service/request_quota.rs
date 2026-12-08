@@ -35,6 +35,18 @@
 //! and is held to the synchronous cap in that same sentence
 //! ([`refusing_streamed_payload`]).
 //!
+//! WHICH of the two sentences an oversize invocation is refused in follows from which of the
+//! two ceilings refused it, and never from how far over the request was: a request that NAMES
+//! its invocation type is held to the cap of the type it named and refused in the
+//! invocation-type sentence, while a request that names none chose no type whose cap could
+//! have refused it and is held to the request-size ceiling published for the operation,
+//! refused in the per-operation sentence. That is why the invocation is a row of
+//! [`BODY_QUOTAS`] like any other operation with a published ceiling, and why its row states
+//! the name AWS publishes that ceiling against ([`INVOKE_ACTION`]) rather than the modelled
+//! operation name. Neither sentence is the service's global wording for the oversize
+//! invocation: each belongs to one ceiling, and a caller reads from it what it can do about
+//! the refusal — switch invocation type, or send less in one request.
+//!
 //! # What this emulator can and cannot refuse here
 //!
 //! The refusal is the SERVICE's, so it is answered to every request that reaches this
@@ -89,6 +101,11 @@ const SHAPE_MEMBER: &str = "__type";
 struct BodyQuota {
     /// The operation, as the model names it — the name the routing table is keyed by.
     operation: &'static str,
+    /// The operation as AWS's own refusal for it NAMES it, which is the modelled name for
+    /// every operation whose published quota is the one of its own API call, and the name of
+    /// the action for the one whose quota AWS publishes against the action instead
+    /// ([`INVOKE_ACTION`]).
+    named: &'static str,
     /// The quota AWS publishes for that operation's request, in bytes.
     max_bytes: usize,
 }
@@ -104,6 +121,7 @@ const BODY_QUOTAS: &[BodyQuota] = &[
     // quota, while the resource policy's own 20480-byte quota is answered 400.
     BodyQuota {
         operation: "AddPermission",
+        named: "AddPermission",
         max_bytes: 5_120,
     },
     // CreateEventSourceMapping: 5 KB, the same envelope quota. Recorded behaviour (corpus
@@ -113,6 +131,7 @@ const BODY_QUOTAS: &[BodyQuota] = &[
     // answered 413 naming this quota and this operation, and no mapping is created.
     BodyQuota {
         operation: "CreateEventSourceMapping",
+        named: "CreateEventSourceMapping",
         max_bytes: 5_120,
     },
     // The operations that carry an ARCHIVE INLINE — a deployment package
@@ -131,15 +150,29 @@ const BODY_QUOTAS: &[BodyQuota] = &[
     // "rounded" to a neighbouring quota.
     BodyQuota {
         operation: "CreateFunction",
+        named: "CreateFunction",
         max_bytes: 69_905_067,
     },
     BodyQuota {
         operation: "UpdateFunctionCode",
+        named: "UpdateFunctionCode",
         max_bytes: 70_167_211,
     },
     BodyQuota {
         operation: "PublishLayerVersion",
+        named: "PublishLayerVersion",
         max_bytes: 70_167_211,
+    },
+    // The INVOCATION's own request-size ceiling: the 6 MB figure AWS publishes for an
+    // invocation request, stated against the invoke ACTION rather than the modelled operation
+    // name ([`INVOKE_ACTION`]). It is the ceiling a request that chose no invocation type is
+    // held to — the caller named no type whose cap could have refused it
+    // ([`refusing_payload`]) — and it is the same figure the synchronous invocation is capped
+    // at, because an invocation request is its payload.
+    BodyQuota {
+        operation: INVOKE,
+        named: INVOKE_ACTION,
+        max_bytes: MAX_SYNCHRONOUS_PAYLOAD_BYTES,
     },
 ];
 
@@ -166,9 +199,14 @@ pub(crate) fn payload_too_large_message(
     )
 }
 
-/// How this service refuses a request to `operation` whose body is past the quota
-/// published for it, or `None` when it is within it — which includes every operation this
+/// How this service refuses a request to `operation` whose body is past a quota it is held
+/// to, or `None` when it is within every one of them — which includes every operation this
 /// emulator knows no request quota for.
+///
+/// The cap of the invocation type a request NAMED is answered first, because a request that
+/// named one is refused against the ceiling it chose rather than against the operation's
+/// ([`refusing_payload`]); everything else is held to the ceiling published for the operation
+/// it addresses.
 pub(super) fn refusing_body(operation: &str, req: &RtRequest) -> Option<RtResponse> {
     let body_bytes = req.body().bytes().map_or(0, <[u8]>::len);
     if let Some(refusal) = refusing_payload(operation, req, body_bytes) {
@@ -181,14 +219,20 @@ pub(super) fn refusing_body(operation: &str, req: &RtRequest) -> Option<RtRespon
         return None;
     }
     Some(too_large_response(&too_large_message(
-        operation,
+        quota.named,
         quota.max_bytes,
     )))
 }
 
-/// The operation whose request body IS the event payload a function is invoked with, and
-/// whose quota is therefore the INVOCATION TYPE's rather than the operation's.
+/// The operation whose request body IS the event payload a function is invoked with, so that
+/// the cap of the invocation type the request NAMED is the quota it is held to, in place of
+/// the ceiling published for the operation.
 const INVOKE: &str = "Invoke";
+
+/// The name AWS's own request-size refusal for an invocation states: the invoke ACTION, which
+/// is not the modelled name of the operation serving it (`Invoke`). Recorded behaviour — the
+/// model states the `413` but no message text.
+const INVOKE_ACTION: &str = "InvokeFunction";
 
 /// The header `Invoke` binds its `InvocationType` to
 /// (`smithy_query(query="operation",operation="Invoke")`).
@@ -209,9 +253,9 @@ const INVOCATION_TYPE_DRY_RUN: &str = "DryRun";
 /// (`smithy_query(query="shape",shape="InvocationType")`: `DryRun | Event |
 /// RequestResponse`).
 ///
-/// A header carrying anything else names no invocation type the service accepts, so the
-/// quota check leaves it to the boundary validator rather than naming the caller's text in
-/// a quota sentence.
+/// A header carrying anything else names no invocation type the service accepts, so there is
+/// no cap of a type to refuse against and the caller's text is never named in a quota
+/// sentence.
 const INVOCATION_TYPES: &[&str] = &[
     INVOCATION_TYPE_DRY_RUN,
     INVOCATION_TYPE_EVENT,
@@ -231,7 +275,8 @@ pub(crate) const MAX_SYNCHRONOUS_PAYLOAD_BYTES: usize = 6 * 1024 * 1024;
 /// `Invoke` documentation).
 const MAX_ASYNCHRONOUS_PAYLOAD_BYTES: usize = 1024 * 1024;
 
-/// How an INVOCATION whose payload is past the quota for its invocation type is refused.
+/// How an INVOCATION whose payload is past the quota of the invocation type it NAMED is
+/// refused.
 ///
 /// The quota is the invocation TYPE's — "The maximum payload size is 6 MB for synchronous
 /// invocations and 1 MB for asynchronous invocations" — so which one applies is read off
@@ -239,18 +284,24 @@ const MAX_ASYNCHRONOUS_PAYLOAD_BYTES: usize = 1024 * 1024;
 /// things that say how far over the request was and which choice imposed the cap: the size
 /// the payload actually had, and the invocation type ([`payload_too_large_message`]).
 ///
+/// It is a refusal about the CALLER'S CHOICE, so it is answered only to a request that made
+/// that choice: an invocation whose request names no invocation type named no cap of a type
+/// either, and is refused instead against the request-size ceiling published for the
+/// operation, in that ceiling's own sentence ([`BODY_QUOTAS`], [`too_large_message`]) — the
+/// two refusals differ in what the caller can do about them, and only the one whose ceiling
+/// the request actually passed is stated.
+///
 /// The type named has to be one the model declares ([`INVOCATION_TYPES`]): a header carrying
-/// anything else names no invocation type, so there is no quota of its to state and nothing
-/// of the caller's text is reflected — the request falls through to the boundary validator,
-/// which refuses the value against the modelled enum.
+/// anything else names no invocation type, so there is no cap of its to refuse against and
+/// nothing of the caller's text is reflected — such a request is held to the operation's own
+/// ceiling like one that named no type at all, and a request inside that ceiling reaches the
+/// boundary validator, which refuses the value against the modelled enum.
 fn refusing_payload(operation: &str, req: &RtRequest, body_bytes: usize) -> Option<RtResponse> {
     if operation != INVOKE {
         return None;
     }
-    let invocation_type = match req.headers().get(INVOCATION_TYPE_HEADER) {
-        None => INVOCATION_TYPE_REQUEST_RESPONSE,
-        Some(named) => *INVOCATION_TYPES.iter().find(|known| **known == named)?,
-    };
+    let named = req.headers().get(INVOCATION_TYPE_HEADER)?;
+    let invocation_type = *INVOCATION_TYPES.iter().find(|known| **known == named)?;
     let limit = if invocation_type == INVOCATION_TYPE_EVENT {
         MAX_ASYNCHRONOUS_PAYLOAD_BYTES
     } else {
@@ -376,11 +427,12 @@ mod tests {
         }
     }
 
-    /// An INVOCATION's payload is held to the quota of its invocation TYPE, and each is
-    /// refused in the sentence AWS states a payload refusal in — the size submitted, the
-    /// invocation type and that type's cap: one row per invocation type, at and around each
-    /// quota. Every expected sentence is written out, so a row cannot agree with the
-    /// formatter that built it.
+    /// An INVOCATION is held to the cap of the invocation TYPE IT NAMED and refused in the
+    /// sentence AWS states a payload refusal in — the size submitted, the invocation type and
+    /// that type's cap — while one that names no type it chose is held to the request-size
+    /// ceiling published for the operation and refused in that ceiling's own sentence: one row
+    /// per invocation type, at and around each quota. Every expected sentence is written out,
+    /// so a row cannot agree with the formatter that built it.
     #[test]
     fn an_invocation_payload_is_held_to_the_quota_of_its_type() {
         let cases: &[(&str, Option<&str>, usize, Option<&str>)] = &[
@@ -391,13 +443,24 @@ mod tests {
                 MAX_SYNCHRONOUS_PAYLOAD_BYTES,
                 None,
             ),
+            // A request that named no invocation type chose no cap of a type, so what refused
+            // it is the ceiling published for the operation, stated in that ceiling's sentence.
             (
                 "no type, one byte over the synchronous quota",
                 None,
                 MAX_SYNCHRONOUS_PAYLOAD_BYTES + 1,
                 Some(
-                    "6291457 byte payload is too large for the RequestResponse invocation \
-                     type (limit 6291456 bytes)",
+                    "Request must be smaller than 6291456 bytes for the InvokeFunction \
+                     operation",
+                ),
+            ),
+            (
+                "no type, far over the synchronous quota",
+                None,
+                MAX_SYNCHRONOUS_PAYLOAD_BYTES + 65_611,
+                Some(
+                    "Request must be smaller than 6291456 bytes for the InvokeFunction \
+                     operation",
                 ),
             ),
             (
@@ -406,6 +469,15 @@ mod tests {
                 MAX_SYNCHRONOUS_PAYLOAD_BYTES + 1,
                 Some(
                     "6291457 byte payload is too large for the RequestResponse invocation \
+                     type (limit 6291456 bytes)",
+                ),
+            ),
+            (
+                "RequestResponse far over the synchronous quota",
+                Some("RequestResponse"),
+                MAX_SYNCHRONOUS_PAYLOAD_BYTES + 65_611,
+                Some(
+                    "6357067 byte payload is too large for the RequestResponse invocation \
                      type (limit 6291456 bytes)",
                 ),
             ),
@@ -443,18 +515,34 @@ mod tests {
                 ),
             ),
             // A header the model's enum does not admit names no invocation type, so there
-            // is no quota of its to refuse against: the request is left to the boundary
-            // validator, which refuses the value itself.
+            // is no cap of its to refuse against: such a request is held to the operation's
+            // own ceiling, exactly like one that named no type, and the sentence reflects
+            // nothing of the caller's text.
             (
                 "an unmodelled type, far over every quota",
                 Some("NotAType"),
                 MAX_SYNCHRONOUS_PAYLOAD_BYTES * 2,
-                None,
+                Some(
+                    "Request must be smaller than 6291456 bytes for the InvokeFunction \
+                     operation",
+                ),
             ),
             (
                 "an empty type header, far over every quota",
                 Some(""),
                 MAX_SYNCHRONOUS_PAYLOAD_BYTES * 2,
+                Some(
+                    "Request must be smaller than 6291456 bytes for the InvokeFunction \
+                     operation",
+                ),
+            ),
+            // Inside the operation's ceiling there is no size refusal at all for a type the
+            // enum does not admit: the value itself is what is wrong with the request, and the
+            // boundary validator is what refuses it.
+            (
+                "an unmodelled type, inside every quota",
+                Some("NotAType"),
+                16,
                 None,
             ),
         ];
@@ -494,6 +582,11 @@ mod tests {
 
     /// The refusal names the status, the error shape and the quota of the operation it
     /// refused — the whole wire answer, so a caller can tell it from the policy-size one.
+    ///
+    /// The name the sentence states is the row's own ([`BodyQuota::named`]), which is the
+    /// modelled operation name for every operation whose quota AWS publishes against the call
+    /// and the action's name for the invocation, so a row cannot be refused under a name AWS
+    /// does not use for it.
     #[test]
     fn the_refusal_names_the_shape_the_quota_and_the_operation() {
         for quota in BODY_QUOTAS {
@@ -516,7 +609,7 @@ mod tests {
             let document = decoded(&response);
             let expected = format!(
                 "Request must be smaller than {} bytes for the {} operation",
-                quota.max_bytes, quota.operation
+                quota.max_bytes, quota.named
             );
             assert_eq!(
                 document

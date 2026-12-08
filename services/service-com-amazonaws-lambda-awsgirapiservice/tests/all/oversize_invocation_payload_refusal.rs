@@ -6,17 +6,20 @@
 //!
 //! Two rules are under test, each over a table of inputs the recorded case is one row of:
 //!
-//! 1. **An invocation whose payload is past the cap of its invocation type is refused `413`
-//!    with the error code AWS answers (`RequestEntityTooLargeException`, the wire code of the
-//!    modelled `RequestTooLargeException`, `@httpError(413)`) and a message naming the size
-//!    the request actually carried, the invocation type whose cap it passed and that cap**:
-//!    `<size> byte payload is too large for the <InvocationType> invocation type (limit
-//!    <limit> bytes)` — the three things a caller acts on, since they say how far over the
-//!    request was and which choice imposed the cap. The rows differ along what the rule
-//!    generalises over: the entry point the payload arrives through (`Invoke`,
-//!    `InvokeWithResponseStream`), the invocation type (named, defaulted), the cap that type
-//!    is held to (the synchronous one, the asynchronous one) and the size class around it
-//!    (far under, exactly at, one byte over, far over).
+//! 1. **An oversize invocation is refused `413` with the error code AWS answers
+//!    (`RequestEntityTooLargeException`, the wire code of the modelled
+//!    `RequestTooLargeException`, `@httpError(413)`) in the sentence of the ceiling that
+//!    refused it**: one that NAMED its invocation type passed the cap of that type and is
+//!    refused naming the size the request actually carried, that invocation type and that cap
+//!    — `<size> byte payload is too large for the <InvocationType> invocation type (limit
+//!    <limit> bytes)`, the three things a caller acts on, since they say how far over the
+//!    request was and which choice imposed the cap — while one that named no type chose no
+//!    such cap and is refused against the request-size ceiling published for the operation,
+//!    naming that ceiling and the operation. The rows differ along what the rule generalises
+//!    over: the entry point the payload arrives through (`Invoke`,
+//!    `InvokeWithResponseStream`), the invocation type (named, not named), the cap that type
+//!    is held to (the synchronous one, the asynchronous one) and the size class around it (far
+//!    under, exactly at, one byte over, far over).
 //! 2. **A request refused at that cap is no invocation of the function**: it never reaches
 //!    the function, so it contributes no `AWS/Lambda` `Invocations` datapoint, while an
 //!    admitted invocation beside it contributes exactly one. That half is read where a client
@@ -63,6 +66,10 @@ pub(crate) const INVOCATION_TYPE_HEADER: &str = "x-amz-invocation-type";
 /// function synchronously" (the model's own `InvocationType` documentation).
 const DEFAULT_TYPE: &str = "RequestResponse";
 
+/// The name AWS's request-size refusal for an invocation states: the invoke ACTION, not the
+/// modelled name (`Invoke`) of the operation that serves it.
+const INVOKE_ACTION: &str = "InvokeFunction";
+
 /// The namespace Lambda's own metrics live in, the series this suite reads, its unit and the
 /// dimensions it is reported per (the AWS Lambda metric reference).
 const NAMESPACE: &str = "AWS/Lambda";
@@ -100,15 +107,26 @@ enum Surface {
 }
 
 /// One row: how the payload arrives, how big it is, and the refusal it must be answered with
-/// (`None` for a payload within its cap).
+/// (`None` for a payload within every ceiling it is held to).
 struct Row {
     case: &'static str,
     surface: Surface,
     /// The `InvocationType` header the request carries, or none at all.
     invocation_type: Option<&'static str>,
     bytes: usize,
-    /// `(the invocation type the message must name, the cap it must state)`.
-    refused: Option<(&'static str, usize)>,
+    /// What refused it, and so which sentence it must be refused in.
+    refused: Option<Refusal>,
+}
+
+/// Which ceiling a row's request passes, and so which sentence states it.
+#[derive(Clone, Copy, Debug)]
+enum Refusal {
+    /// The cap of the invocation type the request NAMED: `(the type the sentence must name,
+    /// that cap)`.
+    PayloadCap(&'static str, usize),
+    /// The request-size ceiling published for the operation, which is what refuses a request
+    /// that named no invocation type: `(the name the sentence must state, that ceiling)`.
+    OperationCeiling(&'static str, usize),
 }
 
 /// The rows. Every refusal's type and cap is written out rather than derived from the row's
@@ -128,33 +146,35 @@ const ROWS: &[Row] = &[
         bytes: SYNCHRONOUS_CAP,
         refused: None,
     },
+    // A request that named no invocation type named no cap of a type: the ceiling published
+    // for the operation is what refuses it, in that ceiling's own sentence.
     Row {
-        case: "no type named, one byte over the synchronous cap",
+        case: "no type named, one byte over the operation's request ceiling",
         surface: Surface::Invoke,
         invocation_type: None,
         bytes: SYNCHRONOUS_CAP + 1,
-        refused: Some(("RequestResponse", SYNCHRONOUS_CAP)),
+        refused: Some(Refusal::OperationCeiling(INVOKE_ACTION, SYNCHRONOUS_CAP)),
     },
     Row {
         case: "RequestResponse, one byte over its cap",
         surface: Surface::Invoke,
         invocation_type: Some("RequestResponse"),
         bytes: SYNCHRONOUS_CAP + 1,
-        refused: Some(("RequestResponse", SYNCHRONOUS_CAP)),
+        refused: Some(Refusal::PayloadCap("RequestResponse", SYNCHRONOUS_CAP)),
     },
     Row {
         case: "RequestResponse, far over its cap",
         surface: Surface::Invoke,
         invocation_type: Some("RequestResponse"),
         bytes: SYNCHRONOUS_CAP + 8_192,
-        refused: Some(("RequestResponse", SYNCHRONOUS_CAP)),
+        refused: Some(Refusal::PayloadCap("RequestResponse", SYNCHRONOUS_CAP)),
     },
     Row {
         case: "DryRun, which is held to the synchronous cap",
         surface: Surface::Invoke,
         invocation_type: Some("DryRun"),
         bytes: SYNCHRONOUS_CAP + 2,
-        refused: Some(("DryRun", SYNCHRONOUS_CAP)),
+        refused: Some(Refusal::PayloadCap("DryRun", SYNCHRONOUS_CAP)),
     },
     Row {
         case: "Event, exactly its own cap",
@@ -168,14 +188,14 @@ const ROWS: &[Row] = &[
         surface: Surface::Invoke,
         invocation_type: Some("Event"),
         bytes: ASYNCHRONOUS_CAP + 1,
-        refused: Some(("Event", ASYNCHRONOUS_CAP)),
+        refused: Some(Refusal::PayloadCap("Event", ASYNCHRONOUS_CAP)),
     },
     Row {
         case: "Event, far over its own cap",
         surface: Surface::Invoke,
         invocation_type: Some("Event"),
         bytes: ASYNCHRONOUS_CAP + 7_777,
-        refused: Some(("Event", ASYNCHRONOUS_CAP)),
+        refused: Some(Refusal::PayloadCap("Event", ASYNCHRONOUS_CAP)),
     },
     Row {
         case: "the response-streaming entry point, exactly the synchronous cap",
@@ -189,14 +209,14 @@ const ROWS: &[Row] = &[
         surface: Surface::ResponseStream,
         invocation_type: None,
         bytes: SYNCHRONOUS_CAP + 1,
-        refused: Some(("RequestResponse", SYNCHRONOUS_CAP)),
+        refused: Some(Refusal::PayloadCap("RequestResponse", SYNCHRONOUS_CAP)),
     },
     Row {
         case: "the response-streaming entry point naming RequestResponse, far over the cap",
         surface: Surface::ResponseStream,
         invocation_type: Some("RequestResponse"),
         bytes: SYNCHRONOUS_CAP + 4_096,
-        refused: Some(("RequestResponse", SYNCHRONOUS_CAP)),
+        refused: Some(Refusal::PayloadCap("RequestResponse", SYNCHRONOUS_CAP)),
     },
 ];
 
@@ -341,9 +361,11 @@ fn resource_dimensions(function: &str) -> Value {
     ])
 }
 
-/// RULE 1: a payload past the cap of its invocation type is refused 413 with AWS's payload
-/// sentence — the size submitted, the invocation type whose cap it passed and that cap — and a
-/// payload within its cap is carried.
+/// RULE 1: an oversize invocation is refused 413 in the sentence of the ceiling that refused
+/// it — AWS's payload sentence, naming the size submitted, the invocation type the request
+/// NAMED and that type's cap, for a request that named one; the operation's request-size
+/// sentence for a request that named none — and a payload within every ceiling it is held to is
+/// carried.
 #[tokio::test]
 async fn a_payload_past_its_invocation_types_cap_names_the_size_the_type_and_the_cap() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -383,7 +405,7 @@ async fn a_payload_past_its_invocation_types_cap_names_the_size_the_type_and_the
                     message(&answered)
                 );
             }
-            Some((named_type, cap)) => {
+            Some(refusal) => {
                 assert_eq!(
                     answered.status, TOO_LARGE_STATUS,
                     "case {case:?}: expected the status the model declares, got {} {}",
@@ -402,21 +424,33 @@ async fn a_payload_past_its_invocation_types_cap_names_the_size_the_type_and_the
                         answered.error_code()
                     );
                 }
-                let expected = payload_sentence(row.bytes, named_type, cap);
+                let expected = match refusal {
+                    Refusal::PayloadCap(named_type, cap) => {
+                        // The invocation type the message names is the one the request
+                        // named, so a row that named none is never answered this sentence
+                        // through the buffered entry point.
+                        assert_eq!(
+                            Some(named_type),
+                            row.invocation_type.or_else(|| {
+                                (row.surface == Surface::ResponseStream).then_some(DEFAULT_TYPE)
+                            }),
+                            "case {case:?}: the row must expect the type the request named, \
+                             got {named_type:?}"
+                        );
+                        payload_sentence(row.bytes, named_type, cap)
+                    }
+                    Refusal::OperationCeiling(named, ceiling) => {
+                        format!(
+                            "Request must be smaller than {ceiling} bytes for the {named} \
+                             operation"
+                        )
+                    }
+                };
                 assert_eq!(
                     message(&answered),
                     expected,
                     "case {case:?}: expected {expected:?}, got {:?}",
                     message(&answered)
-                );
-                // The invocation type the message names is the request's own, so a row that
-                // named none is answered the documented default rather than the header's
-                // absence.
-                assert_eq!(
-                    named_type,
-                    row.invocation_type.unwrap_or(DEFAULT_TYPE),
-                    "case {case:?}: the row must expect the type the request named, got \
-                     {named_type:?}"
                 );
             }
         }

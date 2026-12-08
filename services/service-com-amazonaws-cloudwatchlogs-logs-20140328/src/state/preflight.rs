@@ -11,8 +11,10 @@
 //! The QUESTIONS live here once — is this value an ARN at all, is it the ARN of a log group,
 //! is this identifier's name form a name CloudWatch Logs holds — because several surfaces ask
 //! the same one. The SENTENCE belongs to the surface that states it, so each sentence is
-//! named for the surface whose refusals carry it: the anomaly-detector and log-group ARN
-//! members state [`INVALID_ARN_MESSAGE`], the key association states
+//! named for the surface whose refusals carry it: a member read as an ARN and handed no ARN
+//! states [`INVALID_ARN_MESSAGE`], an ARN outside the form an anomaly detector's ARN is written
+//! in is refused with the expression that form is published as
+//! ([`anomaly_detector_arn_refusal`]), the key association states
 //! [`failed_to_parse_arn_message`], and an identifier read as a log group name is held to the
 //! bound the service states for both log names ([`log_group_identifier_length_refusal`]).
 
@@ -39,6 +41,80 @@ pub const INVALID_ARN_MESSAGE: &str = "Invalid ARN";
 /// [`INVALID_ARN_MESSAGE`] for a `value` that is not an ARN, and `None` for one that is.
 pub fn invalid_arn_message(value: &str) -> Option<&'static str> {
     (!is_arn(value)).then_some(INVALID_ARN_MESSAGE)
+}
+
+/// The member every operation that addresses an anomaly detector carries that detector's ARN
+/// on, as the clause of a refusal about it spells it. Source: the model — `anomalyDetectorArn`
+/// of the detector read, delete and update, of the finding-suppression write and of the anomaly
+/// enumeration, each targeting `AnomalyDetectorArn`
+/// (`smithy_query(query="shape",shape="AnomalyDetectorArn")`).
+pub const ANOMALY_DETECTOR_ARN_MEMBER: &str = "anomalyDetectorArn";
+
+/// The expression CloudWatch Logs holds a value read as an ANOMALY DETECTOR's ARN to, and
+/// states in the refusal of one outside it: an `anomaly-detector` resource of this service, in
+/// a Region, of an account, identified by the detector's own id — the form this service writes
+/// one in ([`anomaly_detector_arn`]).
+///
+/// It is not the expression the model declares on the member's shape: that one is the generic
+/// identifier class (`^[\w#+=/:,.@-]*$`), which every ARN satisfies and so does a value that is
+/// no ARN at all, while the live service holds the member to the ARN FORM above and states this
+/// expression when it refuses one. Stated with the leading anchor the service states and no
+/// trailing one, which is the form this service's pattern-rendering rule states for an
+/// expression AWS publishes (see `requirement` in `crate::service`).
+///
+/// The ONE definition the refusal's text and the check itself both read
+/// ([`is_anomaly_detector_arn_form`]), so the constraint a request is held to cannot drift from
+/// the constraint the refusal states.
+pub const ANOMALY_DETECTOR_ARN_PATTERN: &str =
+    r"^arn:aws:logs:[a-z0-9-]+:\d{12}:anomaly-detector:[a-zA-Z0-9-]+";
+
+/// [`ANOMALY_DETECTOR_ARN_PATTERN`] compiled once, anchored at BOTH ends: the service holds the
+/// WHOLE value to the form — an ARN whose detector-id segment carries a character outside the
+/// id's class is refused rather than read as the form with something appended — so the
+/// expression is applied as a full match rather than as a search. The published expression is
+/// wrapped rather than appended to, so the anchoring holds whether or not that expression is
+/// itself stated with the leading anchor.
+static ANOMALY_DETECTOR_ARN_FORM: ::std::sync::LazyLock<::regex::Regex> =
+    ::std::sync::LazyLock::new(|| {
+        ::regex::Regex::new(&format!("^(?:{ANOMALY_DETECTOR_ARN_PATTERN})$"))
+            .expect("the published anomaly-detector ARN expression compiles")
+    });
+
+/// Whether `value` is written in the form of an anomaly detector's ARN
+/// ([`ANOMALY_DETECTOR_ARN_PATTERN`]), over the whole of its text.
+pub fn is_anomaly_detector_arn_form(value: &str) -> bool {
+    ANOMALY_DETECTOR_ARN_FORM.is_match(value)
+}
+
+/// Why CloudWatch Logs refuses an `anomalyDetectorArn` BEFORE it resolves a detector, or `None`
+/// for a value it resolves.
+///
+/// Two readings in the order the service applies them, both answered under the operation's
+/// `InvalidParameterException`:
+///
+/// 1. a value that holds no ARN at all ([`is_arn`]) names no detector that could exist, and is
+///    refused as the ARN it is not ([`INVALID_ARN_MESSAGE`]);
+/// 2. an ARN outside the form an anomaly detector's ARN is written in
+///    ([`ANOMALY_DETECTOR_ARN_PATTERN`]) — another kind of resource, another service's, or a
+///    detector id carrying a character the id's class does not admit — is the single-constraint
+///    validation failure it is, stating the member and the expression it failed
+///    ([`validation_message`]) and nothing of the value submitted there.
+///
+/// Both precede the lookup, so only a value of the form reaches it and
+/// [`anomaly_detector_not_found_message`] is reserved for a detector of that form the account
+/// does not hold — the answer that tells a caller the delete already happened, where these two
+/// tell it to fix its request. The member carries `skip_validation`, so this stands in for the
+/// boundary walk's reading of it as well.
+pub fn anomaly_detector_arn_refusal(value: &str) -> Option<String> {
+    if let Some(message) = invalid_arn_message(value) {
+        return Some(message.to_string());
+    }
+    (!is_anomaly_detector_arn_form(value)).then(|| {
+        validation_message(
+            ANOMALY_DETECTOR_ARN_MEMBER,
+            &crate::service::pattern_requirement(ANOMALY_DETECTOR_ARN_PATTERN),
+        )
+    })
 }
 
 /// [`INVALID_ARN_MESSAGE`] for a `value` that is not the ARN of a LOG GROUP, and `None` for

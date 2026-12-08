@@ -53,6 +53,17 @@ const INVALID_PARAMETER: &str = "InvalidParameterException";
 /// The code answered when the resource a request names is not there.
 const NOT_FOUND: &str = "ResourceNotFoundException";
 
+/// The whole refusal for an `anomalyDetectorArn` holding an ARN outside the form an anomaly
+/// detector's ARN is written in: the single-constraint validation sentence, quoting the
+/// expression the service publishes for that member (source:
+/// `crate::state::ANOMALY_DETECTOR_ARN_PATTERN`). Spelled out here rather than read off the
+/// service, so the case pins the text.
+const DETECTOR_ARN_FORM_REFUSAL: &str = concat!(
+    "1 validation error detected: Value at 'anomalyDetectorArn' failed to satisfy constraint: ",
+    r"Member must satisfy regular expression pattern: ",
+    r"^arn:aws:logs:[a-z0-9-]+:\d{12}:anomaly-detector:[a-zA-Z0-9-]+"
+);
+
 /// Every frequency this service ACCEPTS for `evaluationFrequency`: the set it publishes for
 /// `EvaluationFrequency` (source: `crate::service::PUBLISHED_ENUM_SETS`), which is narrower
 /// than the model's declaration — `smithy_query(query="shape",shape="EvaluationFrequency")`
@@ -477,8 +488,9 @@ async fn enabled_pauses_and_restarts_a_detector_from_any_status() {
 
 /// An update of a detector the account does not hold is refused as a missing resource, and
 /// creates nothing: the ARN is resolved against what the store holds, so an ARN nothing
-/// minted, another Region's or another account's detector, an ARN naming another kind of
-/// resource and a detector a delete already removed all name a resource that is not there.
+/// minted, another Region's or another account's detector and a detector a delete already
+/// removed all name a resource that is not there — while an ARN naming another kind of resource
+/// is refused for its FORM, before anything is resolved.
 #[tokio::test]
 async fn an_update_of_a_detector_the_account_does_not_hold_is_refused() {
     let logs = Logs::new();
@@ -510,7 +522,6 @@ async fn an_update_of_a_detector_the_account_does_not_hold_is_refused() {
             "this detector's id in another account",
             format!("arn:aws:logs:{REGION}:123456789012:anomaly-detector:{id}"),
         ),
-        ("the watched log group's ARN", group.clone()),
         ("a detector a delete already removed", deleted.clone()),
     ];
 
@@ -531,6 +542,20 @@ async fn an_update_of_a_detector_the_account_does_not_hold_is_refused() {
             "case {case:?}: the refusal names the ARN that was not found, got {message:?}"
         );
     }
+
+    // The watched log group's ARN is an ARN, and no anomaly detector's: the member is held to
+    // the form such an ARN is written in, which is the constraint the refusal states.
+    let (code, message) = logs
+        .refusal(
+            UPDATE,
+            &json!({"anomalyDetectorArn": &group, "enabled": true}),
+        )
+        .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (INVALID_PARAMETER, DETECTOR_ARN_FORM_REFUSAL),
+        "case \"the watched log group's ARN\": got {code} {message:?}"
+    );
 
     // A refused update created nothing and left the one detector the account holds as it
     // was created.

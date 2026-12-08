@@ -11,7 +11,19 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-20140328.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#DeleteLogAnomalyDetectorRequest")]
+// `anomalyDetectorArn` carries `skip_validation` because the live service does not hold this
+// member to the generic identifier class the model snapshot declares on `AnomalyDetectorArn`
+// (`@length` 1.., `@pattern ^[\w#+=/:,.@-]*$`): it reads the value as an ANOMALY DETECTOR'S
+// ARN. Which sentence a value outside that form is refused with depends on whether the value
+// holds an ARN at all — a value that is no ARN is refused as the ARN it is not, and an ARN
+// outside the anomaly-detector ARN form with the expression that form is published as — so the
+// whole reading lives in `crate::state::anomaly_detector_arn_refusal` rather than being split
+// between the boundary walk and the handler. `skip_validation` drops only this member's
+// constraint traits, so every other member of this shape is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#DeleteLogAnomalyDetectorRequest",
+    skip_validation = ["anomalyDetectorArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteLogAnomalyDetectorInput {
     pub anomaly_detector_arn: String,

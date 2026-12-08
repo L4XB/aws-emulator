@@ -170,16 +170,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut store = state.lock();
 
-        // "The ARN of the anomaly detector to delete": the member is read AS AN ARN before
-        // anything is resolved, so a value that is not an ARN at all names no detector that
-        // could exist and is the incorrectly specified parameter it is
-        // ([`crate::state::invalid_arn_message`]) — not a detector this account happens not to
-        // hold, which would tell the caller to re-create where it has to fix its request.
-        if let Some(message) = crate::state::invalid_arn_message(&input.anomaly_detector_arn) {
+        // "The ARN of the anomaly detector to delete": the member is read AS AN ANOMALY
+        // DETECTOR'S ARN before anything is resolved, so a value that is not an ARN at all, and
+        // an ARN outside the form such an ARN is written in, both name no detector that could
+        // exist and are the incorrectly specified parameter they are
+        // ([`crate::state::anomaly_detector_arn_refusal`]) — not a detector this account
+        // happens not to hold, which would tell the caller to re-create where it has to fix
+        // its request.
+        if let Some(message) =
+            crate::state::anomaly_detector_arn_refusal(&input.anomaly_detector_arn)
+        {
             return Err(
                 DeleteLogAnomalyDetectorErrorModeled::InvalidParameterException(
                     InvalidParameterException {
-                        message: Some(message.to_string()),
+                        message: Some(message),
                     },
                 )
                 .into(),

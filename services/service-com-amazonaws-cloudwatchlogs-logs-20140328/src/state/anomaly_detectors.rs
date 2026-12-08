@@ -276,7 +276,8 @@ impl AnomalyDetectorRecord {
         self.suppressions.contains_key(id)
     }
 
-    /// Suppress the finding `id` names, or end its suppression.
+    /// Suppress the finding `id` names, or end its suppression — answering `false`, and
+    /// changing nothing, for a write the detector's suppression ceiling refuses.
     ///
     /// "If you have previously used this operation to suppress detection of a pattern or
     /// anomaly, you can use it again to cause CloudWatch Logs to end the suppression. To do
@@ -285,6 +286,17 @@ impl AnomalyDetectorRecord {
     /// call naming neither member removes the suppression the finding carries, and any other
     /// call places one. "If you specify INFINITE, any value for suppressionPeriod is
     /// ignored."
+    ///
+    /// THE BOUND IS HERE, in the one place a suppression record is inserted, so no caller of
+    /// this method can place one past it: the suppressions the clock has run out of are
+    /// dropped first ([`AnomalyDetectorRecord::materialize_due_suppression_expiries`] — a
+    /// `LIMITED` suppression whose period ended is not in force at this instant whatever
+    /// happened to look), and a write that would then take the detector past
+    /// [`MAX_SUPPRESSIONS_PER_DETECTOR`] is refused rather than growing the store on request,
+    /// the way every other unexpiring store of this service is bounded. Nothing expires an
+    /// `INFINITE` suppression, which is why that ceiling exists at all. A call that ENDS a
+    /// suppression, and one naming a finding the detector already holds one for, grow the
+    /// store by nothing and are served at the ceiling.
     pub fn suppress_finding(
         &mut self,
         id: &str,
@@ -292,10 +304,14 @@ impl AnomalyDetectorRecord {
         suppression_period: Option<&crate::ops::types::SuppressionPeriod>,
         baseline: bool,
         now_ms: i64,
-    ) {
+    ) -> bool {
+        let in_force = self.materialize_due_suppression_expiries(now_ms);
         if suppression_type.is_none() && suppression_period.is_none() {
             self.suppressions.remove(id);
-            return;
+            return true;
+        }
+        if in_force >= MAX_SUPPRESSIONS_PER_DETECTOR && !self.holds_suppression(id) {
+            return false;
         }
         let suppressed_until_ms = (suppression_type != Some(SUPPRESSION_TYPE_INFINITE))
             .then(|| {
@@ -312,6 +328,7 @@ impl AnomalyDetectorRecord {
                 baseline,
             },
         );
+        true
     }
 
     /// Materialise the status changes the clock owes this detector: a detector whose next

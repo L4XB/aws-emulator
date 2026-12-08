@@ -746,15 +746,20 @@ fn is_blank_value(violation: &Violation) -> bool {
     matches!(violation.kind, ViolationKind::MinLength(min) if min == BLANK_VALUE_MIN_CHARS)
 }
 
-/// The members an operation reads AS AN ARN, by the name a violation's path spells them.
+/// The members an operation reads AS AN ARN whose LENGTH the boundary walk still judges, by the
+/// name a violation's path spells them.
 ///
-/// `anomalyDetectorArn` — the ARN of the anomaly detector the detector operations address —
-/// and `filterLogGroupArn` — the ARN of the log group the detector enumeration filters by.
-/// Keyed on the member, so the reading holds wherever that member is carried: the value is
-/// parsed as an ARN by the operation itself ([`crate::state::is_arn`]), which is why a value
-/// whose LENGTH is no ARN's is refused as the ARN it is not rather than reported against the
-/// modelled bound it failed ([`preflighted_arn_message`]).
-const PREFLIGHTED_ARN_MEMBERS: &[&str] = &["anomalyDetectorArn", "filterLogGroupArn"];
+/// `filterLogGroupArn` — the ARN of the log group the detector enumeration filters by. Keyed on
+/// the member, so the reading holds wherever that member is carried: the value is parsed as an
+/// ARN by the operation itself ([`crate::state::is_arn`]), which is why a value whose LENGTH is
+/// no ARN's is refused as the ARN it is not rather than reported against the modelled bound it
+/// failed ([`preflighted_arn_message`]).
+///
+/// `anomalyDetectorArn` is NOT one of them, though it is read as an ARN too: that member carries
+/// `skip_validation`, so the walk reports no bound of it at all and its own handler makes the
+/// whole reading ([`crate::state::anomaly_detector_arn_refusal`]), which states the same
+/// sentence for a value that holds no ARN.
+const PREFLIGHTED_ARN_MEMBERS: &[&str] = &["filterLogGroupArn"];
 
 /// The sentence an operation states for a member it reads as an ARN whose LENGTH is not an
 /// ARN's, or `None` for a violation of another class, which keeps its clause.

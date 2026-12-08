@@ -16,9 +16,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-201
 // snapshot's declaration, so the HANDLER judges it against the published set and refuses a
 // value outside it with this operation's own modelled `InvalidParameterException`; every
 // other member of this shape is still validated at the boundary.
+//
+// `anomalyDetectorArn` carries it for the reason given on `DeleteLogAnomalyDetectorInput`: the
+// value is read as an ANOMALY DETECTOR'S ARN, and which sentence a value outside that form is
+// refused with depends on whether it holds an ARN at all
+// (`crate::state::anomaly_detector_arn_refusal`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#UpdateLogAnomalyDetectorRequest",
-    skip_validation = ["evaluationFrequency"]
+    skip_validation = ["evaluationFrequency", "anomalyDetectorArn"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateLogAnomalyDetectorInput {

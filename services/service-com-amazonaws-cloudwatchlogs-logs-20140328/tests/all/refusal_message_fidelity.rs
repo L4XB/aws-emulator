@@ -57,6 +57,17 @@ const LIMIT_EXCEEDED: &str = "LimitExceededException";
 /// modelled error set, used by the boundary row of the length rule.
 const VALIDATION: &str = "ValidationException";
 
+/// The whole refusal CloudWatch Logs states for an `anomalyDetectorArn` holding an ARN outside
+/// the form an anomaly detector's ARN is written in: the single-constraint validation sentence,
+/// quoting the expression the service publishes for that member (source:
+/// `crate::state::ANOMALY_DETECTOR_ARN_PATTERN`). Spelled out here rather than read off the
+/// service, so each case pins the text.
+const DETECTOR_ARN_FORM_REFUSAL: &str = concat!(
+    "1 validation error detected: Value at 'anomalyDetectorArn' failed to satisfy constraint: ",
+    r"Member must satisfy regular expression pattern: ",
+    r"^arn:aws:logs:[a-z0-9-]+:\d{12}:anomaly-detector:[a-zA-Z0-9-]+"
+);
+
 /// The account every ARN this emulator mints carries, which is also the owner a data
 /// protection policy read names.
 const ACCOUNT: &str = "000000000000";
@@ -625,9 +636,10 @@ async fn an_integration_the_account_does_not_hold_is_refused_by_name() {
     }
 }
 
-/// An `anomalyDetectorArn` the account does not hold is refused by stating the ARN that was
-/// looked for, on every operation that resolves one, whatever form the ARN takes and however
-/// it came to be absent.
+/// An `anomalyDetectorArn` of the form an anomaly detector's ARN is written in that the
+/// account does not hold is refused by stating the ARN that was looked for, on every operation
+/// that resolves one, however it came to be absent — while a value no ARN at all, and an ARN
+/// outside that form, are refused as the parameter they are, before anything is resolved.
 #[tokio::test]
 async fn an_anomaly_detector_arn_the_account_does_not_hold_is_refused_by_arn() {
     const GROUP: &str = "/wording/detected";
@@ -663,7 +675,6 @@ async fn an_anomaly_detector_arn_the_account_does_not_hold_is_refused_by_arn() {
             "this detector's id in another account",
             format!("arn:aws:logs:{REGION}:123456789012:anomaly-detector:{detector_id}"),
         ),
-        ("an ARN of another resource kind", group_arn.clone()),
     ];
 
     for (case, arn) in &absent {
@@ -730,9 +741,65 @@ async fn an_anomaly_detector_arn_the_account_does_not_hold_is_refused_by_arn() {
             let (code, message) = logs.refusal(operation, body).await;
             assert_eq!(
                 (code.as_str(), message.as_str()),
-                ("InvalidParameterException", "Invalid ARN"),
+                (INVALID_PARAMETER, "Invalid ARN"),
                 "case {value:?} ({operation}): a value that is no ARN is a bad parameter, got \
                  {code} {message:?}"
+            );
+        }
+    }
+
+    // An ARN that is one, and is no anomaly detector's, is refused for its FORM: the clause
+    // states the member and the expression the service holds it to, and nothing of the value —
+    // whichever field of the ARN is not an anomaly detector's.
+    let outside_the_form: Vec<(&str, String)> = vec![
+        ("an ARN of another resource kind", group_arn.clone()),
+        (
+            "an ARN of another service entirely",
+            "arn:aws:s3:::wording-detected".to_string(),
+        ),
+        (
+            "a detector id carrying a character the id's class excludes",
+            format!("{held}_suffix"),
+        ),
+        (
+            "an account field that is no account id",
+            format!("arn:aws:logs:{REGION}:123:anomaly-detector:{detector_id}"),
+        ),
+        (
+            "a Region field written in upper case",
+            format!("arn:aws:logs:US-EAST-1:{ACCOUNT}:anomaly-detector:{detector_id}"),
+        ),
+        (
+            "no detector id at all",
+            format!("arn:aws:logs:{REGION}:{ACCOUNT}:anomaly-detector:"),
+        ),
+    ];
+    for (case, value) in &outside_the_form {
+        let requests: Vec<(&str, Value)> = vec![
+            (
+                "GetLogAnomalyDetector",
+                json!({"anomalyDetectorArn": value}),
+            ),
+            (
+                "DeleteLogAnomalyDetector",
+                json!({"anomalyDetectorArn": value}),
+            ),
+            (
+                "UpdateLogAnomalyDetector",
+                json!({"anomalyDetectorArn": value, "enabled": true}),
+            ),
+            (
+                "UpdateAnomaly",
+                json!({"anomalyDetectorArn": value, "anomalyId": "a".repeat(36)}),
+            ),
+            ("ListAnomalies", json!({"anomalyDetectorArn": value})),
+        ];
+        for (operation, body) in &requests {
+            let (code, message) = logs.refusal(operation, body).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (INVALID_PARAMETER, DETECTOR_ARN_FORM_REFUSAL),
+                "case {case:?} ({operation}): expected the form clause, got {code} {message:?}"
             );
         }
     }

@@ -185,12 +185,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
 
         // "The ARN of the anomaly detector that you want to update": the member is read AS AN
-        // ARN before anything is resolved, so a value that is not an ARN at all names no
-        // detector that could exist and is the incorrectly specified parameter it is
-        // ([`crate::state::invalid_arn_message`]) rather than a detector this account happens
-        // not to hold.
-        if let Some(message) = crate::state::invalid_arn_message(&input.anomaly_detector_arn) {
-            return Err(invalid_parameter(message.to_string()));
+        // ANOMALY DETECTOR'S ARN before anything is resolved, so a value that is not an ARN at
+        // all, and an ARN outside the form such an ARN is written in, both name no detector
+        // that could exist and are the incorrectly specified parameter they are
+        // ([`crate::state::anomaly_detector_arn_refusal`]) rather than a detector this account
+        // happens not to hold.
+        if let Some(message) =
+            crate::state::anomaly_detector_arn_refusal(&input.anomaly_detector_arn)
+        {
+            return Err(invalid_parameter(message));
         }
 
         // "How often the anomaly detector is to run and look for anomalies": the frequencies

@@ -181,12 +181,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
 
         // "The ARN of the anomaly detector that this operation is to act on": the member is
-        // read AS AN ARN before anything is resolved, so a value that is not an ARN at all
-        // names no detector that could exist and is the incorrectly specified parameter it is
-        // ([`crate::state::invalid_arn_message`]) rather than a detector this account happens
-        // not to hold.
-        if let Some(message) = crate::state::invalid_arn_message(&input.anomaly_detector_arn) {
-            return Err(invalid_parameter(message.to_string()));
+        // read AS AN ANOMALY DETECTOR'S ARN before anything is resolved, so a value that is not
+        // an ARN at all, and an ARN outside the form such an ARN is written in, both name no
+        // detector that could exist and are the incorrectly specified parameter they are
+        // ([`crate::state::anomaly_detector_arn_refusal`]) rather than a detector this account
+        // happens not to hold.
+        if let Some(message) =
+            crate::state::anomaly_detector_arn_refusal(&input.anomaly_detector_arn)
+        {
+            return Err(invalid_parameter(message));
         }
 
         // "You must specify either anomalyId or patternId, but you can't specify both
@@ -260,31 +263,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A finding the detector did report is suppressed — or, with `suppressionType` and
         // `suppressionPeriod` both omitted, has its suppression ended — on the stored record.
         //
-        // The suppressions the clock has run out of are dropped first: a `LIMITED` suppression
-        // whose period ended is no longer in force at that instant whatever happened to look,
-        // so the count below is the suppressions a detector really holds. Nothing expires an
-        // `INFINITE` one, so the store is held to the ceiling this emulator keeps for them —
-        // a write that would place one past it is refused rather than growing the store on
-        // request, the way every other unexpiring store of this service is bounded.
+        // The write is where the detector's suppression ceiling is applied, because that is
+        // the one place a suppression record is inserted
+        // ([`crate::state::AnomalyDetectorRecord::suppress_finding`], which drops what the
+        // clock has expired first): a write that would take the detector past the ceiling is
+        // refused rather than growing the store on request, and a call that ends a suppression
+        // or re-states one the detector already holds grows it by nothing and is served.
         let now_ms = crate::state::now_ms();
-        let in_force = detector.materialize_due_suppression_expiries(now_ms);
-        let places_suppression =
-            input.suppression_type.is_some() || input.suppression_period.is_some();
-        if places_suppression
-            && in_force >= crate::state::MAX_SUPPRESSIONS_PER_DETECTOR
-            && !detector.holds_suppression(target.id())
-        {
-            return Err(invalid_parameter(
-                crate::state::too_many_suppressions_message(),
-            ));
-        }
-        detector.suppress_finding(
+        if !detector.suppress_finding(
             target.id(),
             input.suppression_type.as_deref(),
             input.suppression_period.as_ref(),
             input.baseline.unwrap_or(false),
             now_ms,
-        );
+        ) {
+            return Err(invalid_parameter(
+                crate::state::too_many_suppressions_message(),
+            ));
+        }
 
         Ok(UpdateAnomalyOutput)
     }

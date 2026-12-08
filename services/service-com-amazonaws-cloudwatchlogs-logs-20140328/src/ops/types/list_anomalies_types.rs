@@ -16,9 +16,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-201
 // that maximum is served a page of at most the maximum rather than refused.
 // `crate::state::page_size_outside_published_range` applies the published range inside the
 // handler; every other member of this shape is still validated at the boundary.
+//
+// `anomalyDetectorArn` carries it for the reason given on `DeleteLogAnomalyDetectorInput`: the
+// value is read as an ANOMALY DETECTOR'S ARN, and which sentence a value outside that form is
+// refused with depends on whether it holds an ARN at all
+// (`crate::state::anomaly_detector_arn_refusal`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#ListAnomaliesRequest",
-    skip_validation = ["limit"]
+    skip_validation = ["limit", "anomalyDetectorArn"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ListAnomaliesInput {

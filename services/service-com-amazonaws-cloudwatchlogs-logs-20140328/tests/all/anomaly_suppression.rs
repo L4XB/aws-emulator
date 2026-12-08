@@ -30,7 +30,8 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
-    log_group_arn, ComAmazonawsCloudwatchlogsLogs20140328State, SUPPRESSION_TYPE_INFINITE,
+    log_group_arn, too_many_suppressions_message, ComAmazonawsCloudwatchlogsLogs20140328State,
+    MAX_SUPPRESSIONS_PER_DETECTOR, SUPPRESSION_TYPE_INFINITE,
 };
 
 use crate::harness::{now_ms, report_anomaly, Logs, REGION};
@@ -47,6 +48,17 @@ const INVALID_PARAMETER: &str = "InvalidParameterException";
 
 /// The code answered when the resource a request names is not there.
 const NOT_FOUND: &str = "ResourceNotFoundException";
+
+/// The whole refusal for an `anomalyDetectorArn` holding an ARN outside the form an anomaly
+/// detector's ARN is written in: the single-constraint validation sentence, quoting the
+/// expression the service publishes for that member (source:
+/// `crate::state::ANOMALY_DETECTOR_ARN_PATTERN`). Spelled out here rather than read off the
+/// service, so the case pins the text.
+const DETECTOR_ARN_FORM_REFUSAL: &str = concat!(
+    "1 validation error detected: Value at 'anomalyDetectorArn' failed to satisfy constraint: ",
+    r"Member must satisfy regular expression pattern: ",
+    r"^arn:aws:logs:[a-z0-9-]+:\d{12}:anomaly-detector:[a-zA-Z0-9-]+"
+);
 
 /// Every value of the model's `SuppressionType` enum. Source:
 /// `smithy_query(query="shape",shape="SuppressionType")` — `LIMITED | INFINITE`.
@@ -201,7 +213,9 @@ async fn a_request_names_exactly_one_finding() {
 }
 
 /// The detector and the ANOMALY are resolved from the store: a detector ARN the account holds
-/// none under, and an `anomalyId` the named detector has not reported, are missing resources.
+/// none under, and an `anomalyId` the named detector has not reported, are missing resources —
+/// while an ARN outside the form an anomaly detector's ARN is written in is refused for its
+/// form instead, before anything is resolved.
 #[tokio::test]
 async fn a_detector_or_an_anomaly_the_store_does_not_hold_is_a_missing_resource() {
     let logs = Logs::new();
@@ -242,18 +256,6 @@ async fn a_detector_or_an_anomaly_the_store_does_not_hold_is_a_missing_resource(
             format!("The specified ARN does not exist or already deleted : {arn}-absent"),
         ),
         (
-            "an ARN of another resource kind".to_string(),
-            json!({
-                "anomalyDetectorArn": log_group_arn(REGION, GROUP, false),
-                "anomalyId": reported_anomaly,
-                "suppressionType": SUPPRESSION_TYPE_INFINITE,
-            }),
-            format!(
-                "The specified ARN does not exist or already deleted : {}",
-                log_group_arn(REGION, GROUP, false)
-            ),
-        ),
-        (
             "an anomalyId this detector has not reported".to_string(),
             json!({
                 "anomalyDetectorArn": arn,
@@ -283,6 +285,25 @@ async fn a_detector_or_an_anomaly_the_store_does_not_hold_is_a_missing_resource(
             "case {case}: expected {expected:?}, got {message:?}"
         );
     }
+
+    // An ARN of another resource kind is no anomaly detector's: the member is held to the form
+    // such an ARN is written in, which is the constraint the refusal states, and the store is
+    // never consulted for it.
+    let (code, message) = logs
+        .refusal(
+            UPDATE,
+            &json!({
+                "anomalyDetectorArn": log_group_arn(REGION, GROUP, false),
+                "anomalyId": reported_anomaly,
+                "suppressionType": SUPPRESSION_TYPE_INFINITE,
+            }),
+        )
+        .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (INVALID_PARAMETER, DETECTOR_ARN_FORM_REFUSAL),
+        "case an ARN of another resource kind: got {code} / {message}"
+    );
 
     // A `patternId` is not resolved: the pattern a request names needs no reported anomaly,
     // so each of these is accepted and the suppression is recorded against the pattern id the
@@ -596,5 +617,146 @@ async fn the_reported_anomalies_are_filtered_by_detector_and_suppression_state()
     assert_eq!(
         code, INVALID_PARAMETER,
         "case a token this operation never minted: expected {INVALID_PARAMETER}, got {code}"
+    );
+}
+
+/// The ceiling on the suppressions one detector holds covers EVERY write that would insert a
+/// record, whichever members the request names: at the ceiling, a request that would place a
+/// new suppression is refused, while one that ENDS a suppression — `suppressionType` and
+/// `suppressionPeriod` both omitted, whether or not the finding it names is suppressed — and
+/// one that re-states a suppression the detector already holds grow the store by nothing and
+/// are served.
+#[tokio::test]
+async fn the_suppression_ceiling_covers_every_write_that_would_insert_one() {
+    let logs = Logs::new();
+    let arn = detector(&logs).await;
+
+    // The detector filled to exactly its ceiling, through the record's own write: the rule is
+    // about how many suppressions it HOLDS, so how each got there does not matter.
+    let at_ceiling = |index: usize| format!("{index:032}");
+    {
+        let state = logs
+            .engine()
+            .state::<ComAmazonawsCloudwatchlogsLogs20140328State>();
+        let mut store = state.lock();
+        let detector = store
+            .anomaly_detectors
+            .get_mut(&arn)
+            .unwrap_or_else(|| panic!("the detector under {arn} is stored"));
+        for index in 0..MAX_SUPPRESSIONS_PER_DETECTOR {
+            let placed = detector.suppress_finding(
+                &at_ceiling(index),
+                Some(SUPPRESSION_TYPE_INFINITE),
+                None,
+                false,
+                now_ms(),
+            );
+            assert!(
+                placed,
+                "case filling to the ceiling: suppression {index} is within it"
+            );
+        }
+    }
+    let held = |logs: &Logs| -> usize {
+        let state = logs
+            .engine()
+            .state::<ComAmazonawsCloudwatchlogsLogs20140328State>();
+        let store = state.lock();
+        store
+            .anomaly_detectors
+            .get(&arn)
+            .map_or(0, |detector| detector.suppressions.len())
+    };
+    assert_eq!(
+        held(&logs),
+        MAX_SUPPRESSIONS_PER_DETECTOR,
+        "case filling to the ceiling: the detector holds every suppression placed"
+    );
+
+    // (case, the members a request names beside the patternId, whether it is accepted)
+    let beyond = at_ceiling(MAX_SUPPRESSIONS_PER_DETECTOR);
+    let rows: Vec<(&str, String, Value, bool)> = vec![
+        (
+            "a new suppression at the ceiling",
+            beyond.clone(),
+            json!({"suppressionType": SUPPRESSION_TYPE_INFINITE}),
+            false,
+        ),
+        (
+            "a new LIMITED suppression at the ceiling",
+            beyond.clone(),
+            json!({
+                "suppressionType": "LIMITED",
+                "suppressionPeriod": {"value": 5, "suppressionUnit": "MINUTES"},
+            }),
+            false,
+        ),
+        (
+            "a suppressionPeriod with no suppressionType at the ceiling",
+            beyond.clone(),
+            json!({"suppressionPeriod": {"value": 5, "suppressionUnit": "MINUTES"}}),
+            false,
+        ),
+        (
+            "ending a suppression the detector does not hold",
+            beyond.clone(),
+            json!({"baseline": true}),
+            true,
+        ),
+        (
+            "ending one the detector does hold",
+            at_ceiling(0),
+            json!({}),
+            true,
+        ),
+    ];
+
+    for (case, pattern, extra, accepted) in rows {
+        let mut body = extra
+            .as_object()
+            .unwrap_or_else(|| panic!("case {case}: the extra members are an object"))
+            .clone();
+        body.insert("anomalyDetectorArn".to_string(), json!(&arn));
+        body.insert("patternId".to_string(), json!(&pattern));
+        let request = Value::Object(body);
+        let before = held(&logs);
+        if accepted {
+            logs.ok(UPDATE, &request).await;
+        } else {
+            let (code, message) = logs.refusal(UPDATE, &request).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (INVALID_PARAMETER, too_many_suppressions_message().as_str()),
+                "case {case}: expected the ceiling refusal, got {code} {message:?}"
+            );
+        }
+        let after = held(&logs);
+        assert!(
+            after <= MAX_SUPPRESSIONS_PER_DETECTOR,
+            "case {case}: the store never grows past the ceiling, held {before} then {after}"
+        );
+        if !accepted {
+            assert_eq!(
+                after, before,
+                "case {case}: a refused write stores nothing"
+            );
+        }
+    }
+
+    // The place the ended suppression freed is taken by the next write, so the ceiling bounds
+    // the store rather than the calls a caller may make.
+    logs.ok(
+        UPDATE,
+        &json!({
+            "anomalyDetectorArn": &arn,
+            "patternId": &beyond,
+            "suppressionType": SUPPRESSION_TYPE_INFINITE,
+        }),
+    )
+    .await;
+    assert_eq!(
+        held(&logs),
+        MAX_SUPPRESSIONS_PER_DETECTOR,
+        "case after ending one: the detector holds the ceiling again"
     );
 }

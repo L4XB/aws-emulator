@@ -8,10 +8,12 @@
 //! clock has it in, and whatever it has reported — so the detector stops being reported by
 //! every reader of it, the findings it had reported and the suppressions placed on them go
 //! with it, and it stops counting against the account's detector ceiling; every other
-//! detector the account holds is left exactly as it was. An ARN no stored detector answers
-//! under — an id nothing minted, another Region's or another account's detector, another
-//! resource kind, a value that is not an ARN at all, or a detector this account already
-//! deleted — is a missing resource and removes nothing.
+//! detector the account holds is left exactly as it was. An anomaly-detector ARN no stored
+//! detector answers under — an id nothing minted, another Region's or another account's
+//! detector, or a detector this account already deleted — is a missing resource and removes
+//! nothing, while a value that holds no ARN at all and an ARN outside the form an anomaly
+//! detector's ARN is written in are refused as the parameter they are, before the store is
+//! consulted.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so a
@@ -49,6 +51,20 @@ const NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The code answered when a create would grow the account's store past its ceiling.
 const LIMIT_EXCEEDED: &str = "LimitExceededException";
+
+/// The code answered for a parameter the service will not accept.
+const INVALID_PARAMETER: &str = "InvalidParameterException";
+
+/// The whole refusal CloudWatch Logs states for an `anomalyDetectorArn` that holds an ARN
+/// outside the form an anomaly detector's ARN is written in: the single-constraint validation
+/// sentence, quoting the expression the service publishes for that member (source:
+/// `crate::state::ANOMALY_DETECTOR_ARN_PATTERN`). Spelled out here rather than read off the
+/// service, so the text is pinned.
+const DETECTOR_ARN_FORM_REFUSAL: &str = concat!(
+    "1 validation error detected: Value at 'anomalyDetectorArn' failed to satisfy constraint: ",
+    r"Member must satisfy regular expression pattern: ",
+    r"^arn:aws:logs:[a-z0-9-]+:\d{12}:anomaly-detector:[a-zA-Z0-9-]+"
+);
 
 /// The two log groups the seeded detectors watch, so the corpus spans more than one watched
 /// group and a delete can be held to leaving the group it watched alone.
@@ -245,12 +261,16 @@ fn report_findings(logs: &Logs, index: usize, arn: &str, findings: usize, suppre
             .anomaly_detectors
             .get_mut(arn)
             .unwrap_or_else(|| panic!("the detector under {arn} is stored"));
-        detector.suppress_finding(
+        let placed = detector.suppress_finding(
             &anomaly_id(index, 0),
             Some(SUPPRESSION_TYPE_INFINITE),
             None,
             false,
             now_ms(),
+        );
+        assert!(
+            placed,
+            "case {arn}: the seeded suppression is within the detector's ceiling"
         );
     }
 }
@@ -500,11 +520,11 @@ async fn each_deleted_detector_is_gone_from_every_read() {
     }
 }
 
-/// Deleting an ARN no detector is stored under is a missing resource, not a silent success,
-/// and removes nothing — including an ARN this service's own builder produces for an id
-/// nothing minted, the same detector in another Region or another account, and another
-/// resource kind — while a value that is not an ARN at all is refused as the bad parameter it
-/// is, before anything is resolved.
+/// Deleting an anomaly-detector ARN no detector is stored under is a missing resource, not a
+/// silent success, and removes nothing — including an ARN this service's own builder produces
+/// for an id nothing minted, and the same detector in another Region or another account —
+/// while a value that is not an ARN at all, and an ARN outside the form an anomaly detector's
+/// ARN is written in, are refused as the bad parameter they are, before anything is resolved.
 #[tokio::test]
 async fn deleting_a_detector_the_account_does_not_hold_is_refused() {
     let logs = Logs::new();
@@ -546,14 +566,6 @@ async fn deleting_a_detector_the_account_does_not_hold_is_refused() {
             "this detector's id in ANOTHER account",
             format!("arn:aws:logs:{REGION}:111122223333:anomaly-detector:{id}"),
         ),
-        (
-            "a well-formed ARN of another resource kind",
-            log_group_arn(REGION, GROUPS[0], false),
-        ),
-        (
-            "an ARN of another service entirely",
-            "arn:aws:s3:::an-anomaly-bucket".to_string(),
-        ),
         ("a detector this account already deleted", deleted.clone()),
     ];
 
@@ -579,9 +591,33 @@ async fn deleting_a_detector_the_account_does_not_hold_is_refused() {
         .await;
     assert_eq!(
         (code.as_str(), message.as_str()),
-        ("InvalidParameterException", "Invalid ARN"),
+        (INVALID_PARAMETER, "Invalid ARN"),
         "case a value that is not an ARN at all: got {code} {message:?}"
     );
+
+    // An ARN that is no anomaly detector's is refused for its FORM, with the expression the
+    // member is held to — also before the store is touched, so the account's own detector
+    // under that name could not make it resolvable either.
+    let outside_the_form: Vec<(&str, String)> = vec![
+        (
+            "a well-formed ARN of another resource kind",
+            log_group_arn(REGION, GROUPS[0], false),
+        ),
+        (
+            "an ARN of another service entirely",
+            "arn:aws:s3:::an-anomaly-bucket".to_string(),
+        ),
+    ];
+    for (case, arn) in outside_the_form {
+        let (code, message) = logs
+            .refusal(DELETE, &json!({"anomalyDetectorArn": arn}))
+            .await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER, DETECTOR_ARN_FORM_REFUSAL),
+            "case {case:?}: got {code} {message:?}"
+        );
+    }
 
     // The detector the account DOES hold is untouched, findings and all: no refused delete
     // removed anything.

@@ -55,6 +55,17 @@ const NOT_FOUND: &str = "ResourceNotFoundException";
 /// The code answered when a create would grow the account's store past its ceiling.
 const LIMIT_EXCEEDED: &str = "LimitExceededException";
 
+/// The whole refusal CloudWatch Logs states for an `anomalyDetectorArn` that holds an ARN
+/// outside the form an anomaly detector's ARN is written in: the single-constraint validation
+/// sentence, quoting the expression the service publishes for that member (source:
+/// `crate::state::ANOMALY_DETECTOR_ARN_PATTERN`). Spelled out here rather than read off the
+/// service, so the text is pinned.
+const DETECTOR_ARN_FORM_REFUSAL: &str = concat!(
+    "1 validation error detected: Value at 'anomalyDetectorArn' failed to satisfy constraint: ",
+    r"Member must satisfy regular expression pattern: ",
+    r"^arn:aws:logs:[a-z0-9-]+:\d{12}:anomaly-detector:[a-zA-Z0-9-]+"
+);
+
 /// The code answered when the request provided none of an input the operation requires,
 /// which is a request-validation failure rather than a value the service rejected.
 const VALIDATION: &str = "ValidationException";
@@ -666,8 +677,11 @@ async fn reading_a_detector_the_account_does_not_hold_is_refused() {
             anomaly_detector_arn("us-east-1", &held[anomaly_detector_arn(REGION, "").len()..]),
         ),
         (
-            "an ARN naming another kind of resource entirely",
-            log_group_arn(REGION, GROUP, false),
+            "the same detector in another account",
+            format!(
+                "arn:aws:logs:{REGION}:111122223333:anomaly-detector:{}",
+                &held[anomaly_detector_arn(REGION, "").len()..]
+            ),
         ),
     ];
 
@@ -696,6 +710,21 @@ async fn reading_a_detector_the_account_does_not_hold_is_refused() {
         (code.as_str(), message.as_str()),
         ("InvalidParameterException", "Invalid ARN"),
         "case a value that is not an ARN at all: got {code} {message:?}"
+    );
+
+    // An ARN naming another kind of resource entirely is no anomaly detector's ARN either: the
+    // member is held to the form such an ARN is written in, which is the constraint the refusal
+    // states — before anything is resolved.
+    let (code, message) = logs
+        .refusal(
+            GET,
+            &json!({"anomalyDetectorArn": log_group_arn(REGION, GROUP, false)}),
+        )
+        .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        ("InvalidParameterException", DETECTOR_ARN_FORM_REFUSAL),
+        "case an ARN naming another kind of resource entirely: got {code} {message:?}"
     );
 
     // The detector the account DOES hold is still readable: a refused read removed nothing.

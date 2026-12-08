@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-20140328.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#UpdateAnomalyRequest")]
+// `anomalyDetectorArn` carries `skip_validation` for the reason given on
+// `DeleteLogAnomalyDetectorInput`: the value is read as an ANOMALY DETECTOR'S ARN, and which
+// sentence a value outside that form is refused with depends on whether it holds an ARN at all
+// (`crate::state::anomaly_detector_arn_refusal`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#UpdateAnomalyRequest",
+    skip_validation = ["anomalyDetectorArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateAnomalyInput {
     pub anomaly_id: Option<String>,

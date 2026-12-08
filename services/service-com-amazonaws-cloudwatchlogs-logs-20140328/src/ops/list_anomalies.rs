@@ -245,16 +245,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "Use this to optionally limit the results to only the anomalies found by a certain
-        // anomaly detector": the member is read AS AN ARN before anything is resolved, so a
-        // value that is not an ARN at all names no detector that could exist and is the
-        // incorrectly specified parameter it is ([`crate::state::invalid_arn_message`]) rather
+        // anomaly detector": the member is read AS AN ANOMALY DETECTOR'S ARN before anything is
+        // resolved, so a value that is not an ARN at all, and an ARN outside the form such an
+        // ARN is written in, both name no detector that could exist and are the incorrectly
+        // specified parameter they are ([`crate::state::anomaly_detector_arn_refusal`]) rather
         // than a detector this account happens not to hold.
         if let Some(message) = input
             .anomaly_detector_arn
             .as_deref()
-            .and_then(crate::state::invalid_arn_message)
+            .and_then(crate::state::anomaly_detector_arn_refusal)
         {
-            return Err(invalid(message));
+            return Err(invalid(&message));
         }
 
         let cursor = match input.next_token.as_deref() {

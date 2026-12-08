@@ -16,8 +16,8 @@
 //! ^(0x)?[a-fA-F0-9]+$`), mints `arn:aws:iot:<region>:<account>:cert/<id>` over that id,
 //! reports the `validity` the material carries, resolves the status from `status` and
 //! otherwise from the deprecated `setAsActive`, records that CA's id together with the
-//! `DEFAULT` certificate mode of a certificate that HAS an issuer CA (the rule the sibling
-//! suite `certificate_mode_registration_path` spans), and
+//! certificate mode that CA is itself registered in (the rule the sibling suite
+//! `certificate_mode_registration_path` spans), and
 //! `DescribeCertificate` reports that one record back; material that is not a readable
 //! X.509 certificate is `CertificateValidationException` (400), a signer that does not
 //! resolve to exactly one registered CA certificate is `CertificateConflictException`
@@ -375,11 +375,10 @@ fn january_first(year: i32) -> f64 {
     }
 }
 
-/// The message a registration refuses material it cannot read as a certificate with,
-/// naming the member it arrived at.
-fn unreadable_message(member: &str) -> String {
-    format!("Invalid certificate: the {member} field is not a PEM-encoded X.509 certificate")
-}
+/// The message a registration refuses material it cannot read as a certificate with: ONE
+/// fixed sentence with no variable part — it names neither the member the material arrived
+/// at nor anything of the material itself.
+const UNREADABLE_MESSAGE: &str = "The certificate could not be parsed.";
 
 /// The fixed clause every refusal of an unresolvable signer states: the sentence AWS
 /// publishes for `CertificateConflictException` — "Unable to verify the CA certificate used
@@ -649,10 +648,9 @@ async fn registered_certificate_is_recorded_under_its_signing_ca() {
         );
         assert_eq!(
             described.described_text("certificateMode"),
-            Some(CERTIFICATE_MODE_DEFAULT.to_string()),
-            "case {label:?}: a certificate registered under an issuer CA is in \
-             {CERTIFICATE_MODE_DEFAULT} mode whichever mode that CA is registered in \
-             ({:?}), got {described:?}",
+            Some(case.ca_mode.to_string()),
+            "case {label:?}: a certificate registered under an issuer CA is in the mode that CA \
+             is registered in ({:?}), got {described:?}",
             case.ca_mode
         );
         assert_eq!(
@@ -741,8 +739,8 @@ fn unreadable_material(certificate_pem: &str) -> Vec<Unreadable> {
 }
 
 /// RULE: material that is not a readable X.509 certificate is refused
-/// `CertificateValidationException` (400) naming the member it arrived at, and the refusal
-/// records nothing — whichever of the two members the registration carried it at.
+/// `CertificateValidationException` (400) in the one sentence that refusal has — the same
+/// whichever of the two members the registration carried it at — and records nothing.
 #[tokio::test]
 async fn unreadable_material_is_refused_and_records_nothing() {
     let emulator = Emulator::new();
@@ -777,8 +775,9 @@ async fn unreadable_material_is_refused_and_records_nothing() {
             );
             assert_eq!(
                 refused.message(),
-                unreadable_message(member),
-                "case {label:?}: expected the refusal to name {member}, got {refused:?}"
+                UNREADABLE_MESSAGE,
+                "case {label:?}: expected the one sentence unreadable material is refused in, \
+                 got {refused:?}"
             );
         }
     }

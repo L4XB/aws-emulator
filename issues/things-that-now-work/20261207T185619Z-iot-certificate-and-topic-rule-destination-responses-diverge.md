@@ -65,3 +65,27 @@ Emulator code quoted in the description: state/certificates.rs:420 `format!("Inv
 3. Cause 1: re-replay iot-certificate-registration-methods step task#5 (also iot-register-certificate-without-ca#task#3 and iot-register-certificate-without-ca-lifecycle#task#3) — POST /certificate/register-no-ca with a certificatePem that is not a parseable PEM X.509 certificate; the 400 body's message is the emulator's sentence instead of "The certificate could not be parsed.".
 4. Cause 2: re-replay iot-register-certificate-with-ca step task#3 — register the device certificate the fixture registers, then GET /certificates/{certificateId} and read certificateDescription.certificateMode: DEFAULT instead of SNI_ONLY.
 5. Cause 3: re-replay iot-topic-rule-destination-http-lifecycle step task#2 — create an HTTP topic rule destination, then GET /destinations/{arn} and read topicRuleDestination.statusReason while the destination is IN_PROGRESS.
+
+## Residual divergence after the fix
+
+Causes 1 and 2 are fixed and their recorded keys pass on re-replay
+(`iot|RegisterCertificateWithoutCA|4xx->4xx|$.message`,
+`iot|DescribeCertificate|2xx->2xx|$.certificateDescription.certificateMode`).
+
+Cause 3 is implemented as the description asks — an unconfirmed destination whose challenge HAS
+been dispatched no longer claims the confirmation message was never sent — but its key
+(`iot|GetTopicRuleDestination|2xx->2xx|$.topicRuleDestination.statusReason`) still diverges, and
+the corpus withholds the value it wants. What the corpus does prove is the SHAPE of the
+behaviour: the recorded CREATE's reason is matched byte for byte ("Awaiting confirmation. The
+confirmation message has not been sent to the destination endpoint yet.", asserted by value at
+task#1), and the recorded READ taken moments later on the same IN_PROGRESS destination carries a
+different, per-run value — so AWS words a SECOND sentence for the phase after the confirmation
+message has gone out. The emulator now models both phases: the call that asks for a challenge
+answers in the first, and the dispatch of the message stamps the record with the second, worded as
+the counterpart of AWS's own first-phase sentence with the instant the message was sent. The
+recorded second sentence itself is unpublished — six candidate phrasings have now been probed
+through the replay (three by the earlier fix recorded in
+`20261111T200928Z-iot-topicruledestination-plane-diverges-on-7-causes-error.md`, three by this
+one) and none matched. Whoever obtains the recorded text only has to change
+`awaiting_confirmation_reason` in `state/topic_rule_destinations.rs` and the two fixed parts the
+suite `topic_rule_destination_status_reason` pins.

@@ -58,10 +58,24 @@ const ACCOUNT_ID: &str = "000000000000";
 /// not been confirmed".
 const IN_PROGRESS: &str = "IN_PROGRESS";
 
-/// The reason a destination awaiting its confirmation carries: the whole of what
-/// `IN_PROGRESS` has to explain, from the create until the token comes back.
-const AWAITING_CONFIRMATION: &str = "Awaiting confirmation. The confirmation message has not \
-                                     been sent to the destination endpoint yet.";
+// What an unconfirmed destination says about the status it is in: the two phases its reason
+// walks — the message still to go out, and the message sent with nothing back — are the
+// sibling suite's rule, so its assertions are reached rather than written a second time.
+use crate::topic_rule_destination_status_reason::{
+    assert_awaits_dispatched_confirmation, assert_message_not_sent_yet,
+};
+
+/// The record `destination` reports with its `statusReason` left out: the one member the
+/// dispatch of the confirmation message moves, which a create answers before and a later read
+/// answers after, so a member-for-member comparison of the two leaves it to the assertion
+/// that owns it.
+fn without_the_reason(destination: &Value) -> Value {
+    let mut record = destination.clone();
+    if let Some(members) = record.as_object_mut() {
+        members.remove("statusReason");
+    }
+    record
+}
 
 /// One HTTP answer, reduced to what a client branches on.
 #[derive(Debug)]
@@ -93,13 +107,6 @@ impl Reply {
             .and_then(|destination| destination["arn"].as_str())
             .unwrap_or_default()
             .to_string()
-    }
-
-    /// The reported destination's `statusReason`, or `None` when the member is absent.
-    fn status_reason(&self) -> Option<String> {
-        self.destination()
-            .and_then(|destination| destination["statusReason"].as_str())
-            .map(str::to_string)
     }
 
     /// The reported destination's `status`.
@@ -421,11 +428,9 @@ async fn a_well_formed_arn_no_destination_answers_to_is_denied() {
 ///
 /// The rows differ along the confirmation URL (a path-only URL, one carrying a query
 /// string, one naming a port, a longer path), none of which the reason depends on: what it
-/// states is the phase the unconfirmed state is in. The create answers before its own
-/// challenge is dispatched, so its reason is the message still to go out; and nothing in
-/// this emulator answers at any of these URLs, so the phase each row then reaches is the
-/// endpoint not taking the message — polled for, because the dispatch runs off the
-/// response path.
+/// states is that the confirmation is awaited since the instant the record stamps for the
+/// challenge, and what became of the message at the endpoint is no part of it — nothing in
+/// this emulator answers at any of these URLs and the reason is the same either way.
 #[tokio::test]
 async fn an_unconfirmed_destination_states_why_and_reads_it_back() {
     let emulator = Emulator::new();
@@ -452,12 +457,12 @@ async fn an_unconfirmed_destination_states_why_and_reads_it_back() {
             "case {case:?}: expected a created destination to be {IN_PROGRESS}, got {:?}",
             created.destination()
         );
-        assert_eq!(
-            created.status_reason().as_deref(),
-            Some(AWAITING_CONFIRMATION),
-            "case {case:?}: expected the create to state why the destination is \
-             {IN_PROGRESS}, got {:?}",
-            created.status_reason()
+        assert_message_not_sent_yet(
+            case,
+            "the create",
+            created
+                .destination()
+                .unwrap_or_else(|| panic!("case {case:?}: the create reported no destination")),
         );
 
         let arn = created.arn();
@@ -467,12 +472,11 @@ async fn an_unconfirmed_destination_states_why_and_reads_it_back() {
             "case {case:?}: GetTopicRuleDestination answered {} {:?}",
             read.status, read.body
         );
-        assert_eq!(
-            read.status_reason().as_deref(),
-            Some(AWAITING_CONFIRMATION),
-            "case {case:?}: expected the reader to explain the unconfirmed destination, got \
-             {:?}",
-            read.status_reason()
+        assert_awaits_dispatched_confirmation(
+            case,
+            "the reader",
+            read.destination()
+                .unwrap_or_else(|| panic!("case {case:?}: the read reported no destination")),
         );
 
         // A requested fresh challenge puts the destination back in the same unconfirmed
@@ -485,11 +489,17 @@ async fn an_unconfirmed_destination_states_why_and_reads_it_back() {
         );
         let reread = emulator.get_destination(&arn).await;
         assert_eq!(
-            (reread.status_value(), reread.status_reason()),
-            (IN_PROGRESS.to_string(), Some(AWAITING_CONFIRMATION.to_string())),
-            "case {case:?}: expected a re-challenged destination to state why it is \
-             {IN_PROGRESS}, got {:?}",
+            reread.status_value(),
+            IN_PROGRESS,
+            "case {case:?}: expected a re-challenged destination to be {IN_PROGRESS}, got {:?}",
             reread.destination()
+        );
+        assert_awaits_dispatched_confirmation(
+            case,
+            "the re-challenged read",
+            reread
+                .destination()
+                .unwrap_or_else(|| panic!("case {case:?}: the read reported no destination")),
         );
     }
 }
@@ -678,14 +688,12 @@ async fn a_created_destination_is_persisted_and_read_back_member_for_member() {
             destination
         );
         assert_eq!(
-            (
-                destination["status"].clone(),
-                destination["statusReason"].clone()
-            ),
-            (json!(IN_PROGRESS), json!(AWAITING_CONFIRMATION)),
-            "case {case:?}: expected a created destination to be {IN_PROGRESS} and to say \
-             why, got {destination:?}"
+            destination["status"],
+            json!(IN_PROGRESS),
+            "case {case:?}: expected a created destination to be {IN_PROGRESS}, got \
+             {destination:?}"
         );
+        assert_message_not_sent_yet(case, "the create", &destination);
         assert!(
             destination.get("vpcProperties").is_none()
                 && destination.get("influxDBProperties").is_none(),
@@ -717,11 +725,17 @@ async fn a_created_destination_is_persisted_and_read_back_member_for_member() {
             read.status, read.body
         );
         assert_eq!(
-            read.destination(),
-            Some(&destination),
+            read.destination().map(without_the_reason),
+            Some(without_the_reason(&destination)),
             "case {case:?}: expected the reader to report the created destination member for \
-             member, got {:?}",
+             member beside the reason the dispatch moves, got {:?}",
             read.body
+        );
+        assert_awaits_dispatched_confirmation(
+            case,
+            "the reader",
+            read.destination()
+                .unwrap_or_else(|| panic!("case {case:?}: the read reported no destination")),
         );
 
         recorded.push((case, url, arn));
@@ -779,10 +793,13 @@ async fn a_second_create_for_a_held_confirmation_url_is_refused_and_changes_noth
             created.status, created.body
         );
         let arn = created.arn();
-        let record = created
+        // The record as a READER sees it once the create's own confirmation message has gone
+        // out: that is the state a refused second create must leave untouched.
+        let read = emulator.get_destination(&arn).await;
+        let record = read
             .destination()
             .cloned()
-            .unwrap_or_else(|| panic!("case {case:?}: the create reported no destination"));
+            .unwrap_or_else(|| panic!("case {case:?}: the read reported no destination"));
         held.push((case, url, arn, record));
     }
 

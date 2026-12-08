@@ -206,8 +206,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         RegisterCertificateWithoutCAErrorModeled::ResourceAlreadyExistsException(
                             ResourceAlreadyExistsException {
                                 message: Some(message),
-                                resource_id: Some(certificate_id),
-                                resource_arn: Some(certificate_arn),
+                                resource_id: certificate_id,
+                                resource_arn: certificate_arn,
                             },
                         )
                         .into()

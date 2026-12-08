@@ -3296,11 +3296,11 @@ pub use rules_engine::{dispatch_published_message, SERVICE_PRINCIPAL};
 // reaches them as `crate::state::<name>`.
 pub mod topic_rule_destinations;
 pub use topic_rule_destinations::{
-    http_action_is_allowed, invalid_confirmation_url_message, invalid_status_transition_message,
-    settle_destinations, start_confirmation_challenge, topic_rule_destination_arn,
-    unaddressable_arn, unreadable_topic_rule_destination_message, RegisteredTopicRuleDestination,
-    AWAITING_CONFIRMATION_REASON, DESTINATION_DELETING, DESTINATION_DISABLED,
-    DESTINATION_ENABLED, DESTINATION_ERROR, DESTINATION_IN_PROGRESS,
+    awaiting_confirmation_reason, http_action_is_allowed, invalid_confirmation_url_message,
+    invalid_status_transition_message, settle_destinations, start_confirmation_challenge,
+    topic_rule_destination_arn, unaddressable_arn, unreadable_topic_rule_destination_message,
+    RegisteredTopicRuleDestination, CONFIRMATION_NOT_SENT_REASON, DESTINATION_DELETING,
+    DESTINATION_DISABLED, DESTINATION_ENABLED, DESTINATION_ERROR, DESTINATION_IN_PROGRESS,
     INVALID_CONFIRMATION_TOKEN_MESSAGE, MAX_TOPIC_RULE_DESTINATIONS,
 };
 
@@ -3356,13 +3356,14 @@ pub use certificates::{
     certificate_id, certificate_listing_row, certificate_listing_row_id, certificate_listing_rows,
     mint_keys_and_certificate, mint_keys_and_certificate_valid_until, missing_certificate_message,
     read_certificate_material, unmodifiable_current_status_message,
-    unreadable_certificate_material_message, unsettable_target_status_message,
+    unsettable_target_status_message,
     CertificateDeletionRefusal, CertificateStatusUpdateRefusal, MintedKeysAndCertificate,
     RegisteredCertificate, CERTIFICATE_MODE_DEFAULT, CERTIFICATE_STATUS_ACTIVE,
     CERTIFICATE_STATUS_INACTIVE, CERTIFICATE_STATUS_PENDING_TRANSFER,
     CERTIFICATE_STATUS_REVOKED, DEFAULT_CERTIFICATE_PAGE_SIZE,
     FIRST_CERTIFICATE_CUSTOMER_VERSION, INTERNAL_CERTIFICATE_STATUSES, MAX_CERTIFICATES,
     PROVISIONING_CLAIM_VALIDITY, TERMINAL_CERTIFICATE_STATUSES,
+    UNREADABLE_CERTIFICATE_MATERIAL_MESSAGE,
 };
 
 // The REGISTRATION of a device certificate a CALLER owns — what `RegisterCertificate`
@@ -3375,7 +3376,6 @@ pub use certificate_registrations::{
     unmatched_signing_ca_message, unregistered_signing_ca_message,
     unsettable_registration_status_message, unsettable_registration_without_ca_status_message,
     CertificateRegistration, CertificateRegistrationRefusal, CA_CERTIFICATE_PEM_MEMBER,
-    CERTIFICATE_PEM_MEMBER,
 };
 
 // The CERTIFICATE SIGNING REQUEST a caller hands `CreateCertificateFromCsr` — what this

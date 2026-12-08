@@ -899,9 +899,9 @@ async fn certificates_by_ca_reports_the_device_certificates_that_ca_signed() {
     let default_authority = Authority::new("by-ca-default.example.com");
 
     // Two CAs, one in each `CertificateMode`, registered through the wire path a caller
-    // uses: a device certificate registered under either HAS an issuer CA, which is what
-    // puts it in the DEFAULT mode whichever mode the signing CA is in, so no entry of
-    // either listing reports a `certificateMode` at all.
+    // uses: a device certificate registered under one is in the mode that CA is registered
+    // in, so an entry of the SNI_ONLY CA's listing reports that mode and an entry of the
+    // DEFAULT CA's reports none — exactly what the reader of one certificate says of it.
     let sni_ca = register_authority(&emulator, &sni_authority, CERTIFICATE_MODE_SNI_ONLY).await;
     let default_ca =
         register_authority(&emulator, &default_authority, CERTIFICATE_MODE_DEFAULT).await;
@@ -976,11 +976,24 @@ async fn certificates_by_ca_reports_the_device_certificates_that_ca_signed() {
                 "case {label:?}: the listing and the reader of one certificate must report \
                  one status, got {entry:?} against {described:?}"
             );
-            assert!(
-                entry.get("certificateMode").is_none(),
-                "case {label:?}: every certificate this listing enumerates has an issuer CA \
-                 and is therefore in the default mode, which an entry reports no \
-                 certificateMode for, got {entry:?}"
+            // A listing reports the mode only where it is not the default one, and the mode
+            // is the one the reader of that certificate reports: the signing CA's.
+            let described_mode = described
+                .described("certificateMode")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let listed_mode = described_mode
+                .clone()
+                .filter(|mode| mode != CERTIFICATE_MODE_DEFAULT);
+            assert_eq!(
+                entry
+                    .get("certificateMode")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                listed_mode,
+                "case {label:?}: expected the entry to report the mode the reader of that \
+                 certificate reports ({described_mode:?}) only where it is not \
+                 {CERTIFICATE_MODE_DEFAULT}, got {entry:?}"
             );
             assert!(
                 entry.get("certificatePem").is_none(),

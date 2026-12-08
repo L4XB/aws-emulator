@@ -39,8 +39,8 @@ use x509_cert::ext::pkix::BasicConstraints;
 use x509_cert::Certificate;
 
 use super::{
-    certificate_id, fresh_uuid, read_certificate_material,
-    unreadable_certificate_material_message, CERTIFICATE_MODE_DEFAULT,
+    certificate_id, fresh_uuid, read_certificate_material, CERTIFICATE_MODE_DEFAULT,
+    UNREADABLE_CERTIFICATE_MATERIAL_MESSAGE,
 };
 use crate::ops::types::{
     CACertificate, CACertificateDescription, CertificateValidity, RegistrationConfig,
@@ -305,16 +305,12 @@ pub enum CaCertificateRegistrationRefusal {
     RegistryFull(String),
 }
 
-/// The member a `RegisterCACertificate` carries the CA material at, which is what a
-/// refusal of unreadable material names ([`unreadable_certificate_material_message`]).
-const CA_CERTIFICATE_MEMBER: &str = "caCertificate";
-
 /// The message a registration refuses material it cannot read as a certificate with: the
-/// one rendering every operation that takes certificate material refuses unreadable
-/// material with ([`unreadable_certificate_material_message`]), naming this operation's
-/// member, so a caller can tell it from the refusal below.
+/// one sentence every operation that takes certificate material refuses unreadable
+/// material in ([`UNREADABLE_CERTIFICATE_MATERIAL_MESSAGE`]), so the CA material and the
+/// verification certificate beside it are refused the way a device certificate is.
 pub fn unreadable_ca_certificate_message() -> String {
-    unreadable_certificate_material_message(CA_CERTIFICATE_MEMBER)
+    UNREADABLE_CERTIFICATE_MATERIAL_MESSAGE.to_string()
 }
 
 /// The message a registration refuses a certificate that is not a certificate AUTHORITY
@@ -323,8 +319,9 @@ pub fn unreadable_ca_certificate_message() -> String {
 /// this account will then trust — requires of it.
 ///
 /// Worded from the certificate's own `basicConstraints` extension (RFC 5280 section
-/// 4.2.1.9), which is where that property of a certificate is written, for the same
-/// reason [`unreadable_ca_certificate_message`] is worded from the material.
+/// 4.2.1.9), which is where that property of a certificate is written: the material IS a
+/// readable certificate, so this is not the refusal of material that could not be parsed
+/// ([`unreadable_ca_certificate_message`]).
 pub fn not_a_certificate_authority_message() -> String {
     "Invalid certificate: the caCertificate field is not a certificate authority (its \
      basicConstraints extension does not assert cA TRUE)"

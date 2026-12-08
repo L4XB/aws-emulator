@@ -316,10 +316,10 @@ fn january_first(year: i32) -> f64 {
     }
 }
 
-/// The message AWS IoT refuses material it cannot read as a certificate with.
+/// The message AWS IoT refuses material it cannot read as a certificate with: ONE fixed
+/// sentence, with no variable part naming the member the material arrived at.
 fn unreadable_message() -> String {
-    "Invalid certificate: the caCertificate field is not a PEM-encoded X.509 certificate"
-        .to_string()
+    "The certificate could not be parsed.".to_string()
 }
 
 /// The message it refuses a readable certificate that is not a certificate authority with.

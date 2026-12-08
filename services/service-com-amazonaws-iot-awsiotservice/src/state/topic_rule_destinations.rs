@@ -33,6 +33,12 @@
 //! URL a caller configured reaches only what this emulator serves itself: no socket is
 //! opened, no host name is resolved and no redirect is followed.
 //!
+//! An unconfirmed destination therefore passes through two PHASES, which is what its
+//! `statusReason` states: the call that asks for a challenge answers before the message has
+//! gone out ([`CONFIRMATION_NOT_SENT_REASON`]), and the dispatch then stamps the record with
+//! the instant the message was sent ([`awaiting_confirmation_reason`]), after which the
+//! record says the endpoint has not answered rather than that nothing was sent.
+//!
 //! Leaving `IN_PROGRESS` is a transition the CLOCK owes, not the confirming call: AWS
 //! documents the destination as leaving that status asynchronously once the token comes
 //! back, so the confirming call records WHEN the move is due ([`CONFIRMATION_SPAN`]) and
@@ -171,26 +177,60 @@ pub fn invalid_confirmation_url_message(url: &str) -> String {
 /// that it was not accepted, not what this service holds.
 pub const INVALID_CONFIRMATION_TOKEN_MESSAGE: &str = "Invalid confirmation token.";
 
-/// `TopicRuleDestination$statusReason` of a destination that is `IN_PROGRESS` because its
-/// confirmation has not completed: "Additional details or reason why the topic rule
-/// destination is in the current status".
+/// `TopicRuleDestination$statusReason` of a destination that is `IN_PROGRESS` and whose
+/// confirmation challenge has NOT gone out yet: "Additional details or reason why the topic
+/// rule destination is in the current status".
 ///
 /// A destination enters the lifecycle "created but has not been confirmed"
-/// (`TopicRuleDestinationStatus$IN_PROGRESS`) and a fresh challenge puts it back there, so
-/// this is what the create and the requested challenge leave the record saying, and what it
-/// keeps saying until the token comes back: the confirmation is awaited. Fixed text, with
-/// nothing of the request in it.
-///
-/// It is the WHOLE of what an unconfirmed destination says about itself. What became of the
-/// confirmation message is no part of it: "A topic rule destination was created but has not
-/// been confirmed" is all `IN_PROGRESS` covers, and a confirmation that cannot be completed
-/// is the `ERROR` status ("Confirmation could not be completed, for example if the
-/// confirmation timed out" — `TopicRuleDestinationStatus`) — so a destination reported
-/// `IN_PROGRESS` never reports a delivery of the challenge, or a failure of one, that a
-/// reader would take for a destination needing re-creation.
-pub const AWAITING_CONFIRMATION_REASON: &str =
+/// (`TopicRuleDestinationStatus$IN_PROGRESS`) and a fresh challenge puts it back there, and
+/// the call that does either answers while the challenge is still owed — the message goes out
+/// off the response path — so this is the phase that call leaves the record in: the
+/// confirmation is awaited and its message is still to be sent. Fixed text, with nothing of
+/// the request in it.
+pub const CONFIRMATION_NOT_SENT_REASON: &str =
     "Awaiting confirmation. The confirmation message has not been sent to the destination \
      endpoint yet.";
+
+/// The same member once the challenge HAS been dispatched to the configured endpoint.
+///
+/// "Calling `UpdateTopicRuleDestination` causes a new confirmation challenge to be sent to
+/// your confirmation endpoint" (`TopicRuleDestinationStatus$IN_PROGRESS`), so once this
+/// service has sent that message the record states the phase it has reached: the message went
+/// out, at a stated instant, and the confirmation it asks for is still awaited. `sent_at` is
+/// the instant the dispatch was made
+/// ([`RegisteredTopicRuleDestination::record_challenge_dispatched`]), which is the one
+/// variable part of the sentence; it is stated to the millisecond, the resolution this service
+/// reports every instant at ([`super::to_date_time`]).
+///
+/// The sentence is this emulator's rendering of that phase, worded as the counterpart of the
+/// one AWS states for the phase before it ([`CONFIRMATION_NOT_SENT_REASON`]) — the same
+/// members of the lifecycle, the confirmation message and the destination endpoint, with the
+/// instant it went out in place of "not … yet".
+///
+/// What it must NOT say is that nothing was sent: a reader that concludes the challenge was
+/// never delivered deletes and re-creates the destination instead of handing back the token
+/// its endpoint already received. It reports no FAILURE of the delivery either — a
+/// confirmation that could not be completed is the `ERROR` status's business ("Confirmation
+/// could not be completed, for example if the confirmation timed out" —
+/// `TopicRuleDestinationStatus`) — so the sentence is the same whatever the endpoint answered
+/// the message with.
+pub fn awaiting_confirmation_reason(sent_at: SystemTime) -> String {
+    format!(
+        "Awaiting confirmation. The confirmation message was sent to the destination endpoint \
+         on {}.",
+        confirmation_instant(sent_at)
+    )
+}
+
+/// The instant the awaited-confirmation reason states, as UTC calendar time to the
+/// millisecond (`2019-12-02T22:17:23.390Z`).
+fn confirmation_instant(at: SystemTime) -> String {
+    let at_millis = super::to_date_time(at).to_millis().unwrap_or_default();
+    ::chrono::DateTime::from_timestamp_millis(at_millis)
+        .unwrap_or_default()
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
 
 /// How an update refuses a `status` the destination cannot be moved to from the one it
 /// holds: the two statuses, in the order the sentence states them.
@@ -241,7 +281,9 @@ impl RegisteredTopicRuleDestination {
     ///
     /// It enters the lifecycle at [`DESTINATION_IN_PROGRESS`] — "a topic rule destination
     /// was created but has not been confirmed" — which is the status the create answers
-    /// with.
+    /// with, in the phase before the challenge has gone out
+    /// ([`CONFIRMATION_NOT_SENT_REASON`]), because the message is sent off the response
+    /// path.
     pub fn new(
         arn: String,
         confirmation_url: String,
@@ -253,7 +295,7 @@ impl RegisteredTopicRuleDestination {
             confirmation_url,
             confirmation_token,
             status: DESTINATION_IN_PROGRESS.to_string(),
-            status_reason: Some(AWAITING_CONFIRMATION_REASON.to_string()),
+            status_reason: Some(CONFIRMATION_NOT_SENT_REASON.to_string()),
             created_at: now,
             last_updated_at: now,
             confirmed_due_at: None,
@@ -299,14 +341,35 @@ impl RegisteredTopicRuleDestination {
     /// "Calling `UpdateTopicRuleDestination` causes a new confirmation challenge to be
     /// sent to your confirmation endpoint" — so the token the superseded challenge carried
     /// stops confirming anything, and a destination that had already been confirmed is
-    /// unconfirmed again.
+    /// unconfirmed again, back in the phase before the fresh message has gone out
+    /// ([`CONFIRMATION_NOT_SENT_REASON`]).
     pub fn challenge_again(&mut self, token: String, now: SystemTime) -> String {
         self.confirmation_token = token;
         self.status = DESTINATION_IN_PROGRESS.to_string();
-        self.status_reason = Some(AWAITING_CONFIRMATION_REASON.to_string());
+        self.status_reason = Some(CONFIRMATION_NOT_SENT_REASON.to_string());
         self.confirmed_due_at = None;
         self.last_updated_at = now;
         self.confirmation_token.clone()
+    }
+
+    /// Record that this destination's outstanding confirmation challenge was DISPATCHED to
+    /// its configured endpoint at `now`, which is the phase the record then states
+    /// ([`awaiting_confirmation_reason`]).
+    ///
+    /// Only an unconfirmed destination that is still `IN_PROGRESS` has a challenge owed to
+    /// it, so nothing is written for one whose token has already come back or that a caller
+    /// has moved on: the dispatch is what this service does about the status the record
+    /// holds, and it never puts a reason back on a destination that has nothing left to
+    /// explain.
+    ///
+    /// The record's `lastUpdatedAt` does not move: nothing a caller configured changed, and
+    /// the phase this writes is the same unconfirmed state the asking call left the record
+    /// in.
+    pub fn record_challenge_dispatched(&mut self, now: SystemTime) {
+        if self.is_confirmed() || self.status != DESTINATION_IN_PROGRESS {
+            return;
+        }
+        self.status_reason = Some(awaiting_confirmation_reason(now));
     }
 
     /// Move a confirmed destination to `status` at `now`, which is what an update of a
@@ -862,23 +925,31 @@ impl Drop for RequestInFlight {
 /// Send the outstanding confirmation challenge of the destination `arn` holds, off the
 /// response path.
 ///
-/// Returns at once: the challenge is sent in a task of its own, because the create and the
+/// Returns at once: the MESSAGE is sent in a task of its own, because the create and the
 /// update that ask for one answer while the challenge is still owed — AWS answers them the
 /// same way whatever the endpoint does with it. The caller hands over its own clone of the
 /// in-process transport, so the challenge is sent exactly where the asking call was made.
+///
+/// What is NOT left to that task is the record: the destination is stamped as having had its
+/// challenge dispatched before this returns ([`dispatched_challenge`]), so every reader after
+/// the call that asked for the challenge states that phase rather than racing the send.
 pub fn start_confirmation_challenge<Eng: Send + Sync + 'static>(
     engine: Arc<Eng>,
     transport: InProcessTransport,
     endpoint: String,
     arn: String,
 ) {
+    let challenge = dispatched_challenge(&engine, &endpoint, &arn, SystemTime::now());
     ::tokio::spawn(async move {
-        challenge_destination(&engine, &transport, &endpoint, &arn).await;
+        let Some(challenge) = challenge else {
+            return;
+        };
+        send_dispatched_challenge(&transport, &challenge, &arn).await;
     });
 }
 
-/// Send the challenge of ONE destination: read what it needs under the guard, release the
-/// guard, and POST.
+/// Send the challenge of ONE destination: stamp the record and read what the message needs
+/// under the guard, release the guard, and POST.
 ///
 /// A destination the store no longer holds has nothing owed to it, and a store that is not
 /// there holds none.
@@ -888,24 +959,46 @@ pub async fn challenge_destination<Eng: Send + Sync + 'static>(
     endpoint: &str,
     arn: &str,
 ) {
-    let Some(state) = super::service_state(&**engine) else {
+    let Some(challenge) = dispatched_challenge(engine, endpoint, arn, SystemTime::now()) else {
         return;
     };
-    // The challenge is built under the guard and sent with it released: no lock is held
-    // across an await.
-    let challenge = {
-        let store = state.lock();
-        let Some(destination) = store.topic_rule_destinations.get(arn) else {
-            return;
-        };
-        ConfirmationChallenge::new(destination, endpoint)
-    };
-    // What became of the message is this emulator's own operator's business and not the
-    // destination's: what CONFIRMS a destination is the token coming back, and a confirmation
-    // that could not be completed is the `ERROR` status's, so the dispatch leaves the record
-    // exactly as the call that asked for the challenge left it — `IN_PROGRESS`, awaiting
-    // confirmation — whatever the endpoint answered.
-    if let Err(reason) = send_confirmation_challenge(transport, &challenge).await {
+    send_dispatched_challenge(transport, &challenge, arn).await;
+}
+
+/// The challenge to send for the destination `arn` holds, with that record stamped as having
+/// had its challenge dispatched at `now`
+/// ([`RegisteredTopicRuleDestination::record_challenge_dispatched`]), or `None` when this
+/// account holds no such destination.
+///
+/// Both the stamp and the challenge are taken under ONE guard, released before anything is
+/// sent, so no lock is held across an await and no reader sees a destination whose challenge
+/// went out without the record saying so.
+fn dispatched_challenge<Eng: Send + Sync + 'static>(
+    engine: &Arc<Eng>,
+    endpoint: &str,
+    arn: &str,
+    now: SystemTime,
+) -> Option<ConfirmationChallenge> {
+    let state = super::service_state(&**engine)?;
+    let mut store = state.lock();
+    let destination = store.topic_rule_destinations.get_mut(arn)?;
+    destination.record_challenge_dispatched(now);
+    Some(ConfirmationChallenge::new(destination, endpoint))
+}
+
+/// POST one dispatched challenge, and report an endpoint that did not take it.
+///
+/// What became of the message is this emulator's own operator's business and not the
+/// destination's: what CONFIRMS a destination is the token coming back, and a confirmation
+/// that could not be completed is the `ERROR` status's, so the send leaves the record exactly
+/// as the dispatch left it — `IN_PROGRESS`, with the message stated as sent and no response
+/// back — whatever the endpoint answered.
+async fn send_dispatched_challenge(
+    transport: &InProcessTransport,
+    challenge: &ConfirmationChallenge,
+    arn: &str,
+) {
+    if let Err(reason) = send_confirmation_challenge(transport, challenge).await {
         ::tracing::warn!(
             destination = %arn,
             reason = %reason,

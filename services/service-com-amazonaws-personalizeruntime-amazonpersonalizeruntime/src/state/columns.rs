@@ -35,14 +35,18 @@
 //! through [`Row`] rather than by searching the row for each write, because a record's
 //! `properties` map is as wide as its caller made it: the row carries an index from each
 //! field to the key it is held under, so filling a row costs one indexed lookup per
-//! property however many columns the row already holds.
+//! property however many columns the row already holds. A finished row is written to the
+//! same way ([`set`]), so no seam that fills a row one column at a time can grow a second
+//! column for one field either.
 //!
-//! Reading one field out of a finished row ([`value_of`]) is a map lookup when the row
-//! holds the field under the very name the reader used — the case the fitted catalog and
-//! every derived column take — and otherwise walks the keys of THAT ONE row once,
-//! comparing names as character streams without allocating. So a read is bounded by the
-//! width of a single row and never by the catalog, and no comparison allocates.
+//! Reading one field out of a finished row ([`value_of`]) walks the keys of THAT ONE row
+//! once, comparing names as character streams without allocating, and answers from the
+//! row's OWN key for the field ([`key_of`]) rather than from the key that happens to match
+//! the reader's spelling: a row answers one way whichever spelling asked. So a read is
+//! bounded by the width of a single row and never by the catalog, and no comparison
+//! allocates.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ::service_com_amazonaws_personalizeevents_amazonpersonalizeevents::state as ingestion;
@@ -52,21 +56,41 @@ pub fn names_same_column(column: &str, other: &str) -> bool {
     ingestion::names_same_field(column, other)
 }
 
+/// The key a row holds the dataset field `column` under — the FIRST of its keys naming
+/// that field, in key order — or `None` when the row holds no value for the field at all.
+///
+/// One key per field is what [`Row`] maintains, so this is that one key for every row this
+/// crate builds. A row assembled elsewhere that nevertheless holds two keys for one field
+/// has one of them answer for it, picked by the row's own key order and not by what a
+/// caller spelled, which is what makes every reader of such a row read ONE column.
+pub fn key_of<'a>(columns: &'a BTreeMap<String, String>, column: &str) -> Option<&'a String> {
+    columns.keys().find(|name| names_same_column(name, column))
+}
+
 /// The value a row holds for the dataset field `column`, under whichever spelling the row
 /// keys that field by — `None` when the row holds no value for the field at all.
 ///
-/// The reader's own spelling is looked up first, so a row that holds the field under
-/// exactly that name answers from it; otherwise the key naming the same field answers. A
-/// row holding several keys for one field answers from the first in key order, so one row
-/// always answers one way — [`Row`] keeps every row this crate builds to one key per
-/// field, so that is reachable only for a row assembled elsewhere.
+/// A reader asks a row for a FIELD, so the answer is the value under the row's own key for
+/// that field ([`key_of`]) — never the one matching the reader's spelling. One row
+/// therefore answers one way however a clause or a `metadataColumns` entry spells the
+/// field, including a row assembled elsewhere that holds two keys for it.
 pub fn value_of<'a>(columns: &'a BTreeMap<String, String>, column: &str) -> Option<&'a String> {
-    columns.get(column).or_else(|| {
-        columns
-            .iter()
-            .find(|(name, _)| names_same_column(name, column))
-            .map(|(_, value)| value)
-    })
+    let key = key_of(columns, column)?;
+    columns.get(key)
+}
+
+/// Give the dataset field `column` the value `value` in a FINISHED row, as [`Row::set`]
+/// does while one is built.
+///
+/// The key the row already holds that field under is kept, so a value written under
+/// another spelling replaces that field's value instead of standing beside it as a second
+/// column: a seam that fills a row one column at a time keeps it to one column per field
+/// without carrying [`Row`]'s index.
+pub fn set(columns: &mut BTreeMap<String, String>, column: &str, value: String) {
+    let key = key_of(columns, column)
+        .cloned()
+        .unwrap_or_else(|| column.to_string());
+    columns.insert(key, value);
 }
 
 /// Whether any of `held` names the dataset field `column`: what a reader naming a column
@@ -100,14 +124,25 @@ pub struct Row {
 impl Row {
     /// A row that already holds `columns`, each under the key it is written with.
     ///
-    /// A map that holds two keys for ONE field is indexed by the first of them in key
-    /// order, the same one [`value_of`] answers such a row from.
+    /// A map that holds two keys for ONE field holds ONE column for it here: the first of
+    /// them in key order, the same one [`value_of`] answers such a row from, since a
+    /// second spelling of a field a row already holds is not a second column of it. So a
+    /// row taken over from a map assembled elsewhere carries the one column per field the
+    /// rest of this module states, and a value written over it cannot leave a replaced
+    /// value standing beside the new one.
     pub fn holding(columns: BTreeMap<String, String>) -> Self {
         let mut keys: BTreeMap<String, String> = BTreeMap::new();
-        for key in columns.keys() {
-            keys.entry(field_name(key)).or_insert_with(|| key.clone());
+        let mut held: BTreeMap<String, String> = BTreeMap::new();
+        for (key, value) in columns {
+            if let Entry::Vacant(slot) = keys.entry(field_name(&key)) {
+                slot.insert(key.clone());
+                held.insert(key, value);
+            }
         }
-        Self { columns, keys }
+        Self {
+            columns: held,
+            keys,
+        }
     }
 
     /// The fields the row holds RIGHT NOW, each as the one normal form both spellings of

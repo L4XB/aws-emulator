@@ -362,8 +362,13 @@ impl Item {
     }
 
     /// The same item with one Items-dataset column set.
+    ///
+    /// A column names a dataset FIELD, so a value written under another spelling of a
+    /// field this entry already carries replaces that field's value instead of standing
+    /// beside it as a second column ([`columns::set`]): an entry holds one column per
+    /// field however its columns were spelled, so every reader of it reads one value.
     pub fn with_attribute(mut self, column: impl Into<String>, value: impl Into<String>) -> Self {
-        self.attributes.insert(column.into(), value.into());
+        columns::set(&mut self.attributes, &column.into(), value.into());
         self
     }
 }
@@ -392,8 +397,10 @@ impl Action {
     }
 
     /// The same action with one Actions-dataset column set.
+    ///
+    /// One column per dataset field, as for [`Item::with_attribute`].
     pub fn with_attribute(mut self, column: impl Into<String>, value: impl Into<String>) -> Self {
-        self.attributes.insert(column.into(), value.into());
+        columns::set(&mut self.attributes, &column.into(), value.into());
         self
     }
 }

@@ -78,10 +78,17 @@ impl TrainedCatalog {
 }
 
 /// One entry under construction: its popularity and its metadata columns.
+///
+/// The columns are a row keyed by the dataset FIELD each of its names names
+/// ([`runtime::columns::Row`]), because the two sources that describe an entry spell a
+/// field their own way — an import's rows carry the schema's column names, an ingested
+/// record carries the caller's `properties` keys — and both describe ONE column per field:
+/// a value from either replaces that field's value instead of standing beside it as a
+/// second column, so the trained entry holds the value the latest of them wrote.
 #[derive(Debug, Default)]
 struct Entry {
     interactions: usize,
-    attributes: BTreeMap<String, String>,
+    attributes: runtime::columns::Row,
 }
 
 /// Train on everything the dataset group `dataset_group_arn` holds.
@@ -161,13 +168,13 @@ pub fn train(
         for (id, record) in &streamed.items {
             let entry = items.entry(id.clone()).or_default();
             for (name, value) in properties_of(record) {
-                entry.attributes.insert(name, value);
+                entry.attributes.set(&name, value);
             }
         }
         for (id, record) in &streamed.actions {
             let entry = actions.entry(id.clone()).or_default();
             for (name, value) in properties_of(record) {
-                entry.attributes.insert(name, value);
+                entry.attributes.set(&name, value);
             }
         }
         users.extend(streamed.users.keys().cloned());
@@ -208,7 +215,7 @@ pub fn train(
             .map(|(id, entry)| runtime::Item {
                 item_id: id,
                 base_score: entry.interactions as f64,
-                attributes: entry.attributes,
+                attributes: entry.attributes.into_columns(),
             })
             .collect(),
         actions: ranked(actions)
@@ -216,7 +223,7 @@ pub fn train(
             .map(|(id, entry)| runtime::Action {
                 action_id: id,
                 base_score: entry.interactions as f64,
-                attributes: entry.attributes,
+                attributes: entry.attributes.into_columns(),
             })
             .collect(),
         interactions,
@@ -235,7 +242,7 @@ fn describe(entry: &mut Entry, row: &Row, id_column: &str) {
         if crate::state::names_same_field(name, id_column) || value.is_empty() {
             continue;
         }
-        entry.attributes.insert(name.clone(), value.clone());
+        entry.attributes.set(name, value.clone());
     }
 }
 

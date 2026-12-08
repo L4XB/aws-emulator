@@ -6,10 +6,19 @@
 //! The rule a call addressed by the identifier triple (appId, environmentName, id) follows
 //! for an id it cannot resolve is written down twice over — as code in the handlers, and as
 //! prose in the module doc of every file that states which of the two classes such an id
-//! falls in. Two suites hold that prose to the wire and read their census from here:
-//! [`super::read_and_delete_scope_classes`], which pairs each class with the status its own
-//! run observed, and [`super::theme_scope_classes`], which holds every copy to naming both
-//! classes of the pair.
+//! falls in. The suites that hold that prose to the wire read their census from here, and
+//! WHICH suites those are is derived too — the case below reads them off the code that takes
+//! this module's readings, and holds each one to reading the census rather than naming the
+//! files it covers: [`super::read_and_delete_scope_classes`]
+//! pairs each class with the status its own run observed, [`super::theme_scope_classes`]
+//! holds every copy to naming both classes of the pair, and
+//! [`super::classifying_handlers_state_the_miss_rule`] holds every handler that classifies a
+//! miss to standing in the census at all.
+//!
+//! The readings those suites share live here as well, so one rule is not held by two copies
+//! of the code that reads it: [`paired_status`], which is the status a PARAGRAPH pairs a
+//! class with, and [`assert_states_the_rule_answered`], which holds one file's statement to
+//! the statuses a run observed.
 //!
 //! The RULE under test: a census that claims to hold EVERY prose copy of a rule has to be
 //! DERIVED from the crate's files by a stated, mechanical criterion. A hand-kept list of
@@ -67,14 +76,18 @@ impl MissClass {
     }
 }
 
+/// The directory this crate's handlers live in, which is where a handler that classifies a
+/// miss in CODE is looked for.
+pub(crate) const HANDLER_DIRECTORY: &str = "src/ops";
+
 /// The directories of this crate a prose copy of the rule lives in: the handler of an
 /// operation, and the suite that drives one. Both are read from disk when the test runs, so
 /// a file that states the rule is censused without anyone listing it.
-const CENSUSED_DIRECTORIES: [&str; 2] = ["src/ops", "tests/all"];
+const CENSUSED_DIRECTORIES: [&str; 2] = [HANDLER_DIRECTORY, "tests/all"];
 
 /// Every `.rs` file of one directory of this crate: its path from the crate root, and its
 /// source.
-fn rust_sources_under(directory: &str) -> Vec<(String, String)> {
+pub(crate) fn rust_sources_under(directory: &str) -> Vec<(String, String)> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(directory);
     let entries =
         std::fs::read_dir(&path).unwrap_or_else(|error| panic!("reading {directory}: {error}"));
@@ -306,29 +319,68 @@ fn the_criterion_counts_a_statement_of_the_pair_and_nothing_else() {
     }
 }
 
-/// Neither suite that holds this crate's prose to the wire keeps a list of the files it
-/// holds: both read the derived census, so the two censuses of one rule cannot disagree
-/// about which files state it.
+/// A file's CODE: its lines with every comment and doc line dropped, so prose that NAMES a
+/// construct is never read as code that uses it.
+pub(crate) fn code_of(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<&str>>()
+        .join("\n")
+}
+
+/// The call a suite reads this census by: what a suite that holds this crate's prose to the
+/// wire must do instead of keeping a list of the files it holds.
+const CENSUS_CALL: &str = "prose_copies(";
+
+/// What marks a file as a suite that holds this prose to the wire: its code TAKES this
+/// module's readings, which is the one thing such a suite cannot do without. It is
+/// independent of [`CENSUS_CALL`] — a suite that reads the paragraphs and the classes from
+/// here and then names the files it holds itself satisfies this and fails the case below,
+/// which is the drift the case exists to catch.
+const CENSUS_IMPORT: &str = "miss_rule_prose_census::";
+
+/// This module's own file, which the derivation below leaves out: it DERIVES the census
+/// rather than holding prose to the wire, and it is where the markers of both halves of the
+/// rule — the import above and the embedded-source call the case forbids — are written as the
+/// very strings they stand for.
+const CENSUS_MODULE: &str = "tests/all/miss_rule_prose_census.rs";
+
+/// The suites of this crate that hold this prose to the wire: the files whose CODE takes this
+/// module's readings, derived from `tests/all` rather than listed.
+fn census_reading_suites() -> Vec<String> {
+    let suites: Vec<String> = rust_sources_under("tests/all")
+        .into_iter()
+        .filter(|(path, source)| path != CENSUS_MODULE && code_of(source).contains(CENSUS_IMPORT))
+        .map(|(path, _)| path)
+        .collect();
+    assert!(
+        suites.len() >= 2,
+        "this crate holds its prose statements of the miss rule to the wire in several \
+         suites, so the derivation must find them, got {suites:?}"
+    );
+    suites
+}
+
+/// No suite that holds this crate's prose to the wire keeps a list of the files it holds:
+/// each reads the derived census, so two censuses of one rule cannot disagree about which
+/// files state it — and WHICH suites those are is derived here too, by the readings they take
+/// from this module, so a suite added later is held to the same rule without being listed.
 #[test]
-fn both_census_suites_read_the_derived_census() {
-    let suites = ["read_and_delete_scope_classes.rs", "theme_scope_classes.rs"];
+fn every_suite_that_holds_this_prose_reads_the_derived_census() {
     let sources = rust_sources_under("tests/all");
 
-    for suite in suites {
-        let path = format!("tests/all/{suite}");
+    for path in census_reading_suites() {
         let (_, source) = sources
             .iter()
             .find(|(censused, _)| *censused == path)
             .unwrap_or_else(|| panic!("case {path:?}: this crate must hold the suite"));
-        let code: String = source
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .collect::<Vec<&str>>()
-            .join("\n");
+        let code = code_of(source);
         assert!(
-            code.contains("prose_copies("),
-            "case {path:?}: the suite must hold the DERIVED census to its rule, got code \
-             calling no census derivation"
+            code.contains(CENSUS_CALL),
+            "case {path:?}: a suite that takes this module's readings must hold the DERIVED \
+             census to its rule rather than name the files it holds, got code calling no \
+             census derivation"
         );
         assert!(
             !code.contains("include_str!"),
@@ -336,5 +388,109 @@ fn both_census_suites_read_the_derived_census() {
              states it and fails nothing, so the suite must embed no source of its own, got \
              code that does"
         );
+    }
+}
+
+/// Every character offset at which `paragraph` writes `status` as an HTTP status — the
+/// spellings this crate's prose uses, `HTTP 404`, `(404)` and a bare `404` in a table cell —
+/// and never the digits of a longer number that merely contains them.
+fn status_offsets(paragraph: &str, status: u16) -> Vec<usize> {
+    let digits = status.to_string();
+    let bytes = paragraph.as_bytes();
+    paragraph
+        .match_indices(&digits)
+        .filter(|(at, _)| {
+            let before = at.checked_sub(1).and_then(|index| bytes.get(index)).copied();
+            let after = bytes.get(at + digits.len()).copied();
+            !before.is_some_and(|byte| byte.is_ascii_digit())
+                && !after.is_some_and(|byte| byte.is_ascii_digit())
+        })
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// The status the PARAGRAPH naming a class writes nearest to it, at `offset` — the status
+/// that statement pairs the class with. The paragraph is the unit a pairing is stated in: a
+/// class named in one paragraph and a status written in another are two statements, not one
+/// pairing.
+///
+/// `None` when the paragraph writes neither status (a paragraph that names the classes by
+/// shape alone pairs them with no status, and so contradicts none) or writes two of them
+/// equally near, which pairs the class with neither.
+pub(crate) fn paired_status(paragraph: &str, offset: usize, statuses: [u16; 2]) -> Option<u16> {
+    let mut distances: Vec<(usize, u16)> = statuses
+        .iter()
+        .flat_map(|status| {
+            status_offsets(paragraph, *status)
+                .into_iter()
+                .map(move |at| (at.abs_diff(offset), *status))
+        })
+        .collect();
+    distances.sort_unstable();
+    let (nearest, status) = *distances.first()?;
+    if distances
+        .iter()
+        .any(|(distance, other)| *distance == nearest && *other != status)
+    {
+        return None;
+    }
+    Some(status)
+}
+
+/// Hold ONE file's stated rule to the two answers a run observed: it names both classes of
+/// the pair, states each one's membership by WHERE the id resolves, and pairs each — in the
+/// paragraph that names it — with the status that class was answered with. A statement that
+/// names one class, or that describes a class by the scope the request addressed (which the
+/// ids of both classes fail to name a resource in), or that pairs a class with the other's
+/// status, is a contract no caller gets.
+///
+/// The reading every suite that holds this prose to the wire makes, so the statuses a run
+/// observed are compared with the prose in one place rather than in a copy per suite.
+pub(crate) fn assert_states_the_rule_answered(
+    path: &str,
+    source: &str,
+    answered: [(MissClass, u16); 2],
+) {
+    let paragraphs = module_doc_paragraphs(source);
+    let summary = paragraphs.join(" ");
+    assert!(
+        !summary.is_empty(),
+        "case {path:?}: expected a module doc stating what the operation answers for an id it \
+         cannot resolve, found none"
+    );
+    let lowercase = summary.to_lowercase();
+    let statuses = answered.map(|(_, status)| status);
+
+    for (class, status) in answered {
+        assert!(
+            summary.contains(class.shape()),
+            "case {path:?}: the stated rule must name the {class:?} class ({}, the status \
+             {status} answers it), got {summary:?}",
+            class.shape()
+        );
+        assert!(
+            class
+                .predicates()
+                .iter()
+                .any(|predicate| lowercase.contains(predicate)),
+            "case {path:?}: the stated rule must say which ids fall in the {class:?} class by \
+             where the id resolves (one of {:?}), not by the scope the request addressed, got \
+             {summary:?}",
+            class.predicates()
+        );
+
+        for paragraph in &paragraphs {
+            for (at, _) in paragraph.match_indices(class.shape()) {
+                let Some(paired) = paired_status(paragraph, at, statuses) else {
+                    continue;
+                };
+                assert_eq!(
+                    paired, status,
+                    "case {path:?}: the stated rule pairs the {class:?} class ({}) with HTTP \
+                     {paired}, but the emulator answers HTTP {status} for it, got {paragraph:?}",
+                    class.shape()
+                );
+            }
+        }
     }
 }

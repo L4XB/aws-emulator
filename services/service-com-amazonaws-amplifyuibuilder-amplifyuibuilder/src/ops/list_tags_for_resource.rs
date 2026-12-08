@@ -7,9 +7,10 @@
 //! ([`crate::state::resource_tags`]) — which, like every handler that reaches a
 //! record the clock owes a status change, first materialises the change that was
 //! already due — and an ARN this store holds no resource for is
-//! refused in the SAME class that reader refuses it in — an id another app environment
-//! owns is the wrong scope (400), an id no app environment holds in the ARN's
-//! collection is absent (404).
+//! refused in the SAME class that reader refuses it in, told apart by WHERE the id
+//! resolves: an id another app environment owns is the wrong scope (the modelled
+//! `InvalidParameterException`, 400), and an id that names no resource of the ARN's
+//! collection anywhere is absent (the modelled `ResourceNotFoundException`, 404).
 //!
 //! ## Shape of an operation
 //!

@@ -7,6 +7,13 @@
 //! REPORTING operation (`@readonly`): it never advances a job because the job was polled
 //! — see [`crate::state::StoredCodegenJob`].
 //!
+//! A job is addressed by (appId, environmentName, id) exactly as a component, a form and
+//! a theme are, so the two ways the id can fail to resolve are told apart here by WHERE
+//! it resolves: an id that names no job anywhere answers the modelled
+//! `ResourceNotFoundException` (HTTP 404), and an id a job of ANOTHER app environment
+//! holds answers the modelled `InvalidParameterException` (HTTP 400) — the same two
+//! failures `GetComponent`, `GetForm` and `GetTheme` tell apart.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

@@ -6,11 +6,12 @@
 //! those keys, in the one record the resource's own reader answers from
 //! ([`crate::state::with_resource_tags_mut`]), and is idempotent: a key the resource
 //! does not carry is nothing to remove. An ARN this store holds no resource for is
-//! refused in the SAME class the resource's own reader refuses it in — an id another app
-//! environment owns is the wrong scope (400), an id no app environment holds in the
-//! ARN's collection is absent (404) — and nothing is removed either way. Like every
-//! handler that reaches a record the clock owes a status change, it first materialises
-//! the change that was already due.
+//! refused in the SAME class the resource's own reader refuses it in, told apart by WHERE
+//! the id resolves: an id another app environment owns is the wrong scope (the modelled
+//! `InvalidParameterException`, 400), and an id that names no resource of the ARN's
+//! collection anywhere is absent (the modelled `ResourceNotFoundException`, 404) — and
+//! nothing is removed either way. Like every handler that reaches a record the clock owes
+//! a status change, it first materialises the change that was already due.
 //!
 //! ## Shape of an operation
 //!

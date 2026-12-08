@@ -50,7 +50,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::miss_rule_prose_census::{module_doc_paragraphs, prose_copies, MissClass};
+use crate::miss_rule_prose_census::{
+    assert_states_the_rule_answered, module_doc_paragraphs, paired_status, prose_copies, MissClass,
+};
 
 /// A SigV4 credential scope naming this service: it is what routes a request here.
 const SIGNED_FOR_AMPLIFYUIBUILDER: &str = "AWS4-HMAC-SHA256 \
@@ -551,52 +553,6 @@ fn stated_copies_cover_every_kind() {
     }
 }
 
-/// Every character offset at which `paragraph` writes `status` as an HTTP status — the
-/// spellings this crate's prose uses, `HTTP 404`, `(404)` and a bare `404` in a table cell
-/// — and never the digits of a longer number that merely contains them.
-fn status_offsets(paragraph: &str, status: u16) -> Vec<usize> {
-    let digits = status.to_string();
-    let bytes = paragraph.as_bytes();
-    paragraph
-        .match_indices(&digits)
-        .filter(|(at, _)| {
-            let before = at.checked_sub(1).and_then(|index| bytes.get(index)).copied();
-            let after = bytes.get(at + digits.len()).copied();
-            !before.is_some_and(|byte| byte.is_ascii_digit())
-                && !after.is_some_and(|byte| byte.is_ascii_digit())
-        })
-        .map(|(at, _)| at)
-        .collect()
-}
-
-/// The status the PARAGRAPH naming a class writes nearest to it, at `offset` — the status
-/// that statement pairs the class with. The paragraph is the unit a pairing is stated in:
-/// a class named in one paragraph and a status written in another are two statements, not
-/// one pairing.
-///
-/// `None` when the paragraph writes neither status (a paragraph that names the classes by
-/// shape alone pairs them with no status, and so contradicts none) or writes two of them
-/// equally near, which pairs the class with neither.
-fn paired_status(paragraph: &str, offset: usize, statuses: [u16; 2]) -> Option<u16> {
-    let mut distances: Vec<(usize, u16)> = statuses
-        .iter()
-        .flat_map(|status| {
-            status_offsets(paragraph, *status)
-                .into_iter()
-                .map(move |at| (at.abs_diff(offset), *status))
-        })
-        .collect();
-    distances.sort_unstable();
-    let (nearest, status) = *distances.first()?;
-    if distances
-        .iter()
-        .any(|(distance, other)| *distance == nearest && *other != status)
-    {
-        return None;
-    }
-    Some(status)
-}
-
 /// The statuses this suite holds a statement to, in the order `MissClass::ALL` names the
 /// classes: the wrong-scope class's and the absent class's. The wire case below reads them
 /// off the run instead; the case that pins the pairing itself needs them as literals.
@@ -758,50 +714,8 @@ async fn every_stated_copy_of_the_miss_rule_is_the_rule_the_wire_answers() {
         "the {first_class:?} and {second_class:?} classes are two refusals, so they must not \
          answer one status, got {first_status} for both"
     );
-    let answered = statuses.map(|(_, status)| status);
 
     for (path, source) in prose_copies() {
-        let paragraphs = module_doc_paragraphs(&source);
-        let summary = paragraphs.join(" ");
-        assert!(
-            !summary.is_empty(),
-            "case {path:?}: expected a module doc stating what the operation answers for an id \
-             it cannot resolve, found none"
-        );
-        let lowercase = summary.to_lowercase();
-
-        for (class, status) in statuses {
-            assert!(
-                summary.contains(class.shape()),
-                "case {path:?}: the stated rule must name the {class:?} class ({}, the status \
-                 {status} answers it), got {summary:?}",
-                class.shape()
-            );
-            assert!(
-                class
-                    .predicates()
-                    .iter()
-                    .any(|predicate| lowercase.contains(predicate)),
-                "case {path:?}: the stated rule must say which ids fall in the {class:?} class \
-                 by where the id resolves (one of {:?}), not by the scope the request \
-                 addressed, got {summary:?}",
-                class.predicates()
-            );
-
-            for paragraph in &paragraphs {
-                for (at, _) in paragraph.match_indices(class.shape()) {
-                    let Some(paired) = paired_status(paragraph, at, answered) else {
-                        continue;
-                    };
-                    assert_eq!(
-                        paired, status,
-                        "case {path:?}: the stated rule pairs the {class:?} class ({}) with HTTP \
-                         {paired}, but the emulator answers HTTP {status} for it, got \
-                         {paragraph:?}",
-                        class.shape()
-                    );
-                }
-            }
-        }
+        assert_states_the_rule_answered(&path, &source, statuses);
     }
 }

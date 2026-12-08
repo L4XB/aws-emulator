@@ -782,8 +782,8 @@ async fn ranges_that_share_addresses_in_one_scope_are_reported_as_overlapping() 
     }
 }
 
-/// Switching the monitoring off gives the pool its space back, and switching it on again leaves the
-/// range monitored but in no pool.
+/// Switching the monitoring off gives the pool its space back, and switching it on again puts that
+/// assignment back into the pool the range came out of.
 #[tokio::test]
 async fn un_monitoring_a_resource_cidr_releases_the_pool_allocation_that_held_its_range() {
     let case = "monitoring switched off and on again";
@@ -845,17 +845,18 @@ async fn un_monitoring_a_resource_cidr_releases_the_pool_allocation_that_held_it
             monitored_again.ipam_pool_id.as_deref(),
         ),
         (
-            Some(IPAM_MANAGEMENT_STATE_UNMANAGED),
-            Some(IPAM_COMPLIANCE_STATUS_UNMANAGED),
+            Some(IPAM_MANAGEMENT_STATE_MANAGED),
+            Some(IPAM_COMPLIANCE_STATUS_COMPLIANT),
             Some(IPAM_OVERLAP_STATUS_NONOVERLAPPING),
-            None,
+            Some(pool_id.as_str()),
         ),
-        "case {case:?}: monitoring a range again does not put it back in a pool: \
+        "case {case:?}: monitoring a range again puts it back in the pool that handed it out: \
          {monitored_again:?}"
     );
-    assert!(
-        allocations(case, router, &pool_id).await.is_empty(),
-        "case {case:?}: expected the released range to stay free space of the pool"
+    assert_eq!(
+        allocations(case, router, &pool_id).await,
+        vec![(vpc_id.clone(), cidr.to_string())],
+        "case {case:?}: expected the pool to hold the VPC's range again"
     );
 }
 

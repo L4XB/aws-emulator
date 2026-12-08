@@ -13,8 +13,10 @@
 //!
 //! The one thing a caller DOES decide about a resource CIDR is whether IPAM monitors it and which
 //! scope it sits in ("you can use this action to transfer resource CIDRs between scopes and ignore
-//! resource CIDRs that you do not want to manage", `ModifyIpamResourceCidr`), so that — and only
-//! that — is stored, in [`ComAmazonawsEc2Amazonec2State::ipam_resource_cidr_settings`].
+//! resource CIDRs that you do not want to manage", `ModifyIpamResourceCidr`), so that — plus the
+//! pool assignment switching the monitoring off takes out of its pool, which switching it back on
+//! puts back — is what is stored, in
+//! [`ComAmazonawsEc2Amazonec2State::ipam_resource_cidr_settings`].
 //!
 //! Split out of the [`crate::state`] module root so each file holds one concern, and re-exported
 //! from it, so a handler reaches these as `crate::state::<item>` like every other primitive there.
@@ -135,8 +137,9 @@ pub fn require_private_ipam_scope<E>(scope: &IpamScope, scope_id: &str) -> Resul
     )))
 }
 
-/// What a `ModifyIpamResourceCidr` has recorded about ONE resource CIDR of one IPAM: the only two
-/// facts about a resource CIDR a caller decides rather than the resource itself.
+/// What a `ModifyIpamResourceCidr` has recorded about ONE resource CIDR of one IPAM: the two facts
+/// about a resource CIDR a caller decides rather than the resource itself, and the pool assignment
+/// the monitoring decision suspended.
 ///
 /// Everything else a reported [`IpamResourceCidr`] carries is derived from the resource and from
 /// the pools of its scope ([`ComAmazonawsEc2Amazonec2State::ipam_resource_cidrs_in_scope`]), so
@@ -151,6 +154,29 @@ pub struct IpamResourceCidrSettings {
     /// use this action to transfer resource CIDRs between scopes", `ModifyIpamResourceCidr`), which
     /// for a resource CIDR nothing has transferred is its IPAM's private default scope.
     pub ipam_scope_id: String,
+    /// The pool allocation the LAST switch of the monitoring to `false` took out of its pool, held
+    /// against the monitoring being switched back on — `None` for a resource CIDR whose range no
+    /// pool of the scope was handing out when the monitoring was switched off.
+    pub suspended_allocation: Option<SuspendedIpamPoolAllocation>,
+}
+
+/// The pool allocation IPAM stops reporting while a resource CIDR is not monitored: the pool the
+/// range came out of, and the allocation as that pool held it.
+///
+/// "It will be removed from any pool it has an allocation in" (`ModifyIpamResourceCidr`): the space
+/// stops being assigned at once, so the record leaves the allocation store and the pool reports the
+/// range as free from that moment — which is what lets the pool hand it to something else. What the
+/// RESOURCE holds does not change with the monitoring, though: the VPC still covers exactly the
+/// range its pool handed it. So the assignment is kept here rather than forgotten, and comes back
+/// with the monitoring, which is what makes switching the monitoring off and on again a decision a
+/// caller can take back rather than a one-way loss of the pool that manages the range.
+#[derive(Debug, Clone)]
+pub struct SuspendedIpamPoolAllocation {
+    /// The `IpamPoolId` of the pool the range came out of, and the only pool it can go back into.
+    pub ipam_pool_id: String,
+    /// The allocation as the pool held it, so what comes back is the SAME assignment — its range,
+    /// its description, its tags and what holds it — rather than a new one built from the resource.
+    pub view: IpamPoolAllocation,
 }
 
 /// The key one [`IpamResourceCidrSettings`] record is held under: the IPAM whose monitoring it
@@ -528,6 +554,14 @@ impl ComAmazonawsEc2Amazonec2State {
     /// (`ModifyIpamResourceCidr`): a resource IPAM stops monitoring gives the space back, so the
     /// allocation that held its range in a pool of the scope goes — through the one release of such
     /// an allocation, so the pool reports the range as free from this moment on.
+    ///
+    /// The decision is one a caller can take back: the resource holds the range its pool handed it
+    /// for as long as the resource exists, whatever IPAM is monitoring, so the assignment the switch
+    /// took out of the pool is kept ([`SuspendedIpamPoolAllocation`]) and goes back into that pool
+    /// when the monitoring comes back — unless the space it named is no longer the pool's to give,
+    /// which no monitoring can undo. So each of the two decisions a caller can make about a resource
+    /// CIDR leaves ONE state behind, whichever order they arrive in: a monitored resource CIDR of a
+    /// pool's space is managed by that pool, and one nothing monitors is ignored.
     pub fn set_ipam_resource_cidr_monitoring(
         &mut self,
         ipam_id: &str,
@@ -541,15 +575,44 @@ impl ComAmazonawsEc2Amazonec2State {
             resource_id.to_string(),
             cidr.to_string(),
         );
+        // Asked BEFORE anything is taken out of a pool: a record this store cannot hold is a call
+        // that writes nothing at all, rather than one that leaves a pool without the assignment it
+        // was holding.
+        let held_scope_bytes = self
+            .ipam_resource_cidr_settings
+            .get(&key)
+            .map(|held| held.ipam_scope_id.len());
+        if held_scope_bytes.is_none() && !self.has_ipam_resource_cidr_setting_capacity() {
+            return None;
+        }
+
+        // What the record was holding for this resource CIDR: the assignment a previous switch of
+        // the monitoring to `false` took out of its pool, if there was one.
+        let carried = self
+            .ipam_resource_cidr_settings
+            .get(&key)
+            .and_then(|held| held.suspended_allocation.clone());
+        let suspended_allocation = match (monitored, carried) {
+            // Monitored again: the assignment goes back into the pool it came out of, so the pool
+            // manages the range the resource is holding once more. Nothing is kept either way — it
+            // is back in the pool, or the space it named is gone for good.
+            (true, Some(held)) => {
+                self.restore_suspended_ipam_pool_allocation(scope_id, held);
+                None
+            }
+            (true, None) => None,
+            // Already not monitored: the record stays as it is, so switching the monitoring off
+            // twice does not forget which pool the space came out of.
+            (false, Some(held)) => Some(held),
+            (false, None) => self.suspend_ipam_pool_allocation_of(scope_id, resource_id, cidr),
+        };
+
         let settings = IpamResourceCidrSettings {
             monitored,
             ipam_scope_id: scope_id.to_string(),
+            suspended_allocation,
         };
-        match self
-            .ipam_resource_cidr_settings
-            .get(&key)
-            .map(|held| held.ipam_scope_id.len())
-        {
+        match held_scope_bytes {
             // A resource CIDR this IPAM already holds a record for is MODIFIED, which stores no
             // further record: only the scope the row sits in can differ in size, so that is the
             // only charge that changes.
@@ -559,19 +622,94 @@ impl ComAmazonawsEc2Amazonec2State {
                 self.ipam_resource_cidr_settings.insert(key, settings);
             }
             None => {
-                if !self.has_ipam_resource_cidr_setting_capacity() {
-                    return None;
-                }
                 self.add_stored_bytes(ipam_resource_cidr_settings_payload_bytes(&key, &settings));
                 self.ipam_resource_cidr_settings.insert(key, settings);
             }
         }
-        if !monitored {
-            for pool_id in self.ipam_pool_ids_in_scope(scope_id) {
-                self.release_ipam_pool_allocation_of(&pool_id, resource_id, cidr);
+        self.ipam_resource_cidr_in_scope(scope_id, resource_id, cidr)
+    }
+
+    /// Take the range `cidr` of the resource `resource_id` out of every pool of the scope `scope_id`
+    /// holding it, and answer the assignment that was holding it.
+    ///
+    /// The pool reports the range as free from this moment on, which is what the sentence on
+    /// [`Self::set_ipam_resource_cidr_monitoring`] requires; the assignment itself is answered back
+    /// so the record can keep it against the monitoring coming back. The bytes the released record
+    /// held go back to the store's budget, so the copy the record keeps is charged in its place:
+    /// the store holds ONE of the two, never both.
+    fn suspend_ipam_pool_allocation_of(
+        &mut self,
+        scope_id: &str,
+        resource_id: &str,
+        cidr: &str,
+    ) -> Option<SuspendedIpamPoolAllocation> {
+        let mut suspended: Option<SuspendedIpamPoolAllocation> = None;
+        for pool_id in self.ipam_pool_ids_in_scope(scope_id) {
+            let held = self
+                .ipam_pool_allocation_records(&pool_id)
+                .into_iter()
+                .find(|record| {
+                    record.view.resource_id.as_deref() == Some(resource_id)
+                        && record.view.cidr.as_deref() == Some(cidr)
+                })
+                .map(|record| record.view.clone());
+            self.release_ipam_pool_allocation_of(&pool_id, resource_id, cidr);
+            if let Some(view) = held.filter(|_| suspended.is_none()) {
+                self.add_stored_bytes(ipam_pool_allocation_payload_bytes(&view));
+                suspended = Some(SuspendedIpamPoolAllocation {
+                    ipam_pool_id: pool_id,
+                    view,
+                });
             }
         }
-        self.ipam_resource_cidr_in_scope(scope_id, resource_id, cidr)
+        suspended
+    }
+
+    /// Put the assignment `suspended` back into the pool it came out of, for a resource CIDR now
+    /// sitting in the scope `scope_id`, and answer whether it went back.
+    ///
+    /// It goes back only into the space that is still the pool's to give: the pool has to be one of
+    /// that scope's, the range has to still sit inside something provisioned to it, and nothing else
+    /// may have been handed those addresses in the meantime — a range the pool has since allocated
+    /// to another resource cannot be assigned twice, so that assignment is gone for good and the
+    /// resource CIDR is monitored in no pool. The range goes back through the store's ONE writer of
+    /// an allocation, so the restored assignment is reported exactly as any other is.
+    fn restore_suspended_ipam_pool_allocation(
+        &mut self,
+        scope_id: &str,
+        suspended: SuspendedIpamPoolAllocation,
+    ) -> bool {
+        // The copy the record was keeping stops being held either way, so the store charges for the
+        // assignment once: here, or in the pool it is about to go back into.
+        self.release_stored_bytes(ipam_pool_allocation_payload_bytes(&suspended.view));
+        let SuspendedIpamPoolAllocation {
+            ipam_pool_id,
+            mut view,
+        } = suspended;
+        let Some(cidr) = view.cidr.clone() else {
+            return false;
+        };
+        if !self.ipam_pool_ids_in_scope(scope_id).contains(&ipam_pool_id) {
+            return false;
+        }
+        if !self
+            .ipam_pool_provisioned_cidrs(&ipam_pool_id)
+            .iter()
+            .any(|provisioned| cidr_block_contains_block(provisioned, &cidr))
+        {
+            return false;
+        }
+        if self
+            .ipam_pool_allocated_cidrs(&ipam_pool_id)
+            .iter()
+            .any(|allocated| cidr_blocks_overlap(allocated, &cidr))
+        {
+            return false;
+        }
+        // Minted by the store's one writer of an allocation, as every other assignment's is.
+        view.ipam_pool_allocation_id = None;
+        self.allocate_ipam_pool_cidr(&ipam_pool_id, None, view)
+            .is_some()
     }
 }
 

@@ -16,7 +16,10 @@
 //! "If set to false, the resource will not be tracked for overlap, it cannot be auto-imported into
 //! a pool, and it will be removed from any pool it has an allocation in" (`$Monitored`): the
 //! allocation that held the range in a pool of the scope goes with the monitoring, so the pool
-//! reports the range as free space from this call onwards.
+//! reports the range as free space from this call onwards. It is a decision a caller can take back:
+//! the resource holds the range its pool handed it whatever IPAM monitors, so a call that switches
+//! the monitoring back on puts that assignment back into the pool it came out of, unless the space
+//! is no longer the pool's to give.
 //!
 //! ## Shape of an operation
 //!
@@ -272,6 +275,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let settings = crate::state::IpamResourceCidrSettings {
             monitored: input.monitored,
             ipam_scope_id: scope_id.clone(),
+            // The assignment a switch of the monitoring suspends is the store's to keep, and this
+            // settings value is only what the charge below is measured over.
+            suspended_allocation: None,
         };
         let key: crate::state::IpamResourceCidrKey = (
             ipam_id.clone(),

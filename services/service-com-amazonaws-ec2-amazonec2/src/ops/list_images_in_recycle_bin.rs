@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListImagesInRecycleBin
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListImagesInRecycleBin`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the AMIs [`crate::state`] holds in the calling account's Recycle Bin,
+//! narrowed to the ids the request names and cut into `MaxResults`-sized pages. This is the
+//! ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListImagesInRecycleBin::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An AMI reaches the Recycle Bin when it is deregistered while a retention rule covers it
+//! (`DeregisterImage`, through
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::recycle_image`]) and leaves it when it is
+//! restored (`RestoreImageFromRecycleBin`) or when its retention period runs out, so a fresh
+//! account's bin is empty — which is what this reports. The end of a retention period is the
+//! CLOCK's, so this report materialises the permanent deletions already due before it reads
+//! the bin: each was owed at its exit instant whether or not anybody called, and reporting an
+//! entry past it would disagree with `RestoreImageFromRecycleBin`, which refuses that same id.
+//! "Omit this parameter to list all of the AMIs that are in the Recycle Bin" (`ImageIds`): an
+//! id the request DOES name has to be an AMI the bin holds for this account, so one that is
+//! not is an error rather than an absent row — the one refusal every Recycle Bin lookup of an
+//! AMI answers ([`crate::state::require_recycled_image`]).
+//!
+//! Reporting the bin is a READ: nothing here writes but the deletions the clock already made
+//! due, so two calls answer the same.
 //!
 //! ## Shape of an operation
 //!
@@ -143,18 +153,101 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListImagesInRecycleBin` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListImagesInRecycleBinErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListImagesInRecycleBin"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{
+            IMAGE_RECYCLE_BIN_MAX_REQUESTED_IDS, IMAGE_RECYCLE_BIN_PAGE_SIZE_RANGE,
+            decode_page_token, dry_run_operation, encode_page_token, invalid_pagination_token_for,
+            recycled_images, require_recycled_image, require_service_state,
+        };
+
+        // `ctx` carries request metadata only; this operation reads none of it — an AMI is
+        // named by id. The store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // "You can specify up to 20 IDs in a single request" (`ImageIds`). The model declares
+        // no `@length` for the list, so the handler is the only place that sentence can be
+        // enforced, and it is enforced before any id is resolved.
+        let requested_ids: &[String] = input.image_ids.as_deref().unwrap_or_default();
+        if requested_ids.len() > IMAGE_RECYCLE_BIN_MAX_REQUESTED_IDS {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "ImageIds carries {} ids, above the maximum of \
+                 {IMAGE_RECYCLE_BIN_MAX_REQUESTED_IDS}",
+                requested_ids.len()
+            )));
+        }
+
+        // "The token returned from a previous paginated request" — anything else is refused
+        // rather than read as an id, and it is refused before any entry is looked at.
+        let start_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => {
+                Some(decode_page_token(token).ok_or_else(|| invalid_pagination_token_for(token))?)
+            }
+        };
+
+        // DryRun asks whether the CALLER MAY make this request — "checks whether you have the
+        // required permissions for the action, without actually making the request"
+        // (`ListImagesInRecycleBinRequest$DryRun`) — so it is answered once the request's own
+        // members have been read and before any AMI is resolved.
+        if input.dry_run == Some(true) {
+            return Err(dry_run_operation());
+        }
+
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+
+        // WHICH AMIs the bin holds is a question about NOW: an entry whose
+        // `RecycleBinExitTime` has passed was permanently deleted at that instant whether or
+        // not anybody called, so the deletions the clock already owed are applied before the
+        // bin is read. Reporting one of them would also disagree with
+        // `RestoreImageFromRecycleBin`, which refuses that same id.
+        store.materialize_due_transitions();
+
+        // An id the request named has to be an AMI the bin holds for this account: every id
+        // that does not resolve there is refused through the crate's one classification of an
+        // unresolvable Recycle Bin image id, whatever its shape.
+        for image_id in requested_ids {
+            require_recycled_image(&store, image_id)?;
+        }
+
+        // The bin is an ordered map, so walking the account's entries answers them in the
+        // `ImageId` order the cursor below names a position in. Each entry is kept beside the
+        // id it is held under — the id a cursor names a position by, so pagination never rests
+        // on a member of the projection — and is read off the stored image rather than rebuilt,
+        // so the name and description reported are the AMI's own.
+        let selected: Vec<(&str, ImageRecycleBinInfo)> = recycled_images(&store)
+            .filter(|(image_id, _)| {
+                requested_ids.is_empty() || requested_ids.iter().any(|named| named == *image_id)
+            })
+            .map(|(image_id, record)| (image_id.as_str(), record.view()))
+            .collect();
+
+        let from = match start_at.as_deref() {
+            None => 0,
+            Some(cursor) => selected.partition_point(|(image_id, _)| *image_id < cursor),
+        };
+        let page = selected.get(from..).unwrap_or_default();
+
+        // A request that names no page size gets the largest page this report serves, so the
+        // `NextToken` path behaves the same whether or not a page size was asked for.
+        let largest_page = usize::try_from(IMAGE_RECYCLE_BIN_PAGE_SIZE_RANGE.1).unwrap_or(1);
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .unwrap_or(largest_page)
+            .clamp(1, largest_page.max(1));
+
+        // A token only when an AMI follows this page: "the token to include in another request
+        // to get the next page of items. This value is null when there are no more items to
+        // return". It names that AMI by the id the bin holds it under, so a page that ends is
+        // the only thing that ends the walk.
+        let next_token = page
+            .get(limit)
+            .map(|(image_id, _)| encode_page_token(image_id));
+
+        Ok(ListImagesInRecycleBinOutput {
+            images: Some(page.iter().take(limit).map(|(_, entry)| entry.clone()).collect()),
+            next_token,
+        })
     }
 }

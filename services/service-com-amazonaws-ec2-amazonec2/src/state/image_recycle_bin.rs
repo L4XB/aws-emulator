@@ -27,8 +27,8 @@
 //! `RestoreImageFromRecycleBin` and `DeregisterImage` are the operations wired to this store:
 //! [`ComAmazonawsEc2Amazonec2State::recycle_image`] is what puts an AMI in the bin and is
 //! called by the deregistration writer ([`super::image_deregistration`]), and
-//! [`RecycledImageRecord::view`] is the projection `ListImagesInRecycleBin` reports, whose
-//! operation is still a scaffold with a stub issue of its own.
+//! [`RecycledImageRecord::view`] is the projection `ListImagesInRecycleBin` reports, which
+//! walks the bin through [`recycled_images`].
 
 use std::time::{Duration, SystemTime};
 
@@ -137,6 +137,22 @@ impl ComAmazonawsEc2Amazonec2State {
     }
 }
 
+/// The page sizes a report of the Recycle Bin's AMIs accepts: the modelled
+/// `@range(min: 1, max: 1000)` of `ListImagesInRecycleBinMaxResults`
+/// (`smithy_query(query="operation",operation="ListImagesInRecycleBin")`). Kept beside this
+/// store, the way [`super::SNAPSHOT_RECYCLE_BIN_PAGE_SIZE_RANGE`] is kept beside the snapshot
+/// bin's: a request naming a size outside it is refused by the modelled constraint before the
+/// handler runs, so what the top of the range decides is the page a request naming NO size
+/// gets.
+pub const IMAGE_RECYCLE_BIN_PAGE_SIZE_RANGE: (i32, i32) = (1, 1_000);
+
+/// How many AMI ids one request may name a report of the Recycle Bin's AMIs: "you can specify
+/// up to 20 IDs in a single request" (`ListImagesInRecycleBinRequest$ImageIds`). The model
+/// declares no `@length` for `ImageIdStringList`, so a handler is the only place that sentence
+/// can be enforced, and it is kept beside this store with the page sizes above so a report and
+/// its cover read one figure.
+pub const IMAGE_RECYCLE_BIN_MAX_REQUESTED_IDS: usize = 20;
+
 /// One AMI the account deregistered that is currently in the Recycle Bin — see the module
 /// docs.
 #[derive(Debug, Clone)]
@@ -186,11 +202,33 @@ pub fn recycled_image<'store>(
     store: &'store ComAmazonawsEc2Amazonec2State,
     image_id: &str,
 ) -> Option<&'store RecycledImageRecord> {
-    let account = ::engine::emulator_account_id();
     store
         .images_in_recycle_bin
         .get(image_id)
-        .filter(|record| record.image.owner_id.as_deref() == Some(account))
+        .filter(|record| owned_by_calling_account(record))
+}
+
+/// Every entry the Recycle Bin holds for the calling account, in `ImageId` order.
+///
+/// The ONE reading of "the AMIs this account has in the Recycle Bin", which a report of the
+/// bin walks and [`recycled_image`] looks one id up in: both are narrowed by the same
+/// per-account rule, so an entry a report answers is one a restore can resolve and an entry
+/// it leaves out is one a restore refuses. The order is the store's own `ImageId` order,
+/// which is what a paginated report names a position in.
+pub fn recycled_images(
+    store: &ComAmazonawsEc2Amazonec2State,
+) -> impl Iterator<Item = (&String, &RecycledImageRecord)> {
+    store
+        .images_in_recycle_bin
+        .iter()
+        .filter(|(_, record)| owned_by_calling_account(record))
+}
+
+/// Is this entry one the CALLING account owns — see [`recycled_image`] for why ownership,
+/// and not the broader visibility rule a `DescribeImages` lookup uses, is what narrows the
+/// bin.
+fn owned_by_calling_account(record: &RecycledImageRecord) -> bool {
+    record.image.owner_id.as_deref() == Some(::engine::emulator_account_id())
 }
 
 /// Refuse an AMI id a request named that the Recycle Bin holds no entry of this account's

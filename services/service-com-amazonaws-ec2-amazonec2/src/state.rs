@@ -2081,7 +2081,10 @@ pub use image_deprecation::*;
 // The Recycle Bin an AMI waits in between its deregistration and its permanent deletion,
 // and every rule that moves one in or out of it, in a module of its own.
 mod image_recycle_bin;
-pub use image_recycle_bin::{RecycledImageRecord, recycled_image, require_recycled_image};
+pub use image_recycle_bin::{
+    IMAGE_RECYCLE_BIN_MAX_REQUESTED_IDS, IMAGE_RECYCLE_BIN_PAGE_SIZE_RANGE, RecycledImageRecord,
+    recycled_image, recycled_images, require_recycled_image,
+};
 
 // Where a DEREGISTERED AMI goes, and what its deregistration does to the snapshots its block
 // device mappings restore from, in a module of its own.

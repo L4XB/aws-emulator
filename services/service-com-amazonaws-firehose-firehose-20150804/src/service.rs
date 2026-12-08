@@ -1104,19 +1104,16 @@ pub fn dynamic_partitioning_floor_message(member: &str, floor: &str) -> String {
 /// A destination that converts its records to Parquet or ORC while asking Firehose to
 /// compress the delivered object as well (`crate::state::destination_rules`).
 ///
-/// Wholly fixed text: the fault is the COMBINATION the configuration asked for rather than
-/// the format it named, so the sentence states the one format a converted object is
-/// delivered in.
-///
-/// The recorded refusal CONTINUES past this sentence, with a clause saying where a converted
-/// object's own compression is configured instead, and the replay this emulator is checked
-/// against renders a recorded message only up to a fixed budget — which cuts that clause off
-/// mid-sentence. What is stated here is therefore the part of the refusal that IS observed,
-/// word for word; the remainder is left unsaid rather than invented, and the step that
-/// carries it stays open.
+/// Wholly fixed text, in BOTH its sentences: the fault is the COMBINATION the configuration
+/// asked for rather than the format it named, so the first sentence states the one format a
+/// converted object is delivered in, and the second says where a converted object's own
+/// compression is configured instead — inside the output format's serializer, which is what
+/// writes the object. Neither sentence interpolates anything the request or the state
+/// carries, so the whole string is the refusal.
 pub const CONVERSION_COMPRESSION_MESSAGE: &str =
     "The S3 destination's compression format must be set to UNCOMPRESSED when data format \
-     conversion is enabled.";
+     conversion is enabled. To enable compression within the converted output format, set \
+     the appropriate serialization option in the output format configuration.";
 
 /// A put that resolved no stream. Same rule as [`not_found_message`] — the account, not
 /// the probed name — in the wording the data plane uses.

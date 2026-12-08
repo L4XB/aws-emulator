@@ -36,13 +36,14 @@ fn below_the_floor(member: &str, floor: &str) -> String {
     format!("{member} must be at least {floor} when Dynamic Partitioning is enabled.")
 }
 
-/// The sentence Firehose states over a destination that converts its records AND asks for a
-/// compressed object. The recorded refusal carries a further remediation clause that the
-/// replay's own rendering budget cuts off, so what is asserted here is the part of it that is
-/// observed.
+/// What Firehose states over a destination that converts its records AND asks for a
+/// compressed object: the format a converted object is delivered in, and where a converted
+/// object's own compression is configured instead. Both sentences are fixed text — nothing
+/// of the request or of the stream is interpolated — so the whole string is the refusal.
 const COMPRESSED_CONVERSION: &str =
     "The S3 destination's compression format must be set to UNCOMPRESSED when data format \
-     conversion is enabled.";
+     conversion is enabled. To enable compression within the converted output format, set \
+     the appropriate serialization option in the output format configuration.";
 
 /// The buffer size floor dynamic partitioning raises `SizeInMBs` to, and the largest size
 /// the member's modelled range admits.
@@ -612,6 +613,126 @@ async fn a_destination_update_that_merges_nothing_is_no_conflicting_merge() {
         after["Destinations"][0], settled["Destinations"][0],
         "the refused update writes nothing, got {after:?}"
     );
+}
+
+/// Every value `CompressionFormat` admits that leaves the object compressed, i.e. all of
+/// them but the one a converted object is delivered in
+/// (`crate::ops::types::shared_types::ADMITTED_COMPRESSION_FORMATS`).
+fn compressing_formats() -> Vec<&'static str> {
+    service_com_amazonaws_firehose_firehose_20150804::ops::types::shared_types::ADMITTED_COMPRESSION_FORMATS
+        .iter()
+        .copied()
+        .filter(|format| *format != "UNCOMPRESSED")
+        .collect()
+}
+
+/// RULE: whichever write path and whichever compressing format brings the pair about, the
+/// refusal Firehose states over a converting destination that also compresses its object is
+/// the SAME whole text — the format a converted object is delivered in, and where a
+/// converted object's own compression is configured instead — with nothing of the request
+/// interpolated into it and nothing of it left off.
+#[tokio::test]
+async fn the_compressed_conversion_refusal_states_its_whole_text() {
+    let emulator = Emulator::new();
+
+    // The create path: every compressing format, beside a conversion in force both by
+    // default ("Defaults to true") and stated.
+    let mut ordinal = 0;
+    for format in compressing_formats() {
+        for enabled in [None, Some(true)] {
+            let named = format!("a create of {format:?} beside a conversion Enabled={enabled:?}");
+            let mut config = extended_s3(None, None);
+            config["DataFormatConversionConfiguration"] = conversion(enabled);
+            config["CompressionFormat"] = json!(format);
+            let stream = format!("whole-text-{ordinal}");
+            ordinal += 1;
+            let (status, answered) = create(&emulator, &stream, config).await;
+            states_the_whole_refusal(status, &answered, &named);
+            registers_nothing(&emulator, &stream, &named).await;
+        }
+    }
+
+    // The update path, over the configuration the merge puts in force: a converting
+    // destination whose object the update compresses...
+    let mut converting = extended_s3(None, None);
+    converting["DataFormatConversionConfiguration"] = conversion(Some(true));
+    converting["CompressionFormat"] = json!("UNCOMPRESSED");
+    let (status, created) = create(&emulator, "whole-text-converting", converting).await;
+    assert_eq!(status, 200, "the converting create got {created:?}");
+    emulator.await_active("whole-text-converting").await;
+
+    for format in compressing_formats() {
+        let named = format!("an update that compresses a converting destination as {format:?}");
+        let (status, answered) = update_destination(
+            &emulator,
+            "whole-text-converting",
+            json!({ "CompressionFormat": format }),
+        )
+        .await;
+        states_the_whole_refusal(status, &answered, &named);
+    }
+
+    // ...and a compressing destination the update makes convert, the same pair reached from
+    // the other member.
+    let mut compressed = extended_s3(None, None);
+    compressed["CompressionFormat"] = json!("GZIP");
+    let (status, created) = create(&emulator, "whole-text-compressed", compressed).await;
+    assert_eq!(status, 200, "the compressing create got {created:?}");
+    emulator.await_active("whole-text-compressed").await;
+
+    let named = "an update that makes a compressing destination convert its records";
+    let (status, answered) = update_destination(
+        &emulator,
+        "whole-text-compressed",
+        json!({ "DataFormatConversionConfiguration": conversion(Some(true)) }),
+    )
+    .await;
+    states_the_whole_refusal(status, &answered, named);
+}
+
+/// That `answered` is the refused-argument answer this rule states, word for word and whole:
+/// the status, the modelled error code and the entire text, which a refusal cut short to any
+/// one of its sentences fails.
+fn states_the_whole_refusal(status: u16, answered: &Value, case: &str) {
+    assert_eq!(
+        status, 400,
+        "case {case:?}: the request must be refused, got {answered:?}"
+    );
+    assert_eq!(
+        error_code(answered),
+        "InvalidArgumentException",
+        "case {case:?}: expected InvalidArgumentException, got {answered:?}"
+    );
+    let stated = error_message(answered);
+    assert_eq!(
+        stated, COMPRESSED_CONVERSION,
+        "case {case:?}: expected {COMPRESSED_CONVERSION:?}, got {stated:?}"
+    );
+}
+
+/// Update `stream`'s one extended Amazon S3 destination with `update`, at the version and
+/// destination a read of it reports, and answer what the endpoint said.
+async fn update_destination(emulator: &Emulator, stream: &str, update: Value) -> (u16, Value) {
+    let described = describe(emulator, stream).await;
+    let version = described["VersionId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let destination_id = described["Destinations"][0]["DestinationId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    emulator
+        .call(
+            "UpdateDestination",
+            json!({
+                "DeliveryStreamName": stream,
+                "CurrentDeliveryStreamVersionId": version,
+                "DestinationId": destination_id,
+                "ExtendedS3DestinationUpdate": update,
+            }),
+        )
+        .await
 }
 
 /// The `DeliveryStreamDescription` of `stream`.

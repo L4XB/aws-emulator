@@ -19,7 +19,9 @@
 //!   cluster issued, for the audience pod identity tokens are issued to, and still
 //!   within its lifetime, names a service account. A verdict about one of those CLAIMS
 //!   says which claim it was ([`TokenRejection::InvalidClaim`]), so the refusal a caller
-//!   reads names what to fix.
+//!   reads names what to fix \u2014 and a token whose `kid` names no key this cluster
+//!   publishes is a verdict of its own ([`TokenRejection::UnpublishedKey`]), about the
+//!   header rather than about a value this cluster has no record of.
 //! * [`parse_service_account_token`] is the step BEFORE either of those: whether the
 //!   value presented is a JSON Web Token at all. It reads nothing from state, so a
 //!   caller presenting a token that is not a JWT is answered the same way whichever
@@ -723,9 +725,12 @@ impl Cluster {
     /// the issuing cluster's record can say who a token belongs to.
     ///
     /// `headers` is the already-parsed JOSE header of `token`, so a token signed by a key
-    /// this cluster does not publish is refused for that reason rather than for being
-    /// unknown. It is NOT what authenticates the token: the record lookup below is, which
-    /// is why copying a cluster's `kid` into a token of one's own gains nothing.
+    /// this cluster does not publish is refused for that reason
+    /// ([`TokenRejection::UnpublishedKey`]) rather than for being unknown
+    /// ([`TokenRejection::Invalid`]). This is the ONE place that rule is stated: a caller
+    /// answers the verdict, it does not re-decide it. The key the header names is NOT
+    /// what authenticates the token: the record lookup below is, which is why copying a
+    /// cluster's `kid` into a token of one's own gains nothing.
     ///
     /// A rejection says WHICH claim of the token this cluster refused, where the verdict
     /// is about a claim: the audience it was issued to, and the start of the window it was
@@ -738,7 +743,7 @@ impl Cluster {
         now: SystemTime,
     ) -> Result<ServiceAccountIdentity, TokenRejection> {
         if !self.publishes_signing_key(&headers.key_id) {
-            return Err(TokenRejection::Invalid);
+            return Err(TokenRejection::UnpublishedKey);
         }
         let issued = self
             .issued_tokens
@@ -1120,6 +1125,13 @@ pub enum TokenRejection {
     /// The token is not one this cluster issued at all: a value it never issued, or one
     /// whose characters were changed, so no claim of it was reached.
     Invalid,
+    /// The `kid` the token's JOSE header names is no key this cluster's OIDC provider
+    /// publishes ([`Cluster::publishes_signing_key`]) — a key another cluster published,
+    /// or one nothing published — so the header names no key a token of this cluster
+    /// could have been signed with. A verdict about the token's HEADER rather than about
+    /// the value or one of its claims, which is why it is not [`Self::Invalid`]: the
+    /// caller's fix is to present a token signed by the key THIS cluster publishes.
+    UnpublishedKey,
 }
 
 impl TokenRejection {

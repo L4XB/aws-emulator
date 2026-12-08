@@ -313,16 +313,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 refused(&caller_akid, &input.cluster_name, "ResourceNotFoundException");
                 no_cluster(&input.cluster_name)
             })?;
-            // The key the header names has to be one THAT cluster publishes: a key id
-            // another cluster published signed no token for this one, so the header still
-            // names no key this request could have been signed with — the same refusal
-            // the resolution above gives.
-            if !cluster.publishes_signing_key(&token_headers.key_id) {
-                refused(&caller_akid, &input.cluster_name, "InvalidTokenException");
-                return Err(malformed_token(TokenMalformation::InvalidHeader(
-                    KEY_ID_HEADER,
-                )));
-            }
+            // THE CLUSTER'S OWN VERDICT ON THE TOKEN, which is also where the rule that
+            // the `kid` must name a key THAT cluster publishes is stated and decided
+            // ([`crate::state::Cluster::verify_service_account_token`]): a key id another
+            // cluster published signed no token for this one, so the header still names
+            // no key this request could have been signed with. That verdict comes back as
+            // the key-publication rejection and is answered on the header layer, the same
+            // refusal the resolution above gives (see [`token_rejection`]).
             let identity = cluster
                 .verify_service_account_token(&input.token, &token_headers, now)
                 .map_err(|rejection| {
@@ -331,9 +328,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &input.cluster_name,
                         match rejection {
                             TokenRejection::Expired => "ExpiredTokenException",
-                            TokenRejection::InvalidClaim { .. } | TokenRejection::Invalid => {
-                                "InvalidTokenException"
-                            }
+                            TokenRejection::InvalidClaim { .. }
+                            | TokenRejection::Invalid
+                            | TokenRejection::UnpublishedKey => "InvalidTokenException",
                         },
                     );
                     token_rejection(rejection)
@@ -545,8 +542,11 @@ fn malformed_token(malformation: TokenMalformation) -> AssumeRoleForPodIdentityE
 /// A verdict about a CLAIM says which claim it was, and the value that claim has to
 /// carry where exactly one value is admissible — so a projected token volume asking for
 /// the wrong `audiences:` is diagnosable from the refusal, rather than collapsing into
-/// one catch-all sentence with every other cluster-side verdict. A value the cluster has
-/// no record of issuing reached no claim, so it is refused on the rule it broke instead.
+/// one catch-all sentence with every other cluster-side verdict. A verdict about the
+/// token's JOSE HEADER — a `kid` naming no key the addressed cluster publishes — is
+/// answered on the header layer every other unresolvable key id is answered on, so one
+/// predicate keeps one sentence. A value the cluster has no record of issuing reached no
+/// claim, so it is refused on the rule it broke instead.
 ///
 /// NO PART OF THE TOKEN IS INTERPOLATED: `token` is `@sensitive` and carries a
 /// credential, so the claim NAME and the value the service requires are the only things
@@ -583,6 +583,12 @@ fn token_rejection(rejection: TokenRejection) -> AssumeRoleForPodIdentityError {
             },
         )
         .into(),
+        // The `kid` names no key the addressed cluster publishes, which is a defect of
+        // the token's HEADER: it is reported exactly as every other key id that resolves
+        // to nothing is, naming the one header member the caller must change.
+        TokenRejection::UnpublishedKey => {
+            malformed_token(TokenMalformation::InvalidHeader(KEY_ID_HEADER))
+        }
     }
 }
 

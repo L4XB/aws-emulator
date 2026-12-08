@@ -974,7 +974,7 @@ impl InstanceDatabase {
         row_ceiling: usize,
     ) -> Result<ResultSet, EngineError> {
         self.in_one_statement(session, database, view, STATEMENT_DEADLINE, |conn, _| {
-            run_statement(conn, sql, params, row_ceiling)
+            run_statement(conn, view, sql, params, row_ceiling)
         })
     }
 
@@ -2759,6 +2759,7 @@ fn md5_argument(value: ValueRef<'_>) -> Option<Vec<u8>> {
 /// Prepare, bind and run one statement, reading its rows out under the result caps.
 fn run_statement(
     conn: &Connection,
+    view: &ServerView,
     sql: &str,
     params: &[Option<String>],
     row_ceiling: usize,
@@ -2812,7 +2813,15 @@ fn run_statement(
                 .get(index)
                 .and_then(|column| column.declared_type.as_deref())
                 .and_then(|declared| {
-                    super::exact_columns::as_the_column_holds_it(declared, value)
+                    super::exact_columns::as_the_column_holds_it(declared, value).or_else(|| {
+                        // ... and a column of a date or time type reports the value of ITS type:
+                        // an instant is the point in time the column holds, printed in the zone
+                        // the session reading it reads the clock in
+                        // (`super::pg_expressions::timestamptz::as_the_column_reports_it`).
+                        super::pg_expressions::timestamptz::as_the_column_reports_it(
+                            view, declared, value,
+                        )
+                    })
                 });
             let cell = match (scaled, value) {
                 (Some(scaled), _) => Cell::Text(scaled),

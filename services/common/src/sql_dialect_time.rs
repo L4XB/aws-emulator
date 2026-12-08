@@ -327,7 +327,12 @@ pub fn reading_at_in_zone(
 /// The clock part of a rendered time and the OFFSET printed after it, which is where the
 /// offset's sign begins — never the `-` of a date, because this reads the part after the
 /// space.
-fn split_offset(time: &str) -> (&str, &str) {
+///
+/// `pub` so a plane that slices a rendered timestamp of its own reads the offset's position
+/// from the same place the rendering above writes it, rather than carrying a second reading of
+/// where a printed offset begins.
+#[must_use]
+pub fn split_offset(time: &str) -> (&str, &str) {
     match time.rfind(['+', '-']) {
         Some(at) => time.split_at(at),
         None => (time, ""),

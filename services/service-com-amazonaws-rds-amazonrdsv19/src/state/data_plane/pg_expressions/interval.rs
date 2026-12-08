@@ -603,9 +603,10 @@ fn is_instant_valued(expr: &Expr) -> bool {
             if named.eq_ignore_ascii_case(SHIFT_FUNCTION) {
                 return true;
             }
-            // ... and the reading of a cast to `timestamptz` this pass puts in such a cast's
-            // place ([`super::timestamptz`]), whose value is the instant that cast named.
-            if super::timestamptz::is_timestamptz_function(&named) {
+            // ... and the reading of a cast to one of the date and time types this pass puts in
+            // such a cast's place ([`super::date_time_types`]), whose value is the point in time
+            // that cast named.
+            if super::date_time_types::reads_an_instant(&named) {
                 return true;
             }
             matches!(

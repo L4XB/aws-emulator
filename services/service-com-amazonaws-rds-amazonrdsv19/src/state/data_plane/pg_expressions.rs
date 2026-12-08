@@ -22,8 +22,9 @@
 //!   instant that shifting another instant by it gives, and the span between two instants;
 //! * [`extract`] — `EXTRACT(<field> FROM <source>)`, one field of a timestamp or of an
 //!   interval;
-//! * [`timestamptz`] — a value cast to `timestamp with time zone`: the instant its text names,
-//!   rendered in the zone the session reads the clock in;
+//! * [`date_time_types`] — the date and time TYPES: a value of one of them is the point in time
+//!   its text denotes, held as a value of that type and reported under it, whose own instant and
+//!   zone are [`timestamptz`]'s;
 //! * [`jsonb`] — the JSON reads whose answer the engine words differently: a read as text, and
 //!   the path operators.
 //!
@@ -59,8 +60,11 @@ pub mod interval;
 pub mod jsonb;
 /// A comparison QUANTIFIED over an array: `<value> <operator> ANY | SOME | ALL (<array>)`.
 pub mod quantified;
-/// A value cast to `timestamp with time zone`: the instant its text names, in the session's
-/// own zone.
+/// The date and time types: the point in time a value of one of them denotes, held as a value
+/// of that type.
+pub mod date_time_types;
+/// `timestamp with time zone`: the instant a value of the type denotes, and the zone a reading
+/// of one is printed in.
 pub mod timestamptz;
 
 /// Whether `function` is one of the engine functions this module's rewriting puts in a
@@ -72,7 +76,7 @@ pub fn is_engine_function(function: &str) -> bool {
         || quantified::is_quantified_function(function)
         || interval::is_interval_function(function)
         || extract::is_extract_function(function)
-        || timestamptz::is_timestamptz_function(function)
+        || date_time_types::is_date_time_function(function)
         || jsonb::is_jsonb_function(function)
         || date_arithmetic::is_date_function(function)
 }
@@ -101,7 +105,7 @@ pub fn function_result_type(function: &str) -> Option<&'static str> {
     if let Some(named) = date_arithmetic::function_result_type(function) {
         return Some(named);
     }
-    timestamptz::function_result_type(function)
+    date_time_types::function_result_type(function)
 }
 
 /// The type a computed column that is a call of one of the ARRAY-valued functions is described
@@ -119,8 +123,8 @@ pub fn array_column_type(function: &str, written: &str) -> Option<&'static str> 
 /// Register every function this module's rewriting names on `conn`.
 ///
 /// `view` is what the functions whose answer depends on the SESSION read it from — the zone a
-/// value cast to `timestamptz` is rendered in ([`timestamptz`]) — which is the same view every
-/// other server function of this endpoint answers from.
+/// value of one of the date and time types is read against ([`date_time_types`]) — which is the
+/// same view every other server function of this endpoint answers from.
 pub fn register_expression_functions(
     conn: &::rusqlite::Connection,
     view: &Arc<Mutex<ServerView>>,
@@ -128,10 +132,10 @@ pub fn register_expression_functions(
     array::register_array_functions(conn)?;
     quantified::register_quantified_functions(conn)?;
     interval::register_interval_functions(conn)?;
-    extract::register_extract_function(conn)?;
+    extract::register_extract_function(conn, view)?;
     jsonb::register_jsonb_functions(conn)?;
     date_arithmetic::register_date_functions(conn)?;
-    timestamptz::register_timestamptz_function(conn, view)
+    date_time_types::register_date_time_functions(conn, view)
 }
 
 /// The statement with its PostgreSQL expression forms written as the calls this server
@@ -208,8 +212,10 @@ fn apply(
 fn carries_one_of_the_forms(sql: &str) -> bool {
     let upper = sql.to_ascii_uppercase();
     [
-        "ANY", "SOME", "ALL", "INTERVAL", "TIMESTAMP", "DATE", "NOW", "EXTRACT", "JSON", "->",
-        "#>", "@>", "<@", "ARRAY",
+        // `TIME` is every spelling of the two timestamp types and of `time` at once, which is
+        // why neither is named on its own.
+        "ANY", "SOME", "ALL", "INTERVAL", "TIME", "DATE", "NOW", "EXTRACT", "JSON", "->", "#>",
+        "@>", "<@", "ARRAY",
     ]
     .iter()
     .any(|word| upper.contains(word))
@@ -264,7 +270,7 @@ fn rewrite(expr: &Expr) -> Option<Expr> {
         .or_else(|| date_arithmetic::rewritten(expr))
         .or_else(|| interval::rewritten(expr))
         .or_else(|| extract::rewritten(expr))
-        .or_else(|| timestamptz::rewritten(expr))
+        .or_else(|| date_time_types::rewritten(expr))
         .or_else(|| jsonb::rewritten(expr))
 }
 

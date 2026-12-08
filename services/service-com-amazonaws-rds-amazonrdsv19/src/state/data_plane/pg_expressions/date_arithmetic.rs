@@ -116,13 +116,17 @@ fn written_date(expr: &Expr) -> String {
 
 /// Whether `expr` is an expression whose value is a DATE, read where the STATEMENT states it:
 /// a cast to `date`, a typed literal of that type, and a call of the shift above — whose value
-/// is the date it answered.
+/// is the date it answered — or of the reading this server puts a cast to the type in the place
+/// of ([`super::date_time_types`]), whose value is the date that cast named.
 fn is_date_valued(expr: &Expr) -> bool {
     match expr {
         Expr::Nested(inner) => is_date_valued(inner),
         Expr::Cast { data_type, .. } => matches!(data_type, DataType::Date),
         Expr::TypedString(typed) => matches!(typed.data_type, DataType::Date),
-        Expr::Function(function) => is_date_function(&function.name.to_string()),
+        Expr::Function(function) => {
+            let named = function.name.to_string();
+            is_date_function(&named) || super::date_time_types::reads_a_date(&named)
+        }
         _ => false,
     }
 }

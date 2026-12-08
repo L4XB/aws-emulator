@@ -2677,6 +2677,14 @@ pub(super) fn run_statement_at(
     let prepared =
         super::pg_expressions::jsonb::normalised_writes(database, facts, &target, &prepared)
             .unwrap_or(prepared);
+    // ... and the values it writes into a column of a DATE or TIME type, held as the value of
+    // that type ([`super::pg_expressions::date_time_types`]): what such a column holds is the
+    // point in time its type names — an instant for the zone-carrying one — and not the text one
+    // row's client wrote it in.
+    let prepared = super::pg_expressions::date_time_types::normalised_writes(
+        database, facts, &target, &prepared,
+    )
+    .unwrap_or(prepared);
     // The rows this statement locks, taken BEFORE it runs: a row another transaction holds
     // is not this statement's to read for update or to write, and the locking clause the
     // statement carried is served here rather than handed to an engine with no grammar for
@@ -3383,6 +3391,16 @@ fn recorded_setting(
 
 /// `SET <name> { TO | = } <value>` on the PostgreSQL wire: the session's own setting.
 fn postgres_set(facts: &SessionFacts, tokens: &[Token]) -> Result<StatementAnswer, EngineError> {
+    // `SET TIME ZONE <value>` is PostgreSQL's own alias for setting the time-zone parameter
+    // ("`SET TIME ZONE value` is an alias for `SET timezone TO value`"), and is the form a
+    // client writes that zone with: it carries no separator between the name and the value,
+    // which is why it is read before the assignment below.
+    if let Some(value) = time_zone_assignment(tokens) {
+        let mut answer = StatementAnswer::new("SET", ResultSet::default());
+        answer.setting_changed =
+            Some(recorded_setting(facts, TIMEZONE_PARAMETER.to_string(), value)?);
+        return Ok(answer);
+    }
     let Some((name, value)) = assignment(tokens) else {
         // `SET TRANSACTION ...`, `SET CONSTRAINTS ...` and the other forms that set no
         // named parameter: accepted, and nothing of this session changes.
@@ -3757,6 +3775,45 @@ fn string_literal(tokens: &[Token]) -> Option<String> {
         }
         _ => None,
     })
+}
+
+/// The value a `SET [SESSION | LOCAL] TIME ZONE <value>` names, or `None` for every other
+/// statement.
+///
+/// PostgreSQL defines the form as the alias it is, and it is the one `SET` whose name and value
+/// carry no `=` or `TO` between them — so the words `TIME ZONE` are what says the rest of the
+/// statement is the value. `DEFAULT` and `LOCAL` name no zone of their own and are left to the
+/// forms that set nothing, as every other `SET` that names no parameter is.
+fn time_zone_assignment(tokens: &[Token]) -> Option<String> {
+    let word_at = |at: usize| match tokens.get(at) {
+        Some(Token::Word(word)) => Some(word.value.to_ascii_uppercase()),
+        _ => None,
+    };
+    // The scope word a `SET` may carry (`SESSION`, `LOCAL`) stands between the verb and the
+    // name, exactly as it does in the assignment form.
+    let name_at = match word_at(1).as_deref() {
+        Some("SESSION" | "LOCAL") => 2,
+        _ => 1,
+    };
+    if word_at(name_at).as_deref() != Some("TIME") || word_at(name_at + 1).as_deref() != Some("ZONE")
+    {
+        return None;
+    }
+    let value: String = tokens
+        .iter()
+        .skip(name_at + 2)
+        .map(|token| match token {
+            Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) => value.clone(),
+            other => other.to_string(),
+        })
+        .collect::<Vec<String>>()
+        .join(" ");
+    let value = value.trim().to_string();
+    if value.is_empty() || value.eq_ignore_ascii_case("DEFAULT") || value.eq_ignore_ascii_case("LOCAL")
+    {
+        return None;
+    }
+    Some(value)
 }
 
 /// The `name = value` (or `name TO value`) an assignment statement carries.

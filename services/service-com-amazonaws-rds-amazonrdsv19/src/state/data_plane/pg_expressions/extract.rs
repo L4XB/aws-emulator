@@ -15,18 +15,25 @@
 //! computes for the source — a timestamp with the offset its text carries, or an interval in
 //! the text form this server writes one in ([`super::interval`]).
 //!
+//! A value that carries an OFFSET is an instant, and the calendar fields of an instant are the
+//! ones of the zone the session reads the clock in — PostgreSQL reads the fields of a `timestamp
+//! with time zone` "in the current `TimeZone` zone" — so such a source is read in that zone
+//! ([`super::timestamptz`]); a value carrying none states its own fields and keeps them.
+//!
 //! What each field is, is PostgreSQL's own table of them: the fields of the calendar for a
 //! timestamp, and the fields of the span for an interval, with the `epoch` of an interval
 //! counted at the fixed conversions the type documents ("the number of seconds in the
 //! interval", a month being 30 days). A field the table does not carry is no field of the
 //! type, which is what the refusal says.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::ValueRef;
 use rusqlite::Connection;
 use sqlparser::ast::Expr;
 
-use super::super::sql_engine::{EngineError, EngineErrorKind};
+use super::super::sql_engine::{EngineError, EngineErrorKind, ServerView};
 use super::interval::{instant_fields, span_fields};
 use super::{call, failed, text_literal};
 
@@ -64,12 +71,17 @@ pub fn rewritten(expr: &Expr) -> Option<Expr> {
     )
 }
 
-/// Register it on `conn`.
-pub fn register_extract_function(conn: &Connection) -> Result<(), EngineError> {
+/// Register it on `conn`, reading the session's zone off `view` — the zone the calendar fields
+/// of an instant are the ones of.
+pub fn register_extract_function(
+    conn: &Connection,
+    view: &Arc<Mutex<ServerView>>,
+) -> Result<(), EngineError> {
+    let zone = Arc::clone(view);
     conn.create_scalar_function(
         EXTRACT_FUNCTION,
         2,
-        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        FunctionFlags::SQLITE_UTF8,
         move |context| {
             let field = match context.get_raw(0) {
                 ValueRef::Null => return Ok(None),
@@ -79,17 +91,30 @@ pub fn register_extract_function(conn: &Connection) -> Result<(), EngineError> {
                 ValueRef::Null => return Ok(None),
                 other => text_of(other),
             };
-            extracted(&field, &source).map(Some)
+            let session_zone = zone
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .time_zone
+                .clone();
+            extracted(&field, &source, &session_zone).map(Some)
         },
     )
     .map_err(|error| EngineError::new(EngineErrorKind::Internal, error.to_string()))
 }
 
 /// The field `field` of the value `source` names, which is a timestamp where its text is one
-/// and an interval where it is one of those.
-fn extracted(field: &str, source: &str) -> rusqlite::Result<f64> {
+/// and an interval where it is one of those, read by a session whose zone is `session_zone`.
+fn extracted(field: &str, source: &str, session_zone: &str) -> rusqlite::Result<f64> {
     let named = field.trim().trim_matches('\'').to_ascii_lowercase();
     if let Some((at, offset)) = instant_fields(source) {
+        // The fields of an INSTANT are the ones of the session's own zone; a value stating no
+        // offset carries its own fields and is read exactly as it stands.
+        let (at, offset) = match offset.is_empty() {
+            true => (at, offset),
+            false => super::timestamptz::in_zone(source, session_zone, session_zone)
+                .and_then(|local| instant_fields(&local))
+                .unwrap_or((at, offset)),
+        };
         return of_timestamp(&named, at, &offset);
     }
     if let Some(span) = span_fields(source) {
@@ -115,9 +140,10 @@ const DAYS_PER_MONTH: i64 = 30;
 /// One field of the TIMESTAMP whose calendar value is `at` and whose text carried the UTC
 /// offset `offset`.
 ///
-/// The calendar fields are the LOCAL ones — the wall clock the value is written at, which for a
-/// value this server rendered is the session's own zone — and `epoch` is "the number of seconds
-/// since 1970-01-01 00:00:00 UTC", so it is the one field the offset is applied to.
+/// The calendar fields are the LOCAL ones — the wall clock the value reads at the offset it
+/// carries, which for an instant is the session's own zone ([`extracted`] reads it there) — and
+/// `epoch` is "the number of seconds since 1970-01-01 00:00:00 UTC", so it is the one field the
+/// offset is applied to.
 fn of_timestamp(
     field: &str,
     at: ::chrono::NaiveDateTime,
@@ -298,7 +324,76 @@ mod tests {
             ("a field of a timestamp the type has not got", "fortnight", "2024-06-01", None),
         ];
         for (case, field, source, expected) in rows {
-            let found = extracted(field, source).ok();
+            let found = extracted(field, source, "UTC").ok();
+            assert_eq!(
+                found, *expected,
+                "case {case:?}: expected {expected:?}, got {found:?}"
+            );
+        }
+    }
+
+    /// RULE: the calendar fields of a value that carries an OFFSET are the ones of the zone the
+    /// session reads the clock in, while its `epoch` — the one field no zone moves — is the same
+    /// in every zone; a value stating no offset keeps the fields it was written with.
+    ///
+    /// The rows span what the rule generalises over: which field it is, the zone the session
+    /// reads in (UTC, a named zone, a fixed offset), and whether the source states an offset.
+    #[test]
+    fn the_fields_of_an_instant_are_the_ones_of_the_sessions_own_zone() {
+        // (case, the field, the source, the session's zone, the number the field carries)
+        let rows: &[(&str, &str, &str, &str, Option<f64>)] = &[
+            (
+                "the hour of an instant read in UTC",
+                "hour",
+                "2024-06-01 19:00:00+00",
+                "UTC",
+                Some(19.0),
+            ),
+            (
+                "the hour of the same instant read on another zone",
+                "hour",
+                "2024-06-01 19:00:00+00",
+                "America/Los_Angeles",
+                Some(12.0),
+            ),
+            (
+                "the day of an instant whose local day differs from its UTC one",
+                "day",
+                "2024-06-02 02:00:00+00",
+                "America/Los_Angeles",
+                Some(1.0),
+            ),
+            (
+                "the hour of the same instant at a fixed offset",
+                "hour",
+                "2024-06-01 19:00:00+00",
+                "+05:30",
+                Some(0.0),
+            ),
+            (
+                "the epoch of that instant, which no zone moves",
+                "epoch",
+                "2024-06-01 19:00:00+00",
+                "America/Los_Angeles",
+                Some(1_717_268_400.0),
+            ),
+            (
+                "the hour of a value that states no offset of its own",
+                "hour",
+                "2024-06-01 19:00:00",
+                "America/Los_Angeles",
+                Some(19.0),
+            ),
+            (
+                "a field of an interval, which carries no zone at all",
+                "hour",
+                "3 days 04:00:00",
+                "America/Los_Angeles",
+                Some(4.0),
+            ),
+        ];
+        for (case, field, source, zone, expected) in rows {
+            let found = extracted(field, source, zone).ok();
             assert_eq!(
                 found, *expected,
                 "case {case:?}: expected {expected:?}, got {found:?}"
@@ -311,7 +406,7 @@ mod tests {
     #[test]
     fn a_source_that_is_no_date_time_value_is_refused() {
         for source in ["not a timestamp", "", "???"] {
-            let found = extracted("epoch", source);
+            let found = extracted("epoch", source, "UTC");
             assert!(
                 found.is_err(),
                 "case {source:?}: expected a refusal, got {found:?}"

@@ -40,11 +40,13 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_amplify_amplify::state::{
-    CERTIFICATE_VERIFICATION_FAILED_REASON, DOMAIN_NAME_PATTERN, DOMAIN_STATUS_SEQUENCE,
+    DomainCertificateOutcome, CERTIFICATE_VERIFICATION_FAILED_REASON, DOMAIN_NAME_PATTERN,
     DOMAIN_STATUS_STEP_MILLIS, MAX_DOMAIN_ASSOCIATIONS_PER_APP,
 };
 
-use crate::app_branch_lifecycle::{bool_member, list_member, string_member, Emulator, Reply};
+use crate::app_branch_lifecycle::{
+    bool_member, list_member, string_member, Emulator, Reply, POLL_INTERVAL, POLL_PASSES,
+};
 
 /// The status a create answers with: the first of the modelled progression.
 const CREATING: &str = "CREATING";
@@ -56,9 +58,9 @@ const REQUESTING_CERTIFICATE: &str = "REQUESTING_CERTIFICATE";
 /// The status at which the association waits for the domain's DNS records.
 const PENDING_VERIFICATION: &str = "PENDING_VERIFICATION";
 
-/// The TERMINAL status the clock drives a new association to: nothing here resolves
-/// DNS, so no record of the caller's is ever observed and the certificate cannot be
-/// issued.
+/// The TERMINAL status the clock drives the associations below to: their names sit
+/// under a domain the registries reserve, so no certificate authority issues for them
+/// and the certificate cannot be requested at all.
 const FAILED: &str = "FAILED";
 
 /// The certificate types `CertificateType` models
@@ -143,14 +145,15 @@ fn clock_independent(record: &Value) -> Value {
     copy
 }
 
-/// Where `status` sits in the modelled progression, for the monotonicity assertion.
+/// Where `status` sits in the progression of the associations below — ones whose
+/// Amplify-managed certificate cannot be requested for their domain — for the
+/// monotonicity assertion.
 fn progression_index(case: &str, status: &str) -> usize {
-    DOMAIN_STATUS_SEQUENCE
+    let statuses = DomainCertificateOutcome::Uncertifiable.statuses();
+    statuses
         .iter()
         .position(|candidate| *candidate == status)
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: status {status:?} is not one of {DOMAIN_STATUS_SEQUENCE:?}")
-        })
+        .unwrap_or_else(|| panic!("case {case:?}: status {status:?} is not one of {statuses:?}"))
 }
 
 /// Assert `reply` is the modelled 404 whose message names `entity` and `identifier`.
@@ -577,7 +580,7 @@ async fn the_clock_progresses_a_new_association_through_the_modelled_statuses() 
     // walked step by step rather than jumped: the waits below are one step apart.
     let mut seen = Vec::new();
     let mut highest = 0;
-    for step in 0..DOMAIN_STATUS_SEQUENCE.len() {
+    for step in 0..DomainCertificateOutcome::Uncertifiable.statuses().len() {
         let read = get_domain(&emulator, &app_id, domain).await;
         assert_eq!(
             read.status, 200,
@@ -656,18 +659,30 @@ async fn the_clock_progresses_a_new_association_through_the_modelled_statuses() 
         CREATING,
         "case \"second association\": a create answers the first status, got {other:?}"
     );
-    sleep(past_the_status_steps(
-        i64::try_from(DOMAIN_STATUS_SEQUENCE.len()).unwrap_or(4),
-    ));
-    assert_eq!(
-        string_member(
+    // The loop a client runs on that second association: look again until it has
+    // reached its terminal status, so the case waits for the STATUS and not for a
+    // span. The pass count is what bounds the wait.
+    let mut seen: Vec<String> = Vec::new();
+    let mut terminal: Option<String> = None;
+    for _pass in 0..POLL_PASSES {
+        let status = string_member(
             &get_domain(&emulator, &app_id, "second.example.com")
                 .await
                 .member("domainAssociation"),
-            "domainStatus"
-        ),
-        FAILED,
-        "case \"second association\": every association reaches the terminal status"
+            "domainStatus",
+        );
+        if status == FAILED {
+            terminal = Some(status);
+            break;
+        }
+        seen.push(status);
+        sleep(POLL_INTERVAL);
+    }
+    assert_eq!(
+        terminal.as_deref(),
+        Some(FAILED),
+        "case \"second association\": every association reaches the terminal status, saw \
+         {seen:?}"
     );
 }
 

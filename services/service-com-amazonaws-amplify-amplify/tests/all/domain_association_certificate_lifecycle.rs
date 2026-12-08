@@ -14,14 +14,23 @@
 //!    REPORTED record) the apex subdomain's `prefix` are absent. The call that WROTE
 //!    the association echoes the subdomain settings its caller configured, so the
 //!    prefix it stated is the prefix that call answers.
-//! 2. The clock drives every association to a TERMINAL `domainStatus` inside a
-//!    bounded window — so a poll loop is always told the outcome instead of hanging —
-//!    and the terminal failure carries the certificate service's own fixed reason.
+//! 2. The clock drives every association to the `domainStatus` its CERTIFICATE rests
+//!    at inside a bounded window — so a poll loop is always told where the association
+//!    stands instead of hanging — the association hands the caller a verification
+//!    record exactly where a certificate was requested AND can be issued, and the
+//!    failure carries the certificate service's own fixed reason.
 //! 3. `DeleteDomainAssociation` answers the record it removed, and the association is
 //!    gone from the app afterwards: a read of it is the modelled 404, it is out of
 //!    the app's listing, and the same name is associable again. (Implementing that
 //!    operation is what lets the lifecycle above be driven end to end; no open issue
 //!    carries its stub.)
+//! 4. The CUSTOM-DOMAIN VERIFICATION workflow, over a table of domain classes: where a
+//!    certificate is requested for the domain and a certificate authority can issue
+//!    it, the association reports `certificateVerificationDNSRecord` — the three-field
+//!    CNAME challenge `<owner under the domain> CNAME <validation target>` — beside one
+//!    `dnsRecord` per subdomain naming the host that subdomain's branch is served at,
+//!    while a domain no certificate could be issued for fails with the certificate
+//!    service's additional-verification reason and no record at all.
 //!
 //! The harness (`Emulator`, `Reply`) is the one `app_branch_lifecycle` already drives;
 //! only the cases are new.
@@ -31,22 +40,19 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use service_com_amazonaws_acm_certificatemanager::state::{
+    PROVIDER_OPERATED_DOMAINS, RESERVED_SECOND_LEVEL_NAMES, RESERVED_TOP_LEVEL_LABELS,
+};
 use service_com_amazonaws_amplify_amplify::state::{
-    CERTIFICATE_VERIFICATION_FAILED_REASON, DOMAIN_STATUS_SEQUENCE, DOMAIN_STATUS_STEP_MILLIS,
+    DomainCertificateOutcome, CERTIFICATE_VERIFICATION_FAILED_REASON, DOMAIN_STATUS_STEP_MILLIS,
 };
 
-use crate::app_branch_lifecycle::{bool_member, list_member, string_member, Emulator, Reply};
+use crate::app_branch_lifecycle::{
+    bool_member, list_member, string_member, Emulator, Reply, POLL_INTERVAL, POLL_PASSES,
+};
 
-/// The statuses a client's poll loop stops at: the two outcomes of provisioning a
-/// custom domain, out of `DomainStatus`'s modelled values
-/// (`smithy_query(query="shape",shape="DomainStatus")`). Every other value of that
-/// enum reports work still in progress.
-const TERMINAL_STATUSES: &[&str] = &["AVAILABLE", "FAILED"];
-
-/// The terminal status an association of this emulator reaches: nothing here resolves
-/// DNS, so the records that prove the caller controls the domain are never observed
-/// and the certificate cannot be issued.
-const FAILED: &str = "FAILED";
+/// The status a create answers with, which is the first of every progression.
+const CREATING: &str = "CREATING";
 
 /// The certificate types `CertificateType` models
 /// (`smithy_query(query="shape",shape="CertificateType")`).
@@ -99,11 +105,17 @@ struct Case {
     /// them. Each expected record is written out rather than computed, so the table
     /// pins the form and not the implementation.
     sub_domains: &'static [(&'static str, &'static str)],
+    /// What this case's CERTIFICATE comes to, which is what the statuses the clock
+    /// walks the association through are read from: the domains under `example.com`,
+    /// `example.net` and `example.org` are reserved by the registries, so no
+    /// certificate authority issues for them, while an ordinary registrable name has a
+    /// holder and a certificate the CALLER supplies is never verified at all.
+    outcome: DomainCertificateOutcome,
 }
 
 /// The table: subdomain counts from none to several, prefixes from the apex (the
-/// empty prefix) through single-label, hyphenated and digit-bearing ones, and both
-/// modelled certificate types.
+/// empty prefix) through single-label, hyphenated and digit-bearing ones, both
+/// modelled certificate types, and both certificate verdicts on the domain name.
 fn cases() -> Vec<Case> {
     vec![
         Case {
@@ -112,6 +124,7 @@ fn cases() -> Vec<Case> {
             certificate_type: AMPLIFY_MANAGED,
             custom_certificate_arn: None,
             sub_domains: &[("", "* CNAME <pending>")],
+            outcome: DomainCertificateOutcome::Uncertifiable,
         },
         Case {
             case: "one labelled subdomain",
@@ -119,6 +132,7 @@ fn cases() -> Vec<Case> {
             certificate_type: AMPLIFY_MANAGED,
             custom_certificate_arn: None,
             sub_domains: &[("www", "www CNAME <pending>")],
+            outcome: DomainCertificateOutcome::Uncertifiable,
         },
         Case {
             case: "apex and three labelled subdomains, mixed prefix forms",
@@ -131,6 +145,7 @@ fn cases() -> Vec<Case> {
                 ("9lives", "9lives CNAME <pending>"),
                 ("a", "a CNAME <pending>"),
             ],
+            outcome: DomainCertificateOutcome::Managed,
         },
         Case {
             case: "no subdomains at all",
@@ -138,6 +153,7 @@ fn cases() -> Vec<Case> {
             certificate_type: AMPLIFY_MANAGED,
             custom_certificate_arn: None,
             sub_domains: &[],
+            outcome: DomainCertificateOutcome::Managed,
         },
         Case {
             case: "the caller's own certificate",
@@ -145,6 +161,7 @@ fn cases() -> Vec<Case> {
             certificate_type: CUSTOM,
             custom_certificate_arn: Some(CUSTOM_CERTIFICATE_ARN),
             sub_domains: &[("", "* CNAME <pending>"), ("beta", "beta CNAME <pending>")],
+            outcome: DomainCertificateOutcome::Imported,
         },
     ]
 }
@@ -217,7 +234,9 @@ enum Answer {
     Reported,
 }
 
-/// Assert rule 1 over one answered record, whatever answered it.
+/// Assert rule 1 over one answered record, whatever answered it: every call site is a
+/// record read BEFORE the clock has moved the association past its create, which is
+/// where nothing has been requested of the certificate service yet.
 fn assert_only_valued_members(case: &str, from: &str, answer: Answer, record: &Value, expected: &Case) {
     if matches!(answer, Answer::Reported) {
         // The invariant over the WHOLE record, rather than member by member: a
@@ -241,8 +260,8 @@ fn assert_only_valued_members(case: &str, from: &str, answer: Answer, record: &V
     assert_eq!(
         optional_member(record, "certificateVerificationDNSRecord"),
         Value::Null,
-        "case {case:?} ({from}): no certificate was issued, so there is no verification \
-         record, got {record:?}"
+        "case {case:?} ({from}): nothing has been requested of the certificate service \
+         yet, so there is no verification record, got {record:?}"
     );
 
     let certificate = record
@@ -346,10 +365,11 @@ async fn a_created_association_omits_the_members_it_has_no_value_for() {
     }
 }
 
-/// Rule 2: a poll loop reaches a terminal status inside a bounded window, and the
-/// terminal failure carries the certificate service's own reason.
+/// Rule 2: a poll loop reaches the status the association's certificate rests at
+/// inside a bounded window, is told why where no certificate could be requested, and
+/// is handed a verification record exactly where one was.
 #[tokio::test]
-async fn a_poll_loop_reaches_a_terminal_status_and_is_told_why() {
+async fn a_poll_loop_reaches_the_status_the_certificate_rests_at() {
     let emulator = Emulator::new();
 
     for expected in cases() {
@@ -360,18 +380,18 @@ async fn a_poll_loop_reaches_a_terminal_status_and_is_told_why() {
             created.status, 200,
             "case {case:?}: expected HTTP 200 from CreateDomainAssociation, got {created:?}"
         );
-        assert!(
-            !TERMINAL_STATUSES.contains(
-                &string_member(&created.member("domainAssociation"), "domainStatus").as_str()
-            ),
-            "case {case:?}: provisioning is asynchronous, so a create answers a \
-             non-terminal status, got {created:?}"
+        let rests_at = expected.outcome.settled_status();
+        assert_eq!(
+            string_member(&created.member("domainAssociation"), "domainStatus"),
+            CREATING,
+            "case {case:?}: provisioning is asynchronous, so a create answers the first \
+             status of the progression, got {created:?}"
         );
 
-        // The loop a client runs: poll until the status is one it stops at. The budget
-        // is the whole modelled progression plus a margin, so a status the clock never
-        // reaches fails the case instead of hanging.
-        let budget = DOMAIN_STATUS_SEQUENCE.len() + 4;
+        // The loop a client runs: poll until the status is the one the association
+        // rests at. The budget is the whole progression plus a generous margin, so a
+        // status the clock never reaches fails the case instead of hanging.
+        let budget = expected.outcome.statuses().len() + 8;
         let mut record = Value::Null;
         let mut seen: Vec<String> = Vec::new();
         for _ in 0..budget {
@@ -383,39 +403,70 @@ async fn a_poll_loop_reaches_a_terminal_status_and_is_told_why() {
             record = read.member("domainAssociation");
             let status = string_member(&record, "domainStatus");
             seen.push(status.clone());
-            if TERMINAL_STATUSES.contains(&status.as_str()) {
+            if status == rests_at {
                 break;
             }
             sleep(past_the_status_steps(1));
         }
-        let status = string_member(&record, "domainStatus");
-        assert!(
-            TERMINAL_STATUSES.contains(&status.as_str()),
-            "case {case:?}: the poll must be told an outcome inside {budget} reads, saw \
+        assert_eq!(
+            string_member(&record, "domainStatus"),
+            rests_at,
+            "case {case:?}: the poll must reach {rests_at:?} inside {budget} reads, saw \
              {seen:?}"
         );
         assert_eq!(
-            status, FAILED,
-            "case {case:?}: no DNS record of the caller's is ever observed here, so the \
-             certificate cannot be issued, saw {seen:?}"
-        );
-        assert_eq!(
-            string_member(&record, "statusReason"),
-            CERTIFICATE_VERIFICATION_FAILED_REASON,
-            "case {case:?}: the terminal failure carries the certificate service's reason, \
-             got {record:?}"
+            optional_member(&record, "statusReason"),
+            match expected.outcome {
+                // The only failure here: no certificate authority issues for a domain
+                // the registries reserve, and the certificate service's own fixed text
+                // is what says so.
+                DomainCertificateOutcome::Uncertifiable => {
+                    json!(CERTIFICATE_VERIFICATION_FAILED_REASON)
+                }
+                // An association that is simply waiting on the caller's DNS records has
+                // nothing to add about the status it is in.
+                _ => Value::Null,
+            },
+            "case {case:?}: expected the {:?} reason, got {record:?}",
+            expected.outcome
         );
 
-        // The terminal record still reports only what the service has issued, and it is
-        // the same record on every later read: nothing a read does moves it on.
-        assert_only_valued_members(case, "terminal", Answer::Reported, &record, &expected);
-        sleep(past_the_status_steps(2));
-        let again = get_domain(&emulator, &app_id, expected.domain_name).await;
+        // The verification record exists exactly where a certificate was REQUESTED of
+        // the certificate service and can be issued: a certificate the caller already
+        // holds is never verified, and a domain no certificate can be requested for is
+        // handed nothing to publish.
+        let verification = optional_member(&record, "certificateVerificationDNSRecord");
         assert_eq!(
-            again.member("domainAssociation"),
-            record,
-            "case {case:?}: a terminal association reads the same on every call"
+            verification.is_null(),
+            expected.outcome != DomainCertificateOutcome::Managed,
+            "case {case:?}: expected a verification record only for a requested managed \
+             certificate ({:?}), got {record:?}",
+            expected.outcome
         );
+        let certificate = record
+            .get("certificate")
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: no certificate in {record:?}"));
+        assert_eq!(
+            optional_member(&certificate, "certificateVerificationDNSRecord"),
+            verification,
+            "case {case:?}: the certificate being verified carries the record the \
+             association reports, got {certificate:?}"
+        );
+
+        // And the settled record is the same record on every later read: nothing a read
+        // does moves it on, so looking again as many times as a client would answers the
+        // same body each time.
+        for pass in 0..3 {
+            let again = get_domain(&emulator, &app_id, expected.domain_name).await;
+            assert_eq!(
+                again.member("domainAssociation"),
+                record,
+                "case {case:?}: a settled association reads the same on every call (pass \
+                 {pass})"
+            );
+            sleep(POLL_INTERVAL);
+        }
     }
 }
 
@@ -524,4 +575,386 @@ async fn a_deleted_association_leaves_its_app_and_frees_its_name() {
         Some("ValidationException"),
         "case \"malformed name\": expected a request validation refusal, got {malformed:?}"
     );
+}
+
+/// The branch rule 4's associations point their subdomains at, created on the app
+/// first so the records an association hands out name a branch that really exists.
+const BRANCH: &str = "main";
+
+/// The prefixes every rule-4 association asks for: the apex (the empty prefix, the
+/// domain itself) and a labelled subdomain, so both forms of a subdomain record are
+/// exercised by every row.
+const VERIFIED_PREFIXES: &[&str] = &["", "www"];
+
+/// One row of rule 4: a `domainName`, the certificate the request asks for, and what
+/// the association's certificate therefore comes to.
+struct Row {
+    /// What the row varies, named in every assertion it makes.
+    case: String,
+    /// The `domainName` the association is created for.
+    domain_name: String,
+    /// The certificate `type` the request asks for.
+    certificate_type: &'static str,
+    /// What the certificate comes to, which decides the status the association rests
+    /// at and whether it hands out a verification record.
+    outcome: DomainCertificateOutcome,
+}
+
+/// Rule 4's table.
+///
+/// Which domains a public certificate can be issued for is the certificate service's
+/// own verdict, so the rows are drawn from that service's own catalogues
+/// (`service_com_amazonaws_acm_certificatemanager::state`: `RESERVED_SECOND_LEVEL_NAMES`,
+/// `RESERVED_TOP_LEVEL_LABELS`, `PROVIDER_OPERATED_DOMAINS`), every entry of each:
+///
+/// * ordinary registrable names under delegated top-level labels — of two, three and
+///   four labels, with hyphenated and digit-bearing labels — whose holder COULD publish
+///   the evidence, so a managed certificate is requested and verified;
+/// * one name under each name the registries reserve rather than delegate, and one
+///   under each reserved top-level label;
+/// * one name under each domain the provider operates, which no account is delegated;
+/// * a certificate the CALLER holds, over both a certifiable and a reserved name:
+///   nothing is requested, so neither name is judged at all.
+fn verification_rows() -> Vec<Row> {
+    let mut rows = vec![
+        Row {
+            case: "an ordinary two-label name".to_string(),
+            domain_name: "amplify-probe.com".to_string(),
+            certificate_type: AMPLIFY_MANAGED,
+            outcome: DomainCertificateOutcome::Managed,
+        },
+        Row {
+            case: "a three-label name under a country-code label".to_string(),
+            domain_name: "shop.amplify-probe.co.uk".to_string(),
+            certificate_type: AMPLIFY_MANAGED,
+            outcome: DomainCertificateOutcome::Managed,
+        },
+        Row {
+            case: "hyphenated and digit-bearing labels".to_string(),
+            domain_name: "9to5-app.my-team.io".to_string(),
+            certificate_type: AMPLIFY_MANAGED,
+            outcome: DomainCertificateOutcome::Managed,
+        },
+        Row {
+            case: "the caller's own certificate over a certifiable name".to_string(),
+            domain_name: "imported.amplify-probe.net".to_string(),
+            certificate_type: CUSTOM,
+            outcome: DomainCertificateOutcome::Imported,
+        },
+        Row {
+            case: "the caller's own certificate over a reserved name".to_string(),
+            domain_name: "imported.example.org".to_string(),
+            certificate_type: CUSTOM,
+            outcome: DomainCertificateOutcome::Imported,
+        },
+    ];
+    for reserved in RESERVED_SECOND_LEVEL_NAMES {
+        rows.push(Row {
+            case: format!("a name the registries reserve: under {reserved}"),
+            domain_name: format!("site.{reserved}"),
+            certificate_type: AMPLIFY_MANAGED,
+            outcome: DomainCertificateOutcome::Uncertifiable,
+        });
+    }
+    for label in RESERVED_TOP_LEVEL_LABELS {
+        rows.push(Row {
+            case: format!("a reserved top-level label: .{label}"),
+            domain_name: format!("site.{label}"),
+            certificate_type: AMPLIFY_MANAGED,
+            outcome: DomainCertificateOutcome::Uncertifiable,
+        });
+    }
+    for operated in PROVIDER_OPERATED_DOMAINS {
+        rows.push(Row {
+            case: format!("a domain the provider operates: under {operated}"),
+            domain_name: format!("site.{operated}"),
+            certificate_type: AMPLIFY_MANAGED,
+            outcome: DomainCertificateOutcome::Uncertifiable,
+        });
+    }
+    rows
+}
+
+impl Row {
+    /// The request body this row sends.
+    fn request(&self) -> Value {
+        let settings: Vec<Value> = VERIFIED_PREFIXES
+            .iter()
+            .map(|prefix| json!({ "prefix": prefix, "branchName": BRANCH }))
+            .collect();
+        json!({
+            "domainName": self.domain_name,
+            "subDomainSettings": settings,
+            "certificateSettings": match self.certificate_type {
+                CUSTOM => json!({ "type": CUSTOM, "customCertificateArn": CUSTOM_CERTIFICATE_ARN }),
+                other => json!({ "type": other }),
+            },
+        })
+    }
+}
+
+/// The association `domain_name` names, polled until it rests at `rests_at`.
+///
+/// The wait is for the CONDITION and not for a span: each pass looks again, and the
+/// pass count is generous enough that only a status the clock never reaches ends the
+/// loop.
+async fn settled_association(
+    emulator: &Emulator,
+    app_id: &str,
+    case: &str,
+    domain_name: &str,
+    rests_at: &str,
+) -> Value {
+    let mut seen: Vec<String> = Vec::new();
+    for _pass in 0..POLL_PASSES {
+        let read = get_domain(emulator, app_id, domain_name).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: expected HTTP 200 from GetDomainAssociation, got {read:?}"
+        );
+        let record = read.member("domainAssociation");
+        let status = string_member(&record, "domainStatus");
+        if status == rests_at {
+            return record;
+        }
+        seen.push(status);
+        sleep(POLL_INTERVAL);
+    }
+    panic!("case {case:?}: the association never reached {rests_at:?}, saw {seen:?}")
+}
+
+/// The three fields of a DNS record a client reads out of an association: the owner,
+/// the type and the target.
+fn record_fields(case: &str, record: &str) -> (String, String, String) {
+    let fields: Vec<&str> = record.split_whitespace().collect();
+    assert_eq!(
+        fields.len(),
+        3,
+        "case {case:?}: a DNS record the caller publishes is <owner> <type> <target>, \
+         got {record:?}"
+    );
+    (
+        fields[0].to_string(),
+        fields[1].to_string(),
+        fields[2].to_string(),
+    )
+}
+
+/// A DNS name in the one form two spellings of it compare in, which is the form this
+/// service's own edge reads a host in: lower case, no port, no trailing root dot. The
+/// port matters because `App$defaultDomain` announces a `host[:port]` while a DNS record
+/// carries a name alone.
+fn dns_name(name: &str) -> String {
+    let bare = name.trim_end_matches('.');
+    let host = match bare.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|digit| digit.is_ascii_digit()) => host,
+        _ => bare,
+    };
+    host.to_ascii_lowercase()
+}
+
+/// Rule 4: a certificate that is requested and can be issued is verified through a
+/// record the association hands the caller, beside the records its subdomains are
+/// served under; a domain no certificate could be issued for fails instead.
+#[tokio::test]
+async fn an_association_hands_the_caller_the_records_its_certificate_waits_on() {
+    let emulator = Emulator::new();
+
+    for row in verification_rows() {
+        let case = row.case.as_str();
+        let app_id = emulator.app_id_of_new_app("verification").await;
+        let branch = emulator
+            .create_branch(&app_id, &json!({ "branchName": BRANCH }))
+            .await;
+        assert_eq!(
+            branch.status, 200,
+            "case {case:?}: expected HTTP 200 from CreateBranch, got {branch:?}"
+        );
+        let branch_label = string_member(&branch.member("branch"), "displayName");
+        let default_domain =
+            string_member(&emulator.get_app(&app_id).await.member("app"), "defaultDomain");
+        // The host a client composes for that branch's site, which is what a subdomain
+        // of this app is pointed at: the branch's label under the app's own announced
+        // domain.
+        let hosting_target = dns_name(&format!("{branch_label}.{default_domain}"));
+
+        let created = create_domain(&emulator, &app_id, &row.request()).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected HTTP 200 from CreateDomainAssociation, got {created:?}"
+        );
+
+        let rests_at = row.outcome.settled_status();
+        let record =
+            settled_association(&emulator, &app_id, case, &row.domain_name, rests_at).await;
+        let verification = optional_member(&record, "certificateVerificationDNSRecord");
+
+        if row.outcome == DomainCertificateOutcome::Uncertifiable {
+            // No certificate authority issues for this domain, so there is nothing for
+            // the caller to publish, and the certificate service's own fixed text says
+            // why.
+            assert_eq!(
+                verification,
+                Value::Null,
+                "case {case:?}: a domain no certificate can be requested for is handed no \
+                 verification record, got {record:?}"
+            );
+            assert_eq!(
+                string_member(&record, "statusReason"),
+                CERTIFICATE_VERIFICATION_FAILED_REASON,
+                "case {case:?}: the failure states the certificate service's reason, got \
+                 {record:?}"
+            );
+            for sub_domain in list_member(&record, "subDomains") {
+                assert!(
+                    string_member(sub_domain, "dnsRecord").ends_with("<pending>"),
+                    "case {case:?}: an association that never serves the domain publishes \
+                     no subdomain record, got {sub_domain:?}"
+                );
+            }
+            continue;
+        }
+
+        // Every other association is waiting on the caller, so the records the caller
+        // has to publish exist: one per subdomain, naming the host that subdomain's
+        // branch is served at.
+        assert_eq!(
+            optional_member(&record, "statusReason"),
+            Value::Null,
+            "case {case:?}: an association waiting on the caller's records has nothing to \
+             add about its status, got {record:?}"
+        );
+        let sub_domains = list_member(&record, "subDomains");
+        assert_eq!(
+            sub_domains.len(),
+            VERIFIED_PREFIXES.len(),
+            "case {case:?}: expected one subdomain per requested prefix, got {sub_domains:?}"
+        );
+        for (sub_domain, prefix) in sub_domains.iter().zip(VERIFIED_PREFIXES) {
+            let published = string_member(sub_domain, "dnsRecord");
+            let (owner, kind, target) = record_fields(case, &published);
+            // The apex subdomain is the domain itself, which a record reports as the
+            // wildcard label rather than as an empty name.
+            let expected_owner = if prefix.is_empty() { "*" } else { *prefix };
+            assert_eq!(
+                (owner.as_str(), kind.as_str(), dns_name(&target).as_str()),
+                (expected_owner, "CNAME", hosting_target.as_str()),
+                "case {case:?}: expected the subdomain {prefix:?} to be served at \
+                 {hosting_target:?}, got {published:?}"
+            );
+            assert!(
+                !bool_member(sub_domain, "verified"),
+                "case {case:?}: nothing is verified until the published records are \
+                 observed, got {sub_domain:?}"
+            );
+        }
+
+        if row.outcome == DomainCertificateOutcome::Imported {
+            // A certificate the caller already holds is imported, not verified: there is
+            // no challenge to publish for it.
+            assert_eq!(
+                verification,
+                Value::Null,
+                "case {case:?}: a certificate the caller supplied is never verified, got \
+                 {record:?}"
+            );
+            continue;
+        }
+
+        // The managed certificate's challenge: the owner is an underscore-prefixed name
+        // under the associated domain, and the target is the validation name the
+        // certificate service answers for, whose first label marks it as one.
+        let published = verification
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: a requested managed certificate is verified through a \
+                     record, got {record:?}"
+                )
+            })
+            .to_string();
+        let (owner, kind, target) = record_fields(case, &published);
+        assert_eq!(
+            kind, "CNAME",
+            "case {case:?}: a certificate challenge is published as a CNAME, got {published:?}"
+        );
+        let domain = dns_name(&row.domain_name);
+        let owner = dns_name(&owner);
+        assert!(
+            owner.ends_with(&format!(".{domain}")) && owner.len() > domain.len() + 1,
+            "case {case:?}: the challenge's owner must be a name under {domain:?}, got \
+             {published:?}"
+        );
+        assert!(
+            owner.starts_with('_'),
+            "case {case:?}: a challenge owner is an underscore-prefixed name, got {published:?}"
+        );
+        let target = dns_name(&target);
+        assert!(
+            target.starts_with('_') && target.contains('.'),
+            "case {case:?}: the challenge target is a name under the validation domain, got \
+             {published:?}"
+        );
+        assert_ne!(
+            owner, target,
+            "case {case:?}: a challenge points at the validation domain, not at itself, got \
+             {published:?}"
+        );
+        let certificate = record
+            .get("certificate")
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: no certificate in {record:?}"));
+        assert_eq!(
+            string_member(&certificate, "type"),
+            AMPLIFY_MANAGED,
+            "case {case:?}: the certificate type follows the request, got {certificate:?}"
+        );
+        assert_eq!(
+            string_member(&certificate, "certificateVerificationDNSRecord"),
+            published,
+            "case {case:?}: the certificate carries the record the association reports, got \
+             {certificate:?}"
+        );
+
+        // The record is the association's OWN: a second read reports the same one, and
+        // another association of the same app is handed a different one.
+        let again = get_domain(&emulator, &app_id, &row.domain_name).await;
+        assert_eq!(
+            optional_member(
+                &again.member("domainAssociation"),
+                "certificateVerificationDNSRecord"
+            ),
+            verification,
+            "case {case:?}: the challenge a client polls for does not change between reads"
+        );
+        let other_name = format!("second.{}", row.domain_name);
+        let other = create_domain(
+            &emulator,
+            &app_id,
+            &json!({
+                "domainName": other_name,
+                "subDomainSettings": [],
+                "certificateSettings": { "type": AMPLIFY_MANAGED },
+            }),
+        )
+        .await;
+        assert_eq!(
+            other.status, 200,
+            "case {case:?}: expected HTTP 200 for a second association, got {other:?}"
+        );
+        let other_record = settled_association(
+            &emulator,
+            &app_id,
+            case,
+            &other_name,
+            DomainCertificateOutcome::Managed.settled_status(),
+        )
+        .await;
+        assert_ne!(
+            optional_member(&other_record, "certificateVerificationDNSRecord"),
+            verification,
+            "case {case:?}: each association is verified through its own challenge, got \
+             {other_record:?}"
+        );
+    }
 }

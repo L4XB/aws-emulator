@@ -3,8 +3,9 @@
 //! @op CreateDomainAssociation
 //! Creates the domain association a custom domain is served through. Associating a
 //! domain is ASYNCHRONOUS: this call persists the association in the first status of
-//! [`crate::state::DOMAIN_STATUS_SEQUENCE`] and the clock moves it on from there,
-//! which a read materialises.
+//! its own progression ([`crate::state::DomainCertificateOutcome::statuses`], decided
+//! here from the certificate the request asks for) and the clock moves it on from
+//! there, which a read materialises.
 //!
 //! ## Shape of an operation
 //!
@@ -204,6 +205,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // What this association's CERTIFICATE comes to, which is what decides the
+        // statuses the clock walks it through: a certificate the caller already holds
+        // is imported and never verified, one Amplify requests is verified by the
+        // caller publishing the challenge record — unless the domain is one no public
+        // certificate could be issued for, which is the certificate service's own
+        // verdict and the only input that makes an association fail up front
+        // (`crate::state::uncertifiable_domain_name`).
+        //
+        // Asked BEFORE this service's store is locked, because that verdict is read
+        // through the certificate service's own stores (see its lock order).
+        let certificate_outcome = if certificate_settings.r#type
+            == crate::state::CERTIFICATE_TYPE_CUSTOM
+        {
+            crate::state::DomainCertificateOutcome::Imported
+        } else if crate::state::uncertifiable_domain_name(&*self.engine, &input.domain_name)
+            .is_some()
+        {
+            crate::state::DomainCertificateOutcome::Uncertifiable
+        } else {
+            crate::state::DomainCertificateOutcome::Managed
+        };
+
         let mut store = state.lock();
 
         // A domain association only exists as part of an app, so an unknown `appId`
@@ -250,13 +273,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A domain association is a sub-resource of its app, so its ARN extends the
+        // app's by the path this operation is bound to (`/apps/{appId}/domains`),
+        // exactly as a branch ARN extends it. It identifies the association, so it is
+        // what the certificate requested for it is minted from.
+        let domain_association_arn = format!("{}/domains/{}", app.app.app_arn, input.domain_name);
+
+        // The host each named branch's site is served at, which is the target of the
+        // DNS record the caller publishes for a subdomain pointed at that branch. A
+        // branch carries the label its site is served under (`Branch$displayName` "is
+        // used as the default domain prefix"); a setting naming a branch this app does
+        // not hold is served under the label that name would take, which is what a
+        // branch's own display name defaults to.
+        let hosting_targets: ::std::collections::BTreeMap<String, String> = input
+            .sub_domain_settings
+            .iter()
+            .map(|setting| {
+                let label = app.branches.get(&setting.branch_name).map_or_else(
+                    || crate::state::default_domain_prefix(&setting.branch_name),
+                    |branch| branch.branch.display_name.clone(),
+                );
+                (
+                    setting.branch_name.clone(),
+                    crate::state::hosted_branch_host(&label, &app.app.default_domain),
+                )
+            })
+            .collect();
+
+        // The challenge the certificate service hands out for this association's
+        // certificate, which the caller publishes to prove it controls the domain. It
+        // exists only where a certificate is actually requested and verified: a
+        // certificate the caller holds needs no proof, and a domain no certificate can
+        // be requested for is handed none.
+        let verification_record =
+            if certificate_outcome == crate::state::DomainCertificateOutcome::Managed {
+                crate::state::certificate_verification_record(
+                    &domain_association_arn,
+                    &input.domain_name,
+                )
+            } else {
+                None
+            };
+
         let sub_domains = input
             .sub_domain_settings
             .into_iter()
             .map(|setting| SubDomain {
                 // The record the caller must publish does not exist yet: at creation
                 // neither the certificate nor the address it would point at has been
-                // issued, so the association reports the unresolved placeholder.
+                // issued, so the association reports the unresolved placeholder until
+                // it reaches the status that waits on that record.
                 dns_record: crate::state::pending_sub_domain_dns_record(&setting.prefix),
                 // Nothing is verified until the domain's DNS records are observed,
                 // which is what the association's own status waits for.
@@ -266,10 +332,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         let association = DomainAssociation {
-            // A domain association is a sub-resource of its app, so its ARN extends
-            // the app's by the path this operation is bound to
-            // (`/apps/{appId}/domains`), exactly as a branch ARN extends it.
-            domain_association_arn: format!("{}/domains/{}", app.app.app_arn, input.domain_name),
+            domain_association_arn,
             domain_name: input.domain_name.clone(),
             enable_auto_sub_domain: input.enable_auto_sub_domain.unwrap_or(false),
             auto_sub_domain_creation_patterns: input.auto_sub_domain_creation_patterns,
@@ -285,9 +348,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::DOMAIN_STATUS_CREATING,
             )
             .to_string(),
-            // No certificate has been issued for this association, so there is no
-            // record any certificate authority would validate against: the member
-            // stays absent rather than carrying a record nothing issued.
+            // Nothing has been requested of the certificate service yet, so no
+            // challenge has been published for this association: the member stays
+            // absent rather than carrying a record nothing issued, and the status that
+            // waits on that record is what fills it in
+            // (`crate::state::AmplifyDomain::settle`).
             certificate_verification_dns_record: None,
             sub_domains,
             certificate: Some(Certificate {
@@ -299,7 +364,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         app.domains.insert(
             input.domain_name,
-            crate::state::AmplifyDomain::created(association.clone()),
+            crate::state::AmplifyDomain::created(
+                association.clone(),
+                certificate_outcome,
+                verification_record,
+                hosting_targets,
+            ),
         );
 
         Ok(CreateDomainAssociationOutput {

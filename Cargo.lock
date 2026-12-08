@@ -11138,6 +11138,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
+ "service-com-amazonaws-acm-certificatemanager",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-wafv2-awswaf-20190729",
  "service-common",

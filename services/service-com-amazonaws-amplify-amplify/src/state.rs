@@ -33,6 +33,10 @@ pub mod basic_auth;
 /// The custom HTTP headers an app configures: the document a caller submits, the rules it
 /// declares, and the headers those rules add to a response the hosting edge serves.
 pub mod custom_headers;
+/// The CERTIFICATE lifecycle of a custom domain: the statuses an association walks
+/// through, the verification record the caller publishes, and the records its
+/// subdomains are served under.
+pub mod domain_certificate;
 /// The address an app's hosting is announced at, and the host one branch's site answers
 /// on.
 pub mod hosting_address;
@@ -50,6 +54,16 @@ pub use custom_headers::{
     custom_header_rules, custom_header_rules_limit_message, custom_headers_document,
     ingest_custom_headers, matched_headers, CustomHeaderRule, IngestedCustomHeaders,
     MAX_CUSTOM_HEADER_RULES_PER_APP,
+};
+pub use domain_certificate::{
+    awaits_the_callers_records, certificate_verification_record, domain_status_reason,
+    next_status_in, pending_sub_domain_dns_record, sub_domain_dns_record,
+    uncertifiable_domain_name, AmplifyDomain, DomainCertificateOutcome, APEX_SUBDOMAIN_PREFIX,
+    CERTIFICATE_TYPE_AMPLIFY_MANAGED, CERTIFICATE_TYPE_CUSTOM,
+    CERTIFICATE_VERIFICATION_FAILED_REASON, DOMAIN_STATUS_AWAITING_APP_CNAME,
+    DOMAIN_STATUS_CREATING, DOMAIN_STATUS_FAILED, DOMAIN_STATUS_IMPORTING_CUSTOM_CERTIFICATE,
+    DOMAIN_STATUS_PENDING_VERIFICATION, DOMAIN_STATUS_REQUESTING_CERTIFICATE,
+    DOMAIN_STATUS_STEP_MILLIS, PENDING_DNS_TARGET,
 };
 pub use job_steps::{
     job_output_path, parse_job_output_path, JobOutputTarget, JobOutputTokens, JobOutputs,
@@ -1198,187 +1212,6 @@ pub const DEPLOY_STEP_NAME: &str = "DEPLOY";
 /// Why a job this emulator started ends in [`JOB_STATUS_FAILED`].
 pub const NO_BUILD_ENVIRONMENT_REASON: &str =
     "This emulator has no build environment, so the job's build was never executed.";
-
-/// One domain association as this service persists it: the modelled
-/// [`DomainAssociation`] record every reader returns, and the instant at which the
-/// clock owes the association its next status.
-///
-/// Associating a custom domain is ASYNCHRONOUS — the create call answers with a
-/// non-terminal `domainStatus` and the association moves on afterwards — so the
-/// record carries when that move is due instead of blocking the call that started
-/// it. [`AmplifyDomain::settle`] materialises it.
-#[derive(Debug, Clone)]
-pub struct AmplifyDomain {
-    /// The domain-association record, exactly as every reader returns it.
-    pub association: DomainAssociation,
-    /// Epoch milliseconds at which this association's status is due to move on, or
-    /// `None` once it has reached the TERMINAL status of
-    /// [`DOMAIN_STATUS_SEQUENCE`], after which nothing more is owed.
-    pub settles_at: Option<i64>,
-}
-
-impl AmplifyDomain {
-    /// A newly created association: the first status of [`DOMAIN_STATUS_SEQUENCE`],
-    /// with the next one due [`DOMAIN_STATUS_STEP_MILLIS`] from now.
-    pub fn created(association: DomainAssociation) -> Self {
-        Self {
-            association,
-            settles_at: Some(now_millis().saturating_add(DOMAIN_STATUS_STEP_MILLIS)),
-        }
-    }
-
-    /// Materialise every status change the clock has ALREADY made due, and nothing
-    /// else.
-    ///
-    /// Each change is owed at `settles_at` whether or not anybody calls, so a
-    /// reporting operation applies it before answering rather than reporting a
-    /// status the clock left behind seconds ago. The loop walks as many steps as the
-    /// elapsed time owes, so a reader that arrives late sees the status the
-    /// association would have reached while nobody was watching — up to the TERMINAL
-    /// status, where the clock owes nothing and every later read answers the same
-    /// record. Before the next due instant this is a no-op, so a caller that reads
-    /// straight after the create still observes the first, non-terminal status.
-    pub fn settle(&mut self) {
-        while let Some(due) = self.settles_at {
-            if now_millis() < due {
-                return;
-            }
-            let Some(next) = next_domain_status(&self.association.domain_status) else {
-                self.settles_at = None;
-                return;
-            };
-            self.association.domain_status = next.to_string();
-            // Each status carries the reason the service gives for being in it, so
-            // the reason a read reports can never belong to a status the
-            // association has left.
-            self.association.status_reason = domain_status_reason(next).to_string();
-            self.settles_at =
-                next_domain_status(next).map(|_| due.saturating_add(DOMAIN_STATUS_STEP_MILLIS));
-        }
-    }
-}
-
-/// The statuses the clock walks a new domain association through, in order, ending in
-/// the TERMINAL one a polling client stops at.
-///
-/// `DomainStatus` is modelled `PENDING_VERIFICATION | IN_PROGRESS | AVAILABLE |
-/// IMPORTING_CUSTOM_CERTIFICATE | PENDING_DEPLOYMENT | AWAITING_APP_CNAME | FAILED |
-/// CREATING | REQUESTING_CERTIFICATE | UPDATING`
-/// (`smithy_query(query="shape",shape="DomainStatus")`), and associating a custom
-/// domain is created, then has its certificate requested, and then waits for the
-/// domain's DNS records to prove the caller controls the domain. That proof never
-/// arrives here — nothing in this emulator resolves DNS, so no record of the
-/// caller's is ever observed — so the certificate cannot be issued and the
-/// association ends in [`DOMAIN_STATUS_FAILED`], carrying the reason the certificate
-/// service gives for that class of failure (see [`domain_status_reason`]).
-pub const DOMAIN_STATUS_SEQUENCE: &[&str] = &[
-    DOMAIN_STATUS_CREATING,
-    DOMAIN_STATUS_REQUESTING_CERTIFICATE,
-    DOMAIN_STATUS_PENDING_VERIFICATION,
-    DOMAIN_STATUS_FAILED,
-];
-
-/// The status a domain association carries from its create call until the clock moves
-/// it on: the association exists and nothing has been provisioned for it yet.
-pub const DOMAIN_STATUS_CREATING: &str = "CREATING";
-
-/// The status at which the association's certificate has been requested of the
-/// certificate service and not issued yet.
-pub const DOMAIN_STATUS_REQUESTING_CERTIFICATE: &str = "REQUESTING_CERTIFICATE";
-
-/// The status at which the association waits for the domain's DNS records to prove
-/// the caller controls the domain.
-pub const DOMAIN_STATUS_PENDING_VERIFICATION: &str = "PENDING_VERIFICATION";
-
-/// The TERMINAL status of [`DOMAIN_STATUS_SEQUENCE`]: the domain's certificate could
-/// not be issued, so the association never serves the domain and the clock owes it
-/// nothing further.
-pub const DOMAIN_STATUS_FAILED: &str = "FAILED";
-
-/// The status after `current` in [`DOMAIN_STATUS_SEQUENCE`], or `None` when `current`
-/// is the terminal one (or a status the sequence does not name, which the clock owes
-/// nothing).
-pub fn next_domain_status(current: &str) -> Option<&'static str> {
-    let at = DOMAIN_STATUS_SEQUENCE
-        .iter()
-        .position(|status| *status == current)?;
-    DOMAIN_STATUS_SEQUENCE.get(at + 1).copied()
-}
-
-/// The `statusReason` an association carries while its `domainStatus` is `status`.
-///
-/// `statusReason` is "additional information that describes why the domain
-/// association is in the current state"
-/// (`smithy_query(query="shape",shape="DomainAssociation")`): a status the service
-/// has nothing to add about carries NO reason — the empty value, which the wire
-/// projection leaves out of the body — and the terminal failure carries the message
-/// the certificate service gives when the domain names a certificate was requested
-/// for cannot be verified. That message is fixed text; it names no value of the
-/// request or of the association.
-pub fn domain_status_reason(status: &str) -> &'static str {
-    if status == DOMAIN_STATUS_FAILED {
-        return CERTIFICATE_VERIFICATION_FAILED_REASON;
-    }
-    ""
-}
-
-/// Why a certificate request that cannot be verified fails, worded as the
-/// certificate service words it — including the page it points the caller at, which
-/// is part of the message.
-pub const CERTIFICATE_VERIFICATION_FAILED_REASON: &str =
-    "We require additional verification to request a certificate for one or more \
-     domain names in this request. The following page describes this in more detail: \
-     https://docs.aws.amazon.com/acm/latest/userguide/troubleshooting-failed.html#failed-additional-verification-required";
-
-/// The DNS record a subdomain of an association reports while the service has
-/// published none for it.
-///
-/// A subdomain's `dnsRecord` is "the DNS record for the subdomain"
-/// (`smithy_query(query="shape",shape="SubDomain")`) — the record the CALLER
-/// publishes at its DNS provider — and it cannot exist before the association's
-/// certificate and the address it would point at do. Until then the service reports
-/// the UNRESOLVED form: the name the subdomain is served under, which is its
-/// `prefix` ([`APEX_SUBDOMAIN_PREFIX`] for the empty prefix, the domain itself),
-/// pointing at [`PENDING_DNS_TARGET`] rather than at a target no client could use.
-/// An association of this emulator never serves the domain (see
-/// [`DOMAIN_STATUS_SEQUENCE`]), so no record is ever published for it.
-pub fn pending_sub_domain_dns_record(prefix: &str) -> String {
-    let name = if prefix.is_empty() {
-        APEX_SUBDOMAIN_PREFIX
-    } else {
-        prefix
-    };
-    format!("{name} CNAME {PENDING_DNS_TARGET}")
-}
-
-/// The name a DNS record reports for the subdomain whose prefix is empty — the apex,
-/// which is the associated domain itself.
-pub const APEX_SUBDOMAIN_PREFIX: &str = "*";
-
-/// The target a subdomain's DNS record carries until the record itself exists: the
-/// marker that tells a caller to poll rather than publish.
-pub const PENDING_DNS_TARGET: &str = "<pending>";
-
-/// How long after a status the clock owes the next one.
-///
-/// CHOSEN, not documented: AWS publishes no duration for a domain association's
-/// provisioning, and a real one takes minutes, which no caller of an emulator can
-/// wait for. The span is non-zero so a caller that reads the association straight
-/// after creating it still sees the first status a real client has to poll through.
-pub const DOMAIN_STATUS_STEP_MILLIS: i64 = 500;
-
-/// The certificate type an association created without `certificateSettings`
-/// carries.
-///
-/// `CertificateType` is modelled `AMPLIFY_MANAGED | CUSTOM`
-/// (`smithy_query(query="shape",shape="CertificateType")`) and the model states that
-/// "If a certificate type isn't specified, Amplify uses the default AMPLIFY_MANAGED
-/// certificate" (`smithy_query(query="shape",shape="CertificateSettings")`).
-pub const CERTIFICATE_TYPE_AMPLIFY_MANAGED: &str = "AMPLIFY_MANAGED";
-
-/// The certificate type that names a certificate the CALLER already holds, and so
-/// the one whose ARN the request has to carry.
-pub const CERTIFICATE_TYPE_CUSTOM: &str = "CUSTOM";
 
 /// How many domain associations one app may hold at once, past which creating
 /// another answers the modelled `LimitExceededException` (HTTP 429, "A resource

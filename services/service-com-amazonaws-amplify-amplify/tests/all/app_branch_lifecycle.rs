@@ -15,6 +15,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_amplify_amplify::EmulatedService;
@@ -367,6 +368,20 @@ pub(crate) fn bool_member(record: &Value, member: &str) -> bool {
         .and_then(Value::as_bool)
         .unwrap_or_else(|| panic!("member `{member}` is not a boolean in {record:?}"))
 }
+
+/// How many passes a suite's poll loop makes before it gives up waiting for a
+/// clock-owed change.
+///
+/// A suite waits for the CONDITION and never for a span: it looks again until the
+/// condition holds, and this count — many times over the longest span this service
+/// publishes for one owed change — is what bounds the wait, so no case is decided by
+/// how fast the host runs.
+pub(crate) const POLL_PASSES: usize = 300;
+
+/// How long one pass of such a loop waits before looking again: a short fraction of
+/// the spans this service publishes, so a change is observed soon after it falls due.
+/// It bounds nothing — [`POLL_PASSES`] does.
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) fn list_member<'a>(record: &'a Value, member: &str) -> &'a Vec<Value> {
     record

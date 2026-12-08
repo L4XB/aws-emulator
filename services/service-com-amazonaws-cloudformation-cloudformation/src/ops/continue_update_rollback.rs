@@ -298,6 +298,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stack.continue_update_rollback(
                 now,
                 &skipped,
+                // Whether the request handed the SELECTION of what to skip to CloudFormation,
+                // which is what its completion then reports back
+                // ([`crate::state::StoredStack::rollback_skipped_resources`]).
+                force_rollback,
                 input.client_request_token.clone(),
             );
             // What the rollback still owes the owning services, and what they are still

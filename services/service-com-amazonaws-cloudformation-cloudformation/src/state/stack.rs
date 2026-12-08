@@ -285,6 +285,14 @@ pub struct StoredStack {
     /// cleanup to open, and retired by the next operation that has one — the id is the
     /// operation's, so a later one is never mistaken for it.
     pub cleanup_phase_reported_for: Option<String>,
+    /// The ROLLBACK whose skipped resources CLOUDFORMATION ITSELF picked out, by the id of
+    /// the operation that skipped them (`ForceRollback`; each such resource's own event says
+    /// [`RESOURCE_SKIPPED_DURING_UPDATE_ROLLBACK`]): such a rollback did not put the whole
+    /// stack back, and the event that completes it is what states that
+    /// ([`StoredStack::rollback_skipped_resources`]). `None` for a stack whose rollbacks all
+    /// ran in full, and for one whose caller named the resources to leave behind — the id is
+    /// the operation's, so the statement belongs to that resumption and to no later operation.
+    pub rollback_skipped_resources_for: Option<String>,
     /// The bytes of caller-sized `ResourceProperties` the event log is holding right now,
     /// kept alongside it so [`StoredStack::push_event`] can honour
     /// [`MAX_EVENT_PROPERTIES_BYTES_PER_STACK`] without walking the log.
@@ -437,6 +445,7 @@ impl StoredStack {
             client_request_tokens: ::std::collections::VecDeque::new(),
             events: ::std::collections::VecDeque::new(),
             cleanup_phase_reported_for: None,
+            rollback_skipped_resources_for: None,
             retained_event_properties_bytes: 0,
             signals: ::std::collections::VecDeque::new(),
             rolling_updates: Vec::new(),
@@ -2547,10 +2556,16 @@ impl StoredStack {
         // without any event of this operation having carried its reason — the event that
         // opened it reported the attempt ("User Initiated"). Dropping it there would leave
         // the cancellation nowhere in the event stream at all.
-        let reason = if concludes_a_rollback(&status) && is_rolling_back(&ran_in) {
-            None
-        } else {
-            pending.status_reason
+        let reason = match self.rollback_skipped_resources(&status, pending.operation_id.as_deref())
+        {
+            // ...except the one thing the COMPLETION of a rollback has of its own to report:
+            // that the rollback left resources where the failed update had put them, so what
+            // it completed is an INCOMPLETE rollback ([`rollback_skipped_resources`]). No
+            // event of the operation has carried that — the one that opened it reported the
+            // attempt — so this is where it is stated.
+            Some(skipped) => Some(skipped),
+            None if concludes_a_rollback(&status) && is_rolling_back(&ran_in) => None,
+            None => pending.status_reason,
         };
         // The transition the clock made due is the operation's: it concluded at the instant
         // that status was installed, in the state that status names
@@ -2633,6 +2648,14 @@ impl StoredStack {
     /// to take down after the change — whose phase is its conclusion's to report
     /// ([`Self::record_cleanup_phase`]), since there is no removal for it to open. The two
     /// cannot both report it: this records WHICH operation's phase the walk carries.
+    ///
+    /// A walk that does NOTHING BUT remove is still a change followed by its cleanup: the
+    /// phase is where CloudFormation takes down what the operation stopped recording — "the
+    /// stack update was successful, and CloudFormation is deleting the old resources" — so an
+    /// update that only drops declarations, and the rollback of one that only has to take down
+    /// what the failed update introduced, open the phase ahead of those removals exactly as a
+    /// walk that changed something else does. The removals are what the phase is FOR, not a
+    /// change it follows.
     fn walk_with_cleanup_phase(
         &mut self,
         transitions: &[provisioning::ResourceTransition],
@@ -2653,11 +2676,6 @@ impl StoredStack {
         let Some(cleanup) = walked.iter().position(removing) else {
             return walked;
         };
-        // A walk that ONLY removes resources is not a change followed by a cleanup: the
-        // removals are the change, so the phase that follows it is the conclusion's.
-        if walked.iter().all(removing) {
-            return walked;
-        }
         walked.insert(
             cleanup,
             provisioning::ResourceTransition {
@@ -4713,6 +4731,25 @@ fn cleanup_phase_of(terminal: &str) -> Option<&'static str> {
 /// request reaches it, and the model documents no event wording at all.
 pub const RESOURCE_SKIPPED_DURING_UPDATE_ROLLBACK: &str =
     "Resource skipped during UpdateRollback";
+
+/// The `ResourceStatusReason` CloudFormation reports on the event that COMPLETES a rollback it
+/// was told to FORCE past the resources it could not put back: the rollback reached
+/// `UPDATE_ROLLBACK_COMPLETE` without putting every resource back, and this is the sentence
+/// that says what that leaves behind ([`StoredStack::rollback_skipped_resources`]).
+///
+/// "CloudFormation sets the status of the skipped resources to UPDATE_COMPLETE and continues
+/// to roll back the stack... Drift detection reports skipped resources as NOT_CHECKED"
+/// (`ContinueUpdateRollbackInput$ForceRollback`) is what the operation DOES; the sentence
+/// beside it is recorded behaviour — CloudFormation writes it verbatim and entire on the
+/// stack's own completing event, which is the only statement in the event stream that the
+/// rollback that completed is INCOMPLETE: those resources were not rolled back, may have
+/// drifted, and have to be reconciled before the next update. Entirely FIXED text: no part of
+/// the stack, of the resources it skipped or of the request reaches it, and the model documents
+/// no event wording at all.
+pub const ROLLBACK_SKIPPED_RESOURCES: &str =
+    "One or more resources were skipped during UpdateRollback. These resources were not \
+     rolled back and may have drifted from the template. Run drift detection \
+     (DetectStackDrift) to review their current state before your next update.";
 
 /// The `ResourceStatusReason` CloudFormation reports for a resource whose work has been
 /// STARTED and has not finished: it records that the resource's creation — or, for an

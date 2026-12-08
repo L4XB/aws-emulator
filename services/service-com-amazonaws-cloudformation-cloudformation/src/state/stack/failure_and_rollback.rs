@@ -537,10 +537,19 @@ impl StoredStack {
     /// ([`RESOURCE_SKIPPED_DURING_UPDATE_ROLLBACK`]), while the stack moves to
     /// `UPDATE_ROLLBACK_IN_PROGRESS` and reaches `UPDATE_ROLLBACK_COMPLETE` one
     /// [`STATUS_TRANSITION_DELAY`] later.
+    ///
+    /// `forced` is whether the CALLER left the selection to CloudFormation —
+    /// `ForceRollback`, which "skips resources currently in the UPDATE_FAILED state... Use
+    /// this instead of listing each resource individually in ResourcesToSkip" — rather than
+    /// naming the resources itself. That is what decides whether the rollback's own
+    /// COMPLETION states what it left behind ([`Self::rollback_skipped_resources`]): a caller
+    /// that named the resources itself already knows which they are, while one that handed
+    /// the selection over is told which resources its stack was left holding.
     pub fn continue_update_rollback(
         &mut self,
         now: SystemTime,
         skipped: &[String],
+        forced: bool,
         client_request_token: Option<String>,
     ) {
         let operation_id = new_operation_id();
@@ -548,6 +557,12 @@ impl StoredStack {
         // "continues rolling back a stack from UPDATE_ROLLBACK_FAILED to
         // UPDATE_ROLLBACK_COMPLETE state".
         self.record_operation(operation_type::CONTINUE_ROLLBACK, &operation_id, now);
+        // ...and a resumption CLOUDFORMATION ITSELF chose the skipped resources for is one
+        // whose completion has to say what it left behind
+        // ([`Self::rollback_skipped_resources`]).
+        if forced && !skipped.is_empty() {
+            self.rollback_skipped_resources_for = Some(operation_id.clone());
+        }
         self.client_request_token = client_request_token.clone();
         self.status = status::UPDATE_ROLLBACK_IN_PROGRESS.to_string();
         // A CLIENT asked for this rollback to be resumed, so the event that opens it is
@@ -603,6 +618,41 @@ impl StoredStack {
             operation_id: Some(operation_id),
             client_request_token,
         });
+    }
+
+    /// The `ResourceStatusReason` the event that COMPLETES a rollback carries where that
+    /// rollback SKIPPED resources, taken for the operation whose completion is being recorded.
+    ///
+    /// A rollback the caller told CloudFormation to FORCE — "skipping resources currently in
+    /// the UPDATE_FAILED state... Use this instead of listing each resource individually in
+    /// ResourcesToSkip", whose documented consequence is that "drift detection reports
+    /// skipped resources as NOT_CHECKED" (`ContinueUpdateRollbackInput$ForceRollback`) —
+    /// reached its terminal status without putting the whole stack back: the resources
+    /// CloudFormation picked out were not rolled back, so the stack's configuration no longer
+    /// matches the template it reports and a client has to reconcile them before the next
+    /// update. CloudFormation states exactly that on the event that completes such a rollback
+    /// ([`ROLLBACK_SKIPPED_RESOURCES`]), which is the only statement in the event stream that
+    /// the completed rollback is incomplete. A rollback carried through in full has nothing of
+    /// its own to report there; neither has one whose caller NAMED the resources to leave
+    /// behind, which is told nothing it did not say itself; and neither has any other
+    /// operation.
+    ///
+    /// TAKEN, not read: the statement belongs to the operation that skipped something, and
+    /// that operation is over.
+    pub(super) fn rollback_skipped_resources(
+        &mut self,
+        terminal: &str,
+        operation_id: Option<&str>,
+    ) -> Option<String> {
+        if terminal != status::UPDATE_ROLLBACK_COMPLETE {
+            return None;
+        }
+        let skipped_for = self.rollback_skipped_resources_for.as_deref()?;
+        if Some(skipped_for) != operation_id {
+            return None;
+        }
+        self.rollback_skipped_resources_for = None;
+        Some(ROLLBACK_SKIPPED_RESOURCES.to_string())
     }
 
     /// The LAST KNOWN STABLE STATE this stack settled in, if it has one.

@@ -109,9 +109,8 @@ const FAMILIES: &[Family] = &[
         language_code: Some("en"),
         extra: None,
         mints_job: true,
-        // `ListEntitiesDetectionJobs` is still a scaffold stub.
-        list: None,
-        properties_list: None,
+        list: Some("ListEntitiesDetectionJobs"),
+        properties_list: Some("EntitiesDetectionJobPropertiesList"),
     },
     Family {
         // Classification is performed BY a custom classifier, which this submission must

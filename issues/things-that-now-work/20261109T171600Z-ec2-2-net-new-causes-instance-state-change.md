@@ -39,3 +39,39 @@ Cause 2: `AssertionError: CopySnapshot from deleted snap-00000000000000084 must 
 1. Cause 1: run an instance, PutRule on the default bus matching `{"source":["aws.ec2"],"detail-type":["EC2 Instance State-change Notification"]}` with an SQS target (and a variant with an InputTransformer plus a rejecting sibling target with a DLQ), then stop the instance and poll the queue(s).
 2. Cause 2: create a snapshot, delete it, then `ec2.copy_snapshot(SourceRegion=<r>, SourceSnapshotId=<deleted id>)` — expect HTTP 200 with a SnapshotId that later reaches state `error`; observe a synchronous `InvalidParameterValue`.
 3. Replay the three checks in trace_ids.
+
+## Resolution
+
+Both causes are SERVED in the current tree, and are now pinned at the level the three checks
+assert by `core/router/tests/all/ec2_notifications_are_routed_by_the_content_a_rule_scopes.rs`.
+
+1. Every state an instance moves into IS published onto the account's default event bus
+   (`services/service-com-amazonaws-ec2-amazonec2/src/state/instance_state_notifications.rs`,
+   published by each door that moves an instance), and EventBridge routes each envelope by its
+   content. The new suite drives the shape this issue's two state-change checks use, which no
+   suite reached before: a rule scoped to ONE instance (`detail.instance-id`) takes every state
+   that instance enters across a stop, a start and a termination and takes nothing about a
+   second instance the same stop moved through the same states; the same class narrowed by a
+   second clause inside `detail` (`instance-id` and `state`) hands over nothing across the stop
+   and the start — reporting "0" through both queue depth attributes — and then takes its own
+   state once, and once only, when the termination enters it; and every envelope carries the
+   provenance a consumer reads it by (`source`, `detail-type`, `account`, `region`, the single
+   `resources` entry naming the instance ARN, a `time` stamped in UTC).
+2. `CopySnapshot` from a source the account DELETED is accepted — HTTP 200 and a fresh snapshot
+   id — and fails asynchronously: the copy settles in `error` with `Source snapshot is not
+   found`, and the outcome is published as an `EBS Snapshot Notification`
+   (`src/ops/copy_snapshot.rs` with `src/state/snapshot_notifications.rs`). The new suite pins
+   the recorded wiring of this check: a rule scoped to the `copySnapshot` action takes the
+   outcome of the copy whose source is there (`succeeded`/`completed`, empty cause) and of the
+   copy whose source was deleted (`failed`/`error`, the cause), each naming the copy and its
+   source, and takes neither `createSnapshot` outcome of the same run.
+
+Neither replayed check reaches a verdict on these causes: the per-state check is killed inside
+its OWN wiring-settle sleep (`_build#5|time.sleep(_WIRING_SETTLE_S)`) before any assertion runs
+— its fixed settles and its two sets of three consecutive ten-second long polls exceed the
+replay's 60 s bound on their own — and the copy check ends "the run budget ended first; not
+graded". The same frames are what the open reports
+`issues/things-that-do-not-work/20261125T195747Z-ec2-events-sqs-no-ec2-instance-state-change.md`
+and
+`issues/things-that-do-not-work/20261127T024328Z-ec2-events-sqs-copysnapshot-emits-no-ebs-snapshot.md`
+carry as their own keys; a fixer of those should re-read the suite above first.

@@ -37,13 +37,13 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ec2_managed_node_registration::{
-    create_profile, element, emulator, iam_ok, image_id, Grant, Profile, EC2_PRINCIPAL,
+    create_profile, emulator, iam_ok, image_id, Grant, Profile, EC2_PRINCIPAL,
     GRANTS_REGISTRATION, SSM_CORE_POLICY,
 };
 use crate::parameter_store::{call_in_region, REGION};
 use crate::ssm_core_policy_repair::{
-    assert_online, ec2_ok, public_subnet, reported_when_registered, rows_for, PublicSubnet,
-    AL2_PARAMETER, INSTANCE_TYPE,
+    assert_online, ec2_ok, launch, public_subnet, reported_when_registered, rows_for,
+    AL2_PARAMETER,
 };
 
 /// The service setting that names the role Systems Manager manages an account's instances
@@ -142,34 +142,6 @@ const ROWS: &[Row] = &[
         registers_after_repair: false,
     },
 ];
-
-/// Launch one host of `profile` into `subnet` from `image`, as the instance id Amazon EC2
-/// answered.
-async fn launch(
-    router: &MultiServiceRouter,
-    case: &str,
-    subnet: &PublicSubnet,
-    image: &str,
-    profile: &str,
-) -> String {
-    let body = ec2_ok(
-        router,
-        case,
-        "RunInstances",
-        &[
-            ("ImageId", image),
-            ("InstanceType", INSTANCE_TYPE),
-            ("MinCount", "1"),
-            ("MaxCount", "1"),
-            ("SubnetId", subnet.subnet_id.as_str()),
-            ("SecurityGroupId.1", subnet.group_id.as_str()),
-            ("IamInstanceProfile.Name", profile),
-        ],
-    )
-    .await;
-    element(&body, "instanceId")
-        .unwrap_or_else(|| panic!("case {case:?}: RunInstances reports an instance id: {body}"))
-}
 
 /// The setting the account holds for `setting_id`, read through this service's own reader.
 async fn service_setting(router: &MultiServiceRouter, setting_id: &str) -> Value {

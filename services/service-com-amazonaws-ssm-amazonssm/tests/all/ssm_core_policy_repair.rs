@@ -236,17 +236,18 @@ pub(crate) async fn public_subnet(router: &MultiServiceRouter) -> PublicSubnet {
     }
 }
 
-/// Launch one host of `row` into `subnet` from `image`, as the instance id Amazon EC2
-/// answered.
-async fn launch(
+/// Launch one host running as the instance profile `profile` into `subnet` from `image`, as
+/// the instance id Amazon EC2 answered — the one launch call every suite of this family makes.
+pub(crate) async fn launch(
     router: &MultiServiceRouter,
-    row: &Row,
+    case: &str,
     subnet: &PublicSubnet,
     image: &str,
+    profile: &str,
 ) -> String {
     let body = ec2_ok(
         router,
-        row.case,
+        case,
         "RunInstances",
         &[
             ("ImageId", image),
@@ -255,12 +256,12 @@ async fn launch(
             ("MaxCount", "1"),
             ("SubnetId", subnet.subnet_id.as_str()),
             ("SecurityGroupId.1", subnet.group_id.as_str()),
-            ("IamInstanceProfile.Name", row.profile),
+            ("IamInstanceProfile.Name", profile),
         ],
     )
     .await;
     element(&body, "instanceId")
-        .unwrap_or_else(|| panic!("case {:?}: RunInstances reports an instance id: {body}", row.case))
+        .unwrap_or_else(|| panic!("case {case:?}: RunInstances reports an instance id: {body}"))
 }
 
 /// Every `InstanceInformation` this service reports for the node id `instance_id`, read the
@@ -310,7 +311,11 @@ pub(crate) async fn reported_when_registered(
 }
 
 /// Look again until NO row is reported for `instance_id`.
-async fn reported_when_withdrawn(router: &MultiServiceRouter, case: &str, instance_id: &str) {
+pub(crate) async fn reported_when_withdrawn(
+    router: &MultiServiceRouter,
+    case: &str,
+    instance_id: &str,
+) {
     let until = Instant::now() + DEADLINE;
     loop {
         let reported = rows_for(router, instance_id).await;
@@ -369,7 +374,7 @@ async fn the_managed_node_list_follows_the_profile_roles_grant() {
     let mut launched: Vec<(Row, String)> = Vec::new();
     for row in ROWS {
         let image = image_id(&router, row.parameter).await;
-        let instance_id = launch(&router, row, &subnet, &image).await;
+        let instance_id = launch(&router, row.case, &subnet, &image, row.profile).await;
         launched.push((*row, instance_id));
     }
 

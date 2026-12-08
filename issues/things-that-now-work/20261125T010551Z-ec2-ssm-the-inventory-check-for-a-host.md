@@ -9,6 +9,31 @@ Issue-Commit: 07a12ce4140be4c807d532cfc03706c508ac8640
 
 > _Note: this issue was identified against the code base at commit `07a12ce4140be4c807d532cfc03706c508ac8640`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+
+The awaited managed-node state is served. Whether Systems Manager reports an Amazon EC2
+instance as a managed node is derived on every read from Amazon EC2's own instance record and
+IAM's own record of the role the instance profile carries
+(`services/service-com-amazonaws-ssm-amazonssm/src/state/node_registration.rs`, taken by every
+reporting operation of the service before it reads the node store), so a host whose role is
+allowed `ssm:UpdateInstanceInformation` reports `PingStatus` `Online` and carries its
+`AWS:InstanceInformation` inventory row, and one whose role is not is reported by neither.
+
+Driving the recorded flow end to end through the front door shows no state the emulator fails to
+reach: the host is absent before the grant and `Online` with its inventory row a fraction of a
+second after it, along every restart form a client remediates with — nothing, a reboot, and the
+stop-and-start the recorded run was cut at. The leg that was not pinned before, the host stopped,
+granted while its machine is down and started again, now is:
+`services/service-com-amazonaws-ssm-amazonssm/tests/all/managed_node_restart_repair.rs`, beside
+the earlier `ssm_core_policy_repair.rs` and `managed_node_repair_flow.rs`.
+
+What the recorded check ran out of is its 60-second harness budget, not the differential: the
+scenario spends that budget on its own pacing — the absence window it holds open plus a
+client-side waiter's fixed poll interval for each transition the emulator owes a deliberately
+non-zero span — so the next reader should treat the residual timeout as a pacing matter rather
+than as the behaviour being absent, as `20261201T164352Z-ec2-4-net-new-causes-...` already
+records for another check of this suite.
+
 ## Operation
 DescribeInstanceInformation
 

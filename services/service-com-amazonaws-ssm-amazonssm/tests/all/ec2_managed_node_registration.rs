@@ -389,7 +389,11 @@ pub(crate) async fn node_when_registered(
 /// The `AWS:InstanceInformation` content `GetInventory` reports for `instance_id`, or `None`
 /// when it reports no row for it — a query that selects no node reports the queried type
 /// holding an empty row set, which is no inventory of that instance.
-async fn inventory(router: &MultiServiceRouter, region: &str, instance_id: &str) -> Option<Value> {
+pub(crate) async fn inventory(
+    router: &MultiServiceRouter,
+    region: &str,
+    instance_id: &str,
+) -> Option<Value> {
     let (status, body) = call_in_region(
         router,
         region,

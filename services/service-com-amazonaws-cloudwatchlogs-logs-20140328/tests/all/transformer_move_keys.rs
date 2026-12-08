@@ -7,12 +7,13 @@
 //! `level` to `meta` writes `meta.level`. Whether the move happens when the destination is
 //! already occupied is the entry's `overwriteIfExists`: "specifies whether to overwrite the
 //! value if the destination key already exists. If you omit this, the default is `false`" — and
-//! a move that does not happen leaves the key exactly where it was, under its own name.
+//! a move that does not happen leaves the key exactly where it was, under its own name. The
+//! field a key is moved INTO is one the event has to carry (see
+//! `transformer_move_keys_missing_target`).
 //!
 //! The table spans what the rule generalises over: the flag's three states (true, false,
-//! omitted), a destination that is occupied and one that is not, a target field that does not
-//! exist yet, a source reached by a nested key path, and a destination holding a structure
-//! rather than a scalar.
+//! omitted), a destination that is occupied and one that is not, a source reached by a nested
+//! key path, and a destination holding a structure rather than a scalar.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so a response
@@ -86,18 +87,6 @@ fn rows() -> Vec<Row> {
                 "meta": {"level": "stale", "marker": "kept"},
                 "region": "incoming",
                 "level": "fresh",
-                "inner": {"code": 7},
-            }),
-        },
-        Row {
-            case: "a target field that does not exist yet",
-            entries: json!([{"source": "level", "target": "fresh_parent"}]),
-            produced: json!({
-                "marker": "kept",
-                "site": {"region": "old"},
-                "meta": {"level": "stale"},
-                "region": "incoming",
-                "fresh_parent": {"level": "fresh"},
                 "inner": {"code": 7},
             }),
         },

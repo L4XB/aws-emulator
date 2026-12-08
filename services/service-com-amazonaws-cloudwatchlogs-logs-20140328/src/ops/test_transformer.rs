@@ -172,17 +172,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for (at, message) in input.log_event_messages.iter().enumerate() {
             let transformation = pipeline.transformation(message);
             // A TEST answers what the configuration does to the events it was handed, so a
-            // `grok` processor whose match pattern reads NO field off one of them is the
-            // parameter being specified incorrectly rather than a transformed event to report:
-            // that pattern captures nothing from that event
-            // ([`crate::state::grok_patterns::NO_CAPTURE_MESSAGE`]). An INGEST of the same event
-            // stores it untransformed instead — there is no caller to answer there.
-            if !transformation.grok_captured {
+            // processor that could not be applied to one of them is the parameter being
+            // specified incorrectly rather than a transformed event to report: a `grok` whose
+            // match pattern reads NO field off it captures nothing from that event
+            // ([`crate::state::grok_patterns::NO_CAPTURE_MESSAGE`]), and a processor whose
+            // configuration names a field the event does not carry has no field to work on
+            // ([`crate::state::transformer::Transformation::refusal`]). An INGEST of the same
+            // event stores it untransformed instead — there is no caller to answer there.
+            let refused = transformation.refusal.or_else(|| {
+                (!transformation.grok_captured)
+                    .then(|| crate::state::grok_patterns::NO_CAPTURE_MESSAGE.to_string())
+            });
+            if let Some(message) = refused {
                 return Err(TestTransformerErrorModeled::InvalidParameterException(
                     InvalidParameterException {
-                        message: Some(
-                            crate::state::grok_patterns::NO_CAPTURE_MESSAGE.to_string(),
-                        ),
+                        message: Some(message),
                     },
                 )
                 .into());

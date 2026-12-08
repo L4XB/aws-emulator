@@ -679,16 +679,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutLogEvents<Eng>
                 ));
             }
             let ingestion_seq = store.take_ingestion_seq();
+            // The TRANSFORMED version this event is stored with, produced as it is
+            // ingested: "CloudWatch Logs performs the transformations at the time of log
+            // ingestion", and the ingested message stands beside it as `@message`. A
+            // transformer that could not be applied to this event produces no version of it at
+            // all, and then the event names no field either
+            // ([`crate::state::StoredEvent::transform_refused`]).
+            let transformation = ingest_transformer.transformation(&event.message);
             batch.push(crate::state::StoredEvent {
                 timestamp: event.timestamp,
                 masked_message: crate::state::data_protection::masked_where(
                     &event.message,
                     &found,
                 ),
-                // The TRANSFORMED version this event is stored with, produced as it is
-                // ingested: "CloudWatch Logs performs the transformations at the time of log
-                // ingestion", and the ingested message stands beside it as `@message`.
-                transformed_message: ingest_transformer.transform(&event.message),
+                transformed_message: transformation.message,
+                transform_refused: transformation.refusal.is_some(),
                 message: event.message.clone(),
                 ingestion_time,
                 ingestion_seq,

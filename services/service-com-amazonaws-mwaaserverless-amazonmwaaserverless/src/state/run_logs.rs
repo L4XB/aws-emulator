@@ -197,14 +197,20 @@ pub fn publish<Eng: Send + Sync + 'static>(engine: &Eng, region: &str, lines: Ve
             .unwrap_or_default();
         let events: Vec<logs::StoredEvent> = events
             .into_iter()
-            .map(|(timestamp, message)| logs::StoredEvent {
-                timestamp,
-                masked_message: logs::data_protection::masked(&message, &data_identifiers),
-                transformed_message: transformer.transform(&message),
-                message,
-                ingestion_time: ingested_at,
-                ingestion_seq: store.take_ingestion_seq(),
-                ingest_kms_key_id: ingest_kms_key_id.clone(),
+            .map(|(timestamp, message)| {
+                let transformation = transformer.transformation(&message);
+                logs::StoredEvent {
+                    timestamp,
+                    masked_message: logs::data_protection::masked(&message, &data_identifiers),
+                    transformed_message: transformation.message,
+                    // A transformer that could not be applied to this event produces no version
+                    // of it, and then the event names no field either.
+                    transform_refused: transformation.refusal.is_some(),
+                    message,
+                    ingestion_time: ingested_at,
+                    ingestion_seq: store.take_ingestion_seq(),
+                    ingest_kms_key_id: ingest_kms_key_id.clone(),
+                }
             })
             .collect();
         let group = store

@@ -3320,6 +3320,16 @@ pub struct StoredEvent {
     /// Per EVENT, like the key it was ingested under: a transformer put, reconfigured or
     /// deleted changes what LATER events are stored as and rewrites nothing already stored.
     pub transformed_message: Option<String>,
+    /// Whether the transformer in force for this event's log group when it ARRIVED could NOT be
+    /// applied to it: a processor of that pipeline names a field the event does not carry, so
+    /// there was nothing for it to work on ([`transformer::Transformation::refusal`]).
+    ///
+    /// Such an event has no transformed version AND names no field of its own: the fields of an
+    /// event of a transformed log group are the fields its transformation produced, so an event
+    /// there is no transformation of names none ([`Self::structured_message`]) — the message it
+    /// arrived as is all a reader sees. `false` for every event of a group with no transformer
+    /// and for every event a transformer applied to.
+    pub transform_refused: bool,
 }
 
 impl StoredEvent {
@@ -3353,6 +3363,15 @@ impl StoredEvent {
     /// [`Self::message_as_read`].
     pub fn queried_message(&self) -> &str {
         self.transformed_message.as_deref().unwrap_or(&self.message)
+    }
+
+    /// The version of this event a query reads its FIELDS off ([`Self::queried_message`]), and
+    /// `None` for an event whose log group's transformer could not be applied to it
+    /// ([`Self::transform_refused`]): the fields of such an event are the ones its
+    /// transformation produced, and there is no transformation of it — so the message it arrived
+    /// as is all there is, under `@message`, and it names no field.
+    pub fn structured_message(&self) -> Option<&str> {
+        (!self.transform_refused).then(|| self.queried_message())
     }
 
     /// What this event adds to the volume its log group HOLDS: the UTF-8 message plus

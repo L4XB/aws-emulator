@@ -255,10 +255,14 @@ pub fn report_events<Eng: Send + Sync + 'static>(
             .get(&report.logging.log_group)
             .map(|group| logs::active_transformer::pipeline(&store, group))
             .unwrap_or_default();
+        let transformation = transformer.transformation(&message);
         let event = logs::StoredEvent {
             timestamp,
             masked_message: logs::data_protection::masked(&message, &data_identifiers),
-            transformed_message: transformer.transform(&message),
+            transformed_message: transformation.message,
+            // A transformer that could not be applied to this event produces no version of it,
+            // and then the event names no field either.
+            transform_refused: transformation.refusal.is_some(),
             message,
             ingestion_time: now_ms,
             ingestion_seq: store.take_ingestion_seq(),

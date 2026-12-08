@@ -445,15 +445,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         }
                         event_budget = event_budget.saturating_sub(1);
                         byte_budget = byte_budget.saturating_sub(event.message.len());
+                        // An index matches the FIELDS of an event, which are the fields of the
+                        // version a query reads
+                        // ([`crate::state::StoredEvent::structured_message`]): the transformed
+                        // one for an event a transformer structured as it was ingested, the
+                        // ingested message where no transformer was in force, and NO version at
+                        // all for an event the transformer in force could not be applied to —
+                        // which therefore names no field for an index to match.
+                        let Some(queried) = event.structured_message() else {
+                            continue;
+                        };
                         events.push(ScannedEvent {
                             timestamp: event.timestamp,
                             ingestion_time: event.ingestion_time,
-                            // An index matches the FIELDS of an event, which are the fields of
-                            // the version a query reads
-                            // ([`crate::state::StoredEvent::queried_message`]): the
-                            // transformed one for an event a transformer structured as it was
-                            // ingested, and the ingested message otherwise.
-                            message: event.queried_message().to_string(),
+                            message: queried.to_string(),
                         });
                     }
                 }

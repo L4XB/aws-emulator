@@ -198,14 +198,18 @@ pub fn deliver(
             .unwrap_or_default();
         let events: Vec<super::StoredEvent> = findings
             .iter()
-            .map(|document| super::StoredEvent {
-                timestamp: audit_time_ms,
-                message: document.clone(),
-                masked_message: None,
-                transformed_message: pipeline.transform(document),
-                ingestion_time: audit_time_ms,
-                ingestion_seq: store.take_ingestion_seq(),
-                ingest_kms_key_id: destination_kms_key_id.clone(),
+            .map(|document| {
+                let transformation = pipeline.transformation(document);
+                super::StoredEvent {
+                    timestamp: audit_time_ms,
+                    message: document.clone(),
+                    masked_message: None,
+                    transformed_message: transformation.message,
+                    transform_refused: transformation.refusal.is_some(),
+                    ingestion_time: audit_time_ms,
+                    ingestion_seq: store.take_ingestion_seq(),
+                    ingest_kms_key_id: destination_kms_key_id.clone(),
+                }
             })
             .collect();
         let Some(group) = store.log_groups.get_mut(destination) else {

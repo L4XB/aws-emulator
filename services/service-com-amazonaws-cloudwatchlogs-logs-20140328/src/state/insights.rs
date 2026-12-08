@@ -803,10 +803,16 @@ fn record_of(
     // arrived. WHICH fields that version names is the discovery stage's ([`discovery`]), so a
     // query reads exactly the fields `GetLogGroupFields` reports for the same event.
     //
+    // An event the group's transformer could NOT be applied to has no such version at all
+    // ([`crate::state::StoredEvent::structured_message`]), so the record is the generated
+    // fields and `@message`, and nothing else.
+    //
     // A masked event's fields are read off the MASKED message, so what a policy de-identified
     // is de-identified in every field of the record and not only in `@message`; an event a
     // transformer restructured is read as that structure, which is the version a query reads.
-    let queried = event.queried_message();
+    let Some(queried) = event.structured_message() else {
+        return record;
+    };
     let read = match &event.masked_message {
         Some(masked) if queried == event.message => masked.as_str(),
         _ => queried,

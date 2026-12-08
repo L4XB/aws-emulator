@@ -26,7 +26,10 @@
 //!
 //! A match pattern is matched against the WHOLE of the text it is applied to, so a pattern that
 //! describes only part of that text matches nothing and reads no field — what the pattern states
-//! is what the field has to hold, not something the field has to contain somewhere.
+//! is what the field has to hold, not something the field has to contain somewhere. What it
+//! states is the library patterns it NAMES and the text around them, matched literally
+//! ([`literal_text_quoted`]): the separators and labels of the line being read stand for
+//! themselves, and nothing of a caller's own is read as an expression.
 //!
 //! One match adds one field per named capture — `%{PATTERN:field}` writes the matched text at
 //! the key path `field`, and a capture carrying a conversion (`%{NUMBER:bytes:int}`) writes it
@@ -34,6 +37,11 @@
 //! has to match. A named capture that matched no character writes the empty value, which is what
 //! it captured, and a field the pattern captures several times holds the LIST of what each of
 //! its captures matched.
+//!
+//! What a capture BINDS is the text the pattern stands for and not the punctuation that text was
+//! written with, so a capture of a QUOTED-STRING pattern holds the quoted BODY rather than the
+//! delimiters around it ([`unquoted`]) — a field a downstream filter compares against an
+//! unquoted literal has to hold the text itself.
 //!
 //! ## What one match costs
 //!
@@ -65,11 +73,14 @@ pub const HIGH_CARDINALITY_PATTERN_USES: usize = 5;
 /// The patterns one match pattern may use only [`HIGH_CARDINALITY_PATTERN_USES`] times rather
 /// than as many as [`MAX_PATTERNS`]: the ones defined to match a run of arbitrary text, or an
 /// alternation of such runs, which is what makes each additional use of one multiply the work
-/// of matching the whole pattern.
+/// of matching the whole pattern. The published set spells the ALIASES of such a pattern too —
+/// the syslog host, which is the host-or-address pattern under another name, carries the same
+/// lower limit as the pattern it is defined as.
 ///
 /// Written out here, as the library spells each name, because which patterns carry the lower
 /// limit is a published property of the processor rather than anything derivable from a
-/// pattern's definition.
+/// pattern's definition: the published set is what a match pattern is held to, and a pattern
+/// outside it is bounded only by [`MAX_PATTERNS`].
 pub const HIGH_CARDINALITY_PATTERNS: &[&str] = &[
     "DATA",
     "GREEDYDATA",
@@ -80,6 +91,8 @@ pub const HIGH_CARDINALITY_PATTERNS: &[&str] = &[
     "NOTSPACE",
     "PATH",
     "SPACE",
+    "SYSLOGHOST",
+    "URIPARAM",
     "WINPATH",
 ];
 
@@ -130,11 +143,23 @@ const LINEAR_DEFINITIONS: &[(&str, &str)] = &[
         r"\b(?:[+-]?(?:0x)?(?:(?:[0-9A-Fa-f]+(?:\.[0-9A-Fa-f]*)?)|(?:\.[0-9A-Fa-f]+)))\b",
     ),
     ("WINPATH", r"(?:[A-Za-z]+:|\\)(?:\\[^\\?*]*)+"),
+    // A quoted string, under any of the three delimiters one may be written with: the
+    // definition MATCHES the delimiters, because they are part of the text that is there, and
+    // what a capture of this pattern BINDS is the body between them ([`unquoted`]).
     (
         "QUOTEDSTRING",
         r#"(?:"(?:\\.|[^\\"])*"|'(?:\\.|[^\\'])*'|`(?:\\.|[^\\`])*`)"#,
     ),
 ];
+
+/// The patterns of the library that match a QUOTED string: the one whose definition states the
+/// quoting ([`LINEAR_DEFINITIONS`]) and the alias the library publishes for it. A capture of one
+/// of them binds the quoted BODY rather than the delimiters around it ([`unquoted`]).
+const QUOTED_STRING_PATTERNS: &[&str] = &["QUOTEDSTRING", "QS"];
+
+/// The characters a quoted string may be delimited by, as the definition of the quoted-string
+/// pattern states them.
+const QUOTE_CHARACTERS: [char; 3] = ['"', '\'', '`'];
 
 /// The conversions a capture may name after its field name, as the grok language spells them:
 /// `%{NUMBER:bytes:int}` writes a number rather than the text it matched.
@@ -188,6 +213,35 @@ pub fn references(match_pattern: &str) -> Vec<Reference> {
         });
     }
     found
+}
+
+/// `match_pattern` with the text AROUND its `%{...}` references quoted, so that text is matched
+/// LITERALLY, character for character.
+///
+/// A match pattern states the library patterns it names and the text that stands between them —
+/// "`%{PATTERN_NAME:field_name}`" and the separators, labels and punctuation of the line being
+/// read. That text is what the event has to carry at that position, so a character of it stands
+/// for ITSELF and not for whatever a regular-expression engine would read it as: a `|` between
+/// two references separates two fields of the line rather than offering a choice between them,
+/// and a `.`, `?`, `+`, `(` or `[` is the character it is. Only the patterns the match pattern
+/// NAMES describe text, which is why a caller cannot write an expression of their own into the
+/// path that reads untrusted log events either.
+///
+/// A `%{` that is never closed references nothing ([`references`]), so it is text too.
+fn literal_text_quoted(match_pattern: &str) -> String {
+    let mut quoted = String::new();
+    let mut rest = match_pattern;
+    while let Some(opened) = rest.find("%{") {
+        let (before, from_reference) = rest.split_at(opened);
+        let Some(closed) = from_reference.find('}') else {
+            break;
+        };
+        quoted.push_str(&::regex::escape(before));
+        quoted.push_str(&from_reference[..=closed]);
+        rest = &from_reference[closed + 1..];
+    }
+    quoted.push_str(&::regex::escape(rest));
+    quoted
 }
 
 /// The refusal a transformer TEST answers for a log event whose `grok` processor read no field
@@ -331,6 +385,10 @@ pub struct Matcher {
     /// The conversion each field the match pattern names states, where it states one: the
     /// library's own nested captures state none, and a field is written as the text it matched.
     conversions: Vec<(String, String)>,
+    /// The fields the match pattern reads with a QUOTED-STRING pattern
+    /// ([`QUOTED_STRING_PATTERNS`]), whose captures bind the quoted body rather than the
+    /// delimiters around it ([`unquoted`]).
+    quoted: Vec<String>,
 }
 
 impl Matcher {
@@ -341,17 +399,32 @@ impl Matcher {
         // of what the field holds does not match it, so text carrying more than the pattern
         // states reads no field at all rather than the part of it the pattern happens to cover.
         // Only a capture that names a field produces one, so the patterns a match pattern names
-        // without a field name are compiled as plain matches.
+        // without a field name are compiled as plain matches. The text AROUND the patterns it
+        // names is matched literally ([`literal_text_quoted`]).
         let pattern = library()
-            .compile(&format!("^(?:{match_pattern})$"), true)
+            .compile(
+                &format!("^(?:{})$", literal_text_quoted(match_pattern)),
+                true,
+            )
             .ok()?;
-        let conversions = references(match_pattern)
-            .into_iter()
-            .filter_map(|reference| Some((reference.field?, reference.conversion?)))
+        // The references the match pattern writes, read ONCE: what each of them states about the
+        // field it names is what the fields of a match are then written under.
+        let references = references(match_pattern);
+        let conversions = references
+            .iter()
+            .filter_map(|reference| {
+                Some((reference.field.clone()?, reference.conversion.clone()?))
+            })
+            .collect();
+        let quoted = references
+            .iter()
+            .filter(|reference| QUOTED_STRING_PATTERNS.contains(&reference.name.as_str()))
+            .filter_map(|reference| reference.field.clone())
             .collect();
         Some(Self {
             pattern,
             conversions,
+            quoted,
         })
     }
 
@@ -391,12 +464,15 @@ impl Matcher {
                     .iter()
                     .find(|(named, _)| *named == field)
                     .map(|(_, conversion)| conversion.as_str());
+                // A field read with a quoted-string pattern holds the quoted body, which is the
+                // text the capture stands for, rather than the delimiters it was written with.
+                let quoted = self.quoted.contains(&field);
                 let value = match captures.as_slice() {
-                    [(_, only)] => converted(only, conversion),
+                    [(_, only)] => converted(bound(only, quoted), conversion),
                     several => Value::Array(
                         several
                             .iter()
-                            .map(|(_, captured)| converted(captured, conversion))
+                            .map(|(_, captured)| converted(bound(captured, quoted), conversion))
                             .collect(),
                     ),
                 };
@@ -419,6 +495,40 @@ fn repeated_capture(name: &str) -> (&str, usize) {
         Ok(at) => (&name[..opened], at),
         Err(_) => (name, 0),
     }
+}
+
+/// The text one capture BINDS: what it matched, and for a capture of a quoted-string pattern
+/// the body that text quotes ([`unquoted`]).
+fn bound(captured: &str, quoted: bool) -> &str {
+    if quoted {
+        unquoted(captured)
+    } else {
+        captured
+    }
+}
+
+/// The text a capture of a QUOTED-STRING pattern binds: what sits BETWEEN the delimiters of
+/// `captured`, because the quoting is how the text is written down and not part of the value the
+/// field holds — a field compared against an unquoted literal downstream has to hold the text
+/// itself.
+///
+/// The one exception is a body carrying an ESCAPE: there the delimiters stand, because what the
+/// escapes mean is a property of the quoting that was written and the whole quoted text is the
+/// value. Text that is not a quoted string — the same delimiter is not at both ends — is what it
+/// matched.
+fn unquoted(captured: &str) -> &str {
+    let mut characters = captured.chars();
+    let (Some(opened), Some(closed)) = (characters.next(), characters.next_back()) else {
+        return captured;
+    };
+    if opened != closed || !QUOTE_CHARACTERS.contains(&opened) {
+        return captured;
+    }
+    let body = &captured[opened.len_utf8()..captured.len() - closed.len_utf8()];
+    if body.contains('\\') {
+        return captured;
+    }
+    body
 }
 
 /// The value a capture is written into the event as: the text it matched, or that text read as
@@ -577,6 +687,23 @@ mod tests {
                 Some("Pattern 'DATA' is used more than the allowed limit of 5 times".to_string()),
             ),
             (
+                "five uses of one high-cardinality pattern and five of another",
+                format!(
+                    "{}{}",
+                    "%{URIPARAM:q}".repeat(HIGH_CARDINALITY_PATTERN_USES),
+                    "%{SYSLOGHOST:h}".repeat(HIGH_CARDINALITY_PATTERN_USES)
+                ),
+                None,
+            ),
+            (
+                "one use past the limit of a pattern the library defines as another",
+                "%{SYSLOGHOST:h}".repeat(HIGH_CARDINALITY_PATTERN_USES + 1),
+                Some(
+                    "Pattern 'SYSLOGHOST' is used more than the allowed limit of 5 times"
+                        .to_string(),
+                ),
+            ),
+            (
                 "a pattern the library does not define",
                 "%{NOT_A_PATTERN:field}".to_string(),
                 Some("No definition for key 'NOT_A_PATTERN' found".to_string()),
@@ -598,6 +725,164 @@ mod tests {
                 judged.as_ref().err().cloned(),
                 says,
                 "case {case}: expected {says:?}, got {judged:?}"
+            );
+        }
+    }
+
+    /// A capture of a quoted-string pattern binds the quoted BODY, except where that body
+    /// carries an escape, and a capture of any other pattern binds exactly what it matched.
+    #[test]
+    fn a_quoted_string_capture_binds_the_text_it_quotes() {
+        // (case, the match pattern, the text matched, the value the field binds, or None for
+        // text the pattern does not match)
+        let cases: [(&str, &str, &str, Option<&str>); 8] = [
+            (
+                "a double-quoted message",
+                "%{QUOTEDSTRING:msg}",
+                "\"Hello, world!\"",
+                Some("Hello, world!"),
+            ),
+            (
+                "a single-quoted message",
+                "%{QUOTEDSTRING:msg}",
+                "'Jane Doe signed in'",
+                Some("Jane Doe signed in"),
+            ),
+            (
+                "a back-quoted message",
+                "%{QUOTEDSTRING:msg}",
+                "`uptime -p`",
+                Some("uptime -p"),
+            ),
+            (
+                "nothing between the delimiters",
+                "%{QUOTEDSTRING:msg}",
+                "\"\"",
+                Some(""),
+            ),
+            (
+                "a body carrying escaped delimiters stands whole",
+                "%{QUOTEDSTRING:msg}",
+                r#""path \"C:\" ok""#,
+                Some(r#""path \"C:\" ok""#),
+            ),
+            (
+                "the alias the library publishes for it",
+                "%{QS:msg}",
+                "\"Hello, world!\"",
+                Some("Hello, world!"),
+            ),
+            (
+                "text carrying no quoting at all",
+                "%{QUOTEDSTRING:msg}",
+                "Hello, world!",
+                None,
+            ),
+            (
+                "quoted text another pattern reads keeps what that pattern matched",
+                "%{GREEDYDATA:msg}",
+                "\"Hello, world!\"",
+                Some("\"Hello, world!\""),
+            ),
+        ];
+        for (case, match_pattern, text, expected) in cases {
+            let matcher = Matcher::of(match_pattern)
+                .unwrap_or_else(|| panic!("case {case}: {match_pattern} compiles"));
+            let read = matcher.captures(text);
+            let expected: Vec<(String, Value)> = expected
+                .into_iter()
+                .map(|value| ("msg".to_string(), Value::String(value.to_string())))
+                .collect();
+            assert_eq!(
+                read, expected,
+                "case {case}: expected {expected:?}, got {read:?}"
+            );
+        }
+    }
+
+    /// One row of the literal-text table: what it varies, the match pattern, the text matched,
+    /// and the fields the match reads.
+    type LiteralCase = (
+        &'static str,
+        &'static str,
+        &'static str,
+        Vec<(&'static str, &'static str)>,
+    );
+
+    /// The text around a match pattern's references is matched literally: a character of it
+    /// stands for itself and not for what a regular-expression engine would read it as.
+    #[test]
+    fn the_text_around_a_matchs_references_is_matched_literally() {
+        // (case, the match pattern, the text matched, the fields the match reads)
+        let cases: [LiteralCase; 9] = [
+            (
+                "a vertical bar between two references separates two fields",
+                "%{INT:left}|%{INT:right}",
+                "1|2",
+                vec![("left", "1"), ("right", "2")],
+            ),
+            (
+                "that bar is no choice between them, so one field alone is no match",
+                "%{INT:left}|%{INT:right}",
+                "1",
+                Vec::new(),
+            ),
+            (
+                "a full stop is the character it is",
+                "%{WORD:left}.%{WORD:right}",
+                "alpha.beta",
+                vec![("left", "alpha"), ("right", "beta")],
+            ),
+            (
+                "and stands for no other character",
+                "%{WORD:left}.%{WORD:right}",
+                "alpha-beta",
+                Vec::new(),
+            ),
+            (
+                "a question mark makes nothing optional",
+                "%{WORD:left}?%{WORD:right}",
+                "alpha?beta",
+                vec![("left", "alpha"), ("right", "beta")],
+            ),
+            (
+                "a plus repeats nothing",
+                "%{INT:left}+%{INT:right}",
+                "1+2",
+                vec![("left", "1"), ("right", "2")],
+            ),
+            (
+                "parentheses are the characters they are",
+                "(%{INT:count})",
+                "(7)",
+                vec![("count", "7")],
+            ),
+            (
+                "brackets name no character class",
+                "[%{LOGLEVEL:severity}]",
+                "[WARN]",
+                vec![("severity", "WARN")],
+            ),
+            (
+                "a reference that is never closed is text as well",
+                "%{INT:count} %{WORD",
+                "7 %{WORD",
+                vec![("count", "7")],
+            ),
+        ];
+        for (case, match_pattern, text, expected) in cases {
+            let matcher = Matcher::of(match_pattern)
+                .unwrap_or_else(|| panic!("case {case}: {match_pattern} compiles"));
+            let mut read = matcher.captures(text);
+            read.sort_by(|left, right| left.0.cmp(&right.0));
+            let mut expected: Vec<(String, Value)> = expected
+                .into_iter()
+                .map(|(field, value)| (field.to_string(), Value::String(value.to_string())))
+                .collect();
+            expected.sort_by(|left, right| left.0.cmp(&right.0));
+            assert_eq!(
+                read, expected,
+                "case {case}: expected {expected:?}, got {read:?}"
             );
         }
     }

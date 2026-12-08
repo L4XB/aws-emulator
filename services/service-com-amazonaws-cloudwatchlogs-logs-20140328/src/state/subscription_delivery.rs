@@ -1686,6 +1686,7 @@ mod tests {
             message: message.to_string(),
             masked_message: None,
             transformed_message: None,
+            transform_refused: false,
             ingestion_time: 1_700_000_000_123,
             ingestion_seq,
             ingest_kms_key_id: None,

@@ -40,6 +40,10 @@
 //! inventing fields nothing derived. They are still ACCEPTED by `PutTransformer`, which is what
 //! a client observes of them.
 //!
+//! A processor works on the fields the event carries, so a processor whose configuration names a
+//! field the event does NOT carry cannot be applied to that event: the pipeline stops there and
+//! the event has no transformed version at all ([`Transformation::refusal`]).
+//!
 //! What one transformation costs is bounded by the event itself: a key path is followed at
 //! most [`MAX_PATH_SEGMENTS`] segments, and an event holds at most [`MAX_EVENT_FIELDS`] names
 //! and [`MAX_EVENT_BYTES`] bytes — both charged for what a write adds and refunded for what
@@ -225,16 +229,12 @@ impl Pipeline {
         self.processors.is_empty()
     }
 
-    /// The TRANSFORMED version of `message` under this pipeline, or `None` when the pipeline
-    /// leaves the event with no field at all — an event nothing structured has no transformed
-    /// version, so the ingested message is what every reader sees.
-    pub fn transform(&self, message: &str) -> Option<String> {
-        self.transformation(message).message
-    }
-
     /// What running this pipeline over one event PRODUCED: the transformed version of the
     /// message, and whether every `grok` processor the pipeline carries read a field off the
     /// event ([`Transformation`]).
+    ///
+    /// The ONE way to run a pipeline over an event, so no caller can take the transformed
+    /// message while overlooking a processor that could not be applied to it.
     ///
     /// An INGEST only needs the message — an event a processor read nothing off keeps what it
     /// had — while a TEST of the transformer answers for the configuration itself, and a match
@@ -245,10 +245,12 @@ impl Pipeline {
             return Transformation {
                 message: None,
                 grok_captured: true,
+                refusal: None,
             };
         }
         let mut event = Event::of(message);
         let mut grok_captured = true;
+        let mut refusal = None;
         for (((processor, substitutions), conversion), matcher) in self
             .processors
             .iter()
@@ -256,19 +258,31 @@ impl Pipeline {
             .zip(&self.conversions)
             .zip(&self.matchers)
         {
-            if !apply(
+            let applied = apply(
                 &mut event,
                 processor,
                 substitutions,
                 conversion.as_ref(),
                 matcher.as_ref(),
-            ) {
+            );
+            if !applied.grok_captured {
                 grok_captured = false;
+            }
+            // A processor the event carries no field for does not apply to it, and the
+            // processors after it work on what that one would have produced — so the pipeline
+            // stops there and the event has no transformed version.
+            if applied.refusal.is_some() {
+                refusal = applied.refusal;
+                break;
             }
         }
         Transformation {
-            message: event.into_message(),
+            message: match refusal {
+                Some(_) => None,
+                None => event.into_message(),
+            },
             grok_captured,
+            refusal,
         }
     }
 }
@@ -277,11 +291,20 @@ impl Pipeline {
 #[derive(Debug)]
 pub struct Transformation {
     /// The transformed version of the message, and `None` for an event the pipeline left with
-    /// no field at all.
+    /// no field at all — or one a processor of the pipeline could not apply to ([`Self::refusal`]).
     pub message: Option<String>,
     /// Whether every `grok` processor of the pipeline read at least one field off the event. A
     /// pipeline carrying no `grok` processor captured everything it had to.
     pub grok_captured: bool,
+    /// The sentence stating why a processor of the pipeline could not be applied to this event:
+    /// the event does not carry a field the processor's configuration names, so the field it
+    /// reads or writes is not there to work on ([`missing_field_message`]). `None` for an event
+    /// every processor applied to.
+    ///
+    /// A TEST of the configuration answers it as the parameter being specified incorrectly; an
+    /// INGEST has no caller to answer, so the event carries no transformed version at all and
+    /// the message it arrived as is what every reader sees.
+    pub refusal: Option<String>,
 }
 
 /// One log event under transformation: the fields it carries, and the message it was
@@ -528,14 +551,43 @@ fn scalar_text(value: &Value) -> Option<String> {
     }
 }
 
+/// What applying one processor to an event answers beside the fields it wrote.
+#[derive(Debug)]
+struct Applied {
+    /// Whether the processor CAPTURED what it reads the event by: `false` only for a `grok`
+    /// processor whose match pattern read no field off the event
+    /// ([`Transformation::grok_captured`]). Every other processor writes what its configuration
+    /// names and captures nothing, so it answers `true`.
+    grok_captured: bool,
+    /// Why the processor could not be applied to this event at all
+    /// ([`Transformation::refusal`]).
+    refusal: Option<String>,
+}
+
+impl Default for Applied {
+    fn default() -> Self {
+        Self {
+            grok_captured: true,
+            refusal: None,
+        }
+    }
+}
+
+/// The refusal for a processor entry naming a field the event under transformation does not
+/// carry: the processor reads or writes that field, so there is nothing for it to work on. Its
+/// variable parts are the field name the entry wrote and the processor that names it.
+pub fn missing_field_message(field: &str, processor: &str) -> String {
+    format!("No corresponding field. Field Name: '{field}', Processor: '{processor}'")
+}
+
+/// The name a refusal of the `moveKeys` processor states for it.
+const MOVE_KEYS_PROCESSOR: &str = "MoveKeysProcessor";
+
 /// Apply one processor to the event, with the expressions its `substituteString` entries
 /// state already compiled and the conversion its `dateTimeConverter` configures already
 /// prepared ([`Pipeline`]).
 ///
-/// Answers whether the processor CAPTURED what it reads the event by: `false` only for a `grok`
-/// processor whose match pattern read no field off the event ([`Transformation::grok_captured`]).
-/// Every other processor writes what its configuration names and captures nothing, so it
-/// answers `true`.
+/// Answers what applying it produced beside the fields it wrote ([`Applied`]).
 ///
 /// Destructured EXHAUSTIVELY — no `..` — so a processor kind the model gains is a COMPILE
 /// error here rather than a transformation this function silently cannot see.
@@ -545,7 +597,7 @@ fn apply(
     substitutions: &[Option<::regex::Regex>],
     conversion: Option<&super::date_time_patterns::Conversion>,
     matcher: Option<&super::grok_patterns::Matcher>,
-) -> bool {
+) -> Applied {
     let Processor {
         add_keys,
         copy_value,
@@ -773,8 +825,18 @@ fn apply(
     // is what `renameKeys` below does. "Whether to overwrite the value if the destination key
     // already exists" decides a destination a field already occupies, and a move that does not
     // happen leaves the key where it was.
+    //
+    // The field a key is moved INTO is one the event has to carry: the entry names the field
+    // that receives the key, so an event without it names no field for this processor to move
+    // into and the processor cannot be applied to that event at all.
     if let Some(move_keys) = move_keys {
         for entry in &move_keys.entries {
+            if event.read(&entry.target).is_none() {
+                return Applied {
+                    refusal: Some(missing_field_message(&entry.target, MOVE_KEYS_PROCESSOR)),
+                    ..Applied::default()
+                };
+            }
             let Some(value) = event.read(&entry.source).cloned() else {
                 continue;
             };
@@ -906,7 +968,10 @@ fn apply(
         }
     }
 
-    grok_captured
+    Applied {
+        grok_captured,
+        refusal: None,
+    }
 }
 
 /// The key path `name` sits at under `destination`: "the path to the parent field to put

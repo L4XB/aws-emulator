@@ -419,10 +419,14 @@ pub fn deliver(
         .get(&delivery.log_group)
         .map(|group| logs::active_transformer::pipeline(&store, group))
         .unwrap_or_default();
+    let transformation = transformer.transformation(&message);
     let stored = logs::StoredEvent {
         timestamp: unix_millis(entry.at),
         masked_message: logs::data_protection::masked(&message, &data_identifiers),
-        transformed_message: transformer.transform(&message),
+        transformed_message: transformation.message,
+        // A transformer that could not be applied to this record produces no version of it, and
+        // then the event names no field either.
+        transform_refused: transformation.refusal.is_some(),
         message,
         ingestion_time: ingested_at,
         ingestion_seq: store.take_ingestion_seq(),

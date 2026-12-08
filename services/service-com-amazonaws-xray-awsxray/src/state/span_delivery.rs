@@ -181,14 +181,20 @@ pub fn deliver<Eng: Send + Sync + 'static>(engine: &Eng, region: &str, spans: &[
             }
             true
         })
-        .map(|span| logs::StoredEvent {
-            timestamp: span.timestamp_ms(),
-            masked_message: logs::data_protection::masked(&span.document, &data_identifiers),
-            transformed_message: transformer.transform(&span.document),
-            message: span.document.clone(),
-            ingestion_time: now_ms,
-            ingestion_seq: store.take_ingestion_seq(),
-            ingest_kms_key_id: ingest_kms_key_id.clone(),
+        .map(|span| {
+            let transformation = transformer.transformation(&span.document);
+            logs::StoredEvent {
+                timestamp: span.timestamp_ms(),
+                masked_message: logs::data_protection::masked(&span.document, &data_identifiers),
+                transformed_message: transformation.message,
+                // A transformer that could not be applied to this event produces no version of
+                // it, and then the event names no field either.
+                transform_refused: transformation.refusal.is_some(),
+                message: span.document.clone(),
+                ingestion_time: now_ms,
+                ingestion_seq: store.take_ingestion_seq(),
+                ingest_kms_key_id: ingest_kms_key_id.clone(),
+            }
         })
         .collect();
     if events.is_empty() {

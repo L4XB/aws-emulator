@@ -158,10 +158,14 @@ impl StoredVpcDns {
             .get(log_group)
             .map(|group| logs::active_transformer::pipeline(&store, group))
             .unwrap_or_default();
+        let transformation = transformer.transformation(record);
         let stored = logs::StoredEvent {
             timestamp: ingested_at,
             masked_message: logs::data_protection::masked(record, &data_identifiers),
-            transformed_message: transformer.transform(record),
+            transformed_message: transformation.message,
+            // A transformer that could not be applied to this record produces no version of it,
+            // and then the event names no field either.
+            transform_refused: transformation.refusal.is_some(),
             message: record.to_string(),
             ingestion_time: ingested_at,
             ingestion_seq: store.take_ingestion_seq(),

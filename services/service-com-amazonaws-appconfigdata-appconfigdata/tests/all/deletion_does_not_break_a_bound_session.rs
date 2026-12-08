@@ -28,7 +28,11 @@
 //! and all of them carry the one deadline the first withdrawn poll recorded (and are
 //! cleared together by a poll that resolves the triple live). The two tests at the end of
 //! this suite are about that half of the rule — re-presenting an older token of the chain
-//! can neither renew the refusal nor escape it.
+//! can neither renew the refusal nor escape it — and the last one is about the same
+//! deadline under polls that OVERLAP: a poll reads the control plane with no guard of the
+//! session store held, so it decides what to record from the store under the guard it
+//! records it under, and two polls of one chain in flight at once converge on the refusal
+//! exactly like two that follow one another.
 //!
 //! The rows differ along what the rule generalises over: WHICH level the control plane
 //! removes (and how many at once), whether the session had already polled when the
@@ -46,10 +50,14 @@
 //! been idle, and the refusal having fallen due — are moved in the store
 //! (`backdate_token_mint`, `expire_withdrawal_deadline`) instead of being waited out.
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
-use service_com_amazonaws_appconfigdata_appconfigdata::state::DEFAULT_POLL_INTERVAL_IN_SECONDS;
+use service_com_amazonaws_appconfigdata_appconfigdata::state::{
+    DEFAULT_POLL_INTERVAL_IN_SECONDS, WITHDRAWAL_SPAN,
+};
 
 use super::configuration_session_poll::{Emulator, Hierarchy};
 
@@ -1163,5 +1171,290 @@ async fn a_poll_whose_resolution_holds_clears_the_withdrawal_from_every_token_of
             served.status,
             served.text()
         );
+    }
+}
+
+// =============================================================================
+// Polls of one chain that OVERLAP cannot postpone the refusal
+// =============================================================================
+
+/// One poll of a withdrawn chain parked mid-flight, and where the chain's deadline stood
+/// when that poll got to record its own.
+///
+/// A poll reads the AppConfig control plane with NO guard of the session store held, so two
+/// polls of one chain can be inside that window at the same time — every token a chain has
+/// minted stays usable for its whole lifetime, which is what invites a client to keep more
+/// than one poll in flight. The rows differ along what the rule generalises over: WHICH
+/// token of the chain the parked poll presents, and whether the deadline the other poll
+/// recorded while it was parked has already fallen due when it resumes.
+#[derive(Debug, Clone, Copy)]
+struct OverlapCase {
+    name: &'static str,
+    /// Which token of the chain the parked poll presents, counted from the one the session
+    /// was started with; the other live token of the chain is the one the overlapping poll
+    /// answers.
+    presented: usize,
+    /// Whether the deadline recorded while the poll was parked has already fallen due by
+    /// the time it resumes.
+    already_due: bool,
+}
+
+const OVERLAP_CASES: &[OverlapCase] = &[
+    OverlapCase {
+        name: "the parked poll presents the token the session was started with, and the \
+               deadline recorded while it was parked has not fallen due",
+        presented: 0,
+        already_due: false,
+    },
+    OverlapCase {
+        name: "the parked poll presents the successor its first poll minted, and the \
+               deadline recorded while it was parked has not fallen due",
+        presented: 1,
+        already_due: false,
+    },
+    OverlapCase {
+        name: "the parked poll presents the token the session was started with, and the \
+               deadline recorded while it was parked has fallen due",
+        presented: 0,
+        already_due: true,
+    },
+    OverlapCase {
+        name: "the parked poll presents the successor its first poll minted, and the \
+               deadline recorded while it was parked has fallen due",
+        presented: 1,
+        already_due: true,
+    },
+];
+
+/// The configuration the overlapping rows deploy, and the content type it is served with.
+const OVERLAP_CONTENT: &[u8] = br#"{"overlapping":"polls"}"#;
+/// See [`OVERLAP_CONTENT`].
+const OVERLAP_CONTENT_TYPE: &str = "application/json";
+
+/// How far clear of the withdrawal span a row puts the deadline the overlapping poll
+/// recorded: well past it for a row whose refusal has fallen due, well short of it for one
+/// whose has not. So which side of the span a row is about never turns on how fast the host
+/// ran the calls before it.
+const WELL_CLEAR: Duration = Duration::from_secs(60);
+
+/// How long a row waits for a condition the parked poll's own thread has to reach.
+/// Generous, because it bounds a wait rather than measuring one: the condition holds within
+/// microseconds of that thread being scheduled.
+const OVERLAP_PATIENCE: Duration = Duration::from_secs(60);
+
+/// How long a row gives the parked poll to reach the control-plane read it parks on.
+///
+/// The poll CANNOT finish while the row holds that store, so this bound is not what the
+/// assertions rest on — it is what gives the poll its turn on a thread of its own.
+const OVERLAP_SETTLING: Duration = Duration::from_secs(3);
+
+/// How long a row waits between two looks at a condition.
+const OVERLAP_LOOK_AGAIN: Duration = Duration::from_millis(20);
+
+/// RULE: the instant a withdrawn chain's refusal falls due is recorded ONCE — by the first
+/// poll of the chain to find the triple withdrawn — and every later poll of that chain
+/// carries the instant the chain already holds, so no number of polls can move it. A poll
+/// decides that from the session store under the guard it records its rotation under, never
+/// from what it read before releasing that store to go and read the control plane, so polls
+/// of one chain that overlap converge on the modelled `ResourceNotFoundException` exactly
+/// like polls that follow one another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overlapping_polls_of_one_chain_cannot_postpone_the_refusal() {
+    const WITHDRAWN: Withdrawn = Withdrawn {
+        resource_type: "Environment",
+        referenced_by: Some("EnvironmentIdentifier"),
+    };
+
+    for case in OVERLAP_CASES.iter().copied() {
+        let name = case.name;
+        let emulator = Arc::new(Emulator::new());
+        let victim = emulator
+            .create_hierarchy("OverlapApp", "OverlapEnvironment", "OverlapProfile")
+            .await;
+        emulator
+            .deploy(
+                &victim,
+                &victim.profile_id,
+                OVERLAP_CONTENT,
+                OVERLAP_CONTENT_TYPE,
+                None,
+            )
+            .await;
+
+        // The chain as the client holds it: the token the session was started with and the
+        // successor its first poll minted, both still live, so either can be presented and
+        // the other is the one an overlapping poll answers.
+        let initial = emulator
+            .session_token(
+                &victim.application_id,
+                &victim.environment_id,
+                &victim.profile_id,
+            )
+            .await;
+        let served = emulator.get_latest_configuration(&initial).await;
+        assert_eq!(
+            served.status,
+            200,
+            "case {name}: the poll before the removal expected 200, got {} body {}",
+            served.status,
+            served.text()
+        );
+        let mut chain = vec![initial, served.next_token()];
+
+        remove(&emulator, &victim, &[Removal::Environment]).await;
+
+        // Park one poll of the chain exactly where the overlap this rule is about happens:
+        // the control-plane read, which takes THAT store's lock and which a poll makes with
+        // no guard of the session store held. The guard is taken before the poll is
+        // dispatched, so the poll has read the session it answers — finding the chain owing
+        // no refusal yet — and cannot get as far as recording its rotation until this row
+        // lets go of it.
+        let presented = chain[case.presented].clone();
+        let control_plane = emulator.control_plane();
+        let parked = control_plane.lock();
+        let dispatched = Arc::new(AtomicBool::new(false));
+        let polling = std::thread::spawn({
+            let emulator = Arc::clone(&emulator);
+            let dispatched = Arc::clone(&dispatched);
+            let presented = presented.clone();
+            move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("the parked poll's own runtime is built");
+                runtime.block_on(async move {
+                    dispatched.store(true, Ordering::SeqCst);
+                    emulator.get_latest_configuration(&presented).await
+                })
+            }
+        });
+        wait_for(name, "the poll was dispatched", || {
+            dispatched.load(Ordering::SeqCst)
+        });
+        // Give the poll its turn on its own thread, looking again rather than waiting a
+        // fixed time: it cannot finish while this row holds the control-plane store, so this
+        // loop ends at its deadline and the poll is then parked on that read.
+        let settled = Instant::now() + OVERLAP_SETTLING;
+        while !polling.is_finished() && Instant::now() < settled {
+            std::thread::sleep(OVERLAP_LOOK_AGAIN);
+        }
+        assert!(
+            !polling.is_finished(),
+            "case {name}: the poll must still be in flight, parked on the control-plane read \
+             whose store this row is holding"
+        );
+
+        // The overlap itself: ANOTHER poll of the same chain, which found the triple
+        // withdrawn while this one was parked, records when the refusal falls due. It is the
+        // store's own call for it, made on another live token of the chain, exactly as that
+        // poll's own rotation makes it — from an instant a whole span in the past for a row
+        // whose refusal has already fallen due, and one well short of the span for a row
+        // whose has not.
+        let other = chain[1 - case.presented].clone();
+        let recorded = {
+            let state = emulator.state();
+            let mut store = state.lock();
+            let found_withdrawn_at = if case.already_due {
+                SystemTime::now() - (WITHDRAWAL_SPAN + WELL_CLEAR)
+            } else {
+                SystemTime::now() + WELL_CLEAR
+            };
+            store.withdraw_chain(&other, found_withdrawn_at)
+        };
+
+        // Let the parked poll run on into the lookup and the rotation it makes under the
+        // session store's own guard.
+        drop(parked);
+        let answered = polling.join().expect("the parked poll ran to completion");
+        assert_eq!(
+            answered.status,
+            200,
+            "case {name}: the parked poll had already resolved what it serves, so it expected \
+             200, got {} body {}",
+            answered.status,
+            answered.text()
+        );
+        // The token the session was STARTED with has been served nothing yet, so its poll
+        // carries the content; the successor already holds that version, so its poll is the
+        // no-change answer.
+        let expected_payload: &[u8] = if case.presented == 0 {
+            OVERLAP_CONTENT
+        } else {
+            b""
+        };
+        assert_eq!(
+            answered.body.as_ref(),
+            expected_payload,
+            "case {name}: the parked poll expected the payload {:?}, got {:?}",
+            String::from_utf8_lossy(expected_payload),
+            answered.body.as_ref()
+        );
+        chain.push(answered.next_token());
+
+        // THE RULE: the deadline the overlapping poll recorded STANDS. The poll that was in
+        // flight while it was recorded carries that instant — onto the successor it minted
+        // and onto every other token of the chain — instead of minting a fresh one from the
+        // session it had read before it released the store.
+        for (index, token) in chain.iter().enumerate() {
+            let deadline = emulator.withdrawal_deadline(token);
+            assert_eq!(
+                deadline,
+                Some(recorded),
+                "case {name}: token {index} of the chain expected the deadline the chain \
+                 already carried ({recorded:?}), not a later one, got {deadline:?}"
+            );
+        }
+
+        // And what the deadline is FOR: once it has fallen due every token of the chain is
+        // refused with the modelled `ResourceNotFoundException` naming the resource that is
+        // gone, and until then every token is still served from the binding — on the instant
+        // the first withdrawn poll recorded, never on one the overlap pushed out.
+        for (index, token) in chain.clone().iter().enumerate() {
+            if case.already_due {
+                let withdrawn = Withdrawal::read(&emulator, token).await;
+                withdrawn.assert_is(
+                    name,
+                    &format!("the poll presenting token {index} after the overlap"),
+                    WITHDRAWN,
+                    &victim.application_id,
+                    &victim.environment_id,
+                    &victim.profile_id,
+                );
+            } else {
+                let still_served = emulator.get_latest_configuration(token).await;
+                assert_eq!(
+                    still_served.status,
+                    200,
+                    "case {name}: token {index} expected 200 while the chain's deadline has \
+                     not fallen due, got {} body {}",
+                    still_served.status,
+                    still_served.text()
+                );
+                let rotated = still_served.next_token();
+                let deadline = emulator.withdrawal_deadline(&rotated);
+                assert_eq!(
+                    deadline,
+                    Some(recorded),
+                    "case {name}: the successor rotated by the poll of token {index} expected \
+                     the chain's deadline {recorded:?}, got {deadline:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Look again until `condition` holds, or [`OVERLAP_PATIENCE`] has passed without it
+/// holding.
+///
+/// What is waited for is another thread's progress, so the row waits for the CONDITION and
+/// never for a fixed time; it pauses between looks rather than spinning.
+fn wait_for(case: &str, what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + OVERLAP_PATIENCE;
+    while !condition() {
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: {what} never happened"
+        );
+        std::thread::sleep(OVERLAP_LOOK_AGAIN);
     }
 }

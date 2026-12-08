@@ -564,24 +564,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_session.bound_configuration = Some(std::sync::Arc::clone(&deployed));
             // When the refusal this session owes falls due. A resolution that HELD clears
             // it: the control plane answers for the triple again, so nothing is withdrawn.
-            // A poll served from the binding passes on the deadline it found, and the first
-            // such poll is the one that sets it — so the withdrawal falls due one span after
-            // the triple went, however often the chain is polled in between.
+            // A poll served from the binding passes on the deadline the chain already
+            // carries, and the first such poll is the one that sets it — so the withdrawal
+            // falls due one span after the triple went, however often the chain is polled
+            // in between. WHICH of the two it is is decided by the store itself, from the
+            // entry the presented token resolves to and under the guard this rotation is
+            // recorded under: the control plane above was read with no guard of this store
+            // held, so a deadline read before that release may already have been recorded
+            // by another poll of the same chain in flight, and minting from it would push
+            // the refusal out by the length of every overlapping window
+            // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::withdraw_chain`).
             //
             // What was withdrawn is the TRIPLE, which every token of this poll chain
             // resolves to, so the deadline is recorded on — and cleared from — every entry
             // of the chain and not only the successor this poll mints: a token is bounded by
             // time and by nothing else, so the client may re-present one it still holds, and
-            // that poll has to converge on the refusal too
-            // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::withdraw_chain`).
+            // that poll has to converge on the refusal too.
             next_session.withdrawal_due_at = match resolution {
                 Resolution::Live(_) => {
                     state.restore_chain(&session.chain);
                     None
                 }
-                Resolution::FromBinding(_) => {
-                    Some(state.withdraw_chain(&session.chain, session.withdrawal_due_at, now))
-                }
+                Resolution::FromBinding(_) => Some(state.withdraw_chain(&token, now)),
             };
             // The successor this poll MINTS carries the instant it was minted at: the
             // floor `RequiredMinimumPollIntervalInSeconds` sets is realised by refusing

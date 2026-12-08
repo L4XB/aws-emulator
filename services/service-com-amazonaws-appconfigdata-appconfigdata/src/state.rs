@@ -198,8 +198,10 @@ pub struct Session {
     /// state every session starts in, and the one a poll whose own resolution held puts it
     /// back in, so a record the control plane holds again withdraws nothing.
     ///
-    /// A poll served from the binding carries the deadline it found on, never a fresh one,
-    /// so the withdrawal falls due however often the chain is polled
+    /// A poll served from the binding carries the deadline the chain already holds — read
+    /// from this store under the guard it records the poll under, never from a copy taken
+    /// before that guard — and never a fresh one, so the withdrawal falls due however often,
+    /// and however concurrently, the chain is polled
     /// ([`Session::binding_in_force`]). The instant belongs to the CHAIN rather than to one
     /// of its tokens: every entry of this session's [`Session::chain`] carries the same
     /// value, written and cleared together
@@ -503,8 +505,8 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
         self.store_session(session, now)
     }
 
-    /// Record, on every token entry of `chain`, that a poll of it found the session's
-    /// triple withdrawn, and answer the instant the refusal falls due.
+    /// Record, on every token entry of the poll chain `token` belongs to, that a poll of it
+    /// found the session's triple withdrawn, and answer the instant the refusal falls due.
     ///
     /// What the control plane withdrew is the TRIPLE, which every token of one chain
     /// resolves to, so the refusal is owed by the chain and not by the token that happened
@@ -512,18 +514,29 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     /// may still present any token the chain has minted; recording the deadline on all of
     /// them is what makes the chain converge on the refusal whichever one it presents next.
     ///
-    /// The instant recorded is `carried` — the deadline the poll found on the session it
-    /// answered — and only a poll that finds none, the first of its chain to find the
-    /// triple withdrawn, makes a fresh one one [`WITHDRAWAL_SPAN`] out. So polling faster
+    /// The instant recorded is the one the chain ALREADY carries, read here — off the entry
+    /// `token` resolves to, which carries what the chain was last written with — under the
+    /// same borrow of the store the write is made under, and only a poll that finds none,
+    /// the first of its chain to find the triple withdrawn, makes a fresh one one
+    /// [`WITHDRAWAL_SPAN`] out. Deciding that from the store rather than from a value a
+    /// caller read earlier is what holds the invariant while polls OVERLAP: a poll reads
+    /// the control plane with no guard of this store held, so a value read before that
+    /// release may already have been superseded by another poll of the same chain, and
+    /// minting from it would move the deadline forward by the length of every in-flight
+    /// window. So polling faster, however many polls of one chain are in flight at once,
     /// cannot postpone the refusal.
-    pub fn withdraw_chain(
-        &mut self,
-        chain: &str,
-        carried: Option<SystemTime>,
-        now: SystemTime,
-    ) -> SystemTime {
-        let due = carried.unwrap_or_else(|| withdrawal_deadline(now));
-        self.write_chain_withdrawal(chain, Some(due));
+    ///
+    /// A token this store no longer holds an entry for leaves no entry of its chain to read
+    /// or to write: nothing is recorded, and the deadline answered is one span out.
+    pub fn withdraw_chain(&mut self, token: &str, now: SystemTime) -> SystemTime {
+        let Some(entry) = self.sessions.get(token) else {
+            return withdrawal_deadline(now);
+        };
+        let chain = entry.chain.clone();
+        let due = entry
+            .withdrawal_due_at
+            .unwrap_or_else(|| withdrawal_deadline(now));
+        self.write_chain_withdrawal(&chain, Some(due));
         due
     }
 

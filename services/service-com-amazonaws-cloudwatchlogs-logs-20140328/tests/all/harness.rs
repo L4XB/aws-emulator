@@ -661,23 +661,70 @@ pub async fn metered_bytes(logs: &Logs, identifier: &str) -> i64 {
         .unwrap_or_else(|| panic!("case {identifier}: a log group carries storedBytes, got {group}"))
 }
 
-/// The `DeliverySourceStatus` a READ reports for a delivery source the account holds, as the
+/// The `DeliverySourceStatus` reported for a delivery source the account holds, as the
 /// model's `DeliverySourceStatus` enum spells it (`ACTIVE` | `INACTIVE`) — written out here
 /// rather than read from the crate, so a projection that reports some other value fails the
 /// suites that assert a read.
 pub const DELIVERY_SOURCE_READ_STATUS: &str = "ACTIVE";
 
-/// The `deliverySource` a READ of a source reports, given what the PUT that stored it echoed:
-/// the stored record, plus the `status` the service decides for a source it holds.
+/// The `deliverySource` a READ of a source reports, given what the PUT that stored it answered:
+/// the SAME structure, member for member.
 ///
-/// `PutDeliverySource` reports the record it just wrote, while `GetDeliverySource` and
-/// `DescribeDeliverySources` report that record with its status — "a delivery source can have
-/// the status `ACTIVE` or `INACTIVE`" — so the two projections differ by exactly this member,
-/// and every suite that compares a read against a put echo says so through this one helper.
+/// `PutDeliverySource$deliverySource`, `GetDeliverySource$deliverySource` and
+/// `DescribeDeliverySources$deliverySources[]` all target one `DeliverySource` populated from
+/// one stored record, so the write's answer and a read of that source carry the same members —
+/// `status` ("a delivery source can have the status `ACTIVE` or `INACTIVE`") included. This
+/// helper is where every suite that compares a read against a put echo says so, and it asserts
+/// that the put echo it is handed already carries the status a read reports.
 pub fn delivery_source_as_read(put_reported: &Value) -> Value {
-    let mut read = put_reported.clone();
-    read["status"] = serde_json::json!(DELIVERY_SOURCE_READ_STATUS);
-    read
+    assert_eq!(
+        put_reported.get("status").and_then(Value::as_str),
+        Some(DELIVERY_SOURCE_READ_STATUS),
+        "a put answer carries the same status a read reports \
+         ({DELIVERY_SOURCE_READ_STATUS}), got {put_reported}"
+    );
+    put_reported.clone()
+}
+
+/// The `deliverySource` a delivery-source response carries, for a response that must carry one.
+///
+/// Every suite that reads a `DeliverySource` off the wire goes through this, so the panic text
+/// for a response that carries none is written once.
+pub fn reported_delivery_source(case: &str, operation: &str, answer: &Value) -> Value {
+    answer
+        .get("deliverySource")
+        .filter(|source| !source.is_null())
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!("case {case}: {operation} must carry a deliverySource, got {answer}")
+        })
+}
+
+/// The source `region`'s enumeration reports under `name`, out of a page holding every source
+/// that Region holds.
+pub async fn described_delivery_source(
+    logs: &Logs,
+    case: &str,
+    region: &str,
+    name: &str,
+) -> Value {
+    let operation = "DescribeDeliverySources";
+    let page = logs
+        .ok_in_region(region, operation, &serde_json::json!({"limit": 50}))
+        .await;
+    let sources = page
+        .get("deliverySources")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| {
+            panic!("case {case}: {operation} must carry deliverySources, got {page}")
+        })
+        .clone();
+    sources
+        .into_iter()
+        .find(|source| source.get("name").and_then(Value::as_str) == Some(name))
+        .unwrap_or_else(|| {
+            panic!("case {case}: {operation} in {region} must report {name}, got {page}")
+        })
 }
 
 /// A log group plus one stream, both created, with a retention in days when one is

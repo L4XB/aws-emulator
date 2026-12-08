@@ -407,9 +407,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(PutDeliverySourceOutput {
             // "A structure containing information about the delivery source that was just
-            // created or updated" — read back out of the store, so what this call reports is
-            // the record `GetDeliverySource` then reads, as the write that stored it renders
-            // one ([`crate::state::DeliverySourceRecord::reported`]).
+            // created or updated" — read back out of the store and rendered through the ONE
+            // rendering a stored source has ([`crate::state::DeliverySourceRecord::reported`]),
+            // the same one the reads use, so this answer and a `GetDeliverySource` or
+            // `DescribeDeliverySources` of the same source carry one identical structure.
             delivery_source: store
                 .delivery_source(&region, &input.name)
                 .map(crate::state::DeliverySourceRecord::reported),

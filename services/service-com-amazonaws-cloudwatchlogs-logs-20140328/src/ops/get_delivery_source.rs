@@ -175,9 +175,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetDeliverySourceOutput {
             // "A structure containing information about the delivery source" — rendered from
-            // the stored record, as a READ of a source renders it: the record plus the status
-            // the service decides for it ([`crate::state::DeliverySourceRecord::read`]).
-            delivery_source: Some(source.read()),
+            // the stored record through the ONE rendering a stored source has
+            // ([`crate::state::DeliverySourceRecord::reported`]), which carries the status the
+            // service decides for it, so this read and the put that stored it agree member for
+            // member.
+            delivery_source: Some(source.reported()),
         })
     }
 }

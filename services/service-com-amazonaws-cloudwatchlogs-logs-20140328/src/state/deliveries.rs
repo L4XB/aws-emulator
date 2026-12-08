@@ -570,8 +570,11 @@ impl DeliverySourceRecord {
         }
     }
 
-    /// This source as the model's `DeliverySource` structure, as the WRITE that created or
-    /// overwrote it reports it: the record exactly as it was just stored.
+    /// This source as the model's `DeliverySource` structure — the ONE rendering of a stored
+    /// source, which every path that reports one renders it through: the write that created or
+    /// overwrote it and the reads that report it afterwards all target the same structure
+    /// populated from the same record, so one source carries one member set whichever
+    /// operation answers it.
     ///
     /// `deliverySourceConfiguration` is "the map of key-value pairs that configure the delivery
     /// source" and the modelled map carries no minimum length, so the empty map is a value of
@@ -580,10 +583,12 @@ impl DeliverySourceRecord {
     /// way round — `Tags` is `@length(min: 1)`, so a tag set of none is not a value the member
     /// can carry and a source holding no tags reports no member.
     ///
-    /// `status` is a fact the service DECIDES about a stored source rather than one this write
-    /// states, so it belongs to the reads that report it ([`DeliverySourceRecord::read`]);
-    /// `statusReason` stays unreported, because the one reason the model enumerates says the
-    /// resource behind the source "has been deleted" and nothing in this store removes it.
+    /// `status` is "the status of the delivery source. A delivery source can have the status
+    /// `ACTIVE` or `INACTIVE`" — a fact the service DECIDES about a stored source, so it is
+    /// reported for the source this store holds ([`DELIVERY_SOURCE_STATUS_ACTIVE`]) rather than
+    /// withheld from the write that stored it. `statusReason` stays unreported, because the one
+    /// reason the model enumerates says the resource behind the source "has been deleted" and
+    /// nothing in this store removes it; the INACTIVE status goes with that same reason.
     pub fn reported(&self) -> crate::ops::types::DeliverySource {
         crate::ops::types::DeliverySource {
             name: Some(self.name.clone()),
@@ -603,30 +608,13 @@ impl DeliverySourceRecord {
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
             ),
-            status: None,
-            status_reason: None,
-        }
-    }
-
-    /// This source as a READ of it reports it: the stored record, plus the STATUS the service
-    /// decides for it.
-    ///
-    /// `DeliverySource$status` is "the status of the delivery source. A delivery source can have
-    /// the status `ACTIVE` or `INACTIVE`", which is what a client polls a source's readiness
-    /// through — so a read answers it, while the put that stores the source reports the record
-    /// it just wrote ([`DeliverySourceRecord::reported`]). A source this store holds is
-    /// reported ACTIVE ([`DELIVERY_SOURCE_STATUS_ACTIVE`]): the other value goes with the one
-    /// `statusReason` the model enumerates, the resource behind the source having been deleted,
-    /// and nothing in this store deletes it.
-    pub fn read(&self) -> crate::ops::types::DeliverySource {
-        crate::ops::types::DeliverySource {
             status: Some(DELIVERY_SOURCE_STATUS_ACTIVE.to_string()),
-            ..self.reported()
+            status_reason: None,
         }
     }
 }
 
-/// The `DeliverySourceStatus` a read reports for a delivery source this account holds: the one
+/// The `DeliverySourceStatus` reported for a delivery source this account holds: the one
 /// of the two values the model enumerates that says the source is in service.
 ///
 /// Spelled as the model's `DeliverySourceStatus` enum spells it

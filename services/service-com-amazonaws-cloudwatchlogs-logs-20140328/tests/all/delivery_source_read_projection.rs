@@ -13,10 +13,11 @@
 //!   can carry) and a source holding no tags reports no member.
 //! * `DeliverySource$status` is "the status of the delivery source. A delivery source can have
 //!   the status `ACTIVE` or `INACTIVE`" — the health the service decides for a stored source,
-//!   which is what a client polls a source's readiness through. A READ of a source answers it
-//!   (`GetDeliverySource`, `DescribeDeliverySources`), while the put reports the record it just
-//!   wrote; a source this account holds is ACTIVE, and `statusReason` — whose one modelled value
-//!   says the resource behind the source has been deleted — is reported for none of them.
+//!   which is what a client polls a source's readiness through. EVERY path that reports a stored
+//!   source answers it — the put that stored it, `GetDeliverySource` and
+//!   `DescribeDeliverySources` alike, since all three target one `DeliverySource` populated from
+//!   one record; a source this account holds is ACTIVE, and `statusReason` — whose one modelled
+//!   value says the resource behind the source has been deleted — is reported for none of them.
 //! * Reporting a source is a READ: it reports the same record however often it is asked, and
 //!   whichever reader asks.
 //!
@@ -31,7 +32,9 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{Logs, DELIVERY_SOURCE_READ_STATUS, REGION};
+use crate::harness::{
+    described_delivery_source, reported_delivery_source, Logs, DELIVERY_SOURCE_READ_STATUS, REGION,
+};
 
 /// The operations under test.
 const PUT: &str = "PutDeliverySource";
@@ -143,37 +146,8 @@ impl Case {
     }
 }
 
-/// The `deliverySource` a response carries.
-fn reported(case: &str, operation: &str, answer: &Value) -> Value {
-    answer
-        .get("deliverySource")
-        .filter(|source| !source.is_null())
-        .cloned()
-        .unwrap_or_else(|| {
-            panic!("case {case}: {operation} must carry a deliverySource, got {answer}")
-        })
-}
-
-/// The source `region`'s enumeration reports under `name`, out of a page holding every source it
-/// holds.
-async fn described(logs: &Logs, case: &str, region: &str, name: &str) -> Value {
-    let page = logs
-        .ok_in_region(region, DESCRIBE, &json!({"limit": 50}))
-        .await;
-    let sources = page
-        .get("deliverySources")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("case {case}: {DESCRIBE} must carry deliverySources, got {page}"))
-        .clone();
-    sources
-        .into_iter()
-        .find(|source| source.get("name").and_then(Value::as_str) == Some(name))
-        .unwrap_or_else(|| panic!("case {case}: {DESCRIBE} in {region} must report {name}, got {page}"))
-}
-
-/// Every source reports its configuration map — empty where the put configured nothing — the put
-/// reports the record it stored, and both readers answer that record plus the status the service
-/// decides for it.
+/// Every source reports its configuration map — empty where the put configured nothing — and the
+/// put and both readers report one identical record, status included.
 #[tokio::test]
 async fn a_source_reports_an_empty_configuration_map_and_a_read_reports_its_status() {
     let logs = Logs::new();
@@ -181,14 +155,14 @@ async fn a_source_reports_an_empty_configuration_map_and_a_read_reports_its_stat
     for case in cases() {
         let label = case.label;
         let body = case.body();
-        let put_reported = reported(
+        let put_reported = reported_delivery_source(
             label,
             PUT,
             &logs.ok_in_region(case.region, PUT, &body).await,
         );
 
-        // The write's own answer: the map is there and empty, and the status is not the write's
-        // to state.
+        // The write's own answer: the map is there and empty, and the status of the source it
+        // just stored is reported too.
         assert_eq!(
             put_reported.get(CONFIGURATION),
             Some(&json!({})),
@@ -196,14 +170,20 @@ async fn a_source_reports_an_empty_configuration_map_and_a_read_reports_its_stat
              {put_reported}"
         );
         assert_eq!(
-            put_reported.get(STATUS),
+            put_reported.get(STATUS).and_then(Value::as_str),
+            Some(DELIVERY_SOURCE_READ_STATUS),
+            "case {label:?}: {PUT} reports the stored source's status \
+             {DELIVERY_SOURCE_READ_STATUS}, got {put_reported}"
+        );
+        assert_eq!(
+            put_reported.get(STATUS_REASON),
             None,
-            "case {label:?}: {PUT} reports the record it stored, got {put_reported}"
+            "case {label:?}: a healthy source reports no status reason, got {put_reported}"
         );
 
-        // The read: that same record, plus the status of a source this account holds.
+        // The read: that same record, member for member.
         let expected_read = crate::harness::delivery_source_as_read(&put_reported);
-        let read = reported(
+        let read = reported_delivery_source(
             label,
             GET,
             &logs
@@ -241,12 +221,12 @@ async fn a_source_reports_an_empty_configuration_map_and_a_read_reports_its_stat
 
         // The enumeration reports the same record as the single-source read, and reading twice
         // reports what the first read reported: a read of a source changes nothing.
-        let listed = described(&logs, label, case.region, case.name).await;
+        let listed = described_delivery_source(&logs, label, case.region, case.name).await;
         assert_eq!(
             listed, expected_read,
             "case {label:?}: {DESCRIBE} must report what {GET} reports, got {listed}"
         );
-        let again = reported(
+        let again = reported_delivery_source(
             label,
             GET,
             &logs

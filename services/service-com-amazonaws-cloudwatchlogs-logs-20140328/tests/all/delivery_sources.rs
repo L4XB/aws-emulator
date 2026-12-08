@@ -166,12 +166,14 @@ impl Case {
         body
     }
 
-    /// The `DeliverySource` the PUT must report for this case: the record it just stored.
+    /// The `DeliverySource` the PUT must report for this case: the record it just stored, in
+    /// the one rendering every path reports a stored source through.
     ///
     /// `deliverySourceConfiguration` is reported for every source — the modelled map carries no
     /// minimum length, so a source configured with nothing reports the empty map rather than no
     /// member — while `tags` is `@length(min: 1)`, so a source holding none reports no member at
-    /// all.
+    /// all. `status` is the one the service decides for a source it holds, reported by the write
+    /// and by the reads alike.
     fn expected(&self) -> Value {
         let mut expected = json!({
             "name": self.name,
@@ -186,6 +188,7 @@ impl Case {
                     .map(|(key, value)| (key.as_str(), value.as_str()))
                     .collect::<Vec<_>>(),
             ),
+            "status": crate::harness::DELIVERY_SOURCE_READ_STATUS,
         });
         if !self.tags.is_empty() {
             expected["tags"] = map_value(&self.tags);
@@ -193,8 +196,8 @@ impl Case {
         expected
     }
 
-    /// The `DeliverySource` a READ of this case must report: the stored record, plus the
-    /// `status` the service decides for a source it holds.
+    /// The `DeliverySource` a READ of this case must report: the same structure the put
+    /// answered, member for member.
     fn expected_read(&self) -> Value {
         crate::harness::delivery_source_as_read(&self.expected())
     }

@@ -30,7 +30,8 @@ use service_com_amazonaws_dsql_dsql::state::{
 use service_common::data_plane_addressing::{AWS_ENDPOINT_DNS_SUFFIXES, LOOPBACK_ZONE};
 
 use crate::harness::{
-    absent_identifier, expected_arn, is_cluster_id, wait_for_the_clock, Dsql,
+    absent_identifier, expected_arn, is_cluster_id, reported_endpoint_service_suffix,
+    wait_for_the_clock, Dsql,
 };
 
 /// The values `ClusterStatus` accepts on the wire. Source: the service's own model,
@@ -322,11 +323,18 @@ const ENDPOINT_BASES: [(&str, &str); 5] = [
     (smithy_server_runtime::UNSERVED_URL_BASE, LOOPBACK_ZONE),
 ];
 
-/// The address this emulator ANSWERS a cluster's data plane at when the harness drives it in
-/// process: the loopback interface the core binds every listener it opens on, which is what
-/// `GetVpcEndpointServiceName`'s `clusterVpcEndpoint` reports whatever base the control plane
-/// is served at. `cluster_vpc_endpoint_host` reads that address off the listener itself.
-const SERVED_CLUSTER_ADDRESS: &str = "127.0.0.1";
+/// The DNS zone this emulator may announce a name of its own in when it is served at each of
+/// the bases above, which is where a cluster's VPC connection endpoint is composed. Source:
+/// `service_common::data_plane_addressing::announced_zone_of_authority` — the authority's own
+/// host name, and the loopback zone for a process reached at an address literal, at a host
+/// Amazon Web Services publishes its own endpoints at, or at no endpoint at all.
+const ANNOUNCED_ZONES: [(&str, &str); 5] = [
+    ("https://127.0.0.1:9297", LOOPBACK_ZONE),
+    ("https://localhost:39355", LOOPBACK_ZONE),
+    ("https://emulator-host", "emulator-host"),
+    ("https://[::1]:8443", LOOPBACK_ZONE),
+    (smithy_server_runtime::UNSERVED_URL_BASE, LOOPBACK_ZONE),
+];
 
 /// Whether `value` is a host `Endpoint` and `ClusterVpcEndpoint` admit: non-empty, and
 /// drawn from `^[a-zA-Z0-9.-]+$`. Source: `smithy_query(query="shape", shape="Endpoint")`.
@@ -340,10 +348,11 @@ fn is_endpoint(value: &str) -> bool {
 /// RULE: every response that reports the address a client dials to reach a cluster's data
 /// plane — `CreateCluster`'s own answer, the retry a repeated `clientToken` replays,
 /// `GetCluster`'s read of the stored cluster and the `clusterVpcEndpoint`
-/// `GetVpcEndpointServiceName` reports — names a host THIS emulator is reached at, so a
-/// client that dials the value reaches this process. Never a host in a zone Amazon Web
-/// Services publishes its own endpoints in, and never a name under a zone nothing resolves,
-/// whatever Region the request is signed for.
+/// `GetVpcEndpointServiceName` reports — names a host THIS emulator answers, so a client that
+/// dials the value reaches this process: the cluster's own `endpoint` is the host this
+/// emulator is served at, and its VPC connection endpoint is that cluster's own name in the
+/// zone this emulator announces its names in. Never a host in a zone Amazon Web Services
+/// publishes its own endpoints in, whatever Region the request is signed for.
 #[tokio::test]
 async fn every_reported_cluster_endpoint_names_this_emulators_own_host() {
     for (base, announced) in ENDPOINT_BASES {
@@ -406,26 +415,21 @@ async fn every_reported_cluster_endpoint_names_this_emulators_own_host() {
                 }
             }
 
-            // The VPC access path is the address this emulator ANSWERS the cluster's data
-            // plane at — the host the core bound its listener on, which the harness drives on
-            // the loopback interface — and not a name composed around the cluster, which
-            // nothing a client runs resolves. `cluster_vpc_endpoint_host` reads it off the
-            // listener itself.
+            // The VPC access path is the CLUSTER's own name: its identifier as the leading
+            // label, the `dsql-` label carrying the endpoint-service suffix the same reply's
+            // `serviceName` carries, its Region, and the zone this emulator announces its
+            // names in. `cluster_vpc_endpoint_host` spans that rule on its own.
             let vpc_host = fronted.str("clusterVpcEndpoint");
+            let zone = ANNOUNCED_ZONES
+                .iter()
+                .find_map(|(served, zone)| (*served == base).then_some(*zone))
+                .unwrap_or_else(|| panic!("case {case:?}: the base must have an announced zone"));
+            let suffix = reported_endpoint_service_suffix(&fronted.str("serviceName"));
+            let expected_vpc_host = format!("{identifier}.dsql-{suffix}.{region}.{zone}");
             assert_eq!(
-                vpc_host, SERVED_CLUSTER_ADDRESS,
-                "case {case:?}: clusterVpcEndpoint must be the address this emulator answers \
-                 the cluster at, got {vpc_host:?}"
-            );
-            assert!(
-                !vpc_host.contains(&identifier),
-                "case {case:?}: clusterVpcEndpoint must be an address and not a name composed \
-                 around the cluster {identifier:?}, got {vpc_host:?}"
-            );
-            assert!(
-                !vpc_host.ends_with(&format!(".{LOOPBACK_ZONE}")),
-                "case {case:?}: clusterVpcEndpoint must not be a sub-labelled name under the \
-                 loopback zone, which nothing resolves, got {vpc_host:?}"
+                vpc_host, expected_vpc_host,
+                "case {case:?}: clusterVpcEndpoint must be this cluster's own name, got \
+                 {vpc_host:?}"
             );
             assert!(
                 is_endpoint(&vpc_host),

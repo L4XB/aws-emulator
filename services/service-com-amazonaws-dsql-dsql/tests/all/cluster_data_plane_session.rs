@@ -24,7 +24,7 @@
 //! conflicts and the features it does not implement — over the same
 //! [`login`]/[`PostgresSession`] client and the same [`Cluster`].
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -724,12 +724,17 @@ pub(crate) async fn login(
 }
 
 /// [`login`] against the HOST a reply announced for the cluster: a client takes the
-/// published host and dials it, which is what a published connection endpoint is for.
+/// published host, RESOLVES it and dials it, which is what a published connection endpoint is
+/// for.
 ///
 /// A published endpoint is an address of this EMULATOR'S OWN, so the host a reply names has
-/// to be the loopback interface the core binds its listeners on — asserted here against the
-/// address the connection is then opened on, so this client dials this process and nothing
-/// else, and a reply that published anything else fails the case.
+/// to resolve to the loopback interface the core binds its listeners on — an address literal
+/// naming it, or a name under the zone RFC 6761 reserves for it, whose "names falling within
+/// '.localhost.'" a resolver answers with that interface
+/// (`service_common::data_plane_addressing::names_the_loopback_interface`). That is asserted
+/// here against the address the connection is then opened on, so this client dials this
+/// process and nothing else, and a reply that published a name leading anywhere else fails
+/// the case.
 pub(crate) async fn login_at(
     case: &str,
     host: &str,
@@ -739,15 +744,8 @@ pub(crate) async fn login_at(
     password: &str,
     database: Option<&str>,
 ) -> Result<PostgresSession, Refusal> {
-    let published: IpAddr = host.parse().unwrap_or_else(|_| {
-        panic!(
-            "case {case}: a published endpoint must be an address this emulator is reached \
-             at, got {host:?}"
-        )
-    });
-    assert_eq!(
-        published,
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
+    assert!(
+        ::service_common::data_plane_addressing::names_the_loopback_interface(host),
         "case {case}: a published endpoint must name the loopback interface the core binds \
          its listeners on, got {host:?}"
     );

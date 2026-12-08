@@ -8,13 +8,13 @@
 //! cluster. `@readonly`: the only write it performs is settling a status change the
 //! clock already owed at this instant.
 //!
-//! The endpoint service's NAME is DERIVED from the persisted cluster — its region and
-//! the endpoint-service suffix it was minted with — through
-//! [`crate::state::vpc_endpoint_service_name`], so two reads of one cluster agree and a
-//! read invents nothing. The VPC connection ENDPOINT beside it is the address this emulator
-//! answers that cluster's PostgreSQL data plane at ([`crate::state::cluster_vpc_endpoint`]),
-//! read off the listener the store holds open for the cluster — so a client that takes the
-//! member and connects reaches that cluster's engine, which is the member's whole purpose.
+//! Both reported values are DERIVED from the persisted cluster — its region and the
+//! endpoint-service suffix it was minted with — so two reads of one cluster agree and a read
+//! invents nothing: the endpoint service's NAME through
+//! [`crate::state::vpc_endpoint_service_name`], and the cluster's VPC connection ENDPOINT
+//! beside it through [`crate::state::cluster_vpc_endpoint`], which names that one cluster —
+//! its identifier as the leading DNS label, the same endpoint-service suffix the name carries,
+//! and its Region — in the zone this emulator answers its own names in.
 //!
 //! ## Shape of an operation
 //!
@@ -193,17 +193,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carries a well-formed ARN, so the request's region is only a fallback.
         let region = crate::state::resource_region(&cluster.arn, &request_region);
 
-        // "The VPC connection endpoint for the cluster": the PRIVATE access path to this
-        // one cluster, so the address this emulator ANSWERS that cluster at — the host the
-        // core bound its own PostgreSQL listener on, read off the plane the store holds
-        // beside the cluster record. A cluster whose listener this emulator could not open
-        // reports none of its own, and is announced where this process answers
-        // (`crate::state::cluster_vpc_endpoint`).
-        let served_plane_host = state
-            .cluster_planes
-            .get(&input.identifier)
-            .map(|plane| plane.served_endpoint().address.clone());
-
+        // "The VPC connection endpoint for the cluster": the PRIVATE access path to this ONE
+        // cluster, which Amazon Web Services gives a DNS name of its own — so the name is
+        // composed from the stored cluster (`crate::state::cluster_vpc_endpoint`): its
+        // identifier, the endpoint-service suffix the `serviceName` beside it carries, and its
+        // Region, in the zone this emulator answers names in. Both members therefore name one
+        // endpoint service, out of the cluster's one stored suffix.
         Ok(GetVpcEndpointServiceNameOutput {
             service_name: crate::state::vpc_endpoint_service_name(
                 &region,
@@ -211,7 +206,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             cluster_vpc_endpoint: Some(crate::state::cluster_vpc_endpoint(
                 ctx,
-                served_plane_host.as_deref(),
+                &cluster.identifier,
+                &region,
+                &cluster.vpc_endpoint_service_suffix,
             )),
         })
     }

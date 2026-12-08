@@ -6,59 +6,63 @@
 //!
 //! `Endpoint` is "The connection endpoint for the created cluster"
 //! (`smithy_query(query="operation", operation="CreateCluster")`) and `ClusterVpcEndpoint`
-//! is "The VPC connection endpoint for the cluster": neither is a label a client reads, but
-//! a host it then DIALS to reach that cluster's data plane. So neither may name anything
+//! is "The VPC connection endpoint for the cluster": neither is a label a client only reads,
+//! but a host it then DIALS to reach that cluster's data plane. So neither may name anything
 //! outside this emulator — a name in a zone Amazon Web Services publishes its own endpoints
 //! in ([`addressing::AWS_ENDPOINT_DNS_SUFFIXES`]) resolves nowhere near this process or,
 //! worse, at genuine infrastructure, so a client handed one leaves the emulated environment
 //! carrying the credentials it holds and reaches no cluster at all.
 //!
-//! What the two members differ in is WHOSE address they are. The cluster's own `endpoint` is
-//! the address this process answers its data plane on, so it is the host of the one endpoint
-//! it serves its whole surface at ([`addressing::served_endpoint_authority`]) and nothing
-//! built around the cluster. A cluster's VPC connection endpoint is the PRIVATE access path
-//! to that one cluster, so it is the address the core bound THAT cluster's own PostgreSQL
-//! listener on ([`cluster_vpc_endpoint`], read off the plane the store holds beside the
-//! cluster record) — the one address a client that takes the member and connects reaches
-//! that cluster's engine at. A cluster this emulator holds no open listener for is announced
-//! the address its data plane is announced at instead ([`announced_host`]), which is where
-//! this process answers.
+//! What the two members differ in is WHOSE name they are. The cluster's own `endpoint` is the
+//! address this process answers its data plane on, so it is the host of the one endpoint it
+//! serves its whole surface at ([`addressing::served_endpoint_authority`]) and nothing built
+//! around the cluster. A cluster's VPC CONNECTION endpoint is the private access path to that
+//! ONE cluster, and Amazon Web Services gives each of them a DNS name of its own: the
+//! cluster's identifier as the leading label, then the `dsql-` label carrying the very
+//! endpoint-service suffix the same reply's `serviceName` carries, then the cluster's Region.
+//! So that is what [`cluster_vpc_endpoint`] renders — one name per cluster, derived from the
+//! stored cluster and from nothing of the call, so two reads of one cluster agree and no two
+//! clusters are reported under one host.
 //!
-//! What neither of them is, is a name COMPOSED around the cluster. Amazon Web Services gives
-//! each cluster's private access path a name of its own — the cluster's identifier, the
-//! endpoint service in front of it and its Region — but such a name resolves only where its
-//! zone is answered, and this process answers no zone: a sub-labelled name under the zone
-//! RFC 6761 reserves for the loopback interface ([`addressing::LOOPBACK_ZONE`]) is resolved
-//! by nothing a client runs, so it carries no connection at all and is therefore no
-//! connection endpoint. WHICH cluster an endpoint belongs to is carried by the reply's
-//! `serviceName` and by the stored record, never by a host nothing resolves.
+//! The ZONE such a name is composed in is this emulator's to choose, and it is the one it may
+//! announce a name of its own in ([`announced_zone`]): the name an operator serves this
+//! emulator under, or — for a process reached at an address literal, at a host of Amazon Web
+//! Services' own, or at no endpoint at all — the zone RFC 6761 reserves for the loopback
+//! interface ([`addressing::LOOPBACK_ZONE`]), which "any names falling within '.localhost.'"
+//! belong to as well. That is the interface the core binds every listener it opens on, the
+//! cluster's own PostgreSQL listener included, so the name resolves to the interface this
+//! emulator is answering that cluster on ([`addressing::names_the_loopback_interface`]) rather
+//! than to anything of Amazon Web Services'.
 //!
 //! The member is a HOSTNAME and nothing else — no scheme, no path and no port, which is also
 //! all `Endpoint`'s and `ClusterVpcEndpoint`'s `^[a-zA-Z0-9.-]+$` admit
 //! ([`is_endpoint_host`]) — so a client dials it on the database's own port, exactly as it
-//! does the name Amazon Web Services publishes.
+//! does the name Amazon Web Services publishes. WHICH port the core assigned a cluster's
+//! listener is read off the plane the store holds beside the cluster record
+//! ([`crate::state::ClusterDataPlane::served_endpoint`]), since no member of this reply can
+//! carry one.
 //!
-//! What neither carries is the endpoint service's NAME: which endpoint service fronts a
-//! cluster is a name and not an address, so it is derived from the cluster's own stored
-//! endpoint-service suffix ([`crate::state::vpc_endpoint_service_name`]) rather than from
-//! where this process answers.
+//! What neither host carries is the endpoint service's NAME: which endpoint service fronts a
+//! cluster is `com.amazonaws.{region}.dsql-{suffix}` and not a host at all
+//! ([`crate::state::vpc_endpoint_service_name`]), and the two readings share the cluster's one
+//! stored suffix so the two members of one reply name one endpoint service.
 //!
-//! Nothing of a request moves either answer: where this emulator is served and where it
-//! bound a cluster's listener are properties of the PROCESS and not of the host a request
-//! happened to carry, so the address the create publishes and the address every later read
-//! reports cannot drift from one another.
+//! Nothing of a REQUEST moves either answer: where this emulator is served is a property of
+//! the PROCESS and not of the host a request happened to carry, and the cluster's identifier,
+//! suffix and Region are read off the stored cluster — so the address the create publishes and
+//! the name every later read reports cannot drift from one another.
 
 use ::service_common::data_plane_addressing as addressing;
 
-/// The DNS name a cluster's connection endpoints are announced at, for the emulator serving
+/// The DNS name a cluster's own data-plane endpoint is announced at, for the emulator serving
 /// `ctx`: the host of the one endpoint this process answers on, with no port and no path
 /// ([`announced_host`]).
 ///
 /// The reading for the address of the cluster's own DATA PLANE — `CreateCluster`'s and
 /// `GetCluster`'s `endpoint`, the host a client opens a database session on — so the address
 /// the create publishes cannot drift onto one this process does not answer on. A cluster's
-/// VPC connection endpoint is the address that cluster's own listener answers at and is read
-/// there instead ([`cluster_vpc_endpoint`]).
+/// VPC connection endpoint is the cluster's OWN name and is composed there instead
+/// ([`cluster_vpc_endpoint`]).
 ///
 /// What it is read from is the tree's one statement of where this emulator answers
 /// ([`::smithy_server_runtime::OperationContext::endpoint`], "the base URL a later request
@@ -101,42 +105,91 @@ pub fn is_endpoint_host(value: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
 }
 
-/// The VPC CONNECTION endpoint of one cluster, for the emulator serving `ctx`
-/// ([`vpc_endpoint_host`]): `served_plane_host` is the address the core bound that cluster's
-/// own data-plane listener on, as the plane the store holds beside the cluster record reports
-/// it, and `None` for a cluster this emulator holds no open listener for.
+/// The DNS ZONE this emulator may announce a name of its OWN in, read off the endpoint it is
+/// served at ([`addressing::announced_zone_of_authority`]): the name an operator serves it
+/// under, or the zone RFC 6761 reserves for the loopback interface
+/// ([`addressing::LOOPBACK_ZONE`]) for a process reached at an address literal, at a host
+/// Amazon Web Services publishes its own endpoints at, or at no endpoint at all.
+///
+/// The one reading of it for this service, so every name it composes for a cluster sits in
+/// one zone.
+#[must_use]
+pub fn announced_zone(served_base: &str) -> String {
+    let served = addressing::served_endpoint_authority(served_base).unwrap_or_default();
+    addressing::announced_zone_of_authority(&served)
+}
+
+/// The VPC CONNECTION endpoint of the cluster `identifier`, for the emulator serving `ctx`
+/// ([`vpc_endpoint_host`]): `region` is the cluster's own Region and `endpoint_service_suffix`
+/// the suffix it was minted with ([`crate::state::Cluster::vpc_endpoint_service_suffix`]),
+/// which is the same one [`crate::state::vpc_endpoint_service_name`] names its endpoint
+/// service by.
 #[must_use]
 pub fn cluster_vpc_endpoint(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    served_plane_host: Option<&str>,
+    identifier: &str,
+    region: &str,
+    endpoint_service_suffix: &str,
 ) -> String {
-    vpc_endpoint_host(ctx.endpoint().as_str(), served_plane_host)
+    vpc_endpoint_host(
+        ctx.endpoint().as_str(),
+        identifier,
+        region,
+        endpoint_service_suffix,
+    )
 }
 
-/// The VPC CONNECTION endpoint of one cluster: the address the core bound that cluster's own
-/// PostgreSQL listener on (`served_plane_host`), or — for a cluster this emulator holds no
-/// open listener for — the address an emulator served at `served_base` announces its data
-/// plane at ([`announced_host`]).
+/// The VPC CONNECTION endpoint of ONE cluster: that cluster's identifier as the leading DNS
+/// label, the `dsql-` label carrying its own endpoint-service suffix, its Region, and the zone
+/// an emulator served at `served_base` may announce a name of its own in
+/// ([`announced_zone`]) — `{identifier}.dsql-{suffix}.{region}.{zone}`.
 ///
 /// `ClusterVpcEndpoint` is "The VPC connection endpoint for the cluster"
 /// (`smithy_query(query="doc", shape="GetVpcEndpointServiceNameOutput",
-/// member="clusterVpcEndpoint")`): not a label a client reads but the host it then DIALS to
-/// reach that cluster over its private access path. So what is announced is the address this
-/// emulator actually accepts that cluster's connections at — the interface the core is
-/// listening on for it — and never a name composed around the cluster, which nothing a
-/// client runs resolves and which therefore reaches no cluster at all.
+/// member="clusterVpcEndpoint")`): the name a client in the VPC dials to reach THAT cluster,
+/// so it has to name the cluster it is the connection endpoint FOR — a client keys its
+/// connection configuration by it and presigns its auth tokens against it, and two clusters
+/// reported under one host are two clusters a client cannot tell apart. So every label of it
+/// is read off the stored cluster, and nothing of it off the call.
 ///
-/// A bind address no hostname member can carry (a bracketed IPv6 literal), one naming every
-/// interface and so no address to dial (a wildcard bind), and a host in a zone Amazon Web
-/// Services publishes its own endpoints at are all no address to announce
-/// ([`is_dialable_host`]), so those fall back to the announced host too.
+/// It still leads back HERE: the zone is never one Amazon Web Services publishes its own
+/// endpoints in, and the loopback zone it falls back to is the interface the core binds a
+/// cluster's own PostgreSQL listener on — which is where this emulator is answering that
+/// cluster, on the port the plane beside the cluster record reports.
+///
+/// Every label a value reaches this name through is folded to one a DNS label admits
+/// ([`addressing::dns_label`]), so a Region a request named cannot move the authority the
+/// member reports; a cluster holding no endpoint-service suffix is named under the bare `dsql`
+/// label, which is the same name family with nothing to qualify it.
 #[must_use]
-pub fn vpc_endpoint_host(served_base: &str, served_plane_host: Option<&str>) -> String {
-    served_plane_host
-        .map(addressing::host_only)
-        .filter(|host| is_dialable_host(host))
-        .map_or_else(|| announced_host(served_base), str::to_string)
+pub fn vpc_endpoint_host(
+    served_base: &str,
+    identifier: &str,
+    region: &str,
+    endpoint_service_suffix: &str,
+) -> String {
+    let suffix = addressing::dns_label(endpoint_service_suffix);
+    let service_label = match suffix.is_empty() {
+        true => SERVICE_LABEL.to_string(),
+        false => format!("{SERVICE_LABEL}-{suffix}"),
+    };
+    let labels = [
+        addressing::dns_label(identifier),
+        service_label,
+        addressing::dns_label(region),
+        announced_zone(served_base),
+    ];
+    labels
+        .into_iter()
+        .filter(|label| !label.is_empty())
+        .collect::<Vec<String>>()
+        .join(".")
 }
+
+/// The label that names this service inside a cluster's own DNS name, which is the service's
+/// endpoint prefix and the label `ServiceName`'s `^com\.amazonaws\.[a-z0-9-]+\.dsql[a-z0-9-]*$`
+/// carries the per-cluster endpoint-service suffix after.
+const SERVICE_LABEL: &str = "dsql";
 
 /// Whether `host` is an address this emulator can ANNOUNCE for a client to dial: a host
 /// `ClusterVpcEndpoint`'s and `Endpoint`'s pattern admits ([`is_endpoint_host`]), naming
@@ -157,6 +210,11 @@ pub fn is_dialable_host(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cluster identifier of the form `ClusterId`'s `^[a-z0-9]{26}$` admits, and another, so
+    /// no row below depends on one draw.
+    const FIRST_CLUSTER: &str = "01m93hacn8xtx3p0wr6fwq7r0x";
+    const SECOND_CLUSTER: &str = "abcdefghijklmnopqrstuvwxyz";
 
     /// RULE: the announced host is the host this emulator is served at, whatever form its
     /// endpoint takes — never a port, a scheme, a host no hostname member can carry, or a
@@ -226,37 +284,63 @@ mod tests {
         }
     }
 
-    /// RULE: a cluster's VPC connection endpoint is the address the core bound that
-    /// cluster's own listener on, whatever base this emulator is served at — and, for a
-    /// cluster with no listener and for a bind address that is no address to dial, the host
-    /// this emulator announces its data plane at.
+    /// RULE: a cluster's VPC connection endpoint is the cluster's OWN name — its identifier as
+    /// the leading label, its endpoint-service suffix on the `dsql-` label, its Region, and
+    /// the zone this emulator may announce a name of its own in.
     ///
-    /// The rows span what the rule generalises over: the bind addresses a listener reports
-    /// (a loopback literal, another loopback address, a routable one, a wildcard bind naming
-    /// every interface, a bracketed IPv6 literal no hostname member can carry, a host:port
-    /// authority and a cluster with no listener at all) crossed with the bases this emulator
-    /// is served at.
+    /// The rows span what the rule generalises over: two clusters (so the name follows the
+    /// cluster), the Regions a cluster is minted in, the suffixes it can carry (a drawn one, a
+    /// cluster holding none, and one spelled with characters no DNS label admits) and — in the
+    /// loop below — every base this emulator can be served at.
     #[test]
-    fn a_clusters_vpc_endpoint_is_the_address_its_listener_answers_at() {
+    fn a_clusters_vpc_endpoint_is_the_name_of_that_cluster() {
         let loopback = addressing::LOOPBACK_ZONE;
-        // (case, the address the core bound the cluster's listener on, the host announced
-        // for it — `None` where it is the address this emulator is served at)
-        let planes: &[(&str, Option<&str>, Option<&str>)] = &[
-            ("a loopback bind", Some("127.0.0.1"), Some("127.0.0.1")),
-            ("another loopback address", Some("127.0.0.7"), Some("127.0.0.7")),
-            ("a routable bind", Some("198.51.100.7"), Some("198.51.100.7")),
-            ("a host:port authority", Some("127.0.0.1:45771"), Some("127.0.0.1")),
-            ("a wildcard bind", Some("0.0.0.0"), None),
-            ("an IPv6 wildcard bind", Some("[::]"), None),
-            ("a bracketed IPv6 literal", Some("[::1]"), None),
-            ("no listener at all", None, None),
+        // (case, the cluster, its Region, its endpoint-service suffix, the labels it is named
+        // by ahead of the zone)
+        let clusters: &[(&str, &str, &str, &str, String)] = &[
+            (
+                "a cluster in its own Region",
+                FIRST_CLUSTER,
+                "us-east-1",
+                "7cwu",
+                format!("{FIRST_CLUSTER}.dsql-7cwu.us-east-1"),
+            ),
+            (
+                "another cluster of the same Region",
+                SECOND_CLUSTER,
+                "us-east-1",
+                "x1y2",
+                format!("{SECOND_CLUSTER}.dsql-x1y2.us-east-1"),
+            ),
+            (
+                "a cluster of another Region",
+                FIRST_CLUSTER,
+                "ap-southeast-2",
+                "7cwu",
+                format!("{FIRST_CLUSTER}.dsql-7cwu.ap-southeast-2"),
+            ),
+            (
+                "a cluster holding no endpoint-service suffix",
+                FIRST_CLUSTER,
+                "eu-west-1",
+                "",
+                format!("{FIRST_CLUSTER}.dsql.eu-west-1"),
+            ),
+            (
+                "a Region and a suffix carrying a host delimiter",
+                FIRST_CLUSTER,
+                "eu:west/1",
+                "a:b",
+                format!("{FIRST_CLUSTER}.dsql-a-b.eu-west-1"),
+            ),
         ];
-        // (case, the base this emulator is served at, the host it announces its data plane
-        // at)
+        // (case, the base this emulator is served at, the zone it announces its names in)
         let bases: &[(&str, &str, &str)] = &[
-            ("a loopback literal", "https://127.0.0.1:9297", "127.0.0.1"),
-            ("a name with a port", "https://emulator.test:39355", "emulator.test"),
-            ("a name with no port", "https://emulator-host", "emulator-host"),
+            ("a loopback literal", "https://127.0.0.1:9297", loopback),
+            ("the loopback name", "https://localhost:39355", loopback),
+            ("a name an operator serves it under", "https://emulator.test:39355", "emulator.test"),
+            ("a routable address", "https://198.51.100.7:8443", loopback),
+            ("a bracketed IPv6 literal", "https://[::1]:8443", loopback),
             (
                 "an emulator served on no port",
                 ::smithy_server_runtime::UNSERVED_URL_BASE,
@@ -268,14 +352,20 @@ mod tests {
                 loopback,
             ),
         ];
-        for (base_case, base, announced) in bases {
-            for (plane_case, bound, served) in planes {
-                let case = format!("{plane_case:?} served at {base_case:?}");
-                let host = vpc_endpoint_host(base, *bound);
-                let want = served.unwrap_or(announced);
+        for (base_case, base, zone) in bases {
+            for (cluster_case, identifier, region, suffix, labels) in clusters {
+                let case = format!("{cluster_case:?} served at {base_case:?}");
+                let host = vpc_endpoint_host(base, identifier, region, suffix);
+                // The cluster's own labels, in the zone this emulator announces names in.
+                let want = format!("{labels}.{zone}");
+                assert_eq!(host, want, "case {case}: expected {want:?}, got {host:?}");
+                // The cluster is the leading label, which is what names the cluster the
+                // member is the connection endpoint for.
                 assert_eq!(
-                    host, want,
-                    "case {case}: expected {want:?}, got {host:?}"
+                    host.split('.').next(),
+                    Some(*identifier),
+                    "case {case}: the leading label must be the cluster {identifier:?}, got \
+                     {host:?}"
                 );
                 assert!(
                     is_endpoint_host(&host),
@@ -285,7 +375,40 @@ mod tests {
                     !addressing::addresses_an_aws_endpoint(&host),
                     "case {case}: {host:?} must name no endpoint of Amazon Web Services' own"
                 );
+                // And the name leads back here: a name under the zone the loopback interface
+                // owns, or the one an operator serves this emulator under.
+                assert!(
+                    addressing::names_the_loopback_interface(&host)
+                        || host.ends_with(&format!(".{zone}")),
+                    "case {case}: {host:?} must be a name in the zone {zone:?} this emulator \
+                     answers in"
+                );
             }
+        }
+    }
+
+    /// RULE (invariant): the name is read off the CLUSTER, so it does not move with the call —
+    /// two readings of one cluster at one base agree, and two clusters are never announced
+    /// under one host.
+    #[test]
+    fn two_readings_of_one_cluster_agree_and_two_clusters_differ() {
+        let base = "https://127.0.0.1:9297";
+        for (case, region, suffix) in [
+            ("the cluster's own Region", "us-east-1", "7cwu"),
+            ("another Region", "us-gov-west-1", "0q9z"),
+        ] {
+            let first = vpc_endpoint_host(base, FIRST_CLUSTER, region, suffix);
+            let again = vpc_endpoint_host(base, FIRST_CLUSTER, region, suffix);
+            let other = vpc_endpoint_host(base, SECOND_CLUSTER, region, suffix);
+            assert_eq!(
+                first, again,
+                "case {case:?}: two readings of one cluster must agree, got {first:?} then \
+                 {again:?}"
+            );
+            assert_ne!(
+                first, other,
+                "case {case:?}: two clusters must not share a host, both got {first:?}"
+            );
         }
     }
 

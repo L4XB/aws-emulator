@@ -8,6 +8,21 @@ Issue-Commit: 9a3eb77888749681e2925be2da3f68575c4b3203
 
 # dsql GetVpcEndpointServiceName reports clusterVpcEndpoint as the bare listener address instead of a DNS name whose leading label is the cluster identifier
 
+## Resolution
+
+FIXED. `GetVpcEndpointServiceName` now reports a `clusterVpcEndpoint` composed from the
+PERSISTED cluster — its identifier as the leading DNS label, the `dsql-` label carrying the
+same per-cluster endpoint-service suffix the same reply's `serviceName` carries, and the
+cluster's own Region — in the zone this emulator may announce a name of its own in
+(`service_common::data_plane_addressing::announced_zone_of_authority`, never a zone Amazon
+Web Services publishes its endpoints in). One helper renders it
+(`src/state/cluster_addressing.rs`, `cluster_vpc_endpoint`), so two reads of one cluster
+cannot drift and two clusters are never reported under one host, and the fallback zone is the
+one RFC 6761 reserves for the loopback interface the core bound that cluster's own PostgreSQL
+listener on. Pinned by `tests/all/cluster_vpc_endpoint_host.rs`,
+`tests/all/vpc_endpoint_service_name.rs`, `tests/all/cluster_lifecycle.rs` and the unit table
+in `src/state/cluster_addressing.rs`.
+
 > _Note: this issue was identified against the code base at commit `9a3eb77888749681e2925be2da3f68575c4b3203`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

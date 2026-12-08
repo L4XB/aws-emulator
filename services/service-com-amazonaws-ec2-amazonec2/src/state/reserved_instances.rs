@@ -1256,6 +1256,31 @@ fn reserved_instances_offering_payload(terms: &ReservedInstancesOfferingTerms) -
     ]
 }
 
+/// Whether the place an offering names publishes offerings of `instance_type` at all: one
+/// Availability Zone of `region`, or the Region itself when `availability_zone` is `None`.
+///
+/// A Reserved Instance is the right "to launch instances for a period of time"
+/// (`DescribeReservedInstancesOfferings`) of the type it covers in the place it covers, so
+/// there is an offering only where that place offers the type — the same fact
+/// `DescribeInstanceTypeOfferings` reports ([`location_offers_instance_type`]) and a launch
+/// into the place is held to. A Region that offers a type in none of its locations therefore
+/// publishes no offering of it, of Regional scope or zonal, and an id carrying such terms
+/// names no offering a purchase or an exchange could buy.
+///
+/// The ONE place that question is answered for an offering, so the catalog a describe
+/// publishes, the ids it reports and the operations that resolve one of those ids cannot
+/// disagree about which offerings a Region has.
+pub fn offering_place_offers_instance_type(
+    region: &str,
+    availability_zone: Option<&str>,
+    instance_type: &str,
+) -> bool {
+    match availability_zone {
+        Some(zone_name) => zone_offers_instance_type(zone_name, instance_type),
+        None => region_offers_instance_type(region, instance_type),
+    }
+}
+
 /// The purchase an exchange into `terms` mints, holding `instance_count` reservations.
 ///
 /// Everything about the new Reserved Instance comes from the OFFERING — its instance type,

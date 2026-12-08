@@ -104,7 +104,8 @@ use crate::state::{
     ReservedInstancesOfferingTerms, availability_zones_in_region,
     decode_reserved_instances_offering_id, deduplicate_ids, dry_run_operation,
     echoed_resource_id, invalid_parameter_value, invalid_reserved_instance_id,
-    invalid_reserved_instances_offering_id, missing_parameter, request_region,
+    invalid_reserved_instances_offering_id, missing_parameter, offering_place_offers_instance_type,
+    request_region,
     require_service_state, reserved_instances_exchange_shares,
     reserved_instances_id_is_well_formed, reserved_instances_id_malformed,
     reserved_instances_limit_exceeded,
@@ -323,6 +324,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(offering) = decode_reserved_instances_offering_id(&target.offering_id) else {
                 return Err(invalid_reserved_instances_offering_id(&target.offering_id));
             };
+            // Nor does an id whose place does not offer the instance type: an offering is the
+            // right to launch that type there, so the catalog
+            // `DescribeReservedInstancesOfferings` publishes holds none where the place offers
+            // no such type, and there is no offering for this exchange to mint.
+            if !offering_place_offers_instance_type(
+                &region,
+                offering.availability_zone.as_deref(),
+                &offering.instance_type,
+            ) {
+                return Err(invalid_reserved_instances_offering_id(&target.offering_id));
+            }
             if offering.offering_class != RESERVED_INSTANCE_OFFERING_CLASS_CONVERTIBLE {
                 return Err(invalid_parameter_value(format!(
                     "Invalid value '{id}' for offeringId. Only a Convertible Reserved \

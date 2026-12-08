@@ -236,6 +236,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(state::invalid_reserved_instances_offering_id(offering_id));
             }
         }
+        // Neither does an id whose place does not offer the instance type: an offering is the
+        // right to launch that type there, so the catalog publishes none where the place
+        // offers no such type ([`crate::state::offering_place_offers_instance_type`], the one
+        // predicate `DescribeReservedInstancesOfferings` publishes its catalog by), and a
+        // purchase of one would hold a reservation for an offering no describe ever reported.
+        if !state::offering_place_offers_instance_type(
+            &region,
+            terms.availability_zone.as_deref(),
+            &terms.instance_type,
+        ) {
+            return Err(state::invalid_reserved_instances_offering_id(offering_id));
+        }
 
         // "Specified for Reserved Instance Marketplace offerings to limit the total order and
         // ensure that the Reserved Instances are not purchased at unexpected prices"

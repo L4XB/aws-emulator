@@ -6,11 +6,16 @@
 //! request was signed for.
 //!
 //! An offering is a published price-list entry, not a resource a caller creates: no EC2
-//! operation adds or withdraws one, so the catalog is DERIVED — every instance type the
-//! modelled `InstanceType` enum declares, in each place it can be used (each Availability
-//! Zone of the Region, and the Region itself), on each modelled `RIProductDescription`, each
+//! operation adds or withdraws one, so the catalog is DERIVED — every instance type THIS
+//! REGION OFFERS (`crate::state::offering_place_offers_instance_type`, the same fact
+//! `DescribeInstanceTypeOfferings` reports), in each place it can be used there (each
+//! Availability Zone of the Region that offers it, and the Region itself), on each modelled
+//! `RIProductDescription`, each
 //! modelled `OfferingClassType`, each payment option Reserved Instances are sold on and each
-//! term the `duration` filter documents — and this handler reads and writes NO state. Two
+//! term the `duration` filter documents — and this handler reads and writes NO state. A type
+//! the Region offers in none of its locations is published in none of them either, so a
+//! search filtered to such a type reports an empty list rather than a catalog the Region does
+//! not have. Two
 //! calls therefore report the same offerings under the same ids, which is what lets a later
 //! call purchase or exchange into an offering an earlier call reported: an offering's id
 //! CARRIES its terms (`crate::state::encode_reserved_instances_offering_id`), so the terms
@@ -21,9 +26,10 @@
 //! * `AvailabilityZone` / `AvailabilityZoneId` name the one zone the Reserved Instance is to
 //!   be used in — "Either AvailabilityZone or AvailabilityZoneId can be specified, but not
 //!   both" — and a request naming neither gets the Regional offerings beside the zonal ones.
-//!   A zonal offering exists only where that zone offers the instance type
-//!   (`crate::state::zone_offers_instance_type`), the same fact
-//!   `DescribeInstanceTypeOfferings` reports and a launch is held to.
+//!   An offering exists only where its place offers the instance type
+//!   (`crate::state::offering_place_offers_instance_type`) — the zone for a zonal offering
+//!   and the Region itself for a Regional one — the same fact `DescribeInstanceTypeOfferings`
+//!   reports and a launch is held to.
 //! * `InstanceType`, `ProductDescription`, `OfferingClass` and `OfferingType` each name one
 //!   value of their modelled enum and select the offerings carrying it; `MinDuration` and
 //!   `MaxDuration` bound the term in seconds, inclusively, with the defaults those members
@@ -427,11 +433,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ) && admits("scope", &[scope.scope()], &mut budget)
             })
             .collect();
+        // A Region publishes offerings only of the instance types it OFFERS: a reservation is
+        // the right to launch that type in that Region, so a type AWS has not installed there
+        // — the same fact `DescribeInstanceTypeOfferings` reports — has no offering in any of
+        // its places, the Region's own scope included. So the type axis carries what the
+        // Region offers rather than the whole modelled enum, and a search filtered to a type
+        // the Region does not offer reports no offering at all.
         let instance_types: Vec<&'static str> = state::offered_instance_types()
             .iter()
             .copied()
             .filter(|instance_type| {
-                selects(input.instance_type.as_deref(), instance_type)
+                state::region_offers_instance_type(&region, instance_type)
+                    && selects(input.instance_type.as_deref(), instance_type)
                     && admits("instance-type", &[instance_type], &mut budget)
             })
             .collect();
@@ -530,7 +543,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         Vec::new();
                     for offering_id in state::deduplicate_ids(named_ids) {
                         let published = state::decode_reserved_instances_offering_id(&offering_id)
-                            .and_then(|terms| published_offering(&terms, &zones))
+                            .and_then(|terms| published_offering(&terms, &region, &zones))
                             .filter(|(_, published)| {
                                 state::encode_reserved_instances_offering_id(published)
                                     == offering_id
@@ -618,13 +631,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         else {
                             continue;
                         };
-                        // A zonal offering exists only where that zone offers the instance
-                        // type at all, the same fact `DescribeInstanceTypeOfferings` reports
-                        // and a launch into the zone is held to.
-                        if let Some(zone_name) = scope.availability_zone.as_deref() {
-                            if !state::zone_offers_instance_type(zone_name, instance_type) {
-                                continue;
-                            }
+                        // An offering exists only where its place offers the instance type at
+                        // all, the same fact `DescribeInstanceTypeOfferings` reports and a
+                        // launch into the place is held to — the Region itself for an offering
+                        // of Regional scope, the zone for a zonal one, through the one
+                        // predicate that answers it for an offering's place.
+                        if !state::offering_place_offers_instance_type(
+                            &region,
+                            scope.availability_zone.as_deref(),
+                            instance_type,
+                        ) {
+                            continue;
                         }
                         let Some((fixed_price, usage_price)) = offering_prices(
                             record,
@@ -940,6 +957,7 @@ impl CatalogAxes<'_> {
 /// caller checks by re-encoding what this answers.
 fn published_offering(
     terms: &ReservedInstancesOfferingTerms,
+    region: &str,
     zones: &[AvailabilityZoneRecord],
 ) -> Option<(OfferingScope, ReservedInstancesOfferingTerms)> {
     let scope = match terms.availability_zone.as_deref() {
@@ -949,17 +967,22 @@ fn published_offering(
         },
         Some(zone_name) => {
             let zone = zones.iter().find(|zone| zone.zone_name == zone_name)?;
-            // A zonal offering exists only where that zone offers the instance type, the same
-            // check the catalog walk makes.
-            if !crate::state::zone_offers_instance_type(zone_name, &terms.instance_type) {
-                return None;
-            }
             OfferingScope {
                 availability_zone: Some(zone.zone_name.clone()),
                 availability_zone_id: Some(zone.zone_id.clone()),
             }
         }
     };
+    // An offering exists only where its place offers the instance type, the same check the
+    // catalog walk makes: the Region itself for an offering of Regional scope, the named zone
+    // for a zonal one.
+    if !crate::state::offering_place_offers_instance_type(
+        region,
+        terms.availability_zone.as_deref(),
+        &terms.instance_type,
+    ) {
+        return None;
+    }
     if !crate::state::offered_instance_types().contains(&terms.instance_type.as_str())
         || !R_I_PRODUCT_DESCRIPTION_VALUES.contains(&terms.product_description.as_str())
         || !OFFERING_CLASS_TYPE_VALUES.contains(&terms.offering_class.as_str())

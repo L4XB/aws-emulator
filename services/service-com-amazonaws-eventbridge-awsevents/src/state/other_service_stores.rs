@@ -109,3 +109,15 @@ pub fn appsync_state<Eng: Send + Sync + 'static>(
 ) -> Option<::engine::ServiceState<AppSyncState>> {
     ::service_com_amazonaws_appsync_awsdeepdishcontrolplaneservice::state::service_state(engine)
 }
+
+/// The SHARED engine itself, where this service needs the engine rather than one store of
+/// it: minting a SESSION of a target's role goes through the token service's own mint, which
+/// records the session in every store a request presenting it is resolved from
+/// (`crate::ops::put_events`).
+///
+/// `None` for an engine that is not the shared one — a service driven over an engine of its
+/// own in a unit test — which is evidence of nothing: a delivery then makes its call with the
+/// credential the framework hands this emulator's handlers.
+pub fn shared_engine<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<&::engine::InMemoryEngine> {
+    (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()
+}

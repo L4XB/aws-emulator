@@ -257,6 +257,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is driven here too, off the store lock
         // (`crate::state::automation::instance_state`).
         crate::state::automation::instance_state::drive_due(&*self.engine, ctx).await;
+        // The statuses the walk above and the clock carried this Region's executions to are
+        // owed to EventBridge, and they leave BEFORE this report reports any of them
+        // (`crate::state::automation_bus_events`), with no guard of this store held.
+        crate::state::automation_bus_events::publish_due_automation_events(
+            &self.engine,
+            ctx.callback(),
+            &region,
+        )
+        .await;
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The one write this report makes: everything the clock already owed at `now` — an

@@ -273,6 +273,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+        // WHO this create speaks for, resolved BEFORE this service's store is locked: the
+        // identity stores are never reached while this one's guard is held.
+        //
+        // "The ARN of the Amazon Web Services account that created the OpsItem": the
+        // principal this create was MADE as, read the way `sts:GetCallerIdentity` reports it
+        // (`crate::state::identity_authorization::caller_arn`) — so an item another service
+        // opened for a client under a role it assumed names that role's session, and one a
+        // client opened with the account's own credential names the identity that credential
+        // speaks for.
+        let created_by = crate::state::identity_authorization::caller_arn(&*self.engine, ctx);
         // The store is read and written under its lock, which this block holds for its own
         // body alone: the guard is not `Send`, and the publication that follows is awaited.
         let (ops_item_id, ops_item_arn, announced) = {
@@ -319,9 +329,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(limit_exceeded(ops_items::MAX_OPS_ITEMS));
         }
 
-        // "The ARN of the Amazon Web Services account that created the OpsItem": this
-        // create ran for the one principal this emulator's credential speaks for.
-        let created_by = ::service_common::caller_principal::ambient_user_arn();
         let record = ops_items::OpsItemRecord {
             ops_item_id: store.next_ops_item_id(now),
             region: region.clone(),

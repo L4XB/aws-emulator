@@ -847,7 +847,7 @@ pub fn target_role_violation(target: &Target) -> Option<String> {
 /// reaching a bus target is a `events:PutEvents` on that bus, which EventBridge
 /// makes as the role the target hands it ([`invoked_under_a_named_role`] reads the
 /// class through the one place that holds it).
-const ROLE_INVOKED_TARGETS: [(&str, Option<&str>); 4] = [
+const ROLE_INVOKED_TARGETS: [(&str, Option<&str>); 5] = [
     // "Step Functions state machines"
     ("states", Some("stateMachine")),
     // "Kinesis Data Streams"
@@ -861,6 +861,13 @@ const ROLE_INVOKED_TARGETS: [(&str, Option<&str>); 4] = [
     // account, so it is made AS a role the account hands EventBridge, and a
     // target naming none names nothing for EventBridge to call ECS as.
     (ECS_ARN_NAMESPACE, Some(ECS_CLUSTER_RESOURCE)),
+    // A Systems Manager AUTOMATION DEFINITION, which EventBridge runs by calling
+    // `ssm:StartAutomationExecution` on the runbook the target names: the call is made
+    // against a resource of the account, under "the IAM role to be used for this target
+    // when the rule is triggered" (`Target$RoleArn`), so a target naming none names
+    // nothing for EventBridge to start the automation as. RECORDED behaviour for the
+    // refusal: `Target$RoleArn` is optional in the model, so this is the handler's rule.
+    ("ssm", Some("automation-definition")),
 ];
 
 // An API GATEWAY stage target is NOT one of them, though the sentence above names API
@@ -869,6 +876,16 @@ const ROLE_INVOKED_TARGETS: [(&str, Option<&str>); 4] = [
 // invocation rather than a member this call requires. What `PutTargets` refuses is the
 // target it could never deliver to at all; an endpoint reached over HTTP is addressed by the
 // ARN alone, and which identity signs that request is settled when the rule fires.
+//
+// Neither is the Systems Manager OpsCenter INGRESS a target addresses by severity
+// (`crate::ops::put_events::ops_item_target`), though the delivery to it is a call made as
+// the role where the target names one: that ingress is no resource of the account, the
+// create it makes carries no resource of its own for a grant to be scoped to, and no
+// recorded refusal of such a target for want of a role exists — so the role stays a
+// prerequisite of the invocation here too, and a target naming none opens its item as this
+// service itself. The RUN COMMAND document class is left out for the reason the parameter
+// block above states instead: what `PutTargets` requires of such a target is the criteria
+// naming the nodes to send to.
 
 /// Whether the target `arn` names a resource of one of [`ROLE_INVOKED_TARGETS`],
 /// or an event bus — the class EventBridge reaches by PUBLISHING onto it.

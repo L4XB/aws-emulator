@@ -1101,14 +1101,15 @@ impl CommandRecord {
     /// The projection is COMPLETE: Run Command reports a command's whole configuration on
     /// every read of it, so a member the request left unset is reported as what that member
     /// holds for a command nobody configured — the empty string for a scalar, the empty
-    /// list for a list, and the structure with its own members at their defaults for a
-    /// configuration structure — rather than omitted. That is what lets a client read the
-    /// echo to confirm what the command was accepted with instead of having to tell "the
-    /// service did not report it" from "the service dropped it".
+    /// list for a list, the empty MAP for a map, and the structure with its own members at
+    /// their defaults for a configuration structure — rather than omitted. That is what lets
+    /// a client read the echo to confirm what the command was accepted with instead of
+    /// having to tell "the service did not report it" from "the service dropped it".
     ///
-    /// The one member whose stored form decides whether it is reported is `Parameters`: a
-    /// send that supplied no parameter value supplied no map, and nothing in this service
-    /// holds an entry to report for it.
+    /// `Parameters` is of that kind too: "the parameter values to be inserted in the
+    /// document when running the command" (`Command$Parameters`) is reported as the empty
+    /// map for a send that supplied no parameter value, so a client indexing the member
+    /// reads an empty map rather than nothing at all. RECORDED behaviour.
     pub fn to_command(&self) -> Command {
         Command {
             command_id: Some(self.command_id.clone()),
@@ -1116,12 +1117,12 @@ impl CommandRecord {
             document_version: Some(self.document_version.clone()),
             comment: Some(self.reported_comment()),
             expires_after: Some(wire_instant(self.expires_after())),
-            parameters: (!self.parameters.is_empty()).then(|| {
+            parameters: Some(
                 self.parameters
                     .iter()
                     .map(|(name, values)| (name.clone(), values.clone()))
-                    .collect()
-            }),
+                    .collect(),
+            ),
             instance_ids: Some(self.instance_ids.clone()),
             targets: Some(self.targets.clone()),
             requested_date_time: Some(wire_instant(self.requested_at)),

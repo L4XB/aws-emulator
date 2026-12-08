@@ -1017,9 +1017,10 @@ async fn parameters_the_document_doesnt_declare_or_requires_are_refused() {
         &json!({"DocumentName": AGENT, "InstanceIds": [LINUX]}),
     )
     .await;
-    assert!(
-        command["Parameters"].is_null(),
-        "a send that supplied no parameter reports none, got {command:?}"
+    assert_eq!(
+        command["Parameters"],
+        json!({}),
+        "a send that supplied no parameter reports the empty map, got {command:?}"
     );
 }
 
@@ -1673,13 +1674,14 @@ async fn a_command_reports_every_member_of_its_projection() {
                  {command:?}"
             );
         }
-        // The one member outside the roster: `Parameters` is reported when the send
-        // supplied parameter values and not when it supplied none, because a send that
-        // supplied no value supplied no map for the store to report an entry of.
+        // `Parameters` is of the same kind: a send that supplied no parameter value reports
+        // the EMPTY map rather than nothing at all, the way every other member the projection
+        // reports its own empty value.
         if !set.contains(&"Parameters") {
-            assert!(
-                command["Parameters"].is_null(),
-                "case {case:?}: a send that supplied no parameter reports none, got \
+            assert_eq!(
+                command["Parameters"],
+                json!({}),
+                "case {case:?}: a send that supplied no parameter reports the empty map, got \
                  {command:?}"
             );
         }

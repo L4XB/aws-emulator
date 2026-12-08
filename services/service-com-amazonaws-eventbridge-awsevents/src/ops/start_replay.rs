@@ -476,6 +476,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             sqs: sqs.as_ref(),
             events: Some(&state),
             endpoint: endpoint.as_str(),
+            // A replayed event's delivery mints a session of its target's role exactly as a
+            // published one's does (`crate::ops::put_events`).
+            engine: crate::state::shared_engine(&*self.engine),
+            credentials: Some(ctx.credential_store()),
         };
         // The budget's total is sized for the events THIS replay re-publishes, not
         // for the entries of one `PutEvents` request: a total written for ten

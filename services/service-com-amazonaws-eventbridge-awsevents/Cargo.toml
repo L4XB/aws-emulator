@@ -95,6 +95,14 @@ aws-sdk-ecs = { version = "1", default-features = false }
 # target STARTS an execution of that runbook (`StartAutomationExecution`)
 # (`ops::put_events::ssm_target`).
 aws-sdk-ssm = { version = "1", default-features = false }
+# The token service's own MINT, through which a delivery opens the SESSION of a
+# target's `RoleArn` it makes that target's call as: the credential the called
+# service resolves as the caller, so what that service records for the work names
+# the principal the rule asked for it under
+# (`ops::put_events::target_role_session`). The session is minted through that
+# service's own path, so a session this one opens speaks for its role exactly as
+# an assumed one does.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # `FailedInvocations`, the metric EventBridge counts an undeliverable event on,
 # is appended to the CloudWatch store in the SAME shared engine (the `AWS/Events`
 # namespace). CloudWatch refuses a `PutMetricData` into a reserved `AWS/`
@@ -182,7 +190,6 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 # Lambda runs the handler, the token service mints the role session its SDK call is
 # signed as, and this service decides the publication.
 service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
-service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # The Parameter Store a RUNNING function target's handler writes into, mounted beside
 # EventBridge and Lambda on one engine: the invocation a permitted target really made is
 # asserted at the function's OWN side effect, read back through that service's GetParameter.

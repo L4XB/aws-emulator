@@ -694,6 +694,11 @@ pub struct StepExecutionRecord {
     /// An `AutomationExecutionStatus` value, which is what `StepExecution$StepStatus`
     /// carries.
     pub status: String,
+    /// The status this step execution has already been PUBLISHED at
+    /// ([`super::automation_bus_events`]), which is what tells a move that is owed an event
+    /// from one already announced: the status the record was minted with is what the start's
+    /// own answer already carried, so it begins published.
+    pub published_status: String,
     /// "Fully-resolved values passed into the step before execution"
     /// (`StepExecution$Inputs`), written when the step starts and never before: a step in
     /// `Pending` has had nothing resolved into it.
@@ -778,6 +783,7 @@ impl StepExecutionRecord {
             definition,
             step_execution_id,
             status: STATUS_PENDING.to_string(),
+            published_status: STATUS_PENDING.to_string(),
             inputs: BTreeMap::new(),
             started_at: None,
             ended_at: None,
@@ -1114,6 +1120,10 @@ pub struct AutomationExecutionRecord {
     pub runnable_at: Option<SystemTime>,
     /// An `AutomationExecutionStatus` value.
     pub status: String,
+    /// The status this execution has already been PUBLISHED at
+    /// ([`super::automation_bus_events`]), for the reason
+    /// [`StepExecutionRecord::published_status`] gives.
+    pub published_status: String,
     /// "A message describing why an execution has failed, if the status is set to Failed",
     /// written by the walk from the step that failed it.
     pub failure_message: Option<String>,

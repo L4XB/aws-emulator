@@ -248,6 +248,25 @@ mod app_sync;
 #[path = "put_events/ssm_target.rs"]
 mod ssm_target;
 
+/// The OpsCenter half of the delivery pass: the OpsItem a rule OPENS when an event it
+/// matched reaches a target addressing that ingress.
+///
+/// The `#[path]` is what points the child at `ops/put_events/`, for the reason the
+/// api-destination module above gives. Its items are reached through the module name rather
+/// than through a glob, for the reason the API Gateway module above gives.
+#[path = "put_events/ops_item_target.rs"]
+mod ops_item_target;
+
+/// The SESSION of a target's role a delivery makes its call as: the credential the called
+/// service resolves as the caller, so what it records for the work names the principal that
+/// asked for it.
+///
+/// The `#[path]` is what points the child at `ops/put_events/`, for the reason the
+/// api-destination module above gives. Its items are reached through the module name rather
+/// than through a glob, for the reason the API Gateway module above gives.
+#[path = "put_events/target_role_session.rs"]
+mod target_role_session;
+
 /// The CloudWatch Logs half of the delivery pass: the log event a rule writes
 /// into the log group a target names, what the documents in force over that
 /// group admit of it, and the retries of a write that group would not take.
@@ -713,6 +732,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             sqs: sqs.as_ref(),
             events: Some(&state),
             endpoint: endpoint.as_str(),
+            engine: crate::state::shared_engine(&*self.engine),
+            credentials: Some(ctx.credential_store()),
         };
 
         // Every pattern match is counted on the matched rule's own
@@ -2412,15 +2433,18 @@ pub(crate) async fn deliver(
             }
             _ => None,
         };
+        // The resource this kind's own action is performed on, resolved once for the
+        // decisions below ([`TargetKind::action_resource`]).
+        let action_resource = kind.action_resource(handover);
         let attempt = crate::state::DeliveryAttempt {
             rule: handover.rule,
             target_id: &target.id,
             action: kind.action(),
             // The resource that action is performed ON, which is the target's own
-            // ARN for every kind but one ([`TargetKind::action_resource`]).
+            // ARN for most kinds ([`TargetKind::action_resource`]).
             resource: graphql_resource
                 .as_deref()
-                .unwrap_or_else(|| kind.action_resource(handover)),
+                .unwrap_or(&action_resource),
         };
         // A target reached AS a role is one whose own API call that role's
         // permissions can grant: within one account "the resource-based policy and
@@ -2685,6 +2709,16 @@ pub(crate) struct Stores<'a> {
     /// ([`rest_api_stage`]), because the host AWS publishes for one resolves
     /// nowhere on the machine this emulator runs on.
     pub(crate) endpoint: &'a str,
+    /// The SHARED engine every one of the stores above lives in, which is what a delivery
+    /// that mints a SESSION of its target's role mints it through
+    /// ([`target_role_session`]). `None` is an engine this service cannot reach that way,
+    /// which leaves the delivery's call signed with the emulator's own credential.
+    pub(crate) engine: Option<&'a ::engine::InMemoryEngine>,
+    /// The credentials this emulator accepts
+    /// ([`smithy_server_runtime::OperationContext::credential_store`]), where such a session
+    /// is minted and where it is given up again. `None` for a delivery made by this service's
+    /// own clock, which serves no request and so has no store to mint in.
+    pub(crate) credentials: Option<&'a ::emulator_server::CredentialStore>,
 }
 
 /// Hand ONE routed event to the Glue workflow `arn` names, and answer what came
@@ -3390,6 +3424,10 @@ enum TargetKind {
     /// that starts one execution of that runbook, with what the target receives as the
     /// runbook's parameters (see [`ssm_target::start_automation_execution`]).
     AutomationDefinition,
+    /// The AWS Systems Manager OpsCenter ingress: the `ssm:CreateOpsItem` that opens one
+    /// operational item for the matched event, with what the target receives as the item
+    /// (see [`ops_item_target::create_ops_item`]).
+    OpsItem,
 }
 
 /// The ARN namespace of Amazon SQS, whose queues a rule delivers to.

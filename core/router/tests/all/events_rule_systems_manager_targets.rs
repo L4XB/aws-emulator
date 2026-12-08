@@ -227,6 +227,12 @@ async fn given_rule_and_event(router: &MultiServiceRouter, case: &str) {
                 {
                     "Id": "runbook",
                     "Arn": ssm_arn(&format!("automation-definition/{RUNBOOK}")),
+                    // An automation-definition target is invoked AS the role it names, so
+                    // `PutTargets` requires one of such a target
+                    // (`events_rule_systems_manager_targets` is about WHICH call each kind
+                    // is delivered by; the role itself is the suite in
+                    // `ssm_automation_events_and_eventbridge_targets`).
+                    "RoleArn": format!("arn:aws:iam::{ACCOUNT}:role/events-starts-the-runbook"),
                     "Input": json!({"Note": [NOTE]}).to_string(),
                 },
                 {

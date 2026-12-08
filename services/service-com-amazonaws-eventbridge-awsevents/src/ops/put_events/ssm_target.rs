@@ -73,6 +73,52 @@ pub(super) fn named_document<'a>(
         .then_some((name, version))
 }
 
+/// The version an automation definition's ARN names when the call runs the DEFAULT version of
+/// the runbook: "you can specify `$DEFAULT`, `$LATEST`, or a specific version number"
+/// (`StartAutomationExecutionRequest$DocumentVersion`), and the default is what a call that
+/// names no version runs.
+pub(super) const DEFAULT_DOCUMENT_VERSION: &str = "$DEFAULT";
+
+/// The RESOURCE a delivery to the COMMAND document target of `handover` performs its
+/// `ssm:SendCommand` on: the document the target names, without the version its ARN may pin.
+///
+/// Systems Manager publishes that action's resource as the document alone
+/// (`arn:<partition>:ssm:<region>:<account>:document/<DocumentName>`, IAM Service
+/// Authorization Reference), and a version a target pins travels in the call's own
+/// `DocumentVersion` member — so a grant written over the document covers the delivery whether
+/// or not the target pinned a version.
+///
+/// Answered as a slice of the target's own ARN, so nothing is composed here: a target naming
+/// no document at all is handed to the decision exactly as it was written.
+pub(super) fn command_document_resource<'a>(handover: &Handover<'a>) -> &'a str {
+    let arn = handover.target.arn.as_str();
+    match named_document(arn, DOCUMENT_RESOURCE_TYPE) {
+        Some((_, Some(version))) => arn.strip_suffix(&format!(":{version}")).unwrap_or(arn),
+        _ => arn,
+    }
+}
+
+/// The RESOURCE a delivery to the AUTOMATION DEFINITION target of `handover` performs its
+/// `ssm:StartAutomationExecution` on: the definition the target names AND the version this
+/// start runs.
+///
+/// Systems Manager publishes that action's resource WITH the version
+/// (`arn:<partition>:ssm:<region>:<account>:automation-definition/<name>:<VersionId>`, IAM
+/// Service Authorization Reference), which is why a policy written for a runbook names it that
+/// way — so the version is part of the resource here rather than a member of the call alone.
+/// A target whose ARN pins none runs the runbook's DEFAULT version
+/// ([`DEFAULT_DOCUMENT_VERSION`]), so that is the version the grant is decided over.
+pub(super) fn automation_definition_resource(handover: &Handover<'_>) -> String {
+    let arn = handover.target.arn.as_str();
+    match named_document(arn, AUTOMATION_DEFINITION_RESOURCE_TYPE) {
+        Some((_, Some(_))) => arn.to_string(),
+        Some((_, None)) => format!("{arn}:{DEFAULT_DOCUMENT_VERSION}"),
+        // A target naming no automation definition at all is handed to the decision exactly
+        // as it was written: nothing is composed for an ARN this delivery cannot read.
+        None => arn.to_string(),
+    }
+}
+
 /// Send the command this handover's target names to the nodes its `RunCommandParameters`
 /// describe, and answer what came of it.
 pub(super) async fn send_command(
@@ -109,6 +155,11 @@ pub(super) async fn send_command(
             Some(version.to_string()),
         ),
     };
+    let parameters = match document_parameters(target, body) {
+        StatedParameters::NotAParameterDocument => return not_a_parameter_document(),
+        StatedParameters::None => None,
+        StatedParameters::Stated(parameters) => Some(parameters),
+    };
     let mut request = clients
         .ssm(callback, region)
         .send_command()
@@ -118,7 +169,7 @@ pub(super) async fn send_command(
         // (`SendCommandRequest$Comment`): the rule that sent the command, which is what tells
         // a client reading the command history which rule's firing sent it.
         .comment(sent_by(handover.rule))
-        .set_parameters(document_parameters(target, body));
+        .set_parameters(parameters);
     for criterion in criteria {
         let built = ::aws_sdk_ssm::types::Target::builder()
             .key(&criterion.key)
@@ -131,9 +182,15 @@ pub(super) async fn send_command(
 
 /// Start one execution of the runbook this handover's target names, and answer what came of
 /// it.
+///
+/// The start is made AS a session of the target's role ([`target_role_session`]) where one can
+/// be opened, so the execution Systems Manager records names that session as the principal
+/// that ran the automation ("the Amazon Resource Name (ARN) of the user who ran the
+/// automation", `AutomationExecution$ExecutedBy`).
 pub(super) async fn start_automation_execution(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
+    stores: &Stores<'_>,
     region: &str,
     handover: &Handover<'_>,
     body: &str,
@@ -145,55 +202,118 @@ pub(super) async fn start_automation_execution(
             "the target ARN names no automation definition".to_string(),
         );
     };
-    outcome(
-        clients
-            .ssm(callback, region)
-            .start_automation_execution()
-            .document_name(name)
-            .set_document_version(version.map(str::to_string))
-            .set_parameters(document_parameters(target, body))
-            // "A unique identifier you provide to ensure idempotency of the request"
-            // (`StartAutomationExecutionRequest$ClientToken`): the id of the EVENT this
-            // execution was started for, so one event delivered twice starts one execution
-            // rather than two — the rule the pipeline target's delivery follows, in the
-            // member this service takes it in.
-            .client_token(handover.event_id)
-            .send()
-            .await,
-    )
+    let parameters = match document_parameters(target, body) {
+        StatedParameters::NotAParameterDocument => return not_a_parameter_document(),
+        StatedParameters::None => None,
+        StatedParameters::Stated(parameters) => Some(parameters),
+    };
+    let session = target_role_session::open(stores, handover, target.role_arn.as_deref());
+    let signed = session
+        .as_ref()
+        .map(|session| target_role_session::ssm_signed_as(callback, region, session));
+    let answer = signed
+        .as_ref()
+        .unwrap_or_else(|| clients.ssm(callback, region))
+        .start_automation_execution()
+        .document_name(name)
+        .set_document_version(version.map(str::to_string))
+        .set_parameters(parameters)
+        // "A unique identifier you provide to ensure idempotency of the request"
+        // (`StartAutomationExecutionRequest$ClientToken`): the identity of this
+        // INVOCATION — the event this execution was started for and the target it was
+        // started by — so one event delivered twice to one target starts one execution
+        // rather than two, while each target of a rule that names the same runbook starts
+        // its own. The token is modelled as a UUID, so it is the one the two parts name
+        // through the shared derivation (`::service_common::stable_uuid_bytes`) rather
+        // than a value composed here.
+        .client_token(::service_common::uuid_from_random_bytes(
+            ::service_common::stable_uuid_bytes(&[handover.event_id, &target.id]),
+        ))
+        .send()
+        .await;
+    // The session existed for THIS call, so it is given up on every path out of it.
+    target_role_session::forget(stores, session);
+    outcome(answer)
+}
+
+/// What the document parameters of this delivery STATE: a mapping of a parameter's name to
+/// the list of values it runs with, read off what the target receives.
+enum StatedParameters {
+    /// The target asked for the event as published, so it states no parameter document at
+    /// all: the document runs with the defaults it declares itself.
+    None,
+    /// The target's own input IS a parameter document, and these are its parameters.
+    Stated(HashMap<String, Vec<String>>),
+    /// The target's own input is NOT a parameter document: it states a member whose value is
+    /// not the list of values a parameter runs with. Nothing is handed over for it.
+    NotAParameterDocument,
 }
 
 /// The document parameters this delivery runs with: what the TARGET receives, when that is a
-/// mapping of a parameter's name to the list of values it runs with, and `None` otherwise.
+/// mapping of a parameter's name to the list of values it runs with.
 ///
 /// A target that reshapes the event is how a client states those parameters ("Input: valid
 /// JSON text passed to the target. In this case, nothing from the event itself is passed to
 /// the target"), and `Parameters` is modelled as a map of a name to a list of values in both
-/// calls — so a body of that shape IS the parameter document and anything else states no
-/// parameter. The event envelope is of the second kind: it is an event rather than a parameter
-/// document, so such a delivery runs the document with the defaults the document declares
-/// rather than with members the document never named.
-fn document_parameters(
-    target: &CompiledTarget,
-    body: &str,
-) -> Option<HashMap<String, Vec<String>>> {
+/// calls — so a body of that shape IS the parameter document. A target that asked for the
+/// event AS PUBLISHED states no parameter document: the envelope is an event rather than a
+/// parameter document, so such a delivery runs the document with the defaults the document
+/// declares rather than with members the document never named.
+///
+/// A target that DID state an input of its own and stated something other than a parameter
+/// document — a member carrying an object, a number or a bare string where the list of a
+/// parameter's values belongs — states parameters the call cannot be made with, so the
+/// delivery FAILS rather than running the document as if the client had stated nothing
+/// ([`StatedParameters::NotAParameterDocument`]).
+fn document_parameters(target: &CompiledTarget, body: &str) -> StatedParameters {
     // Read only for a target that asked for something other than the event as published: the
     // envelope is never a parameter document, so nothing is parsed for one that did not.
     if !target.reshapes() {
-        return None;
+        return StatedParameters::None;
     }
-    let document = crate::state::parse_delivered_event(body)?;
-    let stated = document.as_object()?;
+    let Some(document) = crate::state::parse_delivered_event(body) else {
+        return StatedParameters::NotAParameterDocument;
+    };
+    let Some(stated) = document.as_object() else {
+        return StatedParameters::NotAParameterDocument;
+    };
     let mut parameters: HashMap<String, Vec<String>> = HashMap::new();
     for (name, values) in stated {
-        let values = values.as_array()?;
+        let Some(values) = values.as_array() else {
+            return StatedParameters::NotAParameterDocument;
+        };
         let mut stated_values: Vec<String> = Vec::with_capacity(values.len());
         for value in values {
-            stated_values.push(value.as_str()?.to_string());
+            let Some(value) = value.as_str() else {
+                return StatedParameters::NotAParameterDocument;
+            };
+            stated_values.push(value.to_string());
         }
         parameters.insert(name.clone(), stated_values);
     }
-    (!parameters.is_empty()).then_some(parameters)
+    // A target that stated the EMPTY document named no parameter, which is a document of no
+    // parameters rather than a malformed one: the call is made with none.
+    match parameters.is_empty() {
+        true => StatedParameters::None,
+        false => StatedParameters::Stated(parameters),
+    }
+}
+
+/// How a delivery whose target stated something other than a parameter document is recorded:
+/// the call was not made, and this is why.
+///
+/// The condition is the one EventBridge reports for every delivery whose own INPUT was not one
+/// a target may be handed ([`crate::state::INVALID_JSON`], with AWS's own sentence for it):
+/// what a Systems Manager target is handed is the parameter document of the call it makes, so
+/// an input that is not one is no input for that target — a fact about the input rather than
+/// about the identity the call would have been made as or the resource it addressed. RECORDED
+/// behaviour: an input that wraps the document instead of stating its parameters is
+/// dead-lettered under that condition and that sentence.
+fn not_a_parameter_document() -> crate::state::InvocationOutcome {
+    crate::state::InvocationOutcome::Failed {
+        code: crate::state::INVALID_JSON.to_string(),
+        message: crate::state::INPUT_IS_NOT_JSON.to_string(),
+    }
 }
 
 /// What the comment of a command one rule's firing sent carries: the rule that sent it.

@@ -140,6 +140,12 @@ impl TargetKind {
             {
                 Some(Self::AutomationDefinition)
             }
+            // The third resource of that service a rule addresses is not a resource of the
+            // account at all but the OpsCenter INGRESS, which a target names by the severity
+            // the items it opens carry ([`ops_item_target`]).
+            ssm_target::SSM_ARN_NAMESPACE if ops_item_target::names_an_ops_item(arn) => {
+                Some(Self::OpsItem)
+            }
             _ => None,
         }
     }
@@ -166,20 +172,34 @@ impl TargetKind {
             Self::GraphqlApiField => app_sync::GRAPHQL_ACTION,
             Self::RunCommandDocument => ssm_target::SEND_COMMAND_ACTION,
             Self::AutomationDefinition => ssm_target::START_AUTOMATION_EXECUTION_ACTION,
+            Self::OpsItem => ops_item_target::CREATE_OPS_ITEM_ACTION,
         }
     }
 
     /// The RESOURCE the action [`Self::action`] names is performed ON, which is
     /// what a grant in force on the target's role has to cover.
     ///
-    /// The target's own ARN for every kind but one: an `ecs:RunTask` is performed
-    /// on the TASK DEFINITION the run names — the resource type Amazon ECS
-    /// publishes for that action — with the cluster the task is placed in carried
-    /// as a condition key instead ([`ecs_task::run_resource`]).
-    pub(super) fn action_resource<'a>(self, handover: &Handover<'a>) -> &'a str {
+    /// The target's own ARN for most kinds. An `ecs:RunTask` is performed on the TASK
+    /// DEFINITION the run names — the resource type Amazon ECS publishes for that action —
+    /// with the cluster the task is placed in carried as a condition key instead
+    /// ([`ecs_task::run_resource`]). The two Systems Manager DOCUMENT kinds are performed on
+    /// the resource that service publishes for each of their actions: a command document
+    /// without the version a target may pin, and an automation definition WITH the version
+    /// this start runs ([`ssm_target::command_document_resource`],
+    /// [`ssm_target::automation_definition_resource`]).
+    pub(super) fn action_resource<'a>(
+        self,
+        handover: &Handover<'a>,
+    ) -> ::std::borrow::Cow<'a, str> {
         match self {
-            Self::EcsTask => ecs_task::run_resource(handover),
-            _ => handover.target.arn.as_str(),
+            Self::EcsTask => ::std::borrow::Cow::Borrowed(ecs_task::run_resource(handover)),
+            Self::RunCommandDocument => {
+                ::std::borrow::Cow::Borrowed(ssm_target::command_document_resource(handover))
+            }
+            Self::AutomationDefinition => {
+                ::std::borrow::Cow::Owned(ssm_target::automation_definition_resource(handover))
+            }
+            _ => ::std::borrow::Cow::Borrowed(handover.target.arn.as_str()),
         }
     }
 
@@ -533,8 +553,17 @@ impl TargetKind {
             }
             Self::AutomationDefinition => {
                 ::tokio::task::yield_now().await;
-                ssm_target::start_automation_execution(callback, clients, region, handover, body)
-                    .await
+                ssm_target::start_automation_execution(
+                    callback, clients, stores, region, handover, body,
+                )
+                .await
+            }
+            Self::OpsItem => {
+                ::tokio::task::yield_now().await;
+                ops_item_target::create_ops_item(
+                    callback, clients, stores, region, handover, body,
+                )
+                .await
             }
         })
     }
@@ -555,7 +584,7 @@ impl TargetKind {
             Self::EcsTask => ECS_ARN_NAMESPACE,
             Self::RestApiStage => rest_api_stage::EXECUTE_API_ARN_NAMESPACE,
             Self::GraphqlApiField => app_sync::APPSYNC_ARN_NAMESPACE,
-            Self::RunCommandDocument | Self::AutomationDefinition => {
+            Self::RunCommandDocument | Self::AutomationDefinition | Self::OpsItem => {
                 ssm_target::SSM_ARN_NAMESPACE
             }
         }

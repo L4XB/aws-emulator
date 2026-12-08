@@ -525,6 +525,12 @@ async fn fire<Eng: Send + Sync + 'static>(
         sqs: sqs.as_ref(),
         events: Some(state),
         endpoint,
+        // A firing this clock performs serves no request, so there is no credential store to
+        // mint a session of a target's role in: such a delivery makes its call with the
+        // credential the framework hands this emulator's handlers
+        // (`crate::ops::put_events::target_role_session`).
+        engine: super::shared_engine(engine),
+        credentials: None,
     };
     let mut clients = crate::ops::put_events::Clients::default();
     let mut budget = crate::ops::put_events::DeliveryBudget::new();

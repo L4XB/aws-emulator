@@ -225,6 +225,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+        // WHO this start speaks for, resolved BEFORE this service's store is locked: the
+        // identity stores are never reached while this one's guard is held.
+        let executed_by = crate::state::identity_authorization::caller_arn(&*self.engine, ctx);
         let mut store = state.lock();
 
         // "This can be a public document or a custom document. To run a shared document
@@ -524,15 +527,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_token: non_empty(input.client_token.as_deref()).map(str::to_string),
             fingerprint,
             // "The Amazon Resource Name (ARN) of the user who ran the automation": the
-            // principal this emulator's own long-term credential speaks for, which is the
-            // one identity every service here reports as the caller.
-            executed_by: ::service_common::caller_principal::ambient_user_arn(),
+            // principal the START was made as, read the way `sts:GetCallerIdentity` reports
+            // it (`crate::state::identity_authorization::caller_arn`) — so an automation one
+            // service started for a client under a role it assumed is attributed to that
+            // role's session, and one a client started with the account's own credential to
+            // the identity that credential speaks for.
+            executed_by,
             started_at: now,
             ended_at: None,
             // Nothing has picked the execution up yet, which is what `Pending` says; the
             // service picks it up a span later (`crate::state::automation::PICKUP_DELAY`).
             runnable_at: Some(now + crate::state::automation::PICKUP_DELAY),
             status: crate::state::automation::STATUS_PENDING.to_string(),
+            // The status the start ANSWERS with is what the caller already read, so the
+            // first event about this execution is the first status it moves to
+            // (`crate::state::automation_bus_events`).
+            published_status: crate::state::automation::STATUS_PENDING.to_string(),
             failure_message: None,
             timed_out: false,
             // Where the walk stands: at the first step for an execution that walks the
@@ -581,6 +591,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for child in children {
             store.insert_automation_execution(child);
         }
+        // The statuses this execution goes on to reach are published to EventBridge as the
+        // clock makes them due, whether or not anybody reads the execution
+        // (`crate::state::automation_bus_events`). The store's guard is dropped first: the
+        // clock takes it.
+        drop(store);
+        crate::state::automation_bus_events::drive_automation_event_clock(
+            &self.engine,
+            ctx.callback(),
+        );
 
         Ok(StartAutomationExecutionOutput {
             automation_execution_id: Some(execution_id),

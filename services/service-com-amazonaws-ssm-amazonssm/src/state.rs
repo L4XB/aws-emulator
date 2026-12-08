@@ -543,6 +543,10 @@ pub mod parameter_policies;
 /// The EventBridge events OpsCenter publishes when an OpsItem is created or updated.
 pub mod ops_item_bus_events;
 
+/// The EventBridge events Automation publishes when an execution, or one step of it, reaches
+/// a new status.
+pub mod automation_bus_events;
+
 /// What an update that takes a `Replace` flag leaves behind: the one reading of an omitted
 /// member every such operation of this service holds to.
 pub mod replacing_update;
@@ -2745,6 +2749,11 @@ pub struct ComAmazonawsSsmAmazonssmState {
     /// ([`ComAmazonawsSsmAmazonssmState::mint_automation_id`]).
     pub minted_automation_ids: u64,
 
+    /// Which in-process clock is publishing the status changes this store's automation
+    /// executions reach, and when it last ticked
+    /// ([`automation_bus_events::AutomationEventClock`]).
+    pub automation_event_clock: automation_bus_events::AutomationEventClock,
+
     /// Every execution preview a caller started, keyed by `(region, execution preview
     /// id)`: a preview is worked out at the Systems Manager endpoint of one Region and is
     /// identified there by the id the start minted. A `BTreeMap` so a walk over them is
@@ -3097,6 +3106,7 @@ impl Default for ComAmazonawsSsmAmazonssmState {
             minted_command_ids: 0,
             automation_executions: BTreeMap::new(),
             minted_automation_ids: 0,
+            automation_event_clock: automation_bus_events::AutomationEventClock::default(),
             execution_previews: BTreeMap::new(),
             minted_execution_preview_ids: 0,
             managed_nodes: BTreeMap::new(),

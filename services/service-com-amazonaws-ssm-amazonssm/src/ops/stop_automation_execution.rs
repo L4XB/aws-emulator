@@ -171,71 +171,96 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .to_string();
 
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        store.materialize_due(now);
-        // "There is no automation execution information for the requested automation
-        // execution ID": an id this endpoint holds no execution for names nothing to stop,
-        // and nothing is created for it.
-        let Some(execution) = store.automation_execution_mut(&region, &input.automation_execution_id)
-        else {
-            return Err(
-                StopAutomationExecutionErrorModeled::AutomationExecutionNotFoundException(
-                    AutomationExecutionNotFoundException {
-                        message: Some(
-                            crate::state::automation::EXECUTION_NOT_FOUND_MESSAGE.to_string(),
-                        ),
-                    },
-                )
-                .into(),
-            );
-        };
-        // "Stop an Automation that is currently running": an execution that has already
-        // ended is running nothing to stop, and a COMPLETION is a request only an
-        // `Interactive` automation admits — both are the one modelled class for a status
-        // update that is not a valid one (`InvalidAutomationStatusUpdateException`), each
-        // worded the way Systems Manager words it
-        // (`crate::state::automation::STOP_NOT_VALID_MESSAGE`,
-        // `crate::state::automation::complete_not_interactive_message`).
-        let mode = execution.mode.clone();
-        if let Err(refused) = execution.stop(&stop_type, now) {
-            let status = execution.status.clone();
-            ::tracing::debug!(
-                operation = "StopAutomationExecution",
-                region = %region,
-                execution = %input.automation_execution_id,
-                stop_type = %stop_type,
-                status = %status,
-                mode = %mode,
-                "a stop does not apply to the automation execution it named"
-            );
-            let message = match refused {
-                crate::state::automation::StopRefused::Ended => {
-                    crate::state::automation::STOP_NOT_VALID_MESSAGE.to_string()
-                }
-                crate::state::automation::StopRefused::NotInteractive => {
-                    crate::state::automation::complete_not_interactive_message(
-                        &input.automation_execution_id,
-                        &mode,
+        // The stop is applied with the store's guard held and nothing else is done under it:
+        // what the stop came to is answered out of the block, so the publication below is
+        // made with no guard of this store held.
+        let refusal: Option<StopAutomationExecutionError> = {
+            let mut store = state.lock();
+            store.materialize_due(now);
+            // "There is no automation execution information for the requested automation
+            // execution ID": an id this endpoint holds no execution for names nothing to
+            // stop, and nothing is created for it.
+            match store.automation_execution_mut(&region, &input.automation_execution_id) {
+                None => Some(
+                    StopAutomationExecutionErrorModeled::AutomationExecutionNotFoundException(
+                        AutomationExecutionNotFoundException {
+                            message: Some(
+                                crate::state::automation::EXECUTION_NOT_FOUND_MESSAGE.to_string(),
+                            ),
+                        },
                     )
+                    .into(),
+                ),
+                Some(execution) => {
+                    // "Stop an Automation that is currently running": an execution that has
+                    // already ended is running nothing to stop, and a COMPLETION is a
+                    // request only an `Interactive` automation admits — both are the one
+                    // modelled class for a status update that is not a valid one
+                    // (`InvalidAutomationStatusUpdateException`), each worded the way
+                    // Systems Manager words it
+                    // (`crate::state::automation::STOP_NOT_VALID_MESSAGE`,
+                    // `crate::state::automation::complete_not_interactive_message`).
+                    let mode = execution.mode.clone();
+                    match execution.stop(&stop_type, now) {
+                        Err(refused) => {
+                            let status = execution.status.clone();
+                            ::tracing::debug!(
+                                operation = "StopAutomationExecution",
+                                region = %region,
+                                execution = %input.automation_execution_id,
+                                stop_type = %stop_type,
+                                status = %status,
+                                mode = %mode,
+                                "a stop does not apply to the automation execution it named"
+                            );
+                            let message = match refused {
+                                crate::state::automation::StopRefused::Ended => {
+                                    crate::state::automation::STOP_NOT_VALID_MESSAGE.to_string()
+                                }
+                                crate::state::automation::StopRefused::NotInteractive => {
+                                    crate::state::automation::complete_not_interactive_message(
+                                        &input.automation_execution_id,
+                                        &mode,
+                                    )
+                                }
+                            };
+                            Some(
+                                StopAutomationExecutionErrorModeled::InvalidAutomationStatusUpdateException(
+                                    InvalidAutomationStatusUpdateException {
+                                        message: Some(message),
+                                    },
+                                )
+                                .into(),
+                            )
+                        }
+                        Ok(()) => {
+                            ::tracing::debug!(
+                                operation = "StopAutomationExecution",
+                                region = %region,
+                                execution = %input.automation_execution_id,
+                                stop_type = %stop_type,
+                                status = %execution.status,
+                                "a stop was applied to an automation execution"
+                            );
+                            None
+                        }
+                    }
                 }
-            };
-            return Err(
-                StopAutomationExecutionErrorModeled::InvalidAutomationStatusUpdateException(
-                    InvalidAutomationStatusUpdateException {
-                        message: Some(message),
-                    },
-                )
-                .into(),
-            );
+            }
+        };
+        if let Some(refusal) = refusal {
+            return Err(refusal);
         }
-        ::tracing::debug!(
-            operation = "StopAutomationExecution",
-            region = %region,
-            execution = %input.automation_execution_id,
-            stop_type = %stop_type,
-            status = %execution.status,
-            "a stop was applied to an automation execution"
-        );
+
+        // The status this stop moved the execution to is owed to EventBridge like any other
+        // (`crate::state::automation_bus_events`), published with no guard of this store
+        // held: a rule's target may call back into this service.
+        crate::state::automation_bus_events::publish_due_automation_events(
+            &self.engine,
+            ctx.callback(),
+            &region,
+        )
+        .await;
 
         // "Stop an Automation that is currently running": the answer carries nothing but
         // the success itself.

@@ -468,6 +468,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(&input.automation_execution_id),
         )
         .await;
+        // The statuses this signal and the runs it set off moved the execution and its steps
+        // to are owed to EventBridge ([`crate::state::automation_bus_events`]), published
+        // with no guard of this store held.
+        crate::state::automation_bus_events::publish_due_automation_events(
+            &self.engine,
+            ctx.callback(),
+            &region,
+        )
+        .await;
 
         // "Sends a signal to an Automation execution": the answer carries nothing but the
         // success itself.

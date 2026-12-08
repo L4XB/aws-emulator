@@ -667,9 +667,12 @@ async fn a_run_command_target_sends_what_it_declared_and_the_command_settles() {
                 "case {:?}: expected the parameters the target was delivered, got {command}",
                 row.case
             ),
-            None => assert!(
-                command["Parameters"].is_null(),
-                "case {:?}: expected no parameter value reported at all, got {command}",
+            // A send that supplied no parameter value reports the EMPTY map, the way every
+            // other member of a command's projection reports its own empty value.
+            None => assert_eq!(
+                command["Parameters"],
+                json!({}),
+                "case {:?}: expected the empty parameter map, got {command}",
                 row.case
             ),
         }

@@ -1175,6 +1175,11 @@ pub fn requested_metadata_columns(
 /// recommender, and the columns come "from your Items dataset". `None` carries through
 /// a request that asked for no metadata.
 ///
+/// Both are requirements this handler measures one request member against, so both are
+/// stated as that member's constraint-violation clause ([`Denied::constraint`]) and
+/// neither states a byte of the map the request sent — the resolved resource the
+/// requirement was measured against does not change how the requirement is worded.
+///
 /// A requested column NAMES a field of that dataset, so it is matched against the
 /// catalog's columns as a field name ([`columns`]) and not as a string: a request naming
 /// the field the way a schema spells it asks for the column whichever spelling the
@@ -1191,10 +1196,14 @@ pub fn metadata_columns_in_catalog(
         return Ok(None);
     };
     if !metadata_enabled {
-        return Err(Denied::invalid(
-            "metadataColumns was provided but metadata in recommendations is not enabled for this \
-             resource"
-                .to_string(),
+        // The same kind of statement as the column-not-in-dataset rule below in this
+        // function — a requirement this handler measured the same member against — so it
+        // is stated the same way ([`Denied::constraint`]) and names the same member path:
+        // one member comes back in ONE dialect whichever of its requirements the request
+        // broke.
+        return Err(Denied::constraint(
+            METADATA_COLUMNS_PATH,
+            "metadata in recommendations must be enabled on the campaign or recommender",
         ));
     }
     let mut columns: Vec<String> = Vec::new();

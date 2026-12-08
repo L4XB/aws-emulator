@@ -2,14 +2,14 @@
 
 //! What a slot of the built-in `AMAZON.Time` type holds for a time RANGE.
 //!
-//! RULE: a built-in slot type reports the NORMALIZED reading of what was said as
-//! `Value$interpretedValue`, "the value that Amazon Lex V2 determines for the
-//! slot", with the candidate readings in `Value$resolvedValues` ("the first value
-//! matches the interpretedValue"); for `AMAZON.Time` a reading that names a RANGE
-//! of the day rather than one time in it is normalized to the CODE published for
-//! that range, since a range names a span and there is nothing on the clock to
-//! report. Words that are no value of the type fill nothing, so the dialog goes
-//! on asking.
+//! RULE: a built-in slot type reports the candidate readings of what was said in
+//! `Value$resolvedValues` ("a list of values that Amazon Lex V2 determines are
+//! possible resolutions for the user input") and, in `Value$interpretedValue`
+//! ("the value that Amazon Lex V2 determines for the slot"), the one reading it
+//! determined; for `AMAZON.Time` a reading that names a RANGE of the day rather
+//! than one time in it is normalized to the CODE published for that range, since
+//! a range names a span and there is nothing on the clock to report. Words that
+//! are no value of the type fill nothing, so the dialog goes on asking.
 //!
 //! The rows span what the rule generalises over: which range was named (each of
 //! the four the type publishes, so the suite is not about the one the report
@@ -25,7 +25,9 @@
 
 use serde_json::json;
 
-use crate::built_in_slot_values::{built_bot, slot_value, SLOT};
+use crate::built_in_slot_values::{
+    built_bot, reports_interpreted_value, slot_value, NO_INTERPRETED_VALUE, SLOT,
+};
 use crate::harness::Emulator;
 use crate::recognize_text_nlu::say;
 
@@ -98,9 +100,11 @@ async fn a_time_range_resolves_to_the_code_published_for_it() {
             due: Some(("15:30", &["15:30"])),
         },
         Row {
+            // An hour with no meridiem is one the clock face reads two ways, so
+            // Amazon Lex V2 determined neither of them.
             case: "an hour the clock face reads two ways",
             said: "7",
-            due: Some(("07:00", &["07:00", "19:00"])),
+            due: Some((NO_INTERPRETED_VALUE, &["07:00", "19:00"])),
         },
     ];
 
@@ -147,6 +151,14 @@ async fn a_time_range_resolves_to_the_code_published_for_it() {
             (interpreted, row.said),
             "case {case:?}: expected the normalized reading beside the words the user said, \
              got {got:?}"
+        );
+        // A value Amazon Lex V2 determined none for carries no `interpretedValue`
+        // member at all, which is what the empty expectation above stands for.
+        assert_eq!(
+            reports_interpreted_value(state),
+            interpreted != NO_INTERPRETED_VALUE,
+            "case {case:?}: the member is reported exactly where a value was determined, \
+             got {answered}"
         );
         let got_resolved_refs: Vec<&str> = got_resolved.iter().map(String::as_str).collect();
         assert_eq!(

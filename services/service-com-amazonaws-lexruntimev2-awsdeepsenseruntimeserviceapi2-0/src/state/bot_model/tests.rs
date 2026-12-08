@@ -122,7 +122,7 @@ fn what_was_said_resolves_to_the_value_the_slot_type_declares_for_it() {
             resolve_slot_value(&slot(RESOLUTION_STRATEGY_TOP_RESOLUTION), said);
         let reported = top_resolution.as_ref().map(|value| {
             (
-                value.interpreted_value.as_str(),
+                value.interpreted_value.as_deref().unwrap_or_default(),
                 value.original_value.as_deref().unwrap_or_default(),
             )
         });
@@ -137,7 +137,8 @@ fn what_was_said_resolves_to_the_value_the_slot_type_declares_for_it() {
         let original_value = resolve_slot_value(&slot("OriginalValue"), said)
             .unwrap_or_else(|| panic!("case {case:?}: the words entered stand as the value"));
         assert_eq!(
-            original_value.interpreted_value, said,
+            original_value.interpreted_value.as_deref(),
+            Some(said),
             "case {case:?}: expected the words entered, got {original_value:?}"
         );
     }

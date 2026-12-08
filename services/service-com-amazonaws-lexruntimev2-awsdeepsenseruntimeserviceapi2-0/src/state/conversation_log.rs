@@ -51,6 +51,18 @@ const LOGS_ARN_NAMESPACE: &str = "logs";
 /// in practice.
 const MAX_LOG_DESTINATIONS: usize = 4;
 
+/// How deeply nested a turn's JSON may be for the masking walk to go through it.
+///
+/// A slot's value is a SELF-RECURSIVE shape — `Slot$subSlots` is "the constituent
+/// sub slots of a composite slot", a map of slots — so the document the walk
+/// below descends is as deeply nested as the dialog state a caller supplied, and
+/// the walk is one frame per level of it. The bound is what makes that walk's cost
+/// this service's rather than a request's: it is checked ([`deeper_than`], itself
+/// bounded by the same figure) before anything is walked, and a document past it
+/// is not logged at all. Far beyond the nesting a bot's dialog holds, since a
+/// composite slot's constituents are slots of the one intent.
+const MAX_MASK_DEPTH: usize = 32;
+
 /// Where one turn's log record goes, and the Region of the service that holds it.
 #[derive(Debug, Clone)]
 pub struct LogDestination {
@@ -206,6 +218,11 @@ fn log_stream_name(destination: &LogDestination, key: &SessionKey) -> String {
 /// then the obfuscation rule is applied to THIS copy alone. The `inputMode` is
 /// the one this service interprets a turn in, for the same reason the event
 /// reports it ([`INPUT_MODE_TEXT`]).
+///
+/// A turn whose dialog state is nested deeper than the masking walk goes
+/// ([`MAX_MASK_DEPTH`]) is not written at all: the setting promises the logged
+/// copy carries no obfuscated value, so a document this cannot walk to the bottom
+/// of loses its record rather than being logged part-masked.
 fn record(
     key: &SessionKey,
     model: &BotLocaleModel,
@@ -217,6 +234,10 @@ fn record(
     let mut session_state = struct_json("sessionState", &SessionState::SCHEMA, &turn.session_state)
         .ok()?;
     let mut interpretations = list_json("interpretations", &turn.interpretations).ok()?;
+    if deeper_than(&session_state, MAX_MASK_DEPTH) || deeper_than(&interpretations, MAX_MASK_DEPTH)
+    {
+        return None;
+    }
     let mut transcript = transcript.to_string();
     for slot in obfuscated_slots(model, turn) {
         mask_slot(&mut session_state, &slot, &mut transcript);
@@ -237,6 +258,13 @@ fn record(
         "inputMode": INPUT_MODE_TEXT,
         "interpretations": interpretations,
         "sessionState": session_state,
+        // What the bot SAID on this turn — "a list of messages last sent to the
+        // user" — which is the bot's half of the conversation the record is of:
+        // a log that held only what the user said would not describe the turn.
+        // They are what was sent, the obfuscation rule reaching them nowhere:
+        // the setting obscures a SLOT VALUE, and a message is a sentence the bot
+        // author or a code hook wrote.
+        "messages": list_json("messages", &turn.messages).ok()?,
         // Did the utterance match no intent of the bot — the turn Amazon Lex V2
         // answers with the locale's fallback intent, "the intent used when it
         // can't determine another intent to invoke"?
@@ -286,6 +314,30 @@ fn mask_of(slot: &str) -> String {
     format!("{{{slot}}}")
 }
 
+/// Is `document` nested deeper than `limit` levels?
+///
+/// Answered by looking only `limit` levels down, so this is bounded by the figure
+/// it checks however deep the document itself goes: the level past the bound
+/// answers `true` without being descended into. It is what lets the masking walk
+/// recurse over a document a caller supplied ([`MAX_MASK_DEPTH`]).
+fn deeper_than(document: &Value, limit: usize) -> bool {
+    match document {
+        Value::Object(members) => {
+            limit == 0
+                || members
+                    .values()
+                    .any(|member| deeper_than(member, limit - 1))
+        }
+        Value::Array(elements) => {
+            limit == 0
+                || elements
+                    .iter()
+                    .any(|element| deeper_than(element, limit - 1))
+        }
+        _ => false,
+    }
+}
+
 /// Mask every value `slot` holds anywhere in `document`, and in `transcript` the
 /// words the user said for it.
 ///
@@ -308,6 +360,9 @@ fn mask_slot(document: &mut Value, slot: &str, transcript: &mut String) {
 
 /// Walk `document` for the `slots` maps it carries, mask what each holds for
 /// `slot`, and collect the words the user said for it.
+///
+/// The walk is one frame per level of the document, which [`record`] has already
+/// held to [`MAX_MASK_DEPTH`].
 fn mask_entries(document: &mut Value, slot: &str, mask: &str, said: &mut Vec<String>) {
     match document {
         Value::Object(members) => {
@@ -337,6 +392,9 @@ fn mask_entries(document: &mut Value, slot: &str, mask: &str, said: &mut Vec<Str
 
 /// The words the user said for the value `entry` holds, which are what the
 /// transcript has to be masked of.
+///
+/// Bounded as [`mask_entries`] is: the entry is part of the document [`record`]
+/// held to [`MAX_MASK_DEPTH`].
 fn collect_said(entry: &Value, said: &mut Vec<String>) {
     match entry {
         Value::Object(members) => {
@@ -360,6 +418,9 @@ fn collect_said(entry: &Value, said: &mut Vec<String>) {
 }
 
 /// Replace every value nested under a slot entry with `mask`.
+///
+/// Bounded as [`mask_entries`] is: the entry is part of the document [`record`]
+/// held to [`MAX_MASK_DEPTH`].
 fn mask_value(entry: &mut Value, mask: &str) {
     match entry {
         Value::Object(members) => {
@@ -488,6 +549,38 @@ mod tests {
                 .as_str(),
             Some("{Pickup}"),
             "the values below a composite slot must be masked, got {document}"
+        );
+    }
+
+    #[test]
+    fn a_turn_nested_past_the_bound_is_not_walked() {
+        // A slot's value shape is self-recursive, so a document a caller can nest
+        // without end is what the walk is bounded against: the check answers for
+        // one past the bound without descending it, and [`record`] then writes no
+        // record for that turn at all.
+        let mut deep = json!({"value": {"interpretedValue": "12345"}});
+        for _ in 0..=MAX_MASK_DEPTH {
+            deep = json!({"slots": {"Member": {"subSlots": deep}}});
+        }
+        assert!(
+            deeper_than(&deep, MAX_MASK_DEPTH),
+            "a document nested past the bound must be reported as such, got {deep}"
+        );
+        let dialog = json!({
+            "intent": {
+                "slots": {
+                    "Member": {
+                        "shape": "Composite",
+                        "subSlots": {
+                            "Card": {"value": {"interpretedValue": "12345"}},
+                        },
+                    },
+                },
+            },
+        });
+        assert!(
+            !deeper_than(&dialog, MAX_MASK_DEPTH),
+            "the nesting a dialog of a bot holds is well within the bound, got {dialog}"
         );
     }
 

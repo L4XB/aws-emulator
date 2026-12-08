@@ -116,13 +116,11 @@ pub struct Slot {
     pub sub_slots: Option<std::collections::HashMap<String, Slot>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lexruntimev2#Value")]
-#[derive(Debug, Clone, Default)]
-pub struct Value {
-    pub original_value: Option<String>,
-    pub interpreted_value: String,
-    pub resolved_values: Option<Vec<String>>,
-}
+// `Value` is declared in `super::value_types`, written out rather than expanded
+// from the model: Amazon Lex V2 reports a slot value with NO `interpretedValue`
+// where it determined no single value for the slot, and the macro refuses a
+// `@required` member declared `Option<T>`. See that module for the whole of the
+// difference.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lexruntimev2#SessionState")]
 #[derive(Debug, Clone, Default)]

@@ -1007,14 +1007,26 @@ fn capture_into(slots: &mut HashMap<String, Slot>, slot: &ModelSlot, words: &str
         if values.len() >= MAX_SLOT_VALUES {
             break;
         }
-        if !values
-            .iter()
-            .any(|held| held.interpreted_value == value.interpreted_value)
-        {
+        if !values.iter().any(|held| same_value(held, &value)) {
             values.push(value);
         }
     }
     slots.insert(slot.name.clone(), filled_list(own, values));
+}
+
+/// Are these two readings the SAME value of a slot, so that a multi-valued slot
+/// holds one of them rather than both?
+///
+/// The value Amazon Lex V2 determined is what says so where it determined one;
+/// where it determined none — a reading the words leave ambiguous, which carries
+/// its candidates alone ([`crate::state::built_in_slot_types`]) — the candidates
+/// are what the slot heard, so two readings with the same candidates are the one
+/// value.
+fn same_value(held: &Value, heard: &Value) -> bool {
+    match (&held.interpreted_value, &heard.interpreted_value) {
+        (Some(held), Some(heard)) => held == heard,
+        _ => held.resolved_values == heard.resolved_values,
+    }
 }
 
 /// The most values ONE multi-valued slot of a conversation holds.
@@ -1038,7 +1050,7 @@ pub const MAX_SLOT_VALUES: usize = 100;
 fn as_said(words: &str) -> Value {
     Value {
         original_value: Some(words.to_string()),
-        interpreted_value: words.to_string(),
+        interpreted_value: Some(words.to_string()),
         resolved_values: None,
     }
 }
@@ -1411,7 +1423,7 @@ fn with_slot_values(text: &str, slots: &HashMap<String, Slot>) -> String {
         let name = rest[open + 1..close].trim();
         match value_of(slots, name)
             .and_then(|slot| slot.value.as_ref())
-            .map(|value| value.interpreted_value.as_str())
+            .and_then(|value| value.interpreted_value.as_deref())
         {
             // The value the conversation holds for the slot the author
             // referenced.
@@ -1697,7 +1709,7 @@ mod tests {
                 "RoomKind".to_string(),
                 filled(Value {
                     original_value: Some("a suite".to_string()),
-                    interpreted_value: "suite".to_string(),
+                    interpreted_value: Some("suite".to_string()),
                     resolved_values: Some(vec!["suite".to_string()]),
                 }),
             ),

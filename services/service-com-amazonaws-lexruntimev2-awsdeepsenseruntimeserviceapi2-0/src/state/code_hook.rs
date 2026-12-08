@@ -424,6 +424,12 @@ pub async fn run_code_hooks<Eng: Send + Sync + 'static>(
         turn,
     )
     .await?;
+    // The ask this turn counted for the question it ended on asking, where a
+    // function answered with words of its own: the bot's own prompt was not what
+    // the user heard, so it was not used ([`restore_unspoken_ask`]).
+    if pass.spoke {
+        restore_unspoken_ask(store, key, turn.elicitation.as_ref());
+    }
     // What the bot authored for the OUTCOME the turn's own passes reached, which
     // is known only once every pass that could decide it has run — including the
     // passes that ran nothing, since a fulfilment hook the bot turned off is a
@@ -436,6 +442,42 @@ pub async fn run_code_hooks<Eng: Send + Sync + 'static>(
         &pass,
         turn,
     ))
+}
+
+/// Give back the ask this turn counted for the question it ended on asking.
+///
+/// `PromptSpecification$maxRetries` is "the maximum number of times the bot tries
+/// to elicit a response from the user using this prompt": the budget bounds the
+/// asks the BOT makes with that prompt, and the conversation's own count of them
+/// ([`super::nlu::SlotElicitation`]) is what applies it. A turn whose code hook
+/// answered with MESSAGES of its own sent those messages instead — "the messages
+/// are ordered based on the order that you returned the messages from your Lambda
+/// function" (`RecognizeTextResponse$messages`) — so the prompt was not sent on
+/// it, nothing of its budget was spent, and the question the function is
+/// conducting cannot run out of asks while it conducts it.
+///
+/// `asked` is the question THIS turn asked, so only the ask it counted is given
+/// back: a turn that asked nothing spends nothing to return, and a count the
+/// conversation holds for another question of the dialog is left where it is.
+fn restore_unspoken_ask(
+    store: &::engine::ServiceState<RuntimeState>,
+    key: &SessionKey,
+    asked: Option<&super::nlu::SlotElicitation>,
+) {
+    let Some(asked) = asked else {
+        return;
+    };
+    let mut store = store.lock();
+    let Some(session) = store.sessions.get_mut(key) else {
+        return;
+    };
+    if let Some(elicitation) = session
+        .elicitation
+        .as_mut()
+        .filter(|held| held.intent == asked.intent && held.slot == asked.slot)
+    {
+        elicitation.asks = elicitation.asks.saturating_sub(1);
+    }
 }
 
 /// The code-hook PASSES themselves: the dialog pass the step the turn reached

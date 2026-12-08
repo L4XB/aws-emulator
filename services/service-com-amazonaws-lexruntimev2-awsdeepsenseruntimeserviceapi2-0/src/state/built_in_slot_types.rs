@@ -11,12 +11,15 @@
 //! Two kinds of built-in type, which is the whole of the rule here:
 //!
 //! * a type whose values have a NORMALIZED form — a time, a number — converts
-//!   what was said into that form, which is what `Value$interpretedValue` ("the
-//!   value that Amazon Lex V2 determines for the slot") then carries, with the
-//!   candidate readings in `resolvedValues` ("a list of values that Amazon Lex V2
-//!   determines are possible resolutions for the user input. The first value
-//!   matches the interpretedValue"). Words that are no value of that type are no
-//!   value at all, so the slot stays unfilled and the dialog goes on asking;
+//!   what was said into that form, and the candidate readings of what was said
+//!   are `resolvedValues`, "a list of values that Amazon Lex V2 determines are
+//!   possible resolutions for the user input". `Value$interpretedValue` is "the
+//!   value that Amazon Lex V2 DETERMINES for the slot", so it carries the one
+//!   reading where the words name one and nothing at all where they name several:
+//!   there is then no value it settled on, only the candidates it answers with
+//!   (recorded behaviour; the member is modelled `@required`, and Amazon Lex V2
+//!   leaves it out). Words that are no value of that type are no value at all, so
+//!   the slot stays unfilled and the dialog goes on asking;
 //! * a type whose values ARE the words — a name, a city, free-form input — leaves
 //!   them standing, which is [`interpret`] answering `None` for it: there is
 //!   nothing to convert, so the words the user said are the value.
@@ -45,12 +48,14 @@ const AMAZON_NUMBER: &str = "AMAZON.Number";
 const MAX_SAID_CHARS: usize = 64;
 
 /// What a built-in slot type made of what was said: the value Amazon Lex V2
-/// determined, and the readings it was determined from.
+/// determined, where it determined one, and the readings it was determined from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Interpretation {
-    /// `Value$interpretedValue`, which is `resolved`'s first entry.
-    pub interpreted: String,
-    /// `Value$resolvedValues`, interpreted value first.
+    /// `Value$interpretedValue`, which is `resolved`'s only entry — `None` where
+    /// the words name SEVERAL readings, since Amazon Lex V2 has then determined
+    /// no one value for the slot.
+    pub interpreted: Option<String>,
+    /// `Value$resolvedValues`: every reading the words can name.
     pub resolved: Vec<String>,
 }
 
@@ -60,19 +65,24 @@ impl Interpretation {
     fn single(value: impl Into<String>) -> Self {
         let value = value.into();
         Self {
-            interpreted: value.clone(),
+            interpreted: Some(value.clone()),
             resolved: vec![value],
         }
     }
 
-    /// Several readings, the first of which is the interpreted value — the order
-    /// the member states ("the first value matches the interpretedValue").
+    /// SEVERAL readings, which is a value Amazon Lex V2 has determined none of:
+    /// the candidates are what it answers for the slot, and there is no one value
+    /// it settled on to report beside them. One reading is the single value it
+    /// did determine ([`Self::single`]).
     fn ranked(values: Vec<String>) -> Option<Self> {
-        let interpreted = values.first()?.clone();
-        Some(Self {
-            interpreted,
-            resolved: values,
-        })
+        match values.as_slice() {
+            [] => None,
+            [only] => Some(Self::single(only.clone())),
+            _ => Some(Self {
+                interpreted: None,
+                resolved: values,
+            }),
+        }
     }
 }
 
@@ -133,6 +143,12 @@ const CLOCK_FACE: &str = "%I:%M %p";
 /// one time.
 const MERIDIEMS: [&str; 2] = ["am", "pm"];
 
+/// The ways a clock reading names an hour ON THE CLOCK FACE, in the spellings a
+/// user writes: "ten o'clock" is the hour exactly, said as a word rather than as
+/// digits, and says nothing about which half of the day it is in — so such a
+/// reading is one of the ambiguous ones.
+const OCLOCK: [&str; 3] = ["o'clock", "o clock", "oclock"];
+
 /// The words that name one time of day on their own, with the time each names.
 ///
 /// `AMAZON.Time` "converts words that represent times into time values": midday
@@ -167,10 +183,17 @@ const RANGE_FILLERS: [&str; 7] = ["in", "at", "on", "for", "during", "the", "thi
 ///
 /// A reading that names a RANGE of the day is the code for that range
 /// ([`time_range`]). One that names its half of the day — a meridiem, or one of
-/// [`NAMED_TIMES`] — is the one time it names. A clock reading that does not is
-/// ambiguous wherever the clock face allows two times, and then both are
-/// reported: the morning one first, as the type's own example lists them, so the
-/// interpreted value is the earlier of the two.
+/// [`NAMED_TIMES`] — is the one time it names, and so the value determined for
+/// the slot. A clock reading that does not is ambiguous wherever the clock face
+/// allows two times, and then both are the resolutions it answers with — the
+/// morning one first, as the type's own example lists them — with no one value
+/// determined.
+///
+/// The reading itself is read as a user says a time: the hour and the minutes in
+/// digits or as the English words for them, with the `o'clock` that names an hour
+/// on the clock face taken off it ([`clock_reading`]) — "converts words that
+/// represent times into time values" is a conversion of the WORDS, so "ten
+/// o'clock" and "10" name the one hour.
 fn time(said: &str) -> Option<Interpretation> {
     let said = said.to_lowercase();
     let said = said.trim();
@@ -182,26 +205,24 @@ fn time(said: &str) -> Option<Interpretation> {
             return Some(Interpretation::single(named));
         }
     }
-    if let Some((clock, meridiem)) = meridiem_of(said) {
+    // The half of the day the answer names, where it names one; what is left of
+    // it is the clock reading.
+    let (said, meridiem) = match meridiem_of(said) {
+        Some((clock, meridiem)) => (clock, Some(meridiem)),
+        None => (said, None),
+    };
+    let (hour, minute) = clock_reading(said)?;
+    if minute > 59 {
+        return None;
+    }
+    if let Some(meridiem) = meridiem {
         // The hour alone names the hour exactly ("10 AM" is ten o'clock), so the
         // reading is completed to the layout a clock face is read in.
-        let clock = if clock.contains(':') {
-            clock.to_string()
-        } else {
-            format!("{clock}:00")
-        };
-        let at = NaiveTime::parse_from_str(&format!("{clock} {meridiem}"), CLOCK_FACE).ok()?;
+        let at = NaiveTime::parse_from_str(&format!("{hour}:{minute:02} {meridiem}"), CLOCK_FACE)
+            .ok()?;
         return Some(Interpretation::single(at.format(TIME_OF_DAY).to_string()));
     }
-    // A clock reading with no meridiem: `h:mm`, or an hour on its own.
-    let (hour, minute) = match said.split_once(':') {
-        Some((hour, minute)) => (
-            hour.trim().parse::<u32>().ok()?,
-            minute.trim().parse::<u32>().ok()?,
-        ),
-        None => (said.parse::<u32>().ok()?, 0),
-    };
-    if hour > 23 || minute > 59 {
+    if hour > 23 {
         return None;
     }
     let readings = if hour == 0 || hour > 12 {
@@ -212,6 +233,45 @@ fn time(said: &str) -> Option<Interpretation> {
         vec![reading(hour % 12, minute), reading(hour % 12 + 12, minute)]
     };
     Interpretation::ranked(readings)
+}
+
+/// The hour and the minutes `said` names, or `None` when it names no clock
+/// reading at all.
+///
+/// A reading is `h:mm` or an hour on its own, each part written as digits or as
+/// the English words for that number ([`clock_number`]), and the hour may be
+/// followed by the `o'clock` that names an hour on the clock face.
+fn clock_reading(said: &str) -> Option<(u32, u32)> {
+    let said = without_oclock(said);
+    match said.split_once(':') {
+        Some((hour, minute)) => Some((clock_number(hour)?, clock_number(minute)?)),
+        None => Some((clock_number(said)?, 0)),
+    }
+}
+
+/// `said` with the word naming an hour on the clock face taken off it, or `said`
+/// itself where it carries none.
+fn without_oclock(said: &str) -> &str {
+    for spelling in OCLOCK {
+        if let Some(clock) = said.strip_suffix(spelling).map(str::trim) {
+            if !clock.is_empty() {
+                return clock;
+            }
+        }
+    }
+    said.trim()
+}
+
+/// One part of a clock reading as the number it names: the digits a user wrote,
+/// or the English words for that number ([`worded`]) — the same reading
+/// `AMAZON.Number` makes of a number said in words, since a time said in words
+/// names its hour the same way.
+fn clock_number(part: &str) -> Option<u32> {
+    let part = part.trim();
+    if let Ok(digits) = part.parse::<u32>() {
+        return Some(digits);
+    }
+    worded(part)
 }
 
 /// The code [`TIME_RANGES`] gives the range `said` names, or `None` when it names
@@ -360,7 +420,7 @@ mod tests {
     #[test]
     fn a_time_reads_as_the_times_the_words_can_name() {
         // (case, what was said, the resolutions due, interpreted value first)
-        let rows: [(&str, &str, &[&str]); 19] = [
+        let rows: [(&str, &str, &[&str]); 25] = [
             ("an afternoon time with its meridiem", "3:30 pm", &["15:30"]),
             ("an hour with its meridiem", "10 AM", &["10:00"]),
             ("a meridiem written without a space", "7:45pm", &["19:45"]),
@@ -380,6 +440,31 @@ mod tests {
             // this type at all.
             ("words that name no time", "gravel", &[]),
             ("an hour the clock face reads two ways", "7", &["07:00", "19:00"]),
+            // A reading said in WORDS: the hour named by its own word, and the
+            // `o'clock` that names an hour on the clock face. Neither says which
+            // half of the day it is, so both readings stand.
+            (
+                "an hour with the word for the clock face",
+                "10 o'clock",
+                &["10:00", "22:00"],
+            ),
+            (
+                "an hour named by its word with the clock face",
+                "ten o'clock",
+                &["10:00", "22:00"],
+            ),
+            (
+                "the clock face written without the apostrophe",
+                "8 oclock",
+                &["08:00", "20:00"],
+            ),
+            ("an hour named by its word alone", "eleven", &["11:00", "23:00"]),
+            (
+                "an hour named by its word with its meridiem",
+                "ten o'clock pm",
+                &["22:00"],
+            ),
+            ("the word for the clock face on its own", "o'clock", &[]),
             (
                 "a clock reading the face reads two ways",
                 "7:30",
@@ -391,26 +476,30 @@ mod tests {
         ];
         for (case, said, due) in rows {
             let got = interpret(AMAZON_TIME, said);
-            match due.first() {
-                None => assert!(
+            if due.is_empty() {
+                assert!(
                     got.is_none(),
                     "case {case:?}: {said:?} is no time, so it must resolve to nothing, got {got:?}"
-                ),
-                Some(interpreted) => {
-                    let got = got.unwrap_or_else(|| {
-                        panic!("case {case:?}: {said:?} must read as {due:?}, got nothing")
-                    });
-                    let resolved: Vec<&str> =
-                        got.resolved.iter().map(String::as_str).collect();
-                    assert_eq!(
-                        (got.interpreted.as_str(), resolved.as_slice()),
-                        (*interpreted, due),
-                        "case {case:?}: expected {due:?} with the first as the interpreted \
-                         value, got {:?} / {resolved:?}",
-                        got.interpreted
-                    );
-                }
+                );
+                continue;
             }
+            let got = got.unwrap_or_else(|| {
+                panic!("case {case:?}: {said:?} must read as {due:?}, got nothing")
+            });
+            let resolved: Vec<&str> = got.resolved.iter().map(String::as_str).collect();
+            // The value Amazon Lex V2 determined is the ONE reading where the
+            // words name one, and nothing where they name several.
+            let interpreted = match due {
+                [only] => Some(*only),
+                _ => None,
+            };
+            assert_eq!(
+                (got.interpreted.as_deref(), resolved.as_slice()),
+                (interpreted, due),
+                "case {case:?}: expected the resolutions {due:?} with {interpreted:?} as the \
+                 determined value, got {:?} / {resolved:?}",
+                got.interpreted
+            );
         }
     }
 

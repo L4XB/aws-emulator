@@ -742,16 +742,17 @@ fn folded(text: &str) -> String {
 ///
 /// For a type Amazon Lex SUPPLIES the bot holds no vocabulary at all, and the
 /// meaning is that type's own ([`super::built_in_slot_types`]): a type that
-/// normalizes its values reports the normalized reading as the interpreted value
-/// with the candidate readings beside it, and words it cannot read are no value
-/// of it, so the slot stays unfilled. A type whose values are the words
-/// themselves, and a slot that names no type at all, leave the answer as the user
-/// gave it.
+/// normalizes its values reports the reading it determined as the interpreted
+/// value with the candidate readings beside it — and, where the words name
+/// several readings and it determined none of them, those candidates alone — and
+/// words it cannot read are no value of it, so the slot stays unfilled. A type
+/// whose values are the words themselves, and a slot that names no type at all,
+/// leave the answer as the user gave it.
 ///
-/// Whatever decided it, `resolvedValues` is never empty for a value this returns
-/// and its first entry is the interpreted one: "a list of values that Amazon Lex
-/// V2 determines are possible resolutions for the user input. The first value
-/// matches the interpretedValue" (`Value$resolvedValues`).
+/// Whatever decided it, `resolvedValues` is never empty for a value this returns:
+/// "a list of values that Amazon Lex V2 determines are possible resolutions for
+/// the user input" (`Value$resolvedValues`), and the interpreted value is one of
+/// them wherever there is one at all.
 pub fn resolve_slot_value(slot: &ModelSlot, said: &str) -> Option<Value> {
     let said = said.trim();
     if said.is_empty() {
@@ -788,13 +789,13 @@ pub fn resolve_slot_value(slot: &ModelSlot, said: &str) -> Option<Value> {
         };
         return Some(Value {
             original_value: Some(original),
-            interpreted_value: canonical.to_string(),
+            interpreted_value: Some(canonical.to_string()),
             resolved_values: Some(vec![canonical.to_string()]),
         });
     }
     Some(Value {
         original_value: Some(said.to_string()),
-        interpreted_value: said.to_string(),
+        interpreted_value: Some(said.to_string()),
         resolved_values: Some(resolutions(said, canonical)),
     })
 }

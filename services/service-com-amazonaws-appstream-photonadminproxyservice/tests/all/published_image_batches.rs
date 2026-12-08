@@ -14,8 +14,9 @@
 //!   batches published, so the catalog a client reads carries MORE THAN ONE release batch
 //!   and a read addressing an image of ANY of them — by `Names`, by `Arns` or by naming
 //!   none at all — is answered with that image rather than refused;
-//! * every batch publishes the same families, so a client that wants one platform can
-//!   address it under every batch the catalog carries;
+//! * every publication carries the images of the families that publish on its day — which
+//!   is not one family set repeated under every date — so a client reading a publication
+//!   finds exactly the families AWS released in it;
 //! * an image reports the batch it belongs to consistently: a batch is cut on the day its
 //!   images' names carry and its images are built and published afterwards, so every
 //!   instant an image states falls after that day, the recipe revision it was built from
@@ -145,8 +146,10 @@ async fn every_published_release_batch_is_addressable_by_name_and_by_arn() {
         );
     }
 
-    // Every batch publishes the same set of families, so a client that has picked a
-    // platform and an instance family can address it under every batch.
+    // A publication carries the images of the families that publish on its day, which is
+    // not the same set for every publication: AWS refreshes each family on its own days and
+    // ships a family's accelerated image from the publication it first supported that
+    // accelerator in, so the catalog is not one family set published under every date.
     let families_of = |images: &Vec<Value>| -> BTreeSet<String> {
         images
             .iter()
@@ -159,18 +162,21 @@ async fn every_published_release_batch_is_addressable_by_name_and_by_arn() {
             })
             .collect()
     };
-    let (first_batch, first_images) = batches
-        .iter()
-        .next()
-        .expect("the catalog publishes at least one batch");
-    let expected = families_of(first_images);
+    let published: BTreeSet<BTreeSet<String>> = batches.values().map(families_of).collect();
+    assert!(
+        published.len() > 1,
+        "case \"the published catalog\": a publication carries the families that publish on \
+         its day, so two publications carry different ones, got {published:?}"
+    );
     for (batch, images) in &batches {
-        let case = format!("the families of batch {batch:?}");
+        let case = format!("the families of publication {batch:?}");
         let reported = families_of(images);
-        assert_eq!(
-            reported, expected,
-            "case {case:?}: every batch publishes the families of {first_batch:?}, \
-             got {reported:?}"
+        let names: BTreeSet<String> = images.iter().map(name_of).collect();
+        assert!(
+            !reported.is_empty() && names.len() == images.len(),
+            "case {case:?}: a publication publishes each of its images once, got \
+             {reported:?} of {} images",
+            images.len()
         );
     }
 }
@@ -271,16 +277,15 @@ async fn a_published_image_is_reported_with_the_whole_projection_a_client_reads(
             );
 
             // The members a published base image reports with one value each: AWS owns the
-            // licence and the software, nothing is shared with another account, the agent
-            // is the one of the image's own batch, and the applications are the image's
-            // own rather than a catalog resolved at session start.
+            // licence and the software, nothing is shared with another account, and the
+            // applications are the image's own rather than a catalog resolved at session
+            // start.
             let rows: Vec<(&str, Value)> = vec![
                 ("Byol", json!(false)),
                 ("ManagedSoftwareIncluded", json!(false)),
                 ("DynamicApplicationCatalogEnabled", json!(false)),
                 ("DynamicAppProvidersEnabled", json!("DISABLED")),
                 ("ImageSharedWithOthers", json!("FALSE")),
-                ("LatestAppstreamAgentVersion", json!("FALSE")),
                 ("Applications", json!([])),
                 ("ImageErrors", json!([])),
                 (
@@ -300,6 +305,19 @@ async fn a_published_image_is_reported_with_the_whole_projection_a_client_reads(
                     "case {case:?}: expected {member} {expected}, got {image}"
                 );
             }
+
+            // The two agent members of one record agree: an image whose agent version is
+            // the newest agent is on the latest agent version, and an image that states no
+            // agent version is not.
+            let expected_latest = match image["AppstreamAgentVersion"].as_str() {
+                Some("LATEST") => json!("TRUE"),
+                _ => json!("FALSE"),
+            };
+            assert_eq!(
+                image["LatestAppstreamAgentVersion"], expected_latest,
+                "case {case:?}: expected LatestAppstreamAgentVersion {expected_latest}, \
+                 got {image}"
+            );
         }
     }
 }

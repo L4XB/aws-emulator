@@ -20,9 +20,10 @@
 //!   empty on a base image, in every form of the read;
 //! * the recipe an image reports is the published build it came out of: an ARN of the
 //!   image-build service that owns the recipe, under the account AWS builds in, naming one
-//!   recipe per operating system and accelerator and the revision of it the image's batch
-//!   was built from — so two batches of one combination name the SAME recipe at
-//!   consecutive revisions, and no image's recipe is named after the image;
+//!   recipe per operating system and accelerator and the revision of it the publication
+//!   that released the image was built from — so two publications of one combination name
+//!   the SAME recipe, at the revision each of them carries, and no image's recipe is named
+//!   after the image;
 //! * an accelerated image reports the NVIDIA GRID driver its batch installed, and an image
 //!   with no such driver reports no software metadata at all;
 //! * AWS publishes an accelerated base image per graphics accelerator for every operating
@@ -53,9 +54,21 @@ const GENERAL_LAUNCH_CLAUSE: &str = "image for launching image builder instances
 /// base-image names carry after `Graphics-`).
 const ACCELERATORS: &[&str] = &["G4dn", "G5", "G6", "G7", "NV"];
 
-/// Release batches the catalog publishes, `MM-DD-YYYY` as a published name carries the date
-/// (`PUBLISHED_RELEASE_BATCHES` in `src/state/images.rs`).
-const BATCH_DATES: &[&str] = &["11-10-2025", "02-18-2026", "04-16-2026"];
+/// The `InstanceFamily` token an accelerated image reports as its own: the family of the
+/// hardware it was built for, per accelerator token (`GRAPHICS_ACCELERATORS` in
+/// `src/state/images.rs`).
+const ACCELERATED_FAMILY_TOKENS: &[(&str, &str)] = &[
+    ("G4dn", "GRAPHICS_G4"),
+    ("G5", "GRAPHICS_G5"),
+    ("G6", "GRAPHICS_G6"),
+    ("G7", "GRAPHICS_G7"),
+    ("NV", "GRAPHICS_NV"),
+];
+
+/// One accelerated image the catalog must publish whatever the read reports, so this suite
+/// still fails if a family's accelerated line disappears: the Rocky Linux 8 `G6` image of
+/// the publication that line was first shipped in.
+const A_PUBLISHED_ACCELERATED_IMAGE: &str = "AppStream-Graphics-G6-RockyLinux8-07-28-2025";
 
 /// The release date a published image's name ends in, `(year, month, day)`.
 type BatchDate = (String, String, String);
@@ -141,7 +154,7 @@ async fn a_published_image_states_the_description_aws_words_for_it() {
             "AppStream amazon linux 2 image for launching image builder instances",
         ),
         (
-            "AppStream-Graphics-G6-WinServer2022-08-31-2026",
+            "AppStream-Graphics-G6-WinServer2022-04-16-2026",
             "AppStream Windows Server 2022 image for launching Graphics G6 image builder \
              instances",
         ),
@@ -269,14 +282,14 @@ async fn an_image_reports_the_recipe_revision_it_was_built_from() {
                 10,
             ),
             (
-                "AppStream-Graphics-G5-AmazonLinux2-09-22-2026",
-                "AppStreamAmazonLinux2GraphicsG5Recipe",
+                "AppStream-Graphics-NV-AmazonLinux2-09-22-2026",
+                "AppStreamAmazonLinux2GraphicsNVRecipe",
                 13,
             ),
             (
-                "AppStream-WinServer2025-06-17-2024",
+                "AppStream-WinServer2025-12-18-2025",
                 "AppStreamWinServer2025NonGraphicsRecipe",
-                5,
+                10,
             ),
         ];
 
@@ -297,14 +310,17 @@ async fn an_image_reports_the_recipe_revision_it_was_built_from() {
 }
 
 #[tokio::test]
-async fn one_recipe_serves_every_batch_of_a_combination_at_consecutive_revisions() {
+async fn one_recipe_serves_every_publication_of_a_combination_at_published_revisions() {
     let region = "us-west-2";
     let emulator = Emulator::in_region(region);
     let prefix = format!("arn:aws:{RECIPE_SERVICE}:{region}:{RECIPE_PUBLISHER_ACCOUNT}:recipe/");
 
     // Rows: every published image, grouped by the operating system and the accelerator its
     // recipe is named for. The recipe is the build the images of that combination come out
-    // of, so one name serves every batch and the revision advances by one per batch.
+    // of, so one name serves every publication of the combination, and the revision each
+    // publication was built from is the one that publication carries: a revision serves
+    // every publication until the next one is cut, so a later publication of one line
+    // reports the same revision or a higher one and never an earlier one.
     let mut lines: BTreeMap<String, RecipeLine> = BTreeMap::new();
     for (name, image) in by_name(&emulator).await {
         let arn = image["appStreamRecipeArn"]
@@ -350,12 +366,17 @@ async fn one_recipe_serves_every_batch_of_a_combination_at_consecutive_revisions
         // release order.
         let revisions: Vec<u32> = batches.values().map(|(_, revision)| *revision).collect();
         for pair in revisions.windows(2) {
-            assert_eq!(
-                pair[1],
-                pair[0] + 1,
-                "case {combination:?}: a recipe is revised once per batch, got {revisions:?}"
+            assert!(
+                pair[1] >= pair[0],
+                "case {combination:?}: a publication is built from the revision current when \
+                 it was cut, so the revisions do not go backwards, got {revisions:?}"
             );
         }
+        assert!(
+            revisions.last() > revisions.first() || revisions.len() == 1,
+            "case {combination:?}: a line published more than once is revised between its \
+             publications, got {revisions:?}"
+        );
     }
 }
 
@@ -408,18 +429,57 @@ async fn an_accelerated_image_states_the_gpu_driver_its_batch_installed() {
 async fn every_accelerated_operating_system_publishes_an_image_per_accelerator() {
     let region = "us-west-2";
     let emulator = Emulator::in_region(region);
+    let catalog = by_name(&emulator).await;
 
-    // Rows: every accelerator, under every batch below, for the operating system whose
-    // accelerated images the catalog must publish. Each is a read AWS answers with the
-    // image, by name and by the ARN the catalog reports — not with a refusal.
-    for accelerator in ACCELERATORS {
-        for date in BATCH_DATES {
-            let name = format!("AppStream-Graphics-{accelerator}-RockyLinux8-{date}");
+    // Rows: every accelerated image the catalog publishes, grouped by the accelerator its
+    // name carries. AWS publishes an accelerated image per accelerator it supports, on the
+    // days the family it belongs to publishes that accelerator on, so every accelerator has
+    // published images — and one per operating system that publishes it is a read AWS
+    // answers with the image, by name and by the ARN the catalog reports, not with a
+    // refusal.
+    let mut per_accelerator: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (name, image) in &catalog {
+        let Some(accelerator) = accelerator_of(name) else {
+            continue;
+        };
+        let platform = image["Platform"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {name:?}: an image states its Platform, got {image}"))
+            .to_string();
+        per_accelerator
+            .entry(accelerator)
+            .or_default()
+            .entry(platform)
+            .or_insert_with(|| name.clone());
+    }
+    let accelerators_published: BTreeSet<String> = per_accelerator.keys().cloned().collect();
+    let expected: BTreeSet<String> = ACCELERATORS.iter().map(|a| (*a).to_string()).collect();
+    assert_eq!(
+        accelerators_published, expected,
+        "case \"the published catalog\": expected an accelerated image per accelerator \
+         {expected:?}, got {accelerators_published:?}"
+    );
+    assert!(
+        catalog.contains_key(A_PUBLISHED_ACCELERATED_IMAGE),
+        "case {A_PUBLISHED_ACCELERATED_IMAGE:?}: the catalog must publish this accelerated \
+         image, got {:?}",
+        catalog.keys().collect::<Vec<_>>()
+    );
+
+    for (accelerator, per_platform) in &per_accelerator {
+        let expected_family = ACCELERATED_FAMILY_TOKENS
+            .iter()
+            .find(|(token, _)| token == accelerator)
+            .map(|(_, family)| *family)
+            .unwrap_or_else(|| {
+                panic!("case {accelerator:?}: this suite states the family of every accelerator")
+            });
+        for (platform, name) in per_platform {
             let case = format!("{name} by name");
-            let image = published(&emulator, &case, &name).await;
+            let image = published(&emulator, &case, name).await;
 
             let rows: Vec<(&str, Value)> = vec![
-                ("Platform", json!("ROCKY_LINUX8")),
+                ("Platform", json!(platform)),
                 ("Visibility", json!("PUBLIC")),
                 ("State", json!("AVAILABLE")),
                 ("ImageBuilderSupported", json!(true)),
@@ -438,9 +498,16 @@ async fn every_accelerated_operating_system_publishes_an_image_per_accelerator()
                 "case {case:?}: an accelerated image states the families it runs on, \
                  got {image}"
             );
+            // The family an accelerated image reports as its own is the family of its
+            // accelerator's hardware, which this suite states per accelerator token.
+            assert_eq!(
+                image["InstanceFamily"].as_str(),
+                Some(expected_family),
+                "case {case:?}: expected InstanceFamily {expected_family:?}, got {image}"
+            );
 
             let case = format!("{name} by ARN");
-            let arn = published_image_arn(region, &name);
+            let arn = published_image_arn(region, name);
             let (images, _) = describe(&emulator, &case, json!({ "Arns": [arn.clone()] })).await;
             assert_eq!(
                 images.first().and_then(|image| image["Arn"].as_str()),

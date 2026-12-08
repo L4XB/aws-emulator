@@ -25,9 +25,11 @@
 //! * an accelerated image states the NVIDIA GRID driver release its batch was built with,
 //!   every accelerated image of one batch states the same one, and an image with no such
 //!   driver states no software metadata at all;
-//! * the catalog publishes the Windows Server 2016 families — the general-purpose image and
-//!   one per graphics accelerator — so a read addressing one of them by name or by ARN is
-//!   ANSWERED with that image rather than refused.
+//! * the catalog publishes the Windows Server 2016 family — its general-purpose image and
+//!   the accelerated images of the accelerators AWS publishes for it, on the days THAT
+//!   family publishes them on — so a read addressing one of them by name or by ARN is
+//!   ANSWERED with that image rather than refused, and the family carries no name AWS does
+//!   not publish for it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,10 +57,18 @@ const ACCELERATORS: &[(&str, &str)] = &[
 const WINDOWS_SERVER_2016_TOKEN: &str = "WinServer2016";
 const WINDOWS_SERVER_2016_PLATFORM: &str = "WINDOWS_SERVER_2016";
 
-/// Release batches the catalog publishes, `MM-DD-YYYY` as a published name carries the
-/// date (`PUBLISHED_RELEASE_BATCHES` in `src/state/images.rs`): the oldest of the snapshot,
-/// one in between, and the newest — so a row that walks them spans the whole list.
-const BATCH_DATES: &[&str] = &["06-17-2024", "02-11-2025", "04-16-2026", "09-22-2026"];
+/// The days AWS publishes the Windows Server 2016 family's images on, and the accelerators
+/// it publishes an accelerated image of (`WINDOWS_RELEASES` and the family's
+/// `accelerated_releases` in `src/state/images.rs`) — this family's own publications, which
+/// are not the days the Linux families publish on.
+const WINDOWS_SERVER_2016_RELEASES: &[&str] = &[
+    "02-11-2025",
+    "05-30-2025",
+    "11-10-2025",
+    "04-16-2026",
+    "08-03-2026",
+];
+const WINDOWS_SERVER_2016_ACCELERATORS: &[&str] = &["G4dn", "G5"];
 
 /// The GRID driver release the catalog publishes for its two newest batches
 /// (`PUBLISHED_RELEASE_BATCHES` in `src/state/images.rs`, which carries the driver release
@@ -218,52 +228,53 @@ async fn an_accelerated_image_states_the_driver_release_its_batch_was_built_with
         .map(|image| (name_of(&image), image))
         .collect();
 
-    // Rows: the batches that publish a GRID driver release, and one that publishes none.
-    // The driver is published per batch, so every accelerated image of a batch states the
-    // same release whatever its operating system and accelerator, and a general-purpose
-    // image of the same batch states no software metadata at all.
+    // Rows: every image of every publication that publishes a GRID driver release, and
+    // every image of one that publishes none. The driver is published per publication, so
+    // every ACCELERATED image released in one states that same release whatever its
+    // operating system and accelerator, and a general-purpose image of the same publication
+    // states no software metadata at all.
     let driver_of = |image: &Value| -> Option<String> {
         image
             .get("ImageSoftwareMetadata")
             .and_then(|metadata| metadata["nvidiaGridDriverVersion"].as_str())
             .map(str::to_string)
     };
-    for date in BATCHES_WITH_THE_NEWEST_DRIVER {
-        for os in ["RHEL8", "RockyLinux8", "WinServer2016"] {
-            for (accelerator, _) in ACCELERATORS {
-                let name = format!("AppStream-Graphics-{accelerator}-{os}-{date}");
-                let image = by_name
-                    .get(&name)
-                    .unwrap_or_else(|| panic!("case {name:?}: the catalog must publish it"));
+    let mut accelerated_of_the_newest = 0_usize;
+    let mut general_of_the_newest = 0_usize;
+    for (name, image) in &by_name {
+        let date = name.rsplitn(4, '-').take(3).collect::<Vec<&str>>();
+        let date = format!("{}-{}-{}", date[2], date[1], date[0]);
+        let accelerated = accelerator_of(name).is_some();
+        if BATCHES_WITH_THE_NEWEST_DRIVER.contains(&date.as_str()) {
+            if accelerated {
+                accelerated_of_the_newest += 1;
                 assert_eq!(
                     driver_of(image).as_deref(),
                     Some(NEWEST_GRID_DRIVER),
-                    "case {name:?}: expected the batch's driver {NEWEST_GRID_DRIVER:?}, \
+                    "case {name:?}: expected the publication's driver {NEWEST_GRID_DRIVER:?}, \
                      got {image}"
                 );
+            } else {
+                general_of_the_newest += 1;
+                assert!(
+                    driver_of(image).is_none(),
+                    "case {name:?}: an image with no NVIDIA GRID driver installed states no \
+                     software metadata, got {image}"
+                );
             }
-            let name = format!("AppStream-{os}-{date}");
-            let image = by_name
-                .get(&name)
-                .unwrap_or_else(|| panic!("case {name:?}: the catalog must publish it"));
+        } else if date == BATCH_WITHOUT_A_DRIVER {
             assert!(
                 driver_of(image).is_none(),
-                "case {name:?}: an image with no GRID driver installed states no software \
-                 metadata, got {image}"
+                "case {name:?}: a publication that publishes no driver release states none \
+                 on its images, got {image}"
             );
         }
     }
-    for (accelerator, _) in ACCELERATORS {
-        let name = format!("AppStream-Graphics-{accelerator}-RHEL8-{BATCH_WITHOUT_A_DRIVER}");
-        let image = by_name
-            .get(&name)
-            .unwrap_or_else(|| panic!("case {name:?}: the catalog must publish it"));
-        assert!(
-            driver_of(image).is_none(),
-            "case {name:?}: a batch that publishes no driver release states none on its \
-             images, got {image}"
-        );
-    }
+    assert!(
+        accelerated_of_the_newest > 1 && general_of_the_newest > 0,
+        "case \"the newest publications\": expected accelerated and general-purpose images \
+         of them, got {accelerated_of_the_newest} and {general_of_the_newest}"
+    );
 
     // Every image of the catalog that states a driver states one of the modelled form:
     // `@length 1..32` and `@pattern ^[0-9]+(\.[0-9]+){1,2}$`
@@ -292,20 +303,31 @@ async fn the_catalog_publishes_the_windows_server_2016_families() {
     let region = "us-west-2";
     let emulator = Emulator::in_region(region);
 
-    // Rows: the general-purpose Windows Server 2016 image and one per graphics
-    // accelerator, under every batch below. Each is a read AWS answers with the image —
-    // by name and by the ARN the catalog reports — and not with a refusal.
-    for date in BATCH_DATES {
+    // Rows: every image AWS publishes of this family — its general-purpose image and the
+    // accelerated images of the accelerators it publishes, each on the days THIS family
+    // publishes them on, which are not the days the Linux families publish on. Each is a
+    // read AWS answers with the image — by name and by the ARN the catalog reports — and
+    // not with a refusal.
+    for date in WINDOWS_SERVER_2016_RELEASES {
         let rows: Vec<(String, Option<&str>)> = ::std::iter::once((
             format!("AppStream-{WINDOWS_SERVER_2016_TOKEN}-{date}"),
             None,
         ))
-        .chain(ACCELERATORS.iter().map(|(accelerator, family)| {
-            (
-                format!("AppStream-Graphics-{accelerator}-{WINDOWS_SERVER_2016_TOKEN}-{date}"),
-                Some(*family),
-            )
-        }))
+        .chain(
+            ACCELERATORS
+                .iter()
+                .filter(|(accelerator, _)| {
+                    WINDOWS_SERVER_2016_ACCELERATORS.contains(accelerator)
+                })
+                .map(|(accelerator, family)| {
+                    (
+                        format!(
+                            "AppStream-Graphics-{accelerator}-{WINDOWS_SERVER_2016_TOKEN}-{date}"
+                        ),
+                        Some(*family),
+                    )
+                }),
+        )
         .collect();
 
         for (name, family) in rows {
@@ -319,6 +341,7 @@ async fn the_catalog_publishes_the_windows_server_2016_families() {
                 ("Visibility", json!("PUBLIC")),
                 ("State", json!("AVAILABLE")),
                 ("ImageBuilderSupported", json!(true)),
+                ("ImageType", json!("NATIVE")),
                 ("InstanceFamily", json!(expected_family)),
                 ("SupportedInstanceTypeGroups", json!([])),
             ];
@@ -331,7 +354,7 @@ async fn the_catalog_publishes_the_windows_server_2016_families() {
             assert_eq!(
                 batch_of(&name),
                 batch_of(image["Name"].as_str().unwrap_or_default()),
-                "case {case:?}: the image reports the batch its name carries, got {image}"
+                "case {case:?}: the image reports the publication its name carries, got {image}"
             );
 
             let case = format!("{name} by ARN");
@@ -345,15 +368,26 @@ async fn the_catalog_publishes_the_windows_server_2016_families() {
         }
     }
 
-    // The whole catalog read reports them too, so a client that enumerates rather than
-    // addresses them finds the platform's images as well.
-    let enumerated: Vec<String> = reported_names(&catalog(&emulator).await)
+    // The whole catalog read reports exactly those, so a client that enumerates rather than
+    // addresses them finds the platform's images — and finds no name the family does not
+    // publish: an accelerator it publishes none of, and a day another family publishes on.
+    let enumerated: BTreeSet<String> = reported_names(&catalog(&emulator).await)
         .into_iter()
         .filter(|name| name.contains(WINDOWS_SERVER_2016_TOKEN))
         .collect();
-    assert!(
-        enumerated.len() >= BATCH_DATES.len() * (ACCELERATORS.len() + 1),
-        "case \"the published catalog\": every batch publishes the Windows Server 2016 \
-         families, got {enumerated:?}"
+    let expected: BTreeSet<String> = WINDOWS_SERVER_2016_RELEASES
+        .iter()
+        .flat_map(|date| {
+            ::std::iter::once(format!("AppStream-{WINDOWS_SERVER_2016_TOKEN}-{date}")).chain(
+                WINDOWS_SERVER_2016_ACCELERATORS.iter().map(move |accelerator| {
+                    format!("AppStream-Graphics-{accelerator}-{WINDOWS_SERVER_2016_TOKEN}-{date}")
+                }),
+            )
+        })
+        .collect();
+    assert_eq!(
+        enumerated, expected,
+        "case \"the published catalog\": expected exactly this family's published images \
+         {expected:?}, got {enumerated:?}"
     );
 }

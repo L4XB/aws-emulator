@@ -68,6 +68,10 @@ const GRAPHICS_FAMILIES: &[&str] = &["Graphics G4", "Graphics G5", "Graphics G6"
 /// image serves.
 const GENERAL_FAMILIES: &[&str] = &["General Purpose", "Compute Optimized", "Memory Optimized"];
 
+/// The name AWS publishes its sample image under, which is not the base-image naming the
+/// other published images carry (`SAMPLE_IMAGE_NAME` in `src/state/images.rs`).
+const SAMPLE_IMAGE_NAME: &str = "Amazon-AppStream2-Sample-Image";
+
 /// The catalog as a client reads it: every published image the sibling suite's whole-catalog
 /// read reports (`crate::images::catalog`), keyed by its `Name` so a row can look one up.
 async fn catalog(emulator: &Emulator, case: &str) -> BTreeMap<String, Value> {
@@ -175,7 +179,7 @@ async fn the_catalog_carries_a_published_image_for_every_platform_and_instance_f
             "case {case:?}: a published name ends in its release date MM-DD-YYYY"
         );
         assert!(
-            name.starts_with("AppStream-")
+            (name.starts_with("AppStream-") || name.starts_with(SAMPLE_IMAGE_NAME))
                 && (1..=101).contains(&name.len())
                 && name.chars().all(|letter| letter.is_ascii_alphanumeric()
                     || ['_', '.', '-'].contains(&letter)),

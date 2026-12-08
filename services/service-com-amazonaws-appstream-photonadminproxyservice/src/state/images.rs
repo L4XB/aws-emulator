@@ -11,32 +11,39 @@
 //! private image and a published one are addressed, filtered and paged by exactly the
 //! same rules.
 //!
-//! The shipped table below is a fixed snapshot of the base-image families AWS publishes,
-//! written with AWS's own base-image naming
+//! The shipped table below is a fixed snapshot of the images AWS publishes, written with
+//! AWS's own base-image naming
 //! (`AppStream-[Graphics-<accelerator>-]<operating system>-<MM-DD-YYYY>`, the release date
-//! of the published image). It carries, for every release batch the catalog publishes
-//! ([`PUBLISHED_RELEASE_BATCHES`]) and every operating system this API models an image
-//! platform for, the general-purpose base image, and for every operating system AWS
-//! publishes accelerated images for, one base image per graphics accelerator — so a client
-//! choosing an image finds one for each instance family it can launch a fleet on, under
-//! every batch still published rather than under one frozen date. The platform tokens are
-//! `PlatformType`'s (`PLATFORM_TYPE_VALUES` in
-//! `ops/types/shared_types.rs`), and the supported instance families are the ones the
-//! model's `Image$SupportedInstanceFamilies` doc enumerates
+//! of the published image) and, for the sample image, the name AWS publishes that one
+//! under. What it carries is PER FAMILY: for every operating system this API models an
+//! image platform for, the days AWS publishes that family's general-purpose image on, the
+//! days it publishes each of that family's accelerated images on, and the days it publishes
+//! its sample image on ([`PublishedOs`]). The rows are therefore NOT the cross product of a
+//! publication list and the families: AWS refreshes each family on its own days and ships a
+//! family's accelerated image from the publication it first supported that accelerator in,
+//! so a name one family publishes on a day is not a name another family publishes at all —
+//! and a read that addresses a family's published names is answered from the catalog rather
+//! than refused for a name no cross product produces. What each PUBLICATION states about
+//! the images released in it — the recipe revision they were built from, the day that
+//! revision was released, the GPU driver its accelerated images carry — is carried per
+//! publication ([`PUBLISHED_RELEASE_BATCHES`]). The platform tokens are `PlatformType`'s
+//! (`PLATFORM_TYPE_VALUES` in `ops/types/shared_types.rs`), and the supported instance
+//! families are the ones the model's `Image$SupportedInstanceFamilies` doc enumerates
 //! (`smithy_query(query="doc", shape="Image", member="SupportedInstanceFamilies")`:
 //! General Purpose, Compute Optimized, Memory Optimized, Graphics G4, Graphics G5,
 //! Graphics G6).
 //!
 //! What the catalog PUBLISHES about an image is carried in the table rather than rendered
 //! from the row's name or accelerator: the description AWS words per operating system and
-//! per accelerator, the recipe the image was built from (its name, its revision and the
-//! build service that owns it), the day the recipe revision it was built from was released
-//! and the GPU driver the batch's accelerated images carry are each published data, and no
-//! two of them can be derived from one another. The instants a published image states are
-//! its OWN as well: a batch is cut on the day its images' names carry and its images are
-//! built one after another afterwards, so each image carries its own publish instant
-//! ([`PublishedImage::publish_instants`]) rather than the batch's date, and the recipe
-//! revision it came out of was released before any of them.
+//! per accelerator, the agent version its family reports, the recipe the image was built
+//! from (its name, its revision and the build service that owns it), the day the recipe
+//! revision it was built from was released and the GPU driver the publication's accelerated
+//! images carry are each published data, and no two of them can be derived from one another.
+//! The instants a published image states are its OWN as well: a publication is cut on the
+//! day its images' names carry and its images are built one after another afterwards, so
+//! each image carries its own publish instant ([`PublishedImage::publish_instants`]) rather
+//! than the publication's date, and the recipe revision it came out of was released before
+//! any of them.
 //!
 //! A row carries only what the published image states: the members an account's own
 //! activity fills — the image builder that produced it, the base image it was created
@@ -92,9 +99,11 @@ pub const DYNAMIC_APP_PROVIDERS_DISABLED: &str = "DISABLED";
 pub const IMAGE_SHARED_WITH_OTHERS_FALSE: &str = "FALSE";
 
 /// The `LatestAppstreamAgentVersion` of an image that does not carry the newest agent
-/// (`LATEST_APPSTREAM_AGENT_VERSION_VALUES` in `ops/types/shared_types.rs`). A published
-/// base image carries the agent of the batch it was released in rather than one that moves
-/// as agents are released, so it reports that it is not on the latest.
+/// (`LATEST_APPSTREAM_AGENT_VERSION_VALUES` in `ops/types/shared_types.rs`). An image that
+/// carries the agent of the publication it was released in, rather than one that moves as
+/// agents are released, reports that it is not on the latest; an image whose
+/// `AppstreamAgentVersion` IS the newest agent ([`AGENT_VERSION_LATEST`]) reports the other
+/// value of that type, [`super::LATEST_APPSTREAM_AGENT_VERSION_TRUE`].
 pub const LATEST_APPSTREAM_AGENT_VERSION_FALSE: &str = "FALSE";
 
 /// How many images one `DescribeImages` page carries.
@@ -398,6 +407,124 @@ const GRAPHICS_ACCELERATORS: &[Accelerator] = &[
     },
 ];
 
+/// The name AWS publishes its SAMPLE image under, the image carrying the sample
+/// applications: `Amazon-AppStream2-Sample-Image-<MM-DD-YYYY>`.
+///
+/// It is published beside the base images of its platform and read through the same
+/// catalog, but AWS does NOT name it with the base-image naming — it carries neither the
+/// `AppStream-` head nor an operating-system token — so the name is carried here rather
+/// than rendered from the family it belongs to.
+const SAMPLE_IMAGE_NAME: &str = "Amazon-AppStream2-Sample-Image";
+
+/// The days AWS publishes a Linux family's general-purpose base image, and its `G4dn` and
+/// `G5` accelerated images, on — `YYYY-MM-DD`, the day the published name carries as
+/// `<MM-DD-YYYY>`.
+///
+/// PUBLISHED INVENTORY, carried per family and per accelerator ([`PublishedOs`]): AWS
+/// refreshes each family on its own days and ships an accelerator from the publication it
+/// first supported it in, so one list of dates is not the catalog of every family.
+const LINUX_RELEASES: &[&str] = &[
+    "2025-05-30",
+    "2025-09-05",
+    "2025-11-10",
+    "2026-02-18",
+    "2026-04-16",
+    "2026-08-31",
+];
+
+/// The same for a Linux family's `G6` accelerated image, which AWS first published in a
+/// later publication than the `G4dn` and `G5` ones and has refreshed with the family since.
+const LINUX_G6_RELEASES: &[&str] = &[
+    "2025-07-28",
+    "2025-09-05",
+    "2025-11-10",
+    "2026-02-18",
+    "2026-04-16",
+    "2026-08-31",
+];
+
+/// The publications the newest accelerated hardware has been published in: AWS has shipped
+/// the `G7` image in one publication so far, and the image built with the GPU vendor's
+/// generic driver in one of its own.
+const NEWEST_ACCELERATOR_RELEASES: &[&str] = &["2026-08-31"];
+const VENDOR_DRIVER_RELEASES: &[&str] = &["2026-09-22"];
+
+/// The accelerated releases every Linux family of the catalog is published with, per
+/// accelerator token ([`GRAPHICS_ACCELERATORS`]).
+const LINUX_ACCELERATED_RELEASES: &[(&str, &[&str])] = &[
+    ("G4dn", LINUX_RELEASES),
+    ("G5", LINUX_RELEASES),
+    ("G6", LINUX_G6_RELEASES),
+    ("G7", NEWEST_ACCELERATOR_RELEASES),
+    ("NV", VENDOR_DRIVER_RELEASES),
+];
+
+/// The days AWS publishes a Windows Server family's `G4dn` and `G5` accelerated images on,
+/// which are not the days it publishes its Linux families on.
+const WINDOWS_RELEASES: &[&str] = &[
+    "2025-02-11",
+    "2025-05-30",
+    "2025-11-10",
+    "2026-04-16",
+    "2026-08-03",
+];
+
+/// The same for such a family's general-purpose image, which one publication more carries.
+const WINDOWS_GENERAL_RELEASES: &[&str] = &[
+    "2025-02-11",
+    "2025-05-30",
+    "2025-11-10",
+    "2026-04-16",
+    "2026-08-03",
+    "2026-08-31",
+];
+
+/// The same for a Windows Server family's `G6` accelerated image.
+const WINDOWS_G6_RELEASES: &[&str] = &[
+    "2025-06-11",
+    "2025-07-28",
+    "2025-11-10",
+    "2026-04-16",
+    "2026-08-03",
+];
+
+/// The accelerated releases the Windows Server families that publish only the two oldest
+/// accelerators are published with.
+const WINDOWS_TWO_ACCELERATOR_RELEASES: &[(&str, &[&str])] =
+    &[("G4dn", WINDOWS_RELEASES), ("G5", WINDOWS_RELEASES)];
+
+/// The accelerated releases the Windows Server family that publishes every accelerator is
+/// published with.
+const WINDOWS_ACCELERATED_RELEASES: &[(&str, &[&str])] = &[
+    ("G4dn", WINDOWS_RELEASES),
+    ("G5", WINDOWS_RELEASES),
+    ("G6", WINDOWS_G6_RELEASES),
+    ("G7", NEWEST_ACCELERATOR_RELEASES),
+    ("NV", VENDOR_DRIVER_RELEASES),
+];
+
+/// The publication the newest Windows Server release's accelerated images were first
+/// published in, and the publications its general-purpose image carries.
+const NEWEST_WINDOWS_RELEASES: &[&str] = &["2025-12-18"];
+const NEWEST_WINDOWS_GENERAL_RELEASES: &[&str] = &["2025-12-18", "2026-08-31"];
+
+/// The accelerated releases that newest Windows Server release is published with.
+const NEWEST_WINDOWS_ACCELERATED_RELEASES: &[(&str, &[&str])] = &[
+    ("G4dn", NEWEST_WINDOWS_RELEASES),
+    ("G5", NEWEST_WINDOWS_RELEASES),
+    ("G6", NEWEST_WINDOWS_RELEASES),
+    ("G7", NEWEST_ACCELERATOR_RELEASES),
+    ("NV", VENDOR_DRIVER_RELEASES),
+];
+
+/// The publications AWS has published the sample image in.
+const SAMPLE_IMAGE_RELEASES: &[&str] = &["2023-03-11", "2024-06-17"];
+
+/// The `AppstreamAgentVersion` a published Windows base image reports: the agent runs on
+/// the Windows families, which report the newest one, and the Linux families state no agent
+/// version at all.
+const AGENT_VERSION_LATEST: &str = "LATEST";
+
 /// One operating system the published catalog carries base images for.
 #[derive(Debug, Clone, Copy)]
 struct PublishedOs {
@@ -418,10 +545,23 @@ struct PublishedOs {
     graphics_description_subject: &'static str,
     /// The image platform, one of `PLATFORM_TYPE_VALUES`.
     platform: &'static str,
-    /// Whether AWS publishes accelerated base images for this operating system: a
-    /// graphics image is published per accelerator in [`GRAPHICS_ACCELERATORS`] for one
-    /// that has them, and none for one that does not.
-    graphics: bool,
+    /// The agent version a published image of this family reports, and `None` for a family
+    /// whose published images state none ([`AGENT_VERSION_LATEST`]).
+    agent_version: Option<&'static str>,
+    /// The days AWS publishes this family's GENERAL-PURPOSE base image on, `YYYY-MM-DD`.
+    general_releases: &'static [&'static str],
+    /// The days AWS publishes this family's ACCELERATED base images on, per accelerator
+    /// token ([`GRAPHICS_ACCELERATORS`]); EMPTY for a family AWS publishes no accelerated
+    /// image of.
+    ///
+    /// Carried per family AND per accelerator because that is how AWS publishes them: a
+    /// family's accelerated image appears from the publication AWS first shipped that
+    /// accelerator in, so two accelerators of one family do not carry the same dates and
+    /// two families do not carry the same dates for one accelerator.
+    accelerated_releases: &'static [(&'static str, &'static [&'static str])],
+    /// The days AWS publishes this family's SAMPLE image on ([`SAMPLE_IMAGE_NAME`]), and
+    /// EMPTY for a family that has none.
+    sample_releases: &'static [&'static str],
 }
 
 /// The operating systems the published catalog covers: every one this API models an image
@@ -435,28 +575,41 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
         general_description_subject: "AppStream amazon linux 2 image",
         graphics_description_subject: "AppStream amazon linux 2 image",
         platform: "AMAZON_LINUX2",
-        graphics: true,
+        agent_version: None,
+        general_releases: LINUX_RELEASES,
+        accelerated_releases: LINUX_ACCELERATED_RELEASES,
+        sample_releases: &[],
     },
     PublishedOs {
         token: "RHEL8",
         general_description_subject: "AppStream redhat linux (RHEL 8) image",
         graphics_description_subject: "AppStream redhat linux image (RHEL 8)",
         platform: "RHEL8",
-        graphics: true,
+        agent_version: None,
+        general_releases: LINUX_RELEASES,
+        accelerated_releases: LINUX_ACCELERATED_RELEASES,
+        sample_releases: &[],
     },
     PublishedOs {
         token: "RockyLinux8",
         general_description_subject: "AppStream Rocky Linux 8 image",
         graphics_description_subject: "AppStream Rocky Linux 8 image",
         platform: "ROCKY_LINUX8",
-        graphics: true,
+        agent_version: None,
+        general_releases: LINUX_RELEASES,
+        accelerated_releases: LINUX_ACCELERATED_RELEASES,
+        sample_releases: &[],
     },
     PublishedOs {
         token: "UbuntuPro2404",
         general_description_subject: "AppStream Ubuntu Pro 24.04 image",
         graphics_description_subject: "AppStream Ubuntu Pro 24.04 image",
         platform: "UBUNTU_PRO_2404",
-        graphics: false,
+        agent_version: None,
+        general_releases: LINUX_RELEASES,
+        // AWS publishes no accelerated image of this family.
+        accelerated_releases: &[],
+        sample_releases: &[],
     },
     PublishedOs {
         token: "WinServer2016",
@@ -466,28 +619,41 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
         general_description_subject: "AppStream image",
         graphics_description_subject: "AppStream image",
         platform: "WINDOWS_SERVER_2016",
-        graphics: true,
+        agent_version: Some(AGENT_VERSION_LATEST),
+        general_releases: WINDOWS_RELEASES,
+        accelerated_releases: WINDOWS_TWO_ACCELERATOR_RELEASES,
+        sample_releases: &[],
     },
     PublishedOs {
         token: "WinServer2019",
         general_description_subject: "AppStream Windows Server 2019 image",
         graphics_description_subject: "AppStream Windows Server 2019 image",
         platform: "WINDOWS_SERVER_2019",
-        graphics: true,
+        agent_version: Some(AGENT_VERSION_LATEST),
+        general_releases: WINDOWS_GENERAL_RELEASES,
+        accelerated_releases: WINDOWS_TWO_ACCELERATOR_RELEASES,
+        // The sample image is published on this family's platform.
+        sample_releases: SAMPLE_IMAGE_RELEASES,
     },
     PublishedOs {
         token: "WinServer2022",
         general_description_subject: "AppStream Windows Server 2022 image",
         graphics_description_subject: "AppStream Windows Server 2022 image",
         platform: "WINDOWS_SERVER_2022",
-        graphics: true,
+        agent_version: Some(AGENT_VERSION_LATEST),
+        general_releases: WINDOWS_GENERAL_RELEASES,
+        accelerated_releases: WINDOWS_ACCELERATED_RELEASES,
+        sample_releases: &[],
     },
     PublishedOs {
         token: "WinServer2025",
         general_description_subject: "AppStream Windows Server 2025 image",
         graphics_description_subject: "AppStream Windows Server 2025 image",
         platform: "WINDOWS_SERVER_2025",
-        graphics: true,
+        agent_version: Some(AGENT_VERSION_LATEST),
+        general_releases: NEWEST_WINDOWS_GENERAL_RELEASES,
+        accelerated_releases: NEWEST_WINDOWS_ACCELERATED_RELEASES,
+        sample_releases: &[],
     },
 ];
 
@@ -496,14 +662,15 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
 struct PublishedBatch {
     /// The day the batch was released, `YYYY-MM-DD` — the day its images' names carry.
     released: &'static str,
-    /// The day the recipe revision the batch's images were built from was released,
+    /// The day the recipe revision the publication's images were built from was released,
     /// `YYYY-MM-DD`.
     ///
-    /// PUBLISHED per batch and carried rather than derived from [`Self::released`]: a
-    /// recipe revision is cut and released BEFORE the images built from it are published,
-    /// so the instant a batch's images report for it LAGS their own release by a whole
-    /// publication — it is the release of the publication the revision came out of — and
-    /// two batches built from one revision report the SAME instant.
+    /// PUBLISHED per publication and carried rather than derived from [`Self::released`] or
+    /// from the publication before it: a revision is cut and released before the images
+    /// built from it, but HOW far before is published data of that revision — some
+    /// publications report a revision released around their own day and some one an earlier
+    /// publication released — and two publications built from one revision report the SAME
+    /// instant.
     recipe_released: &'static str,
     /// The NVIDIA GRID driver release the batch's ACCELERATED images were built with, and
     /// `None` for a batch whose published images state no software metadata.
@@ -516,91 +683,141 @@ struct PublishedBatch {
     /// `^[0-9]+(\.[0-9]+){1,2}$` (`smithy_query(query="shape",
     /// shape="ImageSoftwareMetadata")`).
     nvidia_grid_driver: Option<&'static str>,
+    /// The revision the NON-GRAPHICS recipe line published for this batch's images carried,
+    /// and the one its GRAPHICS lines carried.
+    ///
+    /// PUBLISHED per publication and carried rather than counted off this list's order: the
+    /// revision AWS publishes for a recipe build is data of that build, and a revision
+    /// serves every publication until the next one is cut — so two publications built from
+    /// one revision report the same revision and the same release ([`Self::recipe_released`])
+    /// — which no position in a list of publications produces.
+    general_recipe_revision: u32,
+    graphics_recipe_revision: u32,
 }
 
-/// The published base-image batches this catalog ships, oldest first.
+/// The published base-image publications this catalog ships, oldest first: what every
+/// image RELEASED on that day states about its publication.
 ///
-/// AWS refreshes its published base images in batches and names every image of a batch
-/// after the day the batch was released, so the date is the `<MM-DD-YYYY>` tail of each
-/// image's name. The shipped snapshot transcribes every batch the catalog is known to
-/// publish. The images of every entry are published SIDE BY SIDE, because a batch does not
-/// withdraw the one before it: an account can still address an image of an older batch,
-/// and that is why this is a list rather than the single most recent date. A batch released
-/// later is another entry here and needs no other change.
+/// AWS refreshes its published base images in dated publications and names every image
+/// after the day it was released, so the date is the `<MM-DD-YYYY>` tail of each image's
+/// name. WHICH images a publication carries is not here but on the family
+/// ([`PublishedOs::general_releases`] and [`PublishedOs::accelerated_releases`]): AWS
+/// publishes each family, and each accelerator of a family, on its own days, so one list of
+/// dates is not the catalog of every family. The images of every entry are published SIDE BY
+/// SIDE, because a publication does not withdraw the one before it: an account can still
+/// address an image of an older one. A publication released later is another entry here,
+/// named by the families that carry it.
 const PUBLISHED_RELEASE_BATCHES: &[PublishedBatch] = &[
     PublishedBatch {
+        released: "2023-03-11",
+        // The oldest publication of the snapshot has none before it, so the revision it was
+        // built from is the one its own publication released.
+        recipe_released: "2023-03-11",
+        nvidia_grid_driver: None,
+        general_recipe_revision: 4,
+        graphics_recipe_revision: 3,
+    },
+    PublishedBatch {
         released: "2024-06-17",
-        // The oldest batch of the snapshot has no publication before it, so the revision
-        // it was built from is the one its own publication released.
         recipe_released: "2024-06-17",
         nvidia_grid_driver: None,
+        general_recipe_revision: 5,
+        graphics_recipe_revision: 4,
     },
     PublishedBatch {
         released: "2025-02-11",
         recipe_released: "2024-06-17",
         nvidia_grid_driver: None,
+        general_recipe_revision: 6,
+        graphics_recipe_revision: 5,
     },
     PublishedBatch {
         released: "2025-05-30",
-        recipe_released: "2025-02-11",
+        // The revision this publication's images were built from was released on its own
+        // day: a revision is not always cut a publication ahead, so the day is carried per
+        // publication rather than read off the publication before it.
+        recipe_released: "2025-05-30",
         nvidia_grid_driver: None,
+        general_recipe_revision: 7,
+        graphics_recipe_revision: 6,
+    },
+    // Built from the revision the publication above it was: its images report that
+    // revision and its release.
+    PublishedBatch {
+        released: "2025-06-11",
+        recipe_released: "2025-05-30",
+        nvidia_grid_driver: None,
+        general_recipe_revision: 7,
+        graphics_recipe_revision: 6,
     },
     PublishedBatch {
         released: "2025-07-28",
         recipe_released: "2025-05-30",
         nvidia_grid_driver: None,
+        general_recipe_revision: 8,
+        graphics_recipe_revision: 7,
     },
     PublishedBatch {
         released: "2025-09-05",
         recipe_released: "2025-07-28",
         nvidia_grid_driver: None,
+        general_recipe_revision: 9,
+        graphics_recipe_revision: 8,
     },
     PublishedBatch {
         released: "2025-11-10",
         recipe_released: "2025-11-11",
         nvidia_grid_driver: None,
+        general_recipe_revision: 10,
+        graphics_recipe_revision: 9,
     },
-    // Built from the SAME recipe revision as the batch above it: a revision serves every
-    // publication until the next one is released.
+    PublishedBatch {
+        released: "2025-12-18",
+        recipe_released: "2025-11-11",
+        nvidia_grid_driver: None,
+        general_recipe_revision: 10,
+        graphics_recipe_revision: 9,
+    },
+    // Built from the SAME recipe revision as the publication above it: a revision serves
+    // every publication until the next one is released.
     PublishedBatch {
         released: "2026-02-18",
         recipe_released: "2025-11-11",
         nvidia_grid_driver: None,
+        general_recipe_revision: 11,
+        graphics_recipe_revision: 10,
     },
     PublishedBatch {
         released: "2026-04-16",
         recipe_released: "2026-02-18",
         nvidia_grid_driver: None,
+        general_recipe_revision: 12,
+        graphics_recipe_revision: 11,
+    },
+    PublishedBatch {
+        released: "2026-08-03",
+        recipe_released: "2026-02-18",
+        nvidia_grid_driver: None,
+        general_recipe_revision: 12,
+        graphics_recipe_revision: 11,
     },
     PublishedBatch {
         released: "2026-08-31",
-        recipe_released: "2026-04-16",
+        recipe_released: "2026-08-31",
         nvidia_grid_driver: Some("595.91.07"),
+        general_recipe_revision: 13,
+        graphics_recipe_revision: 12,
     },
-    // The GRID release of the batch above is the one current when this batch was built, so
-    // its accelerated images carry the same driver.
+    // The GRID release of the publication above is the one current when this one was
+    // built, so its accelerated images carry the same driver.
     PublishedBatch {
         released: "2026-09-22",
         recipe_released: "2026-08-31",
         nvidia_grid_driver: Some("595.91.07"),
+        general_recipe_revision: 14,
+        graphics_recipe_revision: 13,
     },
 ];
-
-/// The revision the recipe of a GENERAL-PURPOSE base image carried in the oldest batch of
-/// this snapshot.
-///
-/// The revision AWS publishes for one recipe build is published data of that build: the
-/// recorded catalog shows two recipe lines of one batch at revisions that are not the same
-/// distance apart, so nothing about a batch produces the revision of the line that built
-/// its image. What the snapshot does carry is the ORDER the builds of one line were
-/// published in: one recipe serves every batch of a combination, numbered up from the
-/// revision its oldest batch carries ([`PublishedImage::recipe`]), with the non-graphics
-/// and the graphics line a revision apart. AWS's recipes were revised before this
-/// snapshot's oldest batch, so the count does not start at one.
-const GENERAL_FIRST_RECIPE_REVISION: u32 = 5;
-
-/// The same for the recipe of an ACCELERATED base image.
-const GRAPHICS_FIRST_RECIPE_REVISION: u32 = 4;
 
 /// How long after the day its name carries a batch's publication run begins.
 ///
@@ -627,17 +844,18 @@ const PER_IMAGE_BUILD_MILLIS: i64 = 2_137;
 /// a published image falls a fraction of a second before its creation stamp.
 const RELEASED_BEFORE_CREATED_MILLIS: i64 = 125;
 
-/// One published base image: an operating system, the accelerator it is built for when it
-/// is a graphics image, and the release batch it belongs to.
+/// One published image of the catalog: the family it belongs to, the accelerator it is
+/// built for when it is a graphics image, whether AWS publishes it under the sample image's
+/// own name, and the publication it was released in.
 #[derive(Debug, Clone, Copy)]
 struct PublishedImage {
     os: PublishedOs,
     accelerator: Option<Accelerator>,
+    /// Whether this is the family's SAMPLE image, which AWS names [`SAMPLE_IMAGE_NAME`]
+    /// rather than with the base-image naming.
+    sample: bool,
     batch: PublishedBatch,
-    /// How many batches of [`PUBLISHED_RELEASE_BATCHES`] precede this image's batch: how
-    /// many builds of this image's recipe line precede the one it came out of.
-    batch_index: u32,
-    /// This image's place in its batch's publication run: how many of the batch's images
+    /// This image's place in its publication run: how many of that publication's images
     /// were built before it ([`PublishedImage::publish_instants`]).
     position_in_batch: u32,
 }
@@ -655,9 +873,13 @@ fn name_date(released: &str) -> String {
 impl PublishedImage {
     /// The name a fleet or image builder names this image by:
     /// `AppStream-[Graphics-<accelerator>-]<operating system>-<MM-DD-YYYY>`, AWS's naming
-    /// of its published base images.
+    /// of its published base images — and [`SAMPLE_IMAGE_NAME`]`-<MM-DD-YYYY>` for the
+    /// sample image, which AWS publishes under a name of its own.
     fn name(&self) -> String {
         let date = name_date(self.batch.released);
+        if self.sample {
+            return format!("{SAMPLE_IMAGE_NAME}-{date}");
+        }
         let os = self.os.token;
         match self.accelerator {
             Some(accelerator) => {
@@ -715,9 +937,9 @@ impl PublishedImage {
     }
 
     /// The published recipe this image was built from: its name — one recipe per operating
-    /// system and accelerator, shared by every batch's image of that combination — and the
-    /// revision of it this batch was built from, numbered up from the revision the oldest
-    /// batch of this snapshot carries ([`GENERAL_FIRST_RECIPE_REVISION`]).
+    /// system and accelerator, shared by every publication's image of that combination —
+    /// and the revision of it the publication that released this image was built from,
+    /// which that publication CARRIES ([`PublishedBatch::general_recipe_revision`]).
     fn recipe(&self) -> (String, u32) {
         match self.accelerator {
             Some(accelerator) => (
@@ -725,11 +947,11 @@ impl PublishedImage {
                     "AppStream{}Graphics{}Recipe",
                     self.os.token, accelerator.recipe_token
                 ),
-                GRAPHICS_FIRST_RECIPE_REVISION + self.batch_index,
+                self.batch.graphics_recipe_revision,
             ),
             None => (
                 format!("AppStream{}NonGraphicsRecipe", self.os.token),
-                GENERAL_FIRST_RECIPE_REVISION + self.batch_index,
+                self.batch.general_recipe_revision,
             ),
         }
     }
@@ -805,12 +1027,21 @@ impl PublishedImage {
             // and not the day its name carries ([`PublishedImage::publish_instants`]).
             created_time: created,
             public_base_image_released_date: Some(released),
-            appstream_agent_version: None,
+            // The agent version the image's family publishes, which the Windows families
+            // report and the Linux ones state none of ([`PublishedOs::agent_version`]).
+            appstream_agent_version: self.os.agent_version.map(str::to_string),
             // Sharing permissions belong to an account's own private image.
             image_permissions: None,
             image_errors: Vec::new(),
+            // Whether the image is on the newest agent is what its agent version states: a
+            // family that reports the newest agent ([`AGENT_VERSION_LATEST`]) is on it, and
+            // a family that states no agent version is not.
             latest_appstream_agent_version: Some(
-                LATEST_APPSTREAM_AGENT_VERSION_FALSE.to_string(),
+                match self.os.agent_version {
+                    Some(AGENT_VERSION_LATEST) => super::LATEST_APPSTREAM_AGENT_VERSION_TRUE,
+                    _ => LATEST_APPSTREAM_AGENT_VERSION_FALSE,
+                }
+                .to_string(),
             ),
             supported_instance_families: self.supported_instance_families(),
             // A base image AWS publishes serves no instance type group of its own, and
@@ -843,42 +1074,93 @@ impl PublishedImage {
     }
 }
 
-/// Every base image AWS publishes to every account in the shipped snapshot: for each
-/// release batch of [`PUBLISHED_RELEASE_BATCHES`], the general-purpose image of each
-/// operating system of [`PUBLISHED_OPERATING_SYSTEMS`], and one graphics image per
-/// accelerator of [`GRAPHICS_ACCELERATORS`] for each operating system that has accelerated
-/// images — so a client choosing an image finds one for every platform and every instance
-/// family it can launch a fleet or an image builder with, under every release batch still
-/// published.
+/// The publication of [`PUBLISHED_RELEASE_BATCHES`] released on `released`
+/// (`YYYY-MM-DD`), and `None` when the table carries none for that day — which is how a
+/// family's release list and the publication table are kept in step: a date no publication
+/// states publishes no image, and the module's own tests assert that every date a family
+/// publishes on is a publication the table carries.
+fn publication(released: &str) -> Option<PublishedBatch> {
+    PUBLISHED_RELEASE_BATCHES
+        .iter()
+        .find(|batch| batch.released == released)
+        .copied()
+}
+
+/// The accelerator of [`GRAPHICS_ACCELERATORS`] a family's release list names by `token`.
+fn accelerator(token: &str) -> Option<Accelerator> {
+    GRAPHICS_ACCELERATORS
+        .iter()
+        .find(|accelerator| accelerator.token == token)
+        .copied()
+}
+
+/// Every image AWS publishes to every account in the shipped snapshot: for each family of
+/// [`PUBLISHED_OPERATING_SYSTEMS`], its sample image, its general-purpose image and its
+/// accelerated images, each on the days THAT family publishes that image on
+/// ([`PublishedOs::general_releases`], [`PublishedOs::accelerated_releases`]).
 ///
-/// The images of one batch walk in the order that batch's publication run built them,
+/// The rows are NOT the cross product of the publications and the families: AWS publishes
+/// each family on its own days and ships a family's accelerated image from the publication
+/// it first supported that accelerator in, so a name one family publishes on a day is not a
+/// name another family publishes at all.
+///
+/// Within one publication the rows walk in the order that publication's run built them,
 /// which is what gives each of them its own publish instant
 /// ([`PublishedImage::publish_instants`]).
 fn published_images() -> Vec<PublishedImage> {
-    PUBLISHED_RELEASE_BATCHES
-        .iter()
-        .enumerate()
-        .flat_map(|(index, batch)| {
-            let batch_index = u32::try_from(index).unwrap_or_default();
-            PUBLISHED_OPERATING_SYSTEMS
-                .iter()
-                .flat_map(|os| {
-                    let graphics = GRAPHICS_ACCELERATORS
-                        .iter()
-                        .filter(|_| os.graphics)
-                        .map(move |accelerator| (*os, Some(*accelerator)));
-                    ::std::iter::once((*os, None)).chain(graphics)
-                })
-                .enumerate()
-                .map(move |(position, (os, accelerator))| PublishedImage {
-                    os,
-                    accelerator,
-                    batch: *batch,
-                    batch_index,
-                    position_in_batch: u32::try_from(position).unwrap_or_default(),
-                })
-        })
-        .collect()
+    let mut published: Vec<PublishedImage> = Vec::new();
+    // How many images of each publication have been built already, so every image of one
+    // publication carries its own place in that publication's run.
+    let mut built_in_publication: BTreeMap<&'static str, u32> = BTreeMap::new();
+    for os in PUBLISHED_OPERATING_SYSTEMS {
+        let mut rows: Vec<(&'static str, Option<Accelerator>, bool)> = Vec::new();
+        for released in os.sample_releases {
+            rows.push((released, None, true));
+        }
+        for released in os.general_releases {
+            rows.push((released, None, false));
+        }
+        for (token, releases) in os.accelerated_releases {
+            let Some(accelerator) = accelerator(token) else {
+                // The two halves of the table disagree: the family names an accelerator the
+                // catalog does not state. A debug build fails here rather than seeding a
+                // catalog that is quietly short of a published line, which a read would
+                // answer as if AWS published no such image; a release build drops the line
+                // instead of refusing to serve the rest of the catalog.
+                debug_assert!(
+                    false,
+                    "the accelerator {token:?} of {:?} is not stated in the catalog",
+                    os.token
+                );
+                continue;
+            };
+            for released in *releases {
+                rows.push((released, Some(accelerator), false));
+            }
+        }
+        for (released, accelerator, sample) in rows {
+            let Some(batch) = publication(released) else {
+                // The same disagreement on the other half: the family publishes on a day no
+                // publication states.
+                debug_assert!(
+                    false,
+                    "the publication of {released:?} that {:?} publishes on is not stated",
+                    os.token
+                );
+                continue;
+            };
+            let position = built_in_publication.entry(released).or_default();
+            published.push(PublishedImage {
+                os: *os,
+                accelerator,
+                sample,
+                batch,
+                position_in_batch: *position,
+            });
+            *position += 1;
+        }
+    }
+    published
 }
 
 /// The image catalog a fresh store starts from: one record per published base image,
@@ -911,5 +1193,125 @@ impl ComAmazonawsAppstreamPhotonadminproxyserviceState {
             .then(|| self.images.get(&name))
             .flatten()
             .filter(|record| record.arn(region) == arn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every date a family publishes an image on, from all three of its release lists.
+    fn family_releases() -> Vec<(&'static str, &'static str)> {
+        let mut releases: Vec<(&'static str, &'static str)> = Vec::new();
+        for os in PUBLISHED_OPERATING_SYSTEMS {
+            for released in os
+                .sample_releases
+                .iter()
+                .chain(os.general_releases)
+                .chain(os.accelerated_releases.iter().flat_map(|(_, dates)| *dates))
+            {
+                releases.push((os.token, released));
+            }
+        }
+        releases
+    }
+
+    /// RULE: the two halves of the catalog are kept in step — every day a family publishes
+    /// an image on is a publication the table states, so no row is dropped for want of the
+    /// publication's own data, and every publication the table states is one some family
+    /// publishes on, so the table carries no publication nothing is released in.
+    #[test]
+    fn the_families_and_the_publications_name_the_same_days() {
+        let stated: ::std::collections::BTreeSet<&str> = PUBLISHED_RELEASE_BATCHES
+            .iter()
+            .map(|batch| batch.released)
+            .collect();
+        for (family, released) in family_releases() {
+            assert!(
+                stated.contains(released),
+                "case {family:?}: the publication of {released:?} must be stated, got \
+                 {stated:?}"
+            );
+        }
+        let published: ::std::collections::BTreeSet<&str> = family_releases()
+            .into_iter()
+            .map(|(_, released)| released)
+            .collect();
+        for released in &stated {
+            assert!(
+                published.contains(released),
+                "case {released:?}: a publication the table states must publish an image, \
+                 got {published:?}"
+            );
+        }
+    }
+
+    /// RULE: the publications are stated oldest first and each day once, so the recipe
+    /// revisions they carry walk in the order the builds were published.
+    #[test]
+    fn the_publications_are_stated_oldest_first_and_each_day_once() {
+        let days: Vec<&str> = PUBLISHED_RELEASE_BATCHES
+            .iter()
+            .map(|batch| batch.released)
+            .collect();
+        let mut sorted = days.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            days, sorted,
+            "case \"the publication table\": expected the days oldest first and once each, \
+             got {days:?}"
+        );
+        for batch in PUBLISHED_RELEASE_BATCHES {
+            assert!(
+                batch.general_recipe_revision > batch.graphics_recipe_revision,
+                "case {:?}: the publication states a revision per recipe line, got {} and {}",
+                batch.released,
+                batch.general_recipe_revision,
+                batch.graphics_recipe_revision
+            );
+        }
+    }
+
+    /// RULE: every accelerator a family's release list names is one the catalog states, so
+    /// no family's accelerated line is dropped for want of an accelerator to build it from.
+    #[test]
+    fn every_accelerator_a_family_publishes_is_stated() {
+        for os in PUBLISHED_OPERATING_SYSTEMS {
+            for (token, releases) in os.accelerated_releases {
+                assert!(
+                    accelerator(token).is_some(),
+                    "case {:?}: the accelerator {token:?} must be stated in the catalog",
+                    os.token
+                );
+                assert!(
+                    !releases.is_empty(),
+                    "case {:?}: the accelerator {token:?} is listed, so it publishes an image",
+                    os.token
+                );
+            }
+        }
+    }
+
+    /// RULE: a family publishes each of its names once, so the catalog holds one record per
+    /// published name and no row is overwritten by another.
+    #[test]
+    fn every_published_name_is_published_once() {
+        let images = published_images();
+        let mut seen: ::std::collections::BTreeSet<String> = ::std::collections::BTreeSet::new();
+        for image in &images {
+            let name = image.name();
+            assert!(
+                seen.insert(name.clone()),
+                "case {name:?}: a published name is published once, got it twice"
+            );
+        }
+        assert_eq!(
+            seed_image_catalog().len(),
+            images.len(),
+            "case \"the seeded catalog\": expected one record per published image, got {} of {}",
+            seed_image_catalog().len(),
+            images.len()
+        );
     }
 }

@@ -157,8 +157,10 @@ pub struct ExportRecord {
     /// read of the task.
     pub s3_bucket: String,
     pub s3_key: String,
-    /// The account the request expected to own the destination bucket, when it named one.
-    pub s3_bucket_owner: Option<String>,
+    /// The account expected to own the destination bucket: the one the request named, or —
+    /// for a request that named none — the account the export ran for, which is what the
+    /// export was pinned to. Always known, so every read of the task reports it.
+    pub s3_bucket_owner: String,
     /// Stored sorted, so the tags a read reports are in one stable order.
     pub tags: BTreeMap<String, String>,
     pub started_at: SystemTime,
@@ -210,7 +212,7 @@ impl ExportRecord {
             arn: Some(self.arn.clone()),
             s3_bucket: Some(self.s3_bucket.clone()),
             s3_key: Some(self.s3_key.clone()),
-            s3_bucket_owner: self.s3_bucket_owner.clone(),
+            s3_bucket_owner: Some(self.s3_bucket_owner.clone()),
             creation_date_time: Some(iso8601(to_date_time(self.started_at))),
             end_date_time: self.ended_at(now).map(|at| iso8601(to_date_time(at))),
             status: Some(self.status(now).to_string()),
@@ -616,7 +618,7 @@ mod tests {
             account_id: "000000000000".to_string(),
             s3_bucket: "migration-inventory".to_string(),
             s3_key: "exports/plan.csv".to_string(),
-            s3_bucket_owner: None,
+            s3_bucket_owner: "000000000000".to_string(),
             tags: BTreeMap::new(),
             started_at,
             settles_at,

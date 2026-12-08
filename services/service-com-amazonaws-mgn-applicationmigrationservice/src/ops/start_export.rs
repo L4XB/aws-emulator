@@ -20,9 +20,11 @@
 //! not take the sheet into leaves the task settling `FAILED`, carrying the one error that
 //! says why — the task is still the answer, because the request itself was well formed.
 //!
-//! `s3BucketOwner` is the account the request expects to own that bucket, so it travels to
-//! the object store as the expected bucket owner of the write and the store decides: a
-//! bucket owned by another account takes no export.
+//! `s3BucketOwner` is the account the export is pinned to own that bucket. The input member
+//! is optional, so a request that names none pins the export to the account the request is
+//! signed for: the task the call answers always reports the owner it resolved, and that same
+//! account travels to the object store as the expected bucket owner of the write, where the
+//! store decides — a bucket owned by another account takes no export.
 //!
 //! Application Migration Service is account-scoped, so this operation — which models
 //! `UninitializedAccountException` — refuses with it, ahead of any other check, while the
@@ -180,7 +182,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let started_at = ::std::time::SystemTime::now();
         let bucket = input.s3_bucket.clone();
         let key = input.s3_key.clone();
-        let bucket_owner = input.s3_bucket_owner.clone();
+        // The expected owner of the destination bucket is RESOLVED here rather than echoed:
+        // the request names it, or — naming none — it is the account the request is signed
+        // for, which is the account the export runs for. So the stored record, every read of
+        // the task and the expected bucket owner the object store is given all carry one
+        // known account.
+        let bucket_owner = crate::state::account_key(input.s3_bucket_owner.as_deref());
         // Stored sorted, so the tags a read reports are in one stable order.
         let tags: ::std::collections::BTreeMap<String, String> =
             input.tags.clone().unwrap_or_default().into_iter().collect();
@@ -232,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ANSWERED decides what the task reports.
         let failure = match crate::state::export_sheet::write_sheet(&rows) {
             Some(sheet) => {
-                deliver(ctx, &region, &bucket, &key, bucket_owner.as_deref(), sheet).await
+                deliver(ctx, &region, &bucket, &key, &bucket_owner, sheet).await
             }
             None => Some(crate::state::ExportFailure::of_the_export(
                 crate::state::unwritable_destination_raw_error(&bucket, &key),
@@ -314,7 +321,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The hop is the ONE construction of the in-process Amazon S3 client this tree keeps
 /// (`service_common::s3_client`): the transport is the emulator's own callback, so no socket
 /// is opened, no name is resolved and the only caller-supplied values that reach it are the
-/// bucket name, the object key and the expected owner — the Region is narrowed to a Region
+/// bucket name, the object key and the resolved expected owner — the Region is narrowed to a Region
 /// LABEL (`service_common::arn::region_label`) before it can reach the endpoint's authority.
 /// What the store's refusal ESTABLISHED is read by the one classification of such an answer
 /// (`service_common::s3_object_read::answered_refusal`), so this service does not decide for
@@ -326,7 +333,7 @@ async fn deliver(
     region: &str,
     bucket: &str,
     key: &str,
-    bucket_owner: Option<&str>,
+    bucket_owner: &str,
     sheet: String,
 ) -> Option<crate::state::ExportFailure> {
     use ::service_common::s3_object_read::ObjectRead;
@@ -338,19 +345,17 @@ async fn deliver(
             crate::state::unwritable_destination_raw_error(bucket, key),
         ));
     };
-    let mut write = ::service_common::s3_client::s3_client(ctx.callback(), region)
+    let write = ::service_common::s3_client::s3_client(ctx.callback(), region)
         .put_object()
         .bucket(bucket)
         .key(key)
+        // The account the export is pinned to own the destination: the object store compares
+        // it with the bucket's owner and refuses a write to a bucket owned by anyone else.
+        .expected_bucket_owner(bucket_owner)
         .content_type(crate::state::EXPORT_SHEET_MEDIA_TYPE)
         .body(::aws_sdk_s3::primitives::ByteStream::from(
             sheet.into_bytes(),
         ));
-    // The account the request expects to own the destination: the object store compares it
-    // with the bucket's owner and refuses a write to a bucket owned by anyone else.
-    if let Some(owner) = bucket_owner {
-        write = write.expected_bucket_owner(owner);
-    }
     let Err(error) = write.send().await else {
         return None;
     };

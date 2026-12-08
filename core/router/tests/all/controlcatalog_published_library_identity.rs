@@ -32,10 +32,8 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::Value;
-
 use crate::controlcatalog_published_asset_library::{
-    catalog_arn, emulator, listed_by_arn, PAGE_SIZES,
+    catalog_arn, domain_filter, emulator, listed_by_arn, member, PAGE_SIZES,
 };
 
 /// One published domain and the objectives the publication puts under it.
@@ -129,22 +127,6 @@ const PUBLISHED_DOMAINS: &[PublishedDomain] = &[
         objectives: &[],
     },
 ];
-
-/// A member of a served entry, as a string, or a panic naming the case.
-fn member<'a>(entry: &'a Value, path: &[&str], case: &str) -> &'a str {
-    let mut cursor = entry;
-    for step in path {
-        cursor = &cursor[*step];
-    }
-    cursor
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case}: {path:?} is missing or not a string in {entry:?}"))
-}
-
-/// The body that narrows `ListObjectives` to one domain ARN.
-fn domain_filter(domain_arn: &str) -> String {
-    format!(r#"{{"ObjectiveFilter":{{"Domains":[{{"Arn":"{domain_arn}"}}]}}}}"#)
-}
 
 /// Every published domain answers with the catalogued objectives published under it, each
 /// under its published ARN and name and naming that domain, at every page size.

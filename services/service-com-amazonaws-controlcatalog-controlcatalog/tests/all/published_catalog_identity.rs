@@ -397,10 +397,10 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
              types of data.",
         ),
     },
-    // Two more objectives of the data protection domain a recorded `ListObjectives`
-    // response identifies: the backup objective and the encryption objective, each with the
-    // name and the paragraph it quotes in full, plus the objective it publishes for the key
-    // material that encryption uses, whose paragraph it does not quote.
+    // Three more objectives of the data protection domain a recorded `ListObjectives`
+    // response identifies: the backup objective, the encryption objective and the objective
+    // for the key material that encryption uses, each with the name and the paragraph it
+    // quotes in full.
     PublishedEntry {
         kind: OBJECTIVE,
         identifier: "520c82jer41cccy0v1yk0y2b4",
@@ -430,7 +430,11 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         identifier: "bfdbiwlvw3h0qvaeom9s1hrha",
         name: "Cryptographic key management",
         domain: Some(DATA_PROTECTION),
-        description: None,
+        description: Some(
+            "This control objective focuses on processes for managing cryptographic keys \
+             throughout their lifecycle, from creation to destruction, to minimize the risk \
+             of data loss, corruption, or compromise.",
+        ),
     },
     // The common controls the catalog publishes under those two objectives: the three of
     // the encryption objective, which a recorded `ListCommonControls` page names without

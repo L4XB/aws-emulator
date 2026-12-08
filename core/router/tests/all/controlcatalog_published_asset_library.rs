@@ -124,6 +124,28 @@ pub(crate) async fn post_ok(
     parsed
 }
 
+/// A member of a served entry, as a string, or a panic naming the case.
+///
+/// `pub(crate)`: the ONE reader of a served entry's member for this target's Control Catalog
+/// suites, so a sibling suite that walks `/objectives` or `/domains` reports a missing
+/// member the same way rather than defining a second copy of this.
+pub(crate) fn member<'a>(entry: &'a Value, path: &[&str], case: &str) -> &'a str {
+    let mut cursor = entry;
+    for step in path {
+        cursor = &cursor[*step];
+    }
+    cursor
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: {path:?} is missing or not a string in {entry:?}"))
+}
+
+/// The body that narrows `ListObjectives` to one domain ARN.
+///
+/// `pub(crate)`: the one spelling of that filter for this target's Control Catalog suites.
+pub(crate) fn domain_filter(domain_arn: &str) -> String {
+    format!(r#"{{"ObjectiveFilter":{{"Domains":[{{"Arn":"{domain_arn}"}}]}}}}"#)
+}
+
 /// Walk `/common-controls` to its end, following `NextToken`, and return every entry it
 /// served, keyed by `Arn`.
 async fn common_controls(

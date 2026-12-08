@@ -471,9 +471,12 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // The library publishes the management of the key material that protects data
             // as an objective of this domain in its own right — the domain's own published
             // paragraph names "encryption key management" beside cryptography — under the
-            // identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS below and under the name
-            // the library publishes for THAT identifier; the paragraph is this table's own
-            // voice.
+            // identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS below, under the name the
+            // library publishes for THAT identifier, and with the paragraph below in full: a
+            // recorded `ListObjectives` page quotes it to its closing clause. The paragraph
+            // is about the keys THEMSELVES over their lifecycle, from creation to
+            // destruction, and claims nothing about the certificates that carry them, so
+            // nothing of this table's own wording is added to it.
             //
             // Its published common-control set is not recorded in this project, so the one
             // entry below is the record that published controls of this catalog name as the
@@ -483,7 +486,7 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             (
                 "cryptographic-key-management",
                 "Cryptographic key management",
-                "This control objective focuses on managing cryptographic key material over its life: generating it, restricting who may use and administer it, replacing it on a schedule, and issuing and revoking the certificates that carry public keys.",
+                "This control objective focuses on processes for managing cryptographic keys throughout their lifecycle, from creation to destruction, to minimize the risk of data loss, corruption, or compromise.",
                 &[
                     (
                         "certificate-lifecycle-management",

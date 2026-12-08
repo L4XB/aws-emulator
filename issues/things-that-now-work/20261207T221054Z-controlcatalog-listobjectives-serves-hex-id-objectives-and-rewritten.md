@@ -113,3 +113,48 @@ Model citation: smithy_query operation=ListObjectives -> POST /objectives, http 
 4. Match the returned `$.Objectives` elements by `Arn` against the recorded response. Published objectives `arn:aws:controlcatalog:::objective/3azzgv15si1e2ccfnil9nev0p` and `.../objective/8z4woj2af765fxhlxc1cn7u4y` (and the others listed in the evidence) are absent; roughly 25 elements come back under 25-character hex ids such as `.../objective/03e1b5972efd4eeaae13002f7` that the recording never contains.
 5. For `.../objective/bfdbiwlvw3h0qvaeom9s1hrha`, which IS served under its published ARN, compare `Description`: the emulator returns the 'managing cryptographic key material over its life ... issuing and revoking the certificates' text instead of the published 'processes for managing cryptographic keys throughout their lifecycle, from creation to destruction, to minimize the risk of data loss, corruption, or compromise.'
 6. Because the status is 200 and the list is structurally valid, the divergence is only visible by matching elements on `Arn` and comparing the record contents.
+
+## Resolution
+
+The rule applied: the Control Catalog is an Amazon Web Services-owned, account- and
+Region-independent read-only publication, so every entry of it is served under the opaque
+identifier the publication assigns it and with the publication's own `Name` and
+`Description` text — one text per entry, identical on every read, with no part derived from
+the request, the session or the run.
+
+Applied in `src/state/published_ontology.rs`, the one table the three ontology listings are
+seeded from:
+
+- The Description rewrite on `objective/bfdbiwlvw3h0qvaeom9s1hrha` ("Cryptographic key
+  management") is FIXED: the objective now carries the paragraph this report quotes in full,
+  about the keys themselves over their lifecycle, and nothing of this project's wording is
+  added to it. `tests/all/published_catalog_identity.rs` records that paragraph, and
+  `core/router/tests/all/controlcatalog_published_objective_text.rs` pins it, and every other
+  published objective paragraph this project holds, through the unfiltered and the
+  domain-filtered listing at every page size.
+
+NOT fixed, because it is Amazon Web Services-published content that neither this report nor
+any file in this checkout quotes, and that cannot be written without inventing it: the
+paragraph of `objective/14qj3s9axkdma059lhktc14dx` ("Change management"), and the name and
+paragraph behind the roughly forty further published objective ARNs the key list carries
+without a quote. `Name` and `Description` are both required on `ObjectiveSummary`, so an
+objective known by ARN alone has nothing to be served with — and an objective served with no
+common control under it breaks the coverage invariant six suites of this crate assert, so
+even `objective/3azzgv15si1e2ccfnil9nev0p`, whose published ARN, name and domain this report
+quotes, cannot be served until its paragraph and its published common-control set are known.
+
+The entries served under a locally derived identifier are the other side of that same gap,
+and cannot be dropped either: published controls of this catalog map (`COMMON_CONTROL`
+mappings) to the common controls those objectives hold, and the seed's referential-closure
+check in `src/state.rs` requires every mapping target to be an entry the matching listing
+also serves — so removing them would leave `ListControlMappings` answering with targets no
+listing resolves and `ListCommonControls` short of entries it serves today. Within this
+emulator each such ARN does resolve in its own objective filter (the owning crate's
+`tests/all/published_ontology.rs` coverage tests pin that); what is wrong about it is that
+the identifier is not the publication's.
+
+That whole remainder — the 70 keys of this cluster that still diverge — is filed as the
+successor report
+`issues/things-that-do-not-work/20261208T100000Z-controlcatalog-listobjectives-residual-published-objectives-and-derived-identifiers.md`,
+which carries those keys, the identity each one still needs and what a fix for it has to
+change.

@@ -21,6 +21,15 @@
 //! because the count is read off the data rather than the request, and the data is
 //! whatever the table holds.
 //!
+//! WHICH items those are is decided by the POINT IN TIME the export is taken at: "Time in
+//! the past from which to export table data ... The table export will be a snapshot of the
+//! table's state at this point in time" (`ExportTableToPointInTime$ExportTime`), and a
+//! request that names no such instant exports the table as it stands at the instant of the
+//! call. The second suite below pins that over a table of item histories, so an export of a
+//! table whose items were all written moments before the call — behind the window's own
+//! newest RESTORABLE point, which trails the present — carries every one of them, while one
+//! taken AT that restorable point carries none of them.
+//!
 //! Each case drives DynamoDB over the wire through the same `MultiServiceRouter` the
 //! emulator's front doors use, with Amazon S3 mounted beside it on ONE engine and read
 //! through its OWN client: the objects an export writes exist only if that service serves
@@ -34,8 +43,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_dynamodb_dynamodb_20120810::state;
 
 use crate::emulator::{
-    create_bucket, describe_when_active, emulator_with_s3, export_arn, ok_case, s3,
-    with_sorted_sets, POLL_INTERVAL, REGION,
+    create_bucket, describe_when_active, emulator_with_s3, export_arn, ok_case, restorable_window,
+    s3, with_sorted_sets, POLL_INTERVAL, REGION,
 };
 
 /// The destination bucket every case exports into; the export's own path keeps the cases
@@ -228,6 +237,92 @@ fn with_names_in_order(value: &Value) -> Value {
     }
 }
 
+/// Walk one finished export the way a consumer of it does — the description names the
+/// summary object, the summary names the file list, each line of the list names its data
+/// file — and answer `(the total the summary itself reports, every item the data files
+/// hold)`.
+///
+/// The walk asserts the AGREEMENT internal to the manifest as it goes: a line's own
+/// `itemCount` counts the items of the data file it names, and the lines together count the
+/// total the summary reports. What that total has to BE is the caller's to assert, since it
+/// is the caller that knows which items the export was taken over.
+///
+/// No key is built here, so a manifest that pointed at nothing fails rather than being
+/// stepped over.
+async fn manifest_and_items(
+    router: &MultiServiceRouter,
+    case: &str,
+    finished: &Value,
+) -> (u64, Vec<Value>) {
+    // The consumer's entry point: the summary object the description names.
+    let summary_key = finished["ExportManifest"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !summary_key.is_empty(),
+        "case {case:?}: a completed export names the manifest it wrote, got {finished}"
+    );
+    let summary: Value = serde_json::from_slice(&object_bytes(router, case, &summary_key).await)
+        .unwrap_or(Value::Null);
+    let total = summary["itemCount"].as_u64().unwrap_or_else(|| {
+        panic!("case {case:?}: the manifest summary counts the items it exported, got {summary}")
+    });
+
+    // The file list the summary names, one data file per line.
+    let files_key = summary["manifestFilesS3Key"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !files_key.is_empty(),
+        "case {case:?}: the summary names the list of data files, got {summary}"
+    );
+    let listing = String::from_utf8(object_bytes(router, case, &files_key).await)
+        .unwrap_or_else(|error| panic!("case {case:?}: the file list is text, got {error:?}"));
+    let listed: Vec<Value> = listing
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line).unwrap_or_else(|error| {
+                panic!("case {case:?}: every file-list line is JSON, got {line:?}: {error:?}")
+            })
+        })
+        .collect();
+    assert!(
+        !listed.is_empty(),
+        "case {case:?}: the file list names at least one data file, got {listing:?}"
+    );
+
+    // The partition: each line counts the items of its own data file, and the lines
+    // together count the total the summary reports.
+    let mut exported = Vec::new();
+    let mut counted = 0_u64;
+    for entry in &listed {
+        let data_key = entry["dataFileS3Key"].as_str().unwrap_or_default().to_string();
+        assert!(
+            !data_key.is_empty(),
+            "case {case:?}: a file-list line names its data file, got {entry}"
+        );
+        let held = items_in_data_file(case, &object_bytes(router, case, &data_key).await);
+        assert_eq!(
+            entry["itemCount"],
+            json!(held.len()),
+            "case {case:?}: expected the file list to count the {} items of {data_key:?}, \
+             got {entry}",
+            held.len()
+        );
+        counted += entry["itemCount"].as_u64().unwrap_or_default();
+        exported.extend(held);
+    }
+    assert_eq!(
+        counted, total,
+        "case {case:?}: expected the per-file counts to sum to the {total} the summary \
+         reports, got {listed:?}"
+    );
+    (total, exported)
+}
+
 #[tokio::test]
 async fn a_completed_exports_manifest_counts_and_names_the_items_it_wrote() {
     let router = emulator_with_s3();
@@ -306,82 +401,18 @@ async fn a_completed_exports_manifest_counts_and_names_the_items_it_wrote() {
         let case = row.case;
         let expected = row.items.len();
         let finished = export_when_completed(&router, case, arn).await;
-
-        // The consumer's entry point: the summary object the description names.
-        let summary_key = finished["ExportManifest"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        assert!(
-            !summary_key.is_empty(),
-            "case {case:?}: a completed export names the manifest it wrote, got {finished}"
-        );
-        let summary: Value =
-            serde_json::from_slice(&object_bytes(&router, case, &summary_key).await)
-                .unwrap_or(Value::Null);
+        let (counted, exported) = manifest_and_items(&router, case, &finished).await;
 
         // The total: what the export wrote, which is what the table held.
         assert_eq!(
-            summary["itemCount"],
-            json!(expected),
-            "case {case:?}: expected the manifest summary to count {expected} items, got {summary}"
+            counted, expected as u64,
+            "case {case:?}: expected the manifest summary to count {expected} items, got \
+             {counted}"
         );
         assert_eq!(
             finished["ItemCount"],
             json!(expected),
             "case {case:?}: expected the record to count {expected} items, got {finished}"
-        );
-
-        // The file list the summary names, one data file per line.
-        let files_key = summary["manifestFilesS3Key"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        assert!(
-            !files_key.is_empty(),
-            "case {case:?}: the summary names the list of data files, got {summary}"
-        );
-        let listing = String::from_utf8(object_bytes(&router, case, &files_key).await)
-            .unwrap_or_else(|error| panic!("case {case:?}: the file list is text, got {error:?}"));
-        let listed: Vec<Value> = listing
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                serde_json::from_str(line).unwrap_or_else(|error| {
-                    panic!("case {case:?}: every file-list line is JSON, got {line:?}: {error:?}")
-                })
-            })
-            .collect();
-        assert!(
-            !listed.is_empty(),
-            "case {case:?}: the file list names at least one data file, got {listing:?}"
-        );
-
-        // The partition: each line counts the items of its own data file, and the lines
-        // together count the total the summary reports.
-        let mut exported = Vec::new();
-        let mut counted = 0_u64;
-        for entry in &listed {
-            let data_key = entry["dataFileS3Key"].as_str().unwrap_or_default().to_string();
-            assert!(
-                !data_key.is_empty(),
-                "case {case:?}: a file-list line names its data file, got {entry}"
-            );
-            let held = items_in_data_file(case, &object_bytes(&router, case, &data_key).await);
-            assert_eq!(
-                entry["itemCount"],
-                json!(held.len()),
-                "case {case:?}: expected the file list to count the {} items of {data_key:?}, \
-                 got {entry}",
-                held.len()
-            );
-            counted += entry["itemCount"].as_u64().unwrap_or_default();
-            exported.extend(held);
-        }
-        assert_eq!(
-            counted,
-            expected as u64,
-            "case {case:?}: expected the per-file counts to sum to {expected}, got {listed:?}"
         );
 
         // And the data is the table's own: exactly the items that were written, nothing
@@ -392,5 +423,272 @@ async fn a_completed_exports_manifest_counts_and_names_the_items_it_wrote() {
             "case {case:?}: expected the data files to hold exactly the items written, got \
              {exported:?}"
         );
+    }
+}
+
+// =============================================================================
+// THE POINT IN TIME THE EXPORT IS TAKEN AT
+//
+// Which items the manifest counts and the data files hold is decided by the instant the
+// export reads the table at: the one `$ExportTime` names, and the instant of the call where
+// it names none. The rows below differ in the HISTORY the table was given before the call
+// (three writes, a write overwritten, a write deleted, no write at all) and in which of
+// those two instants the request asks for, so the same destination and the same walk assert
+// both readings.
+// =============================================================================
+
+/// One write of a row's history.
+enum Step {
+    /// Write the item that key names, carrying the second field as its `Val`.
+    Put(&'static str, &'static str),
+    /// Delete the item that key names.
+    Delete(&'static str),
+}
+
+/// Which point in time one row's export is taken at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    /// `ExportTime` left out, which takes the export at the instant of the call — so every
+    /// write the row made before it is part of the snapshot, including the ones behind the
+    /// window's newest RESTORABLE point, which trails the present.
+    AtTheCall,
+    /// `ExportTime` naming the newest restorable instant the table reported BEFORE a single
+    /// item was written: an instant inside the recovery window that every write of the row
+    /// then lands after, so the snapshot taken at it holds none of them.
+    AtTheNewestRestorablePoint,
+}
+
+/// One row of the point-in-time table: the history a table is given, the instant its export
+/// is taken at, and what each of the two must then hold.
+struct PointCase {
+    /// What this row is about, named in every assertion it raises.
+    case: &'static str,
+    /// The table the row's history is written to.
+    table: &'static str,
+    /// The row's writes, in order, made after point-in-time recovery is turned on.
+    history: Vec<Step>,
+    /// Which instant the export of it asks for.
+    taken: Taken,
+    /// The items the export has to carry — the ones the table held at that instant.
+    exported: Vec<Value>,
+    /// The items the table ITSELF holds when the export is taken, whatever the export read.
+    live: Vec<Value>,
+}
+
+/// One item keyed on `Part` carrying `val` as a number, the shape every history below
+/// writes.
+fn numbered_item(part: &str, val: &str) -> Value {
+    json!({"Part": {"S": part}, "Val": {"N": val}})
+}
+
+/// The rows: one table per history, and the two instants an export of it may be taken at
+/// over the SAME history (the first row and the last), which is what tells an export at the
+/// call apart from one at the window's newest restorable point.
+fn point_rows() -> Vec<PointCase> {
+    let three: Vec<Value> = (0..3)
+        .map(|index| numbered_item(&format!("item-{index}"), &index.to_string()))
+        .collect();
+    let three_writes = || {
+        vec![
+            Step::Put("item-0", "0"),
+            Step::Put("item-1", "1"),
+            Step::Put("item-2", "2"),
+        ]
+    };
+    vec![
+        PointCase {
+            case: "no ExportTime, three items written just before the call",
+            table: "PointAtTheCall",
+            history: three_writes(),
+            taken: Taken::AtTheCall,
+            exported: three.clone(),
+            live: three.clone(),
+        },
+        PointCase {
+            case: "no ExportTime, an item overwritten just before the call",
+            table: "PointOverwritten",
+            history: vec![
+                Step::Put("item-0", "0"),
+                Step::Put("item-1", "1"),
+                Step::Put("item-1", "41"),
+            ],
+            taken: Taken::AtTheCall,
+            exported: vec![numbered_item("item-0", "0"), numbered_item("item-1", "41")],
+            live: vec![numbered_item("item-0", "0"), numbered_item("item-1", "41")],
+        },
+        PointCase {
+            case: "no ExportTime, an item deleted just before the call",
+            table: "PointDeleted",
+            history: {
+                let mut history = three_writes();
+                history.push(Step::Delete("item-1"));
+                history
+            },
+            taken: Taken::AtTheCall,
+            exported: vec![numbered_item("item-0", "0"), numbered_item("item-2", "2")],
+            live: vec![numbered_item("item-0", "0"), numbered_item("item-2", "2")],
+        },
+        PointCase {
+            case: "no ExportTime, a table nothing was written to",
+            table: "PointNoHistory",
+            history: Vec::new(),
+            taken: Taken::AtTheCall,
+            exported: Vec::new(),
+            live: Vec::new(),
+        },
+        PointCase {
+            case: "ExportTime naming the newest restorable instant, which precedes every \
+                   write",
+            table: "PointAtTheRestorablePoint",
+            history: three_writes(),
+            taken: Taken::AtTheNewestRestorablePoint,
+            exported: Vec::new(),
+            live: three,
+        },
+    ]
+}
+
+/// Make one row's writes, in the order it states them.
+async fn write_history(router: &MultiServiceRouter, case: &str, table: &str, history: &[Step]) {
+    for step in history {
+        match step {
+            Step::Put(part, val) => {
+                ok_case(
+                    router,
+                    case,
+                    "PutItem",
+                    json!({"TableName": table, "Item": numbered_item(part, val)}),
+                )
+                .await;
+            }
+            Step::Delete(part) => {
+                ok_case(
+                    router,
+                    case,
+                    "DeleteItem",
+                    json!({"TableName": table, "Key": {"Part": {"S": part}}}),
+                )
+                .await;
+            }
+        }
+    }
+}
+
+/// Every item the table itself holds right now, as a consistent `Scan` reports them.
+async fn live_items(router: &MultiServiceRouter, case: &str, table: &str) -> Vec<Value> {
+    let scanned = ok_case(
+        router,
+        case,
+        "Scan",
+        json!({"TableName": table, "ConsistentRead": true}),
+    )
+    .await;
+    scanned["Items"].as_array().cloned().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn an_exports_manifest_counts_the_items_of_the_point_in_time_it_is_taken_at() {
+    let router = emulator_with_s3();
+    create_bucket(&router, BUCKET).await;
+    let rows = point_rows();
+
+    // Every table is created before any of them is waited on, so the span the clock owes a
+    // new table is owed to all of them at once rather than one after another.
+    for row in &rows {
+        create_table(&router, row.case, row.table).await;
+    }
+    let mut started = Vec::new();
+    for row in &rows {
+        describe_when_active(&router, row.case, row.table).await;
+        // "The table must have point in time recovery enabled" (the operation's doc).
+        ok_case(
+            &router,
+            row.case,
+            "UpdateContinuousBackups",
+            json!({
+                "TableName": row.table,
+                "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": true},
+            }),
+        )
+        .await;
+        // The window's newest RESTORABLE instant, read BEFORE a single item is written, so
+        // every write this row makes lands after it. That is the instant the last row names
+        // and the one an export at the call must NOT be taken at.
+        let (_, newest_restorable) = restorable_window(&router, row.table).await;
+        write_history(&router, row.case, row.table, &row.history).await;
+
+        let mut request = json!({
+            "TableArn": state::table_arn(REGION, row.table),
+            "S3Bucket": BUCKET,
+            "S3Prefix": PREFIX,
+            "ExportFormat": "DYNAMODB_JSON",
+            // The idempotency token every export is asked for under, one per row so each
+            // row asks for an export of its own.
+            "ClientToken": format!("export-point-{}", row.table),
+        });
+        if row.taken == Taken::AtTheNewestRestorablePoint {
+            request["ExportTime"] = json!(newest_restorable);
+        }
+        let begun = ok_case(
+            &router,
+            row.case,
+            "ExportTableToPointInTime",
+            request.clone(),
+        )
+        .await;
+        if row.taken == Taken::AtTheNewestRestorablePoint {
+            assert_eq!(
+                begun["ExportDescription"]["ExportTime"].as_f64(),
+                Some(newest_restorable),
+                "case {:?}: the export is taken at the instant it was asked for, got {begun}",
+                row.case
+            );
+        }
+        started.push(export_arn(&begun));
+    }
+
+    for (row, arn) in rows.iter().zip(started.iter()) {
+        let case = row.case;
+        let expected = row.exported.len();
+        let finished = export_when_completed(&router, case, arn).await;
+        let (counted, exported) = manifest_and_items(&router, case, &finished).await;
+
+        // The count the manifest publishes is the count of the items of that point in time.
+        assert_eq!(
+            counted, expected as u64,
+            "case {case:?}: expected the manifest summary to count the {expected} items of \
+             the export's point in time, got {counted}"
+        );
+        assert_eq!(
+            finished["ItemCount"],
+            json!(expected),
+            "case {case:?}: expected the record to count {expected} items, got {finished}"
+        );
+
+        // And the data files hold exactly those items.
+        assert_eq!(
+            comparable(&exported),
+            comparable(&row.exported),
+            "case {case:?}: expected the data files to hold the items of the export's point \
+             in time, got {exported:?}"
+        );
+
+        // The table itself is untouched by the export, whichever point it was read at: what
+        // it holds is its own history, which is also what an export AT THE CALL reports.
+        let live = live_items(&router, case, row.table).await;
+        assert_eq!(
+            comparable(&live),
+            comparable(&row.live),
+            "case {case:?}: expected the table to still hold {:?}, got {live:?}",
+            comparable(&row.live)
+        );
+        if row.taken == Taken::AtTheCall {
+            assert_eq!(
+                comparable(&exported),
+                comparable(&live),
+                "case {case:?}: an export naming no ExportTime carries the table as it \
+                 stands, got {exported:?} against {live:?}"
+            );
+        }
     }
 }

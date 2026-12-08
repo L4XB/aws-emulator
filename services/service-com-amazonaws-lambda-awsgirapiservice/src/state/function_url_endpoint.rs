@@ -53,12 +53,14 @@
 //! # Which clients an address admits
 //!
 //! This address is the emulator's own loopback port, so a page the developer's browser visits
-//! can send requests to it. Every request is therefore put through the core's own browser
-//! check before the plane sees it, against the origins the URL's own `Cors$AllowOrigins`
-//! names — a statement made through the CONTROL plane, which no browser reaches — so a
-//! request a browser sent from another site is refused unless the configuration admits that
-//! origin, and a URL configured with no CORS settings admits none, which is the core's own
-//! default.
+//! can send requests to it. Every request a browser CLASSIFIED is therefore put through the
+//! core's own browser check before the plane sees it, against the origins the URL's own
+//! `Cors$AllowOrigins` names — a statement made through the CONTROL plane, which no browser
+//! reaches — so a request a browser sent from another site is refused unless the configuration
+//! admits that origin, and a URL configured with no CORS settings admits none, which is the
+//! core's own default. A READ no browser classified is served whatever `Origin` it states,
+//! because that header alone does not make a client a browser and this service gates nothing on
+//! it ([`refused_before_the_plane`]).
 //!
 //! # How an answer is framed, and when its bytes go out
 //!
@@ -103,17 +105,20 @@ use super::in_process_http_plane::serve;
 /// `SignedHeaders` that the leg does not carry cannot re-sign to the signature it sent; the
 /// body handed over is the same bytes, so the length it declared still describes it.
 ///
-/// The BROWSER-SET headers are not copied either, and for a different reason: they are the
-/// browser's own classification of the request it sent to THIS address, which is where that
-/// classification is read and the request admitted or refused
-/// ([`refused_before_the_plane`]). The leg below is this emulator calling itself, not a
-/// browser calling anything, and a leg carrying them is one the emulator's own front door
-/// refuses as a cross-site browser request — for a request this address has already admitted.
-/// The one value the plane still needs, the client's `Origin`, is what its CORS answer is
-/// built from, so it travels under the reserved name of this emulator's own below.
+/// The FETCH-METADATA fields are not copied: they are the browser's own classification of the
+/// request it sent to THIS address, which is where that classification is read and the request
+/// admitted or refused ([`refused_before_the_plane`]). The leg below is this emulator calling
+/// itself, not a browser calling anything, so what it states about who made it is its own
+/// ([`FETCH_SITE`]) rather than the classification of the hop ahead of it.
 ///
-/// That reserved name is in this list as well, and it is the one entry here that is about the
-/// CLIENT rather than about the connection: the value under it is this module's reading of the
+/// The client's `Origin` is NOT in this list, because it is a header the CLIENT chose to send
+/// and may have SIGNED — a signer signs every header outside a small deny list, and `Origin` is
+/// not in one — so a leg that dropped it could admit no correctly signed caller at all. It also
+/// travels under the reserved name of this emulator's own below, which is what a plane reached
+/// by a hop that carries no browser-set header reads the CORS answer from.
+///
+/// That reserved name is in this list, and it is the one entry here that is about the CLIENT
+/// rather than about the connection: the value under it is this module's reading of the
 /// request's `Origin`, so a header of that name the client sent itself is dropped rather than
 /// carried — otherwise a caller would choose the origin the plane answers CORS for.
 ///
@@ -121,15 +126,29 @@ use super::in_process_http_plane::serve;
 /// ([`super::live_answer::LIVE_ANSWER_HEADER`]) is here for that same reason: the offer is this
 /// address's, made per request, so a header of that name a client sent is dropped rather than
 /// carried and no caller can name an offer it did not make.
-const HEADERS_NOT_FORWARDED: [&str; 7] = [
+const HEADERS_NOT_FORWARDED: [&str; 6] = [
     "transfer-encoding",
-    "origin",
-    "sec-fetch-site",
+    FETCH_SITE,
     "sec-fetch-mode",
     "sec-fetch-dest",
     CLIENT_ORIGIN_HEADER,
     super::live_answer::LIVE_ANSWER_HEADER,
 ];
+
+/// The field a request states its own fetch metadata in, and what a leg this address hands over
+/// states in it: that NO SITE initiated the request, which is what a request this emulator
+/// makes of itself is.
+///
+/// It is stated on a leg carrying an `Origin` at all, beside the client's own header: that
+/// origin is the value the plane's CORS answer is built from, and the field here says the hop
+/// carrying it was made by no site — so the emulator's own cross-site guard reads the leg for
+/// what it is instead of taking it for the browser request the hop ahead of it may have been,
+/// which this address has already admitted or refused on this URL's own `Cors$AllowOrigins`
+/// ([`refused_before_the_plane`]).
+const FETCH_SITE: &str = "sec-fetch-site";
+
+/// See [`FETCH_SITE`].
+const INITIATED_BY_NO_SITE: &str = "none";
 
 /// The reserved name the client's `Origin` is forwarded under, read by the plane that answers
 /// the CORS half of a function URL request.
@@ -590,6 +609,13 @@ impl ::hyper::body::Body for AnswerBody {
 /// URL was published on names it, and the announced value a client followed verbatim names the
 /// path within it.
 ///
+/// For that same reason every HEADER the client sent travels on under the name it sent it under
+/// ([`HEADERS_NOT_FORWARDED`] holds the few that describe this hop rather than the request): a
+/// signature covers exactly the headers the client named in it, and one the leg does not carry
+/// cannot be recomputed to the value it presented. Only what this hop states about ITSELF is
+/// added — the reserved name the client's `Origin` is relayed under, and the fetch metadata of
+/// the hop ([`FETCH_SITE`]).
+///
 /// `None` for a request this listener addresses nothing with: one whose target could walk out
 /// from under the prefix a path addressing names this URL by ([`addresses_within_this_url`]),
 /// one that names no host at all, and one that does not render as a request for the transport.
@@ -624,16 +650,21 @@ fn forwarded(parts: ::http::request::Parts, body: Bytes) -> Option<RtRequest> {
         }
         builder = builder.header(name, value);
     }
-    // The client's `Origin`, under the reserved name of this emulator's own: the plane decides
-    // the CORS answer from it, and this leg stays a request no browser sent. One value, this
-    // module's own — a header of that name the client sent is not forwarded
-    // ([`HEADERS_NOT_FORWARDED`]), so nothing a caller wrote decides that answer.
+    // The client's `Origin` travelled on above under the name it sent it under, because it may
+    // be one of the headers its signature covers. It is stated HERE a second time, under the
+    // reserved name of this emulator's own: that is the name a plane reads the CORS answer from
+    // when the hop that reached it carries no browser-set header, and the value is this module's
+    // reading of the request — a header of that name the client sent itself is not forwarded
+    // ([`HEADERS_NOT_FORWARDED`]), so nothing a caller wrote decides that answer. Beside it the
+    // leg states its own fetch metadata ([`FETCH_SITE`]): no site initiated this hop.
     if let Some(origin) = parts
         .headers
         .get(::http::header::ORIGIN)
         .and_then(|value| value.to_str().ok())
     {
-        builder = builder.header(CLIENT_ORIGIN_HEADER, origin);
+        builder = builder
+            .header(CLIENT_ORIGIN_HEADER, origin)
+            .header(FETCH_SITE, INITIATED_BY_NO_SITE);
     }
     let built = builder.body(SdkBody::from(body)).ok()?;
     RtRequest::try_from(built).ok()
@@ -697,6 +728,19 @@ fn addresses_within_this_url(path: &str) -> bool {
 /// records and never from the request. A URL configured with no CORS settings names none,
 /// which is the core's own default, admitting none.
 ///
+/// What that check is NOT run on is a READ no browser classified: a request carrying no
+/// `Sec-Fetch-*` at all whose method only reads ([`READ_ONLY_METHODS`]). The core already
+/// serves such a client when it states no `Origin` either — "non-browser clients send neither
+/// header" — and the `Origin` header alone does not make it one: it is a value any client may
+/// state, and a server-side fetch, a proxy, a webview or a test harness states it. Lambda
+/// refuses no request for that header — `FunctionUrlConfig$Cors` selects the `Access-Control-*`
+/// headers an answer carries, which are what a BROWSER enforces with, and gates nothing — so a
+/// read stating nothing but an `Origin` is served here, with the permission the configuration
+/// grants stated on the answer ([`crate::service::function_url`]) and what any page may READ of
+/// it left to the browser's own decision. Narrow deliberately: a browser's own classification
+/// still decides every request that carries one, and a method that could CHANGE what the
+/// function holds is checked whether a browser classified it or not.
+///
 /// The `allow_remote` the check is given is `true` because this address is a function URL's
 /// data plane and nothing else: it invokes one function, never this emulator's control plane
 /// or its administrative endpoint, which is what that flag keeps a configured remote origin
@@ -730,15 +774,39 @@ fn refused_before_the_plane(
     ) {
         return Some(generated(NOT_IMPLEMENTED, NO_WEBSOCKETS));
     }
+    // A request no browser classified, asking only to READ, is served whatever `Origin` it
+    // states: the core's own check is what decides every other one, including every request a
+    // browser classified and every method that could change what the function holds.
+    let classified_by_a_browser = header(FETCH_SITE).is_some();
+    if !classified_by_a_browser && reads_only(parts.method.as_str()) {
+        return None;
+    }
     if let BrowserVerdict::Forbid(reason) = ::emulator_server::classify_browser_request(
         header("origin"),
-        header("sec-fetch-site"),
+        header(FETCH_SITE),
         &RemoteOrigins::Exact(admitted_origins(state, url_id)),
         true,
     ) {
         return Some(generated(FORBIDDEN, reason));
     }
     None
+}
+
+/// The methods of a request to a function URL that only READ what the function holds — RFC
+/// 9110's "safe" methods, and the `OPTIONS` a browser sends a CORS preflight as, which this
+/// endpoint answers from its own configuration with nothing invoked.
+///
+/// One half of what the browser check above is not run on (the other half being that no browser
+/// classified the request): the answer is the only thing at stake for one of these, and which
+/// page may read that is the browser's own decision, made from the `Access-Control-*` headers
+/// the URL's own `Cors` settings state. A method that could change what the function holds is
+/// checked whoever sent it.
+const READ_ONLY_METHODS: [&str; 3] = ["GET", "HEAD", "OPTIONS"];
+
+/// Whether `method` only reads ([`READ_ONLY_METHODS`]). An HTTP method name is case-sensitive
+/// (RFC 9110 §9.1), so the comparison is.
+fn reads_only(method: &str) -> bool {
+    READ_ONLY_METHODS.contains(&method)
 }
 
 /// Whether `host` is one of the ADDRESSES the function URL `url_id` is published at, read off
@@ -938,15 +1006,17 @@ mod tests {
         }
     }
 
-    /// The browser-set headers a request carried are not copied onto the forwarded leg — that
-    /// leg is this emulator calling itself — while the client's `Origin` travels under the
-    /// reserved name the plane reads its CORS answer from, with THIS module's reading of it as
-    /// the only value: a header of that reserved name the client sent itself is dropped, so no
-    /// caller chooses the origin the plane answers CORS for. The `content-length` the client
-    /// declared travels on, because a client may have signed it and the body handed over is the
-    /// same bytes.
+    /// RULE: every header the client sent travels on the forwarded leg under the name it sent
+    /// it under — the `Origin` included, because a signer signs every header outside a small
+    /// deny list and a signed header the leg does not carry cannot be recomputed to the
+    /// signature the client presented. What the leg adds is what this hop states about ITSELF:
+    /// the reserved name the client's `Origin` is relayed under, with THIS module's reading of
+    /// it as the only value — a header of that reserved name the client sent is dropped, so no
+    /// caller chooses the origin the plane answers CORS for — and the fetch metadata of the hop,
+    /// which no site initiated. The browser's own classification of the hop AHEAD of this one is
+    /// not copied: it was read and decided at this address.
     #[test]
-    fn the_forwarded_leg_carries_the_origin_under_the_reserved_name_alone() {
+    fn the_forwarded_leg_carries_every_header_the_client_may_have_signed() {
         let request = ::http::Request::builder()
             .method("POST")
             .uri("http://127.0.0.1:1/invoke")
@@ -963,8 +1033,16 @@ mod tests {
         let forwarded = forwarded(parts, Bytes::from_static(b"body"))
             .expect("the request renders for the plane");
         for (case, name, expected) in [
-            ("the browser's own classification", "sec-fetch-site", None),
-            ("the client's origin", "origin", None),
+            (
+                "the client's origin, which its signature may cover",
+                "origin",
+                Some("https://page.example"),
+            ),
+            (
+                "the fetch metadata of this hop",
+                FETCH_SITE,
+                Some(INITIATED_BY_NO_SITE),
+            ),
             (
                 "the origin under the reserved name",
                 CLIENT_ORIGIN_HEADER,
@@ -982,6 +1060,33 @@ mod tests {
             assert_eq!(
                 carried, expected,
                 "case {case:?}: expected {name:?} to be {expected:?}, got {carried:?}"
+            );
+        }
+    }
+
+    /// RULE: the browser check this address runs is not run on a READ no browser classified —
+    /// `Origin` alone does not make a client a browser — while a method that could change what
+    /// the function holds is checked whoever sent it.
+    ///
+    /// The rows span the methods a function URL request can carry: each read-only one, including
+    /// the `OPTIONS` a preflight is sent as, and the methods that write.
+    #[test]
+    fn only_a_read_is_served_without_the_browser_check() {
+        let rows: [(&str, &str, bool); 8] = [
+            ("a read of the endpoint", "GET", true),
+            ("a read of the headers alone", "HEAD", true),
+            ("the method a preflight is sent as", "OPTIONS", true),
+            ("a write", "POST", false),
+            ("a replacement", "PUT", false),
+            ("a partial change", "PATCH", false),
+            ("a removal", "DELETE", false),
+            ("a method cased otherwise, which is another method", "get", false),
+        ];
+        for (case, method, expected) in rows {
+            let actual = reads_only(method);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} ({method:?}): expected reads only == {expected}, got {actual}"
             );
         }
     }

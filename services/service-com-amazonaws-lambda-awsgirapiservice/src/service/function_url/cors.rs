@@ -13,10 +13,14 @@
 //!   is the browser asking the endpoint what it permits, which is a question only the stored
 //!   configuration answers. The answer states the permission as the configured collections
 //!   ([`answered_preflight`]) — the admitted origin, `AllowMethods`, `AllowHeaders`,
-//!   `MaxAge` and `AllowCredentials` — at HTTP 200 with no body. A preflight the
-//!   configuration does not admit is refused the way this endpoint refuses any caller it
-//!   does not admit ([`super::forbidden`]), because the permission it asked for is one the
-//!   configuration does not grant.
+//!   `MaxAge` and `AllowCredentials` — at HTTP 200 with no body, beside the `Vary: Origin`
+//!   that says the permission was computed from the origin the request came from. A preflight
+//!   the configuration does not cover — one whose origin it does not admit, that asks about a
+//!   method it does not allow, or that asks to send a header it does not list — is answered
+//!   the same 200 carrying NO `Access-Control-*`
+//!   header at all and no `Vary` either: nothing of CORS is ENFORCED by this endpoint, and the
+//!   browser that asked — handed no permission for the request it was about to make — is what
+//!   refuses that request.
 //! * Every OTHER request is served exactly as a request carrying no `Origin` is — the
 //!   function RUNS and its own response is answered — and the permission is ADDED to that
 //!   answer for an admitted origin ([`decoration`]): the `Access-Control-Allow-Origin` the
@@ -32,13 +36,15 @@
 //! carrying `Origin` and `Access-Control-Request-Method` ([`preflight_of`]) — so an
 //! `OPTIONS` request a client made for its own sake is not mistaken for one.
 //!
-//! An origin and a method are matched EXACTLY against the collection that admits them, or
-//! through the wildcard entry that collection documents ("you can grant access to all
+//! An origin and a method are matched EXACTLY against the collection that admits them, and an
+//! asked header name without regard to case (an HTTP field name is case-insensitive, unlike a
+//! URL), or through the wildcard entry that collection documents ("you can grant access to all
 //! origins using the wildcard character (`*`)", "the HTTP methods that are allowed when
 //! calling your function URL. For example: `GET`, `POST`, `DELETE`, or the wildcard
 //! character (`*`)"). A collection the configuration leaves out admits nothing: a
-//! configuration that lists no origin names no origin that may reach the function URL, and
-//! one that lists no method names no method a cross-origin caller may use.
+//! configuration that lists no origin names no origin that may reach the function URL, one
+//! that lists no method names no method a cross-origin caller may use, and one that lists no
+//! header names none such a caller may send.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_types::body::SdkBody;
@@ -76,6 +82,11 @@ fn stated_origin(req: &RtRequest) -> Option<&str> {
 /// "CORS-preflight request").
 const REQUEST_METHOD_HEADER: &str = "access-control-request-method";
 
+/// The header a PREFLIGHT states the request HEADERS it is asking about in (Fetch,
+/// "CORS-preflight request"), as the comma-separated list of names it is sent as. A preflight
+/// that asks about none states it not at all.
+const REQUEST_HEADERS_HEADER: &str = "access-control-request-headers";
+
 /// The method a CORS preflight is made with.
 const PREFLIGHT_METHOD: &str = "OPTIONS";
 
@@ -112,14 +123,17 @@ const CREDENTIALS_ALLOWED: &str = "true";
 /// How one collection travels as the single header value it is sent as (RFC 9110 §5.3).
 const LIST_SEPARATOR: &str = ",";
 
-/// What a PREFLIGHT asks the endpoint about: the origin it is made from, and the method the
-/// browser is asking permission for.
+/// What a PREFLIGHT asks the endpoint about: the origin it is made from, the method the
+/// browser is asking permission for, and the request headers it is asking permission to send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Preflight<'r> {
     /// The `Origin` the request carries.
     origin: &'r str,
     /// The method `Access-Control-Request-Method` asks about.
     method: &'r str,
+    /// The names `Access-Control-Request-Headers` asks about, as the list it was sent as, or
+    /// `None` for a preflight that asks about no header.
+    headers: Option<&'r str>,
 }
 
 /// The preflight `req` is, or `None` when it is not one.
@@ -137,35 +151,90 @@ pub(super) fn preflight_of(req: &RtRequest) -> Option<Preflight<'_>> {
     Some(Preflight {
         origin: stated_origin(req)?,
         method: header(REQUEST_METHOD_HEADER)?,
+        headers: header(REQUEST_HEADERS_HEADER),
     })
 }
 
-/// The endpoint's own answer to the preflight `asked`, for a URL configured with `cors`:
-/// the permission the configuration grants, or the refusal of a permission it does not.
+/// The endpoint's own answer to the preflight `asked`, for a URL configured with `cors`: HTTP
+/// 200, stating the permission the configuration grants what was ASKED FOR, and stating
+/// nothing at all when it grants none.
 ///
-/// Nothing is invoked for it — see the module's own header — so the answer carries no body
-/// and nothing of the function.
+/// Nothing is invoked for it — see the module's own header — so the answer carries no body and
+/// nothing of the function. Nothing is REFUSED for it either, whatever it asked: `Cors`
+/// selects the `Access-Control-*` headers an answer carries and gates nothing, so a preflight
+/// the configuration does not cover is answered the same 200 carrying NO permission, and the
+/// BROWSER that asked — handed no permission for the cross-origin request it was about to make
+/// — is what refuses that request.
+///
+/// A permission is granted only where the configuration admits EVERYTHING the preflight asked
+/// about: the origin it came from, the method it asks about and every header it asks to send.
+/// "The origins that can access your function URL", "the HTTP methods that are allowed when
+/// calling your function URL" and "the HTTP headers that origins can include in requests to
+/// your function URL" are what the browser was asking permission for, so an answer stating the
+/// permission for anything the configuration does not list would grant a page access the
+/// configuration withholds.
+///
+/// `Vary: Origin` is stated beside that permission, because it is computed from the request's
+/// `Origin`: a cache that kept one of these answers for another origin's preflight would hand
+/// a page a permission this configuration never granted it. An answer stating NO permission
+/// states no `Vary` either — there is nothing in it that an origin varies.
 pub(super) fn answered_preflight(cors: &Cors, asked: &Preflight<'_>) -> RtResponse {
-    let Some(origin) = admitted(cors.allow_origins.as_deref(), asked.origin) else {
-        return super::refused_preflight();
-    };
-    if admitted(cors.allow_methods.as_deref(), asked.method).is_none() {
-        return super::refused_preflight();
+    let mut permitted: Vec<(&'static str, String)> = Vec::new();
+    let granted = admitted(cors.allow_origins.as_deref(), asked.origin)
+        .filter(|_| admitted(cors.allow_methods.as_deref(), asked.method).is_some())
+        .filter(|_| admits_every_asked_header(cors.allow_headers.as_deref(), asked.headers));
+    if let Some(origin) = granted {
+        permitted.push((ALLOW_ORIGIN_HEADER, origin));
+        if let Some(methods) = joined(cors.allow_methods.as_deref()) {
+            permitted.push((ALLOW_METHODS_HEADER, methods));
+        }
+        if let Some(headers) = joined(cors.allow_headers.as_deref()) {
+            permitted.push((ALLOW_HEADERS_HEADER, headers));
+        }
+        if let Some(max_age) = cors.max_age {
+            permitted.push((MAX_AGE_HEADER, max_age.to_string()));
+        }
+        permitted.extend(credentials(cors));
+        permitted.push((VARY_HEADER, ORIGIN_HEADER_NAME.to_string()));
     }
-    let mut permitted: Vec<(&'static str, String)> = vec![(ALLOW_ORIGIN_HEADER, origin)];
-    if let Some(methods) = joined(cors.allow_methods.as_deref()) {
-        permitted.push((ALLOW_METHODS_HEADER, methods));
-    }
-    if let Some(headers) = joined(cors.allow_headers.as_deref()) {
-        permitted.push((ALLOW_HEADERS_HEADER, headers));
-    }
-    if let Some(max_age) = cors.max_age {
-        permitted.push((MAX_AGE_HEADER, max_age.to_string()));
-    }
-    permitted.extend(credentials(cors));
     let mut response = RtResponse::new(super::plane_status(PREFLIGHT_STATUS), SdkBody::empty());
     decorate(&mut response, &permitted);
     response
+}
+
+/// The header an answer names the request fields it was computed from in (RFC 9110 §12.5.5),
+/// and the one field a preflight's answer is computed from — stated as the `Origin` header is
+/// NAMED there, in the capitalisation that field name is written in.
+const VARY_HEADER: &str = "vary";
+/// See [`VARY_HEADER`].
+const ORIGIN_HEADER_NAME: &str = "Origin";
+
+/// Whether `allowed` — "the HTTP headers that origins can include in requests to your function
+/// URL" — admits EVERY header name a preflight asked about, which is what it has to for the
+/// permission to be granted at all ([`answered_preflight`]).
+///
+/// `asked` is the list `Access-Control-Request-Headers` carried, so each name is one entry of
+/// it; a preflight that asked about no header at all asks for nothing here and is admitted. A
+/// name is matched against the collection without regard to case, because an HTTP field name
+/// is case-insensitive (RFC 9110 §5.1) — unlike an origin, which is a URL — and through the
+/// wildcard entry the member documents. A collection the configuration left out or left empty
+/// admits no header, so a preflight that asks about one is granted nothing.
+fn admits_every_asked_header(allowed: Option<&[String]>, asked: Option<&str>) -> bool {
+    asked
+        .into_iter()
+        .flat_map(|asked| asked.split(LIST_SEPARATOR))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .all(|name| admits_header(allowed, name))
+}
+
+/// Whether `allowed` admits the one asked header `name`; see [`admits_every_asked_header`].
+fn admits_header(allowed: Option<&[String]>, name: &str) -> bool {
+    allowed.is_some_and(|allowed| {
+        allowed
+            .iter()
+            .any(|entry| entry == WILDCARD || entry.eq_ignore_ascii_case(name))
+    })
 }
 
 /// The permission to ADD to whatever a URL configured with `cors` answers `req` — empty for
@@ -267,6 +336,18 @@ mod tests {
     /// states.
     type DecorationRow<'r> = (&'r str, &'r [(&'r str, &'r str)], &'r [(&'r str, &'r str)]);
 
+    /// One row of the PREFLIGHT answer: the case, the configuration, the origin the preflight
+    /// came from, the method and the headers it asks about, and the permission the answer
+    /// states.
+    type AnsweredPreflightRow<'r> = (
+        &'r str,
+        Cors,
+        &'r str,
+        &'r str,
+        Option<&'r str>,
+        Option<&'r str>,
+    );
+
     /// One request to a function URL: the method, and the headers a browser sets on it.
     fn request(method: &str, headers: &[(&str, &str)]) -> RtRequest {
         let mut req = RtRequest::new(SdkBody::empty());
@@ -279,13 +360,24 @@ mod tests {
         req
     }
 
-    /// One `Cors` holding the collections `allow_origins` and `allow_methods`.
+    /// One `Cors` holding the collections `allow_origins` and `allow_methods`, and no header
+    /// collection ([`cors_allowing`] holds one).
     fn cors(allow_origins: Option<&[&str]>, allow_methods: Option<&[&str]>) -> Cors {
+        cors_allowing(allow_origins, allow_methods, None)
+    }
+
+    /// One `Cors` holding all three collections a preflight is answered from.
+    fn cors_allowing(
+        allow_origins: Option<&[&str]>,
+        allow_methods: Option<&[&str]>,
+        allow_headers: Option<&[&str]>,
+    ) -> Cors {
         let collection =
             |values: Option<&[&str]>| values.map(|v| v.iter().map(|e| (*e).to_string()).collect());
         Cors {
             allow_origins: collection(allow_origins),
             allow_methods: collection(allow_methods),
+            allow_headers: collection(allow_headers),
             ..Cors::default()
         }
     }
@@ -368,37 +460,70 @@ mod tests {
         }
     }
 
-    /// RULE: a preflight is admitted only when the configuration admits BOTH the origin it
-    /// came from and the method it asks about; anything else is the refusal this endpoint
-    /// gives a caller it does not admit. The rows span both collections, the wildcard in
-    /// each, and each collection left out.
+    /// RULE: a preflight to a CORS-configured URL is answered 200 whatever it asks: the answer
+    /// states the permission the configuration grants what was asked — the admitted origin,
+    /// beside the `Vary: Origin` it was computed from — and states nothing at all where the
+    /// configuration does not admit the origin, the asked method or one of the asked headers.
+    /// Nothing is refused here: a browser handed no permission is what refuses the request it
+    /// asked about.
+    ///
+    /// The rows span all three collections, the wildcard in each, each collection left out, the
+    /// count of asked headers and the case they are asked in.
     #[test]
-    fn a_preflight_is_admitted_only_when_both_collections_admit_it() {
+    fn a_preflight_is_answered_with_the_permission_the_configuration_grants() {
         let origins: &[&str] = &["https://allowed.example"];
         let methods: &[&str] = &["GET", "POST"];
-        // (case, the configuration, the origin, the asked method, the status)
-        let rows: &[(&str, Cors, &str, &str, u16)] = &[
-            ("both admitted", cors(Some(origins), Some(methods)), "https://allowed.example", "GET", 200),
-            ("another admitted method", cors(Some(origins), Some(methods)), "https://allowed.example", "POST", 200),
-            ("a method the configuration does not list", cors(Some(origins), Some(methods)), "https://allowed.example", "DELETE", 403),
-            ("an origin the configuration does not list", cors(Some(origins), Some(methods)), "https://other.example", "GET", 403),
-            ("every origin, under the wildcard", cors(Some(&[WILDCARD]), Some(methods)), "https://other.example", "GET", 200),
-            ("every method, under the wildcard", cors(Some(origins), Some(&[WILDCARD])), "https://allowed.example", "DELETE", 200),
-            ("no origin listed at all", cors(None, Some(methods)), "https://allowed.example", "GET", 403),
-            ("no method listed at all", cors(Some(origins), None), "https://allowed.example", "GET", 403),
+        let headers: &[&str] = &["x-asked", "x-also"];
+        let admitted_origin = Some("https://allowed.example");
+        // (case, the configuration, the origin, the asked method, the asked headers, the
+        // permission the answer states)
+        let rows: &[AnsweredPreflightRow<'_>] = &[
+            ("every part admitted", cors(Some(origins), Some(methods)), "https://allowed.example", "GET", None, admitted_origin),
+            ("another admitted method", cors(Some(origins), Some(methods)), "https://allowed.example", "POST", None, admitted_origin),
+            ("a method the configuration does not list", cors(Some(origins), Some(methods)), "https://allowed.example", "DELETE", None, None),
+            ("an origin the configuration does not list", cors(Some(origins), Some(methods)), "https://other.example", "GET", None, None),
+            ("every origin, under the wildcard", cors(Some(&[WILDCARD]), Some(methods)), "https://other.example", "GET", None, Some(WILDCARD)),
+            ("every method, under the wildcard", cors(Some(origins), Some(&[WILDCARD])), "https://allowed.example", "DELETE", None, admitted_origin),
+            ("no origin listed at all", cors(None, Some(methods)), "https://allowed.example", "GET", None, None),
+            ("no method listed at all", cors(Some(origins), None), "https://allowed.example", "GET", None, None),
+            ("a header the configuration lists", cors_allowing(Some(origins), Some(methods), Some(headers)), "https://allowed.example", "GET", Some("x-asked"), admitted_origin),
+            ("that header asked in another case, which is the same field", cors_allowing(Some(origins), Some(methods), Some(headers)), "https://allowed.example", "GET", Some("X-Asked"), admitted_origin),
+            ("every asked header listed", cors_allowing(Some(origins), Some(methods), Some(headers)), "https://allowed.example", "GET", Some("x-asked, x-also"), admitted_origin),
+            ("one asked header the configuration does not list", cors_allowing(Some(origins), Some(methods), Some(headers)), "https://allowed.example", "GET", Some("x-asked, x-absent"), None),
+            ("a header asked where none is listed at all", cors(Some(origins), Some(methods)), "https://allowed.example", "GET", Some("x-asked"), None),
+            ("every header, under the wildcard", cors_allowing(Some(origins), Some(methods), Some(&[WILDCARD])), "https://allowed.example", "GET", Some("x-anything"), admitted_origin),
         ];
-        for (case, configured, origin, method, expected) in rows {
+        for (case, configured, origin, method, asked_headers, expected) in rows {
             let answered = answered_preflight(
                 configured,
                 &Preflight {
                     origin,
                     method,
+                    headers: *asked_headers,
                 },
             );
             let status = answered.status().as_u16();
             assert_eq!(
-                status, *expected,
-                "case {case:?}: expected HTTP {expected}, got {status}"
+                status, PREFLIGHT_STATUS,
+                "case {case:?}: expected HTTP {PREFLIGHT_STATUS}, got {status}"
+            );
+            let stated = answered.headers().get(ALLOW_ORIGIN_HEADER);
+            assert_eq!(
+                stated, *expected,
+                "case {case:?}: expected {ALLOW_ORIGIN_HEADER} {expected:?}, got {stated:?}"
+            );
+            let varies = answered.headers().get(VARY_HEADER);
+            let expected_vary = expected.map(|_| ORIGIN_HEADER_NAME);
+            assert_eq!(
+                varies, expected_vary,
+                "case {case:?}: expected the answer to vary on {expected_vary:?}, got {varies:?}"
+            );
+            let methods_stated = answered.headers().get(ALLOW_METHODS_HEADER).is_some();
+            assert_eq!(
+                methods_stated,
+                expected.is_some() && configured.allow_methods.is_some(),
+                "case {case:?}: an answer that grants no permission states no method either, \
+                 got {methods_stated}"
             );
         }
     }

@@ -6,9 +6,13 @@
 //! The rule under test: `FunctionUrlConfig$Cors` is the ENDPOINT's setting, so the endpoint
 //! applies it. A CORS PREFLIGHT — an `OPTIONS` request carrying `Origin` and
 //! `Access-Control-Request-Method` — is answered by the endpoint ITSELF, HTTP 200 stating the
-//! permission the configuration grants (the admitted origin, `AllowMethods`, `AllowHeaders`,
-//! `MaxAge`, `AllowCredentials`) with the function NOT invoked, and is refused 403 when the
-//! configuration admits neither the origin it came from nor the method it asks about. Every
+//! permission the configuration grants the origin it came from (the admitted origin,
+//! `AllowMethods`, `AllowHeaders`, `MaxAge`, `AllowCredentials`, beside the `Vary: Origin` that
+//! permission was computed from) with the function NOT invoked, and HTTP 200 stating NO
+//! permission at all for a preflight it does not cover — one whose origin it does not admit, or
+//! that asks about a method it does not allow: nothing of CORS is ENFORCED by the endpoint, and
+//! the browser that asked, handed no permission for the request it was about to make, is what
+//! refuses that request. Every
 //! other request is served exactly as a request carrying no `Origin` is — the function runs
 //! and its own response is answered — with the permission ADDED for an admitted origin (the
 //! origin, `ExposeHeaders`, `AllowCredentials`), and with nothing added, and nothing
@@ -56,9 +60,6 @@ const HANDLER_OPTIONS_STATUS: u16 = 418;
 /// What the handler puts in the body of every other answer, so a row can tell a run's answer
 /// from the endpoint's own.
 const MARKER: &str = "ran";
-
-/// What the ENDPOINT's own refusal of a preflight its configuration does not admit says.
-const ENDPOINT_REFUSAL: &str = "Forbidden";
 
 /// What the emulator's FRONT DOOR says when it refuses a request whose browser-set headers
 /// say a browser sent it from another site — the guard that stands in front of every endpoint
@@ -162,6 +163,9 @@ async fn a_function_urls_cors_settings_decide_its_preflight_and_decorate_its_ans
     let expose_headers = "access-control-expose-headers";
     let allow_credentials = "access-control-allow-credentials";
     let max_age = "access-control-max-age";
+    // The request field a stated permission was computed from (RFC 9110 §12.5.5), named as the
+    // header it is.
+    let vary = "vary";
 
     let rows: &[Row<'_>] = &[
         Row {
@@ -176,6 +180,7 @@ async fn a_function_urls_cors_settings_decide_its_preflight_and_decorate_its_ans
                 (allow_headers, "x-asked"),
                 (max_age, "600"),
                 (allow_credentials, "true"),
+                (vary, "Origin"),
             ],
             // The exposed headers answer the question an ACTUAL request's answer is about,
             // not the one a preflight asks.
@@ -210,10 +215,19 @@ async fn a_function_urls_cors_settings_decide_its_preflight_and_decorate_its_ans
             endpoint: &configured,
             method: "OPTIONS",
             headers: &[origin, asks_delete, same_origin],
-            status: 403,
+            status: 200,
             stated: &[],
-            absent: &[allow_origin, allow_methods],
-            names: Some(ENDPOINT_REFUSAL),
+            // No permission for what was asked, so no permission at all — and nothing an
+            // origin varies: the browser that asked is what refuses the request.
+            absent: &[
+                allow_origin,
+                allow_methods,
+                allow_headers,
+                max_age,
+                allow_credentials,
+                vary,
+            ],
+            names: None,
             ran: false,
         },
         Row {
@@ -221,10 +235,11 @@ async fn a_function_urls_cors_settings_decide_its_preflight_and_decorate_its_ans
             endpoint: &configured,
             method: "OPTIONS",
             headers: &[other_origin, asks_get, same_origin],
-            status: 403,
+            status: 200,
             stated: &[],
-            absent: &[allow_origin],
-            names: Some(ENDPOINT_REFUSAL),
+            // No permission at all, so nothing an origin varies either.
+            absent: &[allow_origin, allow_methods, allow_headers, max_age, vary],
+            names: None,
             ran: false,
         },
         Row {

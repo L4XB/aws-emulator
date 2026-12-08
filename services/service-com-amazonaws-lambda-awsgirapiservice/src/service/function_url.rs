@@ -1261,15 +1261,6 @@ fn access_denied(request_id: Option<&str>, message: &str) -> RtResponse {
     response
 }
 
-/// The refusal the endpoint gives a PREFLIGHT whose origin or method the URL's own `Cors`
-/// settings do not admit ([`cors`]): the front door's own `403` sentence, naming the request
-/// it refused and NOT the access error above — a preflight the configuration does not cover
-/// is the CORS layer's own answer rather than a decision about who the caller is, so it
-/// carries neither that class nor the authorizer's pointer at authorization troubleshooting.
-pub(super) fn refused_preflight() -> RtResponse {
-    refused(None, FORBIDDEN_MESSAGE)
-}
-
 /// The `403` body `message` is answered in, and the request id every refusal carries.
 fn refused(request_id: Option<&str>, message: &str) -> RtResponse {
     let body = ::serde_json::json!({ FORBIDDEN_MEMBER: message }).to_string();

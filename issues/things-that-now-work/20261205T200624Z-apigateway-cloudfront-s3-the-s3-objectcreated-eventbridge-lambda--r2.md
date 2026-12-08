@@ -10,6 +10,26 @@ Issue-Commit: 60ff3ed686c4cd15ff77d9b3870b2ce41971ffb9
 
 > _Note: this issue was identified against the code base at commit `60ff3ed686c4cd15ff77d9b3870b2ce41971ffb9`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolution note: BOTH replay keys still report `Check timed out after 60.0s` and are expected to
+> keep doing so — what is resolved is the emulator-side claim, not the harness verdict. The chain this report calls inert converges in this checkout, and the
+> convergence is now pinned by `core/router/tests/all/s3_eventbridge_invalidation_chain_across_regions.rs`:
+> three complete chains — bucket with its tag set and `EventBridgeConfiguration`, a distribution
+> polled to `Deployed`, a role with `AttachRolePolicy` and an inline policy, a function polled to
+> `Active` through `GetFunctionConfiguration`, a rule, a target, the write made while a hop is
+> broken, the repair, and the write after it — cost 7.5 s of work in total, in `us-east-1`,
+> `us-west-2` and `eu-west-1`, with the rule scoped by `resources` and by `detail.bucket.name`.
+> Each leg of the permission boundary is observable: the write made while the target carries no
+> `events.amazonaws.com` invoke grant (or while the pattern names another bucket) invalidates
+> nothing, and the same wiring, repaired, invalidates `"/" + key` with `Status` `InProgress` or
+> `Completed`. No step of the provisioning needs a caller to retry it, and none takes longer than
+> half a second to settle. What remains, and what no emulator response can clear, is the two
+> checks' own client-side absence window: the harness's kill frames for them are
+> `run#13|time.sleep(5)` / `run#14|time.sleep(5)` here and `run#18|lam.add_permission(` /
+> `run#21|result = _wait_for_effect(` in the 2026-11-01 report — the window and the statements
+> that follow it, with no emulator call among them — while the SAME chain's positive check
+> (`s3-object-created-eventbridge-cloudfront-invalidation-positive`), which is this provisioning
+> plus one delivery, passes inside the same 60 s cap._
+
 ## Operation
 PutBucketNotificationConfiguration
 

@@ -12,6 +12,13 @@
 //! documented cross-member requirements `CreateServer` enforces, so no update can store
 //! a configuration the service would never host.
 //!
+//! The server this update ADDRESSES is resolved before any OTHER resource the request
+//! references (the structured logging destination's log group, the API an
+//! `API_GATEWAY` provider names), so a `ServerId` the store does not hold is reported
+//! as the resource that is missing rather than as a reference the service would never
+//! have needed to look up — the precedence `UpdateAgreement` already states for the
+//! agreement it addresses.
+//!
 //! `HostKey` rotates the server's host key when the emulator can read the material:
 //! an OpenSSH private key becomes the server's host key, so `HostKeyFingerprint`
 //! reports that key's own fingerprint and the key itself becomes one of the server's
@@ -314,14 +321,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::Instant::now();
 
-        // An `API_GATEWAY` identity provider is VERIFIED before anything is written,
-        // on the same rule `CreateServer` applies: the invocation role the server
-        // would end up with has to be a role this account holds that may invoke the
-        // API the URL names. The verification reads the account's IAM store, so the
-        // inputs it needs are read under this service's own lock and that lock is
-        // RELEASED before the IAM store is touched — the two are never held at once,
-        // so there is no lock order here to cycle. A `ServerId` the store does not
-        // hold has no provider to verify; the write below answers it as not found.
+        // The server this update ADDRESSES is resolved first, exactly as
+        // `UpdateAgreement` resolves the agreement it addresses: a `ServerId` the store
+        // does not hold — never created, or already deleted — is this service's
+        // not-found refusal, reported for the resource that is MISSING rather than for
+        // some other resource the request happens to reference, which the service would
+        // never have needed to look up. The lock is taken for the read alone and
+        // released again, so nothing of it is held across the awaits below.
+        //
+        // The read also answers what the identity-provider verification needs: the
+        // provider the stored server has.
         let stored_provider = {
             let guard = state.lock();
             guard.servers.get(&input.server_id).map(|server| {
@@ -331,7 +340,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })
         };
-        if let Some((stored_type, stored_details)) = stored_provider {
+        let Some((stored_type, stored_details)) = stored_provider else {
+            return Err(st::not_found(
+                UpdateServerErrorModeled::ResourceNotFoundException(st::unknown_server(
+                    &input.server_id,
+                )),
+            ));
+        };
+
+        // An `API_GATEWAY` identity provider is VERIFIED before anything is written,
+        // on the same rule `CreateServer` applies: the invocation role the server
+        // would end up with has to be a role this account holds that may invoke the
+        // API the URL names. The verification reads the account's IAM store, and this
+        // service's own lock was released above, so the two are never held at once and
+        // there is no lock order here to cycle.
+        {
             // The provider the update would LEAVE: the request's where it names one,
             // the stored server's otherwise — the same "effective configuration"
             // reading the cross-member check below uses.

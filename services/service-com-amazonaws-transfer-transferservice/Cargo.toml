@@ -86,6 +86,9 @@ aws-sdk-cloudwatchlogs = { version = "1", default-features = false, features = [
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so the single integration-test target's
+# root (`tests/all/main.rs`) lists no suite by hand.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # Encodes the SHA-256 digest a host-key fingerprint carries, so a suite computes the

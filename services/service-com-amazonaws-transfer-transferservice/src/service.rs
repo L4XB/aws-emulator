@@ -9,15 +9,18 @@
 //! it — not the submitted bytes, and not the `null` the framework writes where a member
 //! was absent (a `@pattern` is quoted as the model's expression with the anchors a Smithy
 //! pattern writes around it removed). [`constraint_refusal`] is the one place that
-//! message is built, and it DELEGATES: the envelope, the member paths, the clause order
-//! within one member, the element sets and every requirement sentence are
+//! message is built, and it DELEGATES: the envelope, the member paths, the two orders a
+//! member's clauses are stated in, the element sets and every requirement sentence are
 //! `service_common::validation_message`'s and the framework's.
 //!
-//! Two parts of a refusal are this service's own, and nothing else is:
+//! Three parts of a refusal are this service's own, and nothing else is:
 //!
 //! * the ORDER an enum clause lists the enum's admitted values in — the membership is the
 //!   model's, the order is this service's own listing of that enum ([`VALUE_LISTINGS`],
 //!   [`listed`]);
+//! * WHICH members state the `@pattern` clause ahead of the `@length` clause the same value
+//!   broke, which is recorded per member because no key derivable from the model separates
+//!   the members recorded each way ([`clause_order`]);
 //! * a value outside a member's ARN-shaped `@pattern`, which is not a validation clause at
 //!   all but this service's own modelled client error ([`arn_constraint_envelope`]), whose
 //!   text reaches the caller in the member this model declares it in
@@ -60,6 +63,7 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+mod clause_order;
 mod error_message_member;
 mod input_schemas;
 
@@ -250,25 +254,26 @@ fn in_listed_order(violation: &Violation) -> Violation {
 /// that envelope travels under.
 ///
 /// DELEGATED to `service_common::validation_message`, the fleet's one home for AWS's own
-/// wording, which this service passes the three facts that are its own:
+/// wording, which this service passes the four facts that are its own:
 ///
 /// * the `@pattern` rendering its refusals are recorded quoting ([`unanchored`]);
 /// * that NO clause of its refusals states a value, whichever member it is about — not the
 ///   submitted bytes, and not the `null` the framework writes where a member was absent;
-/// * the ORDER an enum clause lists a value set in ([`in_listed_order`]).
+/// * the ORDER an enum clause lists a value set in ([`in_listed_order`]);
+/// * WHICH members state the `@pattern` clause ahead of the `@length` clause the same value
+///   broke ([`clause_order`]), the orders themselves being the fleet's two.
 ///
 /// Everything else is that module's and the framework's: the envelope and its count word,
-/// the member paths, each requirement sentence, and the two orderings AWS's own refusals
-/// state —
-/// [`validation_message::in_length_floor_first_order`] (within ONE member the length FLOOR a
-/// value fell under is reported first, then the EXPRESSION the value must match, then every
-/// other requirement on it — a length ceiling, a range, a value set) and the statement of a
-/// constraint declared on the ELEMENTS of a collection member
+/// the member paths, each requirement sentence, the two orderings AWS's own refusals state —
+/// within ONE member the length FLOOR a value fell under reported first, then the EXPRESSION
+/// it must match, then every other requirement on it (a length ceiling, a range, a value
+/// set), and the reverse of those first two for the members [`clause_order`] records it for —
+/// and the statement of a constraint declared on the ELEMENTS of a collection member
 /// at that MEMBER, carrying the element shape's whole declared set nested inside
 /// `Member must satisfy constraint: [ … ]` rather than the one constraint that happened to
 /// fail ([`input_schemas`] is where that set is read from).
 fn constraint_refusal(violations: &[Violation]) -> Option<Refused> {
-    let stated: Vec<Violation> = validation_message::in_length_floor_first_order(violations)
+    let stated: Vec<Violation> = clause_order::in_recorded_clause_order(violations)
         .into_iter()
         .map(in_listed_order)
         .collect();

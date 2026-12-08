@@ -1236,17 +1236,19 @@ const EXECUTION_ID_PATTERN: &str = r"Member must satisfy regular expression patt
 /// member of the same request is refused for that member alone.
 const WELL_FORMED_WORKFLOW_ID: &str = "w-0123456789abcdef0";
 
-/// RULE: where ONE member broke two requirements, the clause for the length FLOOR the value
-/// fell under is stated FIRST, then the clause for the EXPRESSION the value must match, then
-/// the clause for any other requirement on it — so a value that is too SHORT is reported
-/// floor-first and a value that is too LONG is reported expression-first.
+/// RULE: where ONE member broke two requirements, the clauses are stated in the order this
+/// service's refusals of THAT member are recorded in — the length FLOOR the value fell under
+/// first and then the EXPRESSION it must match for every member but the ones
+/// `src/service/clause_order.rs` records the other way round (`serverId`, stated
+/// expression-first whichever bound its value also broke), and any other requirement on the
+/// member behind both. A value that is too LONG is reported expression-first either way,
+/// since a length ceiling is one of those other requirements.
 ///
 /// The rows differ along the operation, the member and its target shape, which bound the
-/// value also broke (the length minimum and the length maximum), and how it broke it (too
-/// short, too long), since the order is a property of the REQUIREMENTS rather than of any of
-/// those.
+/// value also broke (the length minimum and the length maximum), how it broke it (too
+/// short, too long), and whether the member is one recorded expression-first.
 #[tokio::test]
-async fn two_requirements_of_one_member_state_the_length_floor_first() {
+async fn two_requirements_of_one_member_state_the_recorded_clause_order() {
     let emulator = Emulator::new();
 
     /// An id over `ServerId`'s length and outside its pattern: 20 hexadecimal digits where
@@ -1282,11 +1284,11 @@ async fn two_requirements_of_one_member_state_the_length_floor_first() {
             "DeleteServer",
             json!({"ServerId": SHORT_SERVER_ID}),
             vec![
+                clause("serverId", SERVER_ID_PATTERN),
                 clause(
                     "serverId",
                     "Member must have length greater than or equal to 19",
                 ),
-                clause("serverId", SERVER_ID_PATTERN),
             ],
         ),
         (

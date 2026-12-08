@@ -182,7 +182,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Reporting only: materialise the move the clock owed this cluster from the
             // moment the call that started it answered, so the listing and `GetCluster`
             // report the same settled status. It is done before the entry is decided,
-            // because a cluster the page has no room for is looked at just the same.
+            // because a cluster the page has no room for is looked at just the same —
+            // so which read a client happens to make never decides what status its next
+            // call meets.
             record.settle_reported();
             if clusters.len() == page_size {
                 next_token = Some(state::encode_page_token(

@@ -58,6 +58,7 @@ const SERIES: &[(&str, Class)] = &[
     ("AWS Services", Class::Programme),
     ("ACR", Class::PerProduct),
     ("UAE TDRA IAR", Class::Programme),
+    ("Laws and Regulations", Class::Programme),
     ("SOC 1", Class::Programme),
     ("SOC 2", Class::Programme),
     ("PCI DSS", Class::Programme),

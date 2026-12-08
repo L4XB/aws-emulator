@@ -26,9 +26,11 @@
 //!
 //! Which reports those are is not something the model states (it fixes the shape of an
 //! entry, never the catalog's content), so the rows below are the ones a recording of a
-//! live `ListReports` discloses for this class: `report-073F0fUCdVVNKJrF` and
-//! `report-5eevElBv6MyRmQsD`, each carrying the id, title and description AWS publishes it
-//! under. The reports of the accessibility-conformance class the same recording discloses
+//! live `ListReports` discloses for this class: `report-073F0fUCdVVNKJrF`,
+//! `report-5eevElBv6MyRmQsD` and `report-CKWRe4CwVxUEA8yg`, each carrying the id, title and
+//! description AWS publishes it under. A row joins this class as a recording discloses the
+//! published identity behind one of the listing's keys — that is the ONLY thing that admits
+//! one — which is why the class grows rather than being written out once. The reports of the accessibility-conformance class the same recording discloses
 //! are seeded in [`super::accessibility_reports`], the class that recording reports them
 //! in, and the ids it discloses for the class published under an accepted term are seeded in
 //! [`super::nda_reports`].
@@ -52,7 +54,9 @@ use ::service_common::date_time_json::FractionalSeconds;
 /// both, which is what makes the grant a receipt for the TERM.)
 ///
 /// The rows differ along what the report surface generalises over: the series and category
-/// a report is published under, and how many versions it publishes (three and seven) — a
+/// a report is published under, the publication cycle its periods run on (the annual
+/// November one, and the mid-year one a guide applies from), and how many versions it
+/// publishes (two, three and seven) — a
 /// published title carries punctuation that `ShortStringAttribute`'s `@pattern` (a bound on
 /// what a REQUEST may send) does not admit, and a response reports the title as published.
 pub(super) const SEED: &[SeedReport] = &[
@@ -179,6 +183,62 @@ pub(super) const SEED: &[SeedReport] = &[
                 period_end: T2025OCT31,
                 published_at: T2025OCT31,
                 sequence_number: 7,
+            },
+        ],
+    },
+    SeedReport {
+        // Id, title, series, category, acceptance type and published reporting-period start
+        // TRANSCRIBED from the recorded catalog entry keyed
+        // `arn:aws:artifact:us-east-1::report/report-CKWRe4CwVxUEA8yg:2`, which discloses
+        // this report's whole published identity: the title below, `series` "Laws and
+        // Regulations", `category` "Alignment Documents", `acceptanceType` PASSTHROUGH, two
+        // published versions and `periodStart` `2023-06-01T00:00:00.000Z`.
+        id: "report-CKWRe4CwVxUEA8yg",
+        // The title AWS publishes this guide under, spelled as published: the audience, the
+        // supervisory guidelines and the circular it covers. A published title carries
+        // punctuation `ShortStringAttribute`'s `@pattern` (a bound on what a REQUEST may
+        // send) does not admit, and a response reports the title as published.
+        name: "AWS User Guide to the European Banking Authority Guidelines and Bank of \
+               Italy\u{2019}s Circular 285/2013",
+        // INFERRED, not transcribed: the recorded entry for this id discloses no
+        // description, so this states what the document IS — a guide written for the
+        // regulated audience about the texts it covers — as the publisher of an alignment
+        // document describes one.
+        description: "This document is a user guide for financial institutions supervised \
+                      under the European Banking Authority guidelines on outsourcing \
+                      arrangements and the Bank of Italy Circular 285/2013, mapping the \
+                      requirements those texts place on an outsourcing institution to the \
+                      AWS services, controls and contractual commitments that address them.",
+        series: "Laws and Regulations",
+        category: "Alignment Documents",
+        acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
+        document_object: "AWS-User-Guide-to-EBA-Guidelines-and-Bank-of-Italy-Circular-285.pdf",
+        term_object: "AWS-User-Guide-to-EBA-Guidelines-and-Bank-of-Italy-Circular-285-Term.txt",
+        // Published at MILLISECOND resolution, as the recorded entry for this id reports its
+        // period start (`2023-06-01T00:00:00.000Z`) — an instant on the second, which
+        // another row of this catalog reports with no fractional group at all, so the width
+        // is content of the record rather than a property of the instant.
+        period_fraction: FractionalSeconds::Milliseconds,
+        // A guide applies from the day it is published, for the year that follows: the
+        // recorded entry reports its second version opening on 1 June 2023, so that version
+        // covers 1 June 2023 to 31 May 2024 and the version before it covers the preceding
+        // year. A guide is published at the START of the window it applies to, so a
+        // version's `published_at` opens its window — unlike the assessment above, which is
+        // published once the period it reports on has elapsed.
+        versions: &[
+            SeedVersion {
+                version: 1,
+                period_start: T2022JUN,
+                period_end: T2023MAY31,
+                published_at: T2022JUN,
+                sequence_number: 1,
+            },
+            SeedVersion {
+                version: 2,
+                period_start: T2023JUN,
+                period_end: T2024MAY31,
+                published_at: T2023JUN,
+                sequence_number: 2,
             },
         ],
     },

@@ -84,6 +84,10 @@ const PUBLISHED: &[(&str, &str)] = &[
         ACCESSIBILITY_DESCRIPTION,
     ),
     (
+        "report-EoPCqoQjoEEMygkU",
+        ACCESSIBILITY_DESCRIPTION,
+    ),
+    (
         "report-ACMviMe3x6fbaA9b",
         "Independent service auditor's examination report on the AWS control environment \
          relevant to a customer's internal control over financial reporting, covering the \
@@ -103,6 +107,14 @@ const PUBLISHED: &[(&str, &str)] = &[
          services in scope of the Payment Card Industry Data Security Standard, with the \
          summary of which requirements are the responsibility of AWS and which remain the \
          customer's.",
+    ),
+    (
+        "report-CKWRe4CwVxUEA8yg",
+        "This document is a user guide for financial institutions supervised under the \
+         European Banking Authority guidelines on outsourcing arrangements and the Bank of \
+         Italy Circular 285/2013, mapping the requirements those texts place on an \
+         outsourcing institution to the AWS services, controls and contractual commitments \
+         that address them.",
     ),
 ];
 

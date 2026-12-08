@@ -3359,6 +3359,21 @@ const T2024NOV: u64 = 1_730_419_200;
 /// Seconds since the Unix epoch at 2025-10-31T00:00:00Z.
 const T2025OCT31: u64 = 1_761_868_800;
 
+// Not every published report runs on the November cycle: a guide written against a
+// regulation applies from the day it is published, so its window opens on that day and
+// closes a year later. The recorded catalog entry of the alignment document seeded in
+// [`programme_reports`] opens on 1 June (`periodStart` 2023-06-01), which is the cycle the
+// constants below spell.
+
+/// Seconds since the Unix epoch at 2022-06-01T00:00:00Z.
+const T2022JUN: u64 = 1_654_041_600;
+/// Seconds since the Unix epoch at 2023-05-31T00:00:00Z.
+const T2023MAY31: u64 = 1_685_491_200;
+/// Seconds since the Unix epoch at 2023-06-01T00:00:00Z.
+const T2023JUN: u64 = 1_685_577_600;
+/// Seconds since the Unix epoch at 2024-05-31T00:00:00Z.
+const T2024MAY31: u64 = 1_717_113_600;
+
 /// The message `UploadState` `COMPLETE` carries — one of `StatusMessage`'s documented
 /// upload messages.
 const UPLOAD_COMPLETE_MESSAGE: &str = "Document upload is complete.";

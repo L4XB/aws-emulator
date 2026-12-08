@@ -17,8 +17,9 @@
 //! seeded only for a report whose PUBLISHED IDENTITY is known, as
 //! [`super::programme_reports`] states the rule for the catalog as a whole. The rows below
 //! are therefore the ones a recorded `ListReports` body discloses for this class —
-//! `report-7g5j2DTVeNXWx7St` at one published version, `report-0QjvdIs6Bsw4uPxb` at two and
-//! `report-0c1IXmudeXuTlHJJ` at three — each under the id AWS publishes it with.
+//! `report-7g5j2DTVeNXWx7St` and `report-EoPCqoQjoEEMygkU` at one published version,
+//! `report-0QjvdIs6Bsw4uPxb` at two and `report-0c1IXmudeXuTlHJJ` at three — each under the
+//! id AWS publishes it with.
 //!
 //! An id the corpus discloses names ONE published report, so the row that carries it is
 //! the report the recording reports under it: a listing projects each entry from the row
@@ -125,9 +126,9 @@ const fn published_in(version: i64, batch: Batch) -> SeedVersion {
 /// the number of published versions (one, two and three) and the publication batches those
 /// versions were published in. Which batches a row carries is a property of that document —
 /// AWS evaluates a product in the rounds it evaluates it in — and the ones the corpus
-/// discloses are the AWS Transfer Family report's single version, published in the fourth
-/// quarter of 2024, and the Amazon Polly report's third, published in the fourth quarter of
-/// 2025.
+/// discloses are the AWS Transfer Family and Amazon SageMaker Neo reports' single versions,
+/// published in the fourth quarter of 2024, and the Amazon Polly report's third, published
+/// in the fourth quarter of 2025.
 ///
 /// One row per report whose published identity the recording discloses, and no row for a
 /// product this emulator merely knows AWS evaluates: an entry under an id AWS did not
@@ -193,6 +194,28 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         // `periodStart` as `2024-11-01T00:00:00.000Z` — the same instant another row of
         // the catalog reports without any fractional group, which is why the width cannot
         // be read off the instant.
+        period_fraction: FractionalSeconds::Milliseconds,
+        versions: &[published_in(1, BATCH_2024)],
+    },
+    SeedReport {
+        // Id, title, series, category, acceptance type and published reporting-period start
+        // TRANSCRIBED from the recorded catalog entry keyed
+        // `arn:aws:artifact:us-east-1::report/report-EoPCqoQjoEEMygkU:1`, which discloses
+        // this report's whole published identity: the title below, `series` ACR, `category`
+        // "Certifications and Attestations", `acceptanceType` PASSTHROUGH, one published
+        // version, the class's published description and `periodStart`
+        // `2024-11-01T00:00:00.000Z` — the batch [`BATCH_2024`] publishes.
+        id: "report-EoPCqoQjoEEMygkU",
+        name: "Accessibility Conformance Report (VPAT) - Amazon SageMaker Neo",
+        description: ACCESSIBILITY_DESCRIPTION,
+        series: ACCESSIBILITY_SERIES,
+        category: ACCESSIBILITY_CATEGORY,
+        acceptance_type: ACCESSIBILITY_ACCEPTANCE,
+        document_object: "Accessibility-Conformance-Report-Amazon-SageMaker-Neo.pdf",
+        term_object: "Accessibility-Conformance-Report-Amazon-SageMaker-Neo-Term.txt",
+        // Published at MILLISECOND resolution, as the recorded entry for this id reports its
+        // period start (`2024-11-01T00:00:00.000Z`) — the very instant another row of the
+        // catalog reports without a fractional group.
         period_fraction: FractionalSeconds::Milliseconds,
         versions: &[published_in(1, BATCH_2024)],
     },

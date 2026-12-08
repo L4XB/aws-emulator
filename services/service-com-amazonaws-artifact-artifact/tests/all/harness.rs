@@ -218,7 +218,9 @@ pub fn a_gated_report() -> &'static Expected {
 /// publishes: one row per compliance programme, one row per product evaluated for
 /// accessibility conformance (the `ACR` series), and the rows whose document is served only
 /// once the term governing it has been accepted — so the table spans both of
-/// `AcceptanceType`'s values.
+/// `AcceptanceType`'s values. The ids are spelled as the recorded listing keys them, so a
+/// row joins this table when a recording discloses the published identity behind one of
+/// those keys.
 pub const CATALOG: &[Expected] = &[
     Expected {
         id: "report-073F0fUCdVVNKJrF",
@@ -286,6 +288,21 @@ pub const CATALOG: &[Expected] = &[
         period_width_is_recorded: false,
         versions: &[1, 2, 3],
     },
+    // The recorded catalog entry keyed `report-CKWRe4CwVxUEA8yg:2` discloses this report's
+    // whole published identity: the title below, the series, the category, the acceptance
+    // type, two published versions and a `periodStart` of `2023-06-01T00:00:00.000Z` — a
+    // recorded width, and the only row of the catalog published on a mid-year cycle.
+    Expected {
+        id: "report-CKWRe4CwVxUEA8yg",
+        name: "AWS User Guide to the European Banking Authority Guidelines and Bank of \
+               Italy\u{2019}s Circular 285/2013",
+        series: "Laws and Regulations",
+        category: "Alignment Documents",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 3,
+        period_width_is_recorded: true,
+        versions: &[1, 2],
+    },
     Expected {
         id: "report-Cd8YrsCXl2dESBcz",
         name: "AWS SOC 2 Type 2 Security, Availability, and Confidentiality Report",
@@ -304,6 +321,21 @@ pub const CATALOG: &[Expected] = &[
         acceptance_type: "EXPLICIT",
         period_fraction_digits: 0,
         period_width_is_recorded: false,
+        versions: &[1],
+    },
+    // The recorded catalog entry keyed `report-EoPCqoQjoEEMygkU:1` discloses this report's
+    // whole published identity: the title below, the `ACR` series, the category, the
+    // acceptance type, one published version and a `periodStart` of
+    // `2024-11-01T00:00:00.000Z` — the same instant the UAE assessment above reports with no
+    // fractional group at all.
+    Expected {
+        id: "report-EoPCqoQjoEEMygkU",
+        name: "Accessibility Conformance Report (VPAT) - Amazon SageMaker Neo",
+        series: "ACR",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 3,
+        period_width_is_recorded: true,
         versions: &[1],
     },
 ];

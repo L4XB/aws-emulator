@@ -34,13 +34,14 @@ use crate::harness::{
 /// The report ids the catalog publishes.
 ///
 /// Source: the ids a recording of a live `ListReports` discloses, which is what makes them
-/// published identities — `report-073F0fUCdVVNKJrF` and `report-5eevElBv6MyRmQsD`, and
-/// `report-0QjvdIs6Bsw4uPxb`, `report-0c1IXmudeXuTlHJJ` and `report-7g5j2DTVeNXWx7St` of the
+/// published identities — `report-073F0fUCdVVNKJrF`, `report-5eevElBv6MyRmQsD` and
+/// `report-CKWRe4CwVxUEA8yg`, and `report-0QjvdIs6Bsw4uPxb`, `report-0c1IXmudeXuTlHJJ`,
+/// `report-7g5j2DTVeNXWx7St` and `report-EoPCqoQjoEEMygkU` of the
 /// accessibility-conformance class, plus `report-ACMviMe3x6fbaA9b`,
 /// `report-Cd8YrsCXl2dESBcz` and `report-Ci1od57vfDdFobb2`, three more ids of the same
 /// recorded listing (it keys every entry by `arn:aws:artifact:<region>::report/<id>:<version>`
 /// and those keys are quoted in
-/// `issues/things-that-do-not-work/20261130T193055Z-artifact-listreports-serves-a-subset-of-the-report.md`),
+/// `issues/things-that-now-work/20261130T193055Z-artifact-listreports-serves-a-subset-of-the-report.md`),
 /// which the catalog publishes as its class served under an accepted term. Spelled out here,
 /// independently of `harness::CATALOG` (which carries each one's published members), so a
 /// catalog that grows an entry under an id nothing published fails this suite.
@@ -51,8 +52,10 @@ const PUBLISHED_IDS: &[&str] = &[
     "report-5eevElBv6MyRmQsD",
     "report-7g5j2DTVeNXWx7St",
     "report-ACMviMe3x6fbaA9b",
+    "report-CKWRe4CwVxUEA8yg",
     "report-Cd8YrsCXl2dESBcz",
     "report-Ci1od57vfDdFobb2",
+    "report-EoPCqoQjoEEMygkU",
 ];
 
 /// Well-formed `ReportId`s the catalog does not publish, each with the form it stands for.

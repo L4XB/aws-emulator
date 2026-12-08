@@ -37,7 +37,7 @@
 //! `arn:aws:artifact:<region>::report/<reportId>:<version>`, and the ids and latest versions
 //! below are read off three of those keys (`report-ACMviMe3x6fbaA9b:3`,
 //! `report-Cd8YrsCXl2dESBcz:2` and `report-Ci1od57vfDdFobb2:1`, quoted in
-//! `issues/things-that-do-not-work/20261130T193055Z-artifact-listreports-serves-a-subset-of-the-report.md`),
+//! `issues/things-that-now-work/20261130T193055Z-artifact-listreports-serves-a-subset-of-the-report.md`),
 //! so the whole listing those ids come from is the inventory this catalog grows towards.
 //! INFERRED, and marked as such on every row, is what that recording does not disclose for
 //! those ids: the published title, series, category and description, and the instants the

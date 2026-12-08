@@ -17,11 +17,12 @@
 //!    ARN (`resourceId` is `@required` on the shape:
 //!    `smithy_query(query="shape", shape="ResourceNotFoundException")`) — the same sentence
 //!    on the reporting path and on the mutating path.
-//! 3. An `If-Match` that is not the subscription's current entity tag is an input the
-//!    caller must correct, not a conflict with the record's state: HTTP 400
-//!    `ValidationException` with `Invalid or outdated ETag '<tag>': retrieve current ETag
-//!    and retry.`, echoing the rejected tag — and the refusal is inert, so the record
-//!    keeps its status, its pending change and its tag.
+//! 3. An `If-Match` that is not the subscription's current entity tag is a request weighed
+//!    against a version of the record that is no longer the current one: HTTP 409
+//!    `ConflictException` with `The ETag value '<tag>' in the If-Match header does not
+//!    match the current version of the subscription. Retrieve the latest version and
+//!    retry.`, echoing the rejected tag and naming the subscription in `resourceId` — and
+//!    the refusal is inert, so the record keeps its status, its pending change and its tag.
 //! 4. A `nextToken` this service did not issue is HTTP 400 `ValidationException` with
 //!    `The nextToken provided is invalid.` — a sentence naming no value from the request,
 //!    because the token is opaque — while a token a page did issue is still accepted.
@@ -355,13 +356,13 @@ async fn the_arns_the_service_mints_pass_the_syntax_gate() {
     }
 }
 
-/// Rule 3: an `If-Match` that is not the record's current tag is a 400
-/// `ValidationException` echoing the rejected tag, and changes nothing.
+/// Rule 3: an `If-Match` that is not the record's current tag is a 409
+/// `ConflictException` echoing the rejected tag, and changes nothing.
 ///
 /// The rows differ along the operation and along the rejected value: empty, a smaller
 /// revision, a larger one, a non-numeric token and a long one.
 #[tokio::test]
-async fn a_stale_if_match_is_a_validation_failure_that_echoes_the_tag() {
+async fn a_stale_if_match_is_a_conflict_that_echoes_the_tag() {
     // Every one of these is a value this service never issued for a fresh record, whose
     // tag is a small decimal revision.
     let long_tag = "e".repeat(64);
@@ -389,20 +390,30 @@ async fn a_stale_if_match_is_a_validation_failure_that_echoes_the_tag() {
             body["arn"] = json!(arn.clone());
             let refused = call(&router, operation.name, body.clone(), Some(stale)).await;
             assert_eq!(
-                refused.status, 400,
-                "case {case}: a stale If-Match must be refused 400, got {} {:?}",
+                refused.status, 409,
+                "case {case}: a stale If-Match must be refused 409, got {} {:?}",
                 refused.status, refused.body
             );
             assert_eq!(
                 refused.error_code.as_deref(),
-                Some("ValidationException"),
+                Some("ConflictException"),
                 "case {case}: unexpected error code for {:?}",
                 refused.body
             );
             assert_eq!(
                 refused.message(&case),
-                format!("Invalid or outdated ETag '{stale}': retrieve current ETag and retry."),
+                format!(
+                    "The ETag value '{stale}' in the If-Match header does not match the \
+                     current version of the subscription. Retrieve the latest version and \
+                     retry."
+                ),
                 "case {case}: unexpected message for {:?}",
+                refused.body
+            );
+            assert_eq!(
+                refused.opt_string("resourceId").as_deref(),
+                Some(arn.as_str()),
+                "case {case}: resourceId must name the subscription, got {:?}",
                 refused.body
             );
 

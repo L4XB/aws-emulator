@@ -185,9 +185,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = crate::state::now();
         let mut store = state.lock();
         store.apply_due_changes(now);
-        // 404 for an ARN the store does not hold, 400 for an entity tag the service has
-        // not issued for it: the same two classes every mutator of a subscription answers
-        // a precondition failure with, so the choice between them is the one
+        // 404 for an ARN the store does not hold, 409 for a request weighed against a
+        // version of the record that is no longer the current one: the same two classes
+        // every mutator of a subscription answers a precondition failure with, so the
+        // choice between them is the one
         // [`crate::state::PreconditionFailure::into_operation_error`] makes for all of
         // them and this names only this operation's own two variants.
         let record = store
@@ -197,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &arn,
                     &if_match,
                     ApprovePaidSubscriptionErrorModeled::ResourceNotFoundException,
-                    ApprovePaidSubscriptionErrorModeled::ValidationException,
+                    ApprovePaidSubscriptionErrorModeled::ConflictException,
                 )
             })?;
 

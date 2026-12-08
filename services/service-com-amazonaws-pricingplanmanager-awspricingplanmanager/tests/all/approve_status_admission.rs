@@ -16,7 +16,7 @@
 //! `ETag` value in the `If-Match` header does not match the current version of the
 //! subscription. Retrieve the latest version and retry.",
 //! `smithy_query(query="shape", shape="ConflictException")`) and which this service answers
-//! for that case elsewhere. The refusal writes nothing, and it names the status the record
+//! for that case. The refusal writes nothing, and it names the status the record
 //! stands in and the status the approval is admitted in, in the one sentence every mutator
 //! of a subscription refuses a wrong state with.
 //!
@@ -382,13 +382,15 @@ async fn approval_is_admitted_only_in_the_status_the_model_acts_on() {
     }
 }
 
-/// A record's STATE and the TOKEN a request was sent under are two different reasons to
+/// A record's STATE and the VERSION a request was sent against are two different reasons to
 /// refuse an approval: the same record, at the same instant, states each in its own
-/// sentence, and neither is ever the HTTP 409 conflict — so a client reading the refusal is
-/// never told to re-read the record and retry a call no fresh token can make succeed.
+/// sentence and in its own modelled class — the state refusal is the business-rule failure
+/// (HTTP 400), the version refusal is the conflict the model documents for the `If-Match`
+/// case (HTTP 409) — so a client reading the refusal is told to re-read the record and
+/// retry exactly when a fresh tag can make the call succeed, and not otherwise.
 ///
 /// The rows differ along the status the record stands in, so the rule holds wherever the
-/// approval is refused on state rather than on the token it was sent under.
+/// approval is refused on state rather than on the version it was sent against.
 #[tokio::test]
 async fn a_wrong_state_and_a_wrong_token_are_different_refusals() {
     for case in cases()
@@ -399,8 +401,7 @@ async fn a_wrong_state_and_a_wrong_token_are_different_refusals() {
         let subject = stand_up(&case).await;
 
         // A token this service never issued for this record: the model's conflict case is
-        // about exactly this, and this service answers it as the input the caller must
-        // correct, under its own sentence.
+        // about exactly this.
         let stale = call(
             &subject.router,
             "ApprovePaidSubscription",
@@ -424,14 +425,20 @@ async fn a_wrong_state_and_a_wrong_token_are_different_refusals() {
              in, got {:?}",
             state.message(label)
         );
-        for (which, answered) in [("a stale token", &stale), ("an unapprovable status", &state)] {
-            assert_eq!(
-                (answered.status, answered.error_code.as_deref()),
-                (400, Some("ValidationException")),
-                "case {label:?}/{which}: expected 400 ValidationException, got {} {:?}",
-                answered.status,
-                answered.body
-            );
-        }
+        assert_eq!(
+            (stale.status, stale.error_code.as_deref()),
+            (409, Some("ConflictException")),
+            "case {label:?}/a stale token: expected 409 ConflictException, got {} {:?}",
+            stale.status,
+            stale.body
+        );
+        assert_eq!(
+            (state.status, state.error_code.as_deref()),
+            (400, Some("ValidationException")),
+            "case {label:?}/an unapprovable status: expected 400 ValidationException, got {} \
+             {:?}",
+            state.status,
+            state.body
+        );
     }
 }

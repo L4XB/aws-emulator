@@ -126,19 +126,23 @@ async fn a_cancel_refused_on_its_if_match_still_leaves_the_next_one_able_to_comp
             )
             .await;
             assert_eq!(
-                refused.status, 400,
-                "case {refused_label}: a stale If-Match must be refused 400, got {} {:?}",
+                refused.status, 409,
+                "case {refused_label}: a stale If-Match must be refused 409, got {} {:?}",
                 refused.status, refused.body
             );
             assert_eq!(
                 refused.error_code.as_deref(),
-                Some("ValidationException"),
+                Some("ConflictException"),
                 "case {refused_label}: unexpected error code for {:?}",
                 refused.body
             );
             assert_eq!(
                 refused.message(&refused_label),
-                format!("Invalid or outdated ETag '{stale}': retrieve current ETag and retry."),
+                format!(
+                    "The ETag value '{stale}' in the If-Match header does not match the \
+                     current version of the subscription. Retrieve the latest version and \
+                     retry."
+                ),
                 "case {refused_label}: unexpected message for {:?}",
                 refused.body
             );

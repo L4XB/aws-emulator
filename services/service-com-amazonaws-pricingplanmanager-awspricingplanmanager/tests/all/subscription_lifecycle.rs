@@ -286,7 +286,7 @@ async fn a_repeated_client_token_returns_the_original_subscription() {
 // If-Match
 // ---------------------------------------------------------------------------
 
-/// Every mutating operation refuses a stale `If-Match` with a 400 `ValidationException`
+/// Every mutating operation refuses a stale `If-Match` with a 409 `ConflictException`
 /// and leaves the subscription untouched, then accepts the current one.
 #[tokio::test]
 async fn if_match_is_enforced_by_every_mutating_operation() {
@@ -347,13 +347,13 @@ async fn if_match_is_enforced_by_every_mutating_operation() {
 
             let refused = call(&router, case.operation, body.clone(), Some(stale)).await;
             assert_eq!(
-                refused.status, 400,
-                "case {}/{stale:?}: a stale If-Match must be a validation failure, got {} {:?}",
+                refused.status, 409,
+                "case {}/{stale:?}: a stale If-Match must be a conflict, got {} {:?}",
                 case.operation, refused.status, refused.body
             );
             assert_eq!(
                 refused.error_code.as_deref(),
-                Some("ValidationException"),
+                Some("ConflictException"),
                 "case {}/{stale:?}: unexpected error code for {:?}",
                 case.operation,
                 refused.body
@@ -2859,9 +2859,10 @@ async fn disassociate_shares_the_arn_and_if_match_refusals() {
             "a stale If-Match",
             arn.clone(),
             "stale-etag".to_string(),
-            400,
-            "ValidationException",
-            "Invalid or outdated ETag 'stale-etag': retrieve current ETag and retry."
+            409,
+            "ConflictException",
+            "The ETag value 'stale-etag' in the If-Match header does not match the current \
+             version of the subscription. Retrieve the latest version and retry."
                 .to_string(),
         ),
     ];

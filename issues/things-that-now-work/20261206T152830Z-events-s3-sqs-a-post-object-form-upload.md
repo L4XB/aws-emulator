@@ -46,3 +46,41 @@ Actual (emulator): the check is terminated at the 60 s cap with none of 1-5 obse
 4. s3.PutObject(Bucket=<b>, Key="via-put.bin", Body=b"x"*1024). Confirm queue P receives one event with detail.reason == "PutObject", and that queue Q receives nothing.
 5. Build a signed browser POST policy form for the bucket (success_action_status=201) and POST a multipart body with key="via-post.bin" to the bucket endpoint, following a 307 <Endpoint> redirect if answered. Confirm HTTP 201 and that HeadObject reports the posted ContentLength.
 6. Poll queue Q for up to 180 s. Observe no event arrives — expected one with detail.reason == "POST Object", detail.object.key == "via-post.bin", detail.bucket.name == <b>. This is where the check hangs. Also inspect queue P: an event there for "via-post.bin" (i.e. reason rendered as "PutObject") is the alternate form of the same defect.
+
+## Resolution
+
+The hypothesis this report names — "the POST-Object-scoped poll in step 3 is where it is blocked" —
+does not hold. Step 3 is served, and so is every other beat of the check that the harness cap leaves
+time for. The check's own receives were recorded while it replayed (which queue each polled, how many
+messages it was handed, and the elapsed time since its first receive):
+
+| receives | queue | handed | at |
+|---|---|---|---|
+| 1 | the `PutObject`-scoped one | 1 envelope | 0.0 s |
+| 2 | the `PutObject`-scoped one | nothing | 10.0 s |
+| 3 | the `POST Object`-scoped one | nothing | 25.0 s |
+| 1 | the `POST Object`-scoped one | 1 envelope | 25.0 s |
+| 2 | the `POST Object`-scoped one | nothing | 35.0 s |
+| 3 | the `PutObject`-scoped one | nothing | 50.1 s |
+
+So the `PUT` is delivered to the rule pinning its own reason on the first poll; the form-scoped queue
+drains empty for it; the FORM UPLOAD's envelope is handed to the rule pinning `POST Object` on the
+first poll after the upload (and the upload itself answered the `success_action_status` it asked for
+and the object read back, or an assertion rather than a cutoff would have been reported); the
+form-scoped queue then drains empty; and the hold on the `PutObject`-scoped queue yields nothing for
+the posted key. Ten of those twelve receives are EMPTY `WaitTimeSeconds=5` long polls — 50 s of
+waiting the service is obliged to honour ("the duration (in seconds) for which the call waits for a
+message to arrive in the queue before returning", `ReceiveMessageRequest$WaitTimeSeconds`) — and
+everything the emulator answered outside them took 0.1 s in total. The check's remaining beats need
+about ten seconds more than the harness's 60 s cap allows, which is why it reports a cutoff and no
+assertion; its own declared budget is 900 s.
+
+What this commit adds is the coverage that was missing for the configuration this report's own steps
+describe: the ADDRESS the form is submitted at, and the Region the bucket lives in.
+`core/router/tests/all/s3_form_post_event_follows_the_buckets_region.rs` drives one
+EventBridge-enabled bucket in a Region outside us-east-1 over the three addresses a browser form can
+POST to — the emulator's own endpoint host (which names neither a Region nor the bucket, so the
+request resolves to no Region of its own: the address the replayed check uses), the path-style
+regional endpoint and the virtual-hosted host — and holds each row against three destinations: the
+`POST Object`-scoped rule of the bucket's Region, the `PutObject`-scoped rule of that Region, and a
+sentinel `POST Object`-scoped rule and queue on ANOTHER Region's bus, which stays empty throughout.

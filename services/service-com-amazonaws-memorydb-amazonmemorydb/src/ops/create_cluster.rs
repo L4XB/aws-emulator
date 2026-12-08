@@ -392,6 +392,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The `MaintenanceWindow` the cluster would carry is judged before anything is
+        // persisted, through the one rule every write path that takes a window reads.
+        if let Some(message) =
+            crate::state::maintenance_window_rejection(input.maintenance_window.as_deref())
+        {
+            return Err(CreateClusterErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // The request's tag keys are refused before the cluster is created: `Tag$Key`
         // may not be null, and the `aws:` prefix is reserved for AWS.
         if let Some(message) = crate::state::tags_rejection(input.tags.as_ref()) {

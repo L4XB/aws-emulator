@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op FailoverShard
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `FailoverShard`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`FailoverShard::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Fail one shard of a cluster over: the shard's primary role moves to one of its replicas,
+//! which is the node a client reaches the shard at afterwards.
 //!
 //! ## Shape of an operation
 //!
@@ -82,6 +76,15 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// How this service refuses failing over a cluster that is not `available`.
+///
+/// Wholly fixed text — neither the cluster's name nor the status it carries now appears in
+/// it, because the refusal states the status this class of call ADMITS:
+/// `InvalidClusterStateFault` is "the cluster is not in a valid state for the requested
+/// operation".
+const CLUSTER_NOT_AVAILABLE_MESSAGE: &str =
+    "Cluster must be in available state in order to failover a shard.";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -158,18 +161,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `FailoverShard` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(FailoverShardErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("FailoverShard"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in a mounted emulator (the router hands every service the one
+            // shared `InMemoryEngine`); this operation models no server fault, so the
+            // request is refused rather than answered with a failover nothing performed.
+            return Err(crate::scaffolded::Scaffolded::validation(
+                "the MemoryDB store is unreachable on this engine",
+            ));
+        };
+        let region = crate::state::request_region(ctx);
+        // Both names are folded the way the stores are keyed, so a request spelled in
+        // mixed case fails over the same shard of the same cluster.
+        let cluster_name = crate::state::fold_name(&input.cluster_name);
+        let shard_name = crate::state::fold_name(&input.shard_name);
+        let now = std::time::Instant::now();
+        let mut state = state.lock();
+        // Every change the clock already owed is materialised first, so the status this
+        // call judges is the cluster's status at THIS instant.
+        state.settle(now);
+        state.ensure_builtins(&region);
+
+        let Some(cluster) = state.clusters.get_mut(&cluster_name) else {
+            return Err(FailoverShardErrorModeled::ClusterNotFoundFault(
+                ClusterNotFoundFault {
+                    message: Some(crate::state::CLUSTER_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+        // A shard can only be failed over while the cluster is serving: one still
+        // `creating`, or `updating` from a change the clock has not settled, has no settled
+        // layout to move a role around in.
+        if cluster.status != crate::state::cluster_status::AVAILABLE {
+            return Err(FailoverShardErrorModeled::InvalidClusterStateFault(
+                InvalidClusterStateFault {
+                    message: Some(CLUSTER_NOT_AVAILABLE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+        let Some(shard) = cluster
+            .shards
+            .iter_mut()
+            .find(|shard| crate::state::fold_name(&shard.name) == shard_name)
+        else {
+            return Err(FailoverShardErrorModeled::ShardNotFoundFault(
+                ShardNotFoundFault {
+                    message: Some(crate::state::shard_not_found_message(&input.shard_name)),
+                },
+            )
+            .into());
+        };
+        // A failover moves the primary role to a REPLICA, so a shard laid out with none has
+        // nothing to move it to — the combination of this cluster's layout and this call is
+        // what the service refuses, naming the shard that cannot serve it.
+        if !shard.has_a_replica() {
+            let named = shard.name.clone();
+            return Err(
+                FailoverShardErrorModeled::InvalidParameterCombinationException(
+                    InvalidParameterCombinationException {
+                        message: Some(crate::state::shard_needs_a_replica_message(&named)),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The role really moves: the node a client reaches this shard's primary at is the
+        // next of its nodes from here on, which every later read of the cluster reports.
+        shard.failover();
+        // `FailoverShard` has no `ShowShardDetails` member, so the layout it just changed is
+        // reported; `DescribeClusters` gates the shards on that flag.
+        Ok(FailoverShardOutput {
+            cluster: Some(cluster.to_api(true)),
+        })
     }
 }

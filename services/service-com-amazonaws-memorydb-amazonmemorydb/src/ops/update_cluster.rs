@@ -275,6 +275,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // A replacement `MaintenanceWindow` is judged by the same rule the create path reads,
+        // before anything is locked or written: a window the service does not accept leaves
+        // the cluster with the window it already had.
+        if let Some(message) =
+            crate::state::maintenance_window_rejection(input.maintenance_window.as_deref())
+        {
+            return Err(UpdateClusterErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
 
         if let Some(shards) = input.shard_configuration.as_ref() {
             // BOUND THE LAYOUT BEFORE ANYTHING IS BUILT OR LOCKED. Like

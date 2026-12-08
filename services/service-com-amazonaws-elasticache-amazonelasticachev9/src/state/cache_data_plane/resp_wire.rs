@@ -38,6 +38,7 @@ use super::node_admission::{self, CacheNetwork};
 use super::resp_frame::{encoded, next_command, FrameError, Reply};
 use super::slot_routing;
 use super::slow_log::{SlowLogEntry, UNKNOWN_CLIENT_ADDRESS};
+use super::transactions::{self, Pending, Transaction};
 use super::{commands, CacheFacts, CacheIdentity, SharedKeyspace, SharedSlowLog};
 
 /// How many bytes one read off a connection takes at most.
@@ -204,6 +205,9 @@ struct Session {
     /// address (`address:port`) — and [`UNKNOWN_CLIENT_ADDRESS`] for a connection whose peer
     /// this server is told nothing about.
     client_address: String,
+    /// The transaction this connection has open, if it has one: what a `MULTI` opens, what the
+    /// commands after it are queued in, and what its `EXEC` runs.
+    transaction: Transaction,
 }
 
 impl Session {
@@ -220,6 +224,7 @@ impl Session {
             // rather than a peer.
             client_address: ::service_common::dialable_data_planes::connected_from()
                 .map_or_else(|| UNKNOWN_CLIENT_ADDRESS.to_string(), |from| from.to_string()),
+            transaction: Transaction::default(),
         }
     }
 
@@ -237,7 +242,7 @@ impl Session {
                         if arguments.is_empty() {
                             continue;
                         }
-                        let (reply, leaving) = self.answer(&arguments);
+                        let (reply, leaving) = self.answer(&arguments).await;
                         if let Some(reply) = reply {
                             if conn.write_all(&encoded(reply)).await.is_err() {
                                 return;
@@ -273,7 +278,7 @@ impl Session {
     }
 
     /// The reply one command gets, and whether the session ends with it.
-    fn answer(&mut self, arguments: &[Vec<u8>]) -> (Option<Reply>, bool) {
+    async fn answer(&mut self, arguments: &[Vec<u8>]) -> (Option<Reply>, bool) {
         let name = String::from_utf8_lossy(&arguments[0]).to_ascii_lowercase();
         let facts = self.socket.facts();
         if !facts.exists {
@@ -289,10 +294,10 @@ impl Session {
         }
         let Some(spec) = commands::spec(&name) else {
             // Quoted back as the client sent it ([`commands::unknown_command`]).
-            return (Some(commands::unknown_command(arguments)), false);
+            return self.refuse(commands::unknown_command(arguments));
         };
         if !commands::arity_satisfied(spec, arguments) {
-            return (Some(commands::wrong_arity(&name)), false);
+            return self.refuse(commands::wrong_arity(&name));
         }
         // `AUTH`, `HELLO` and `QUIT` are what a session that has not authenticated may
         // send: the first two are how it does, and the third is how it leaves.
@@ -306,63 +311,49 @@ impl Session {
             return (Some(self.hello(&facts, arguments)), false);
         }
         // WHO the session is, now that a command needs it: what its `AUTH` made it, or the
-        // cache's own default user.
-        let identity = match self.identity.clone() {
-            Some(identity) => identity,
-            None => match super::default_identity(&self.socket.settled_store(), &facts) {
-                Some(identity) => Identity {
+        // cache's own default user. The store's guard is released before the answer below, so
+        // nothing of this service is held while the session answers.
+        let default_identity = match self.identity.clone() {
+            Some(identity) => Some(identity),
+            None => super::default_identity(&self.socket.settled_store(), &facts).map(
+                |identity| Identity {
                     user_name: identity.user_name,
                     rules: identity.rules,
                     authenticated: false,
                 },
-                None => {
-                    return (
-                        Some(Reply::Error("NOAUTH Authentication required.".to_string())),
-                        false,
-                    )
-                }
-            },
+            ),
+        };
+        let Some(identity) = default_identity else {
+            return self.refuse(Reply::Error("NOAUTH Authentication required.".to_string()));
         };
         if !identity.authenticated && !identity.rules.enabled {
             // The cache's default user cannot be used, so nothing is served until the
             // session authenticates as a user that can.
-            return (
-                Some(Reply::Error("NOAUTH Authentication required.".to_string())),
-                false,
-            );
+            return self.refuse(Reply::Error("NOAUTH Authentication required.".to_string()));
         }
         if !identity.rules.allows_command(spec.name, spec.categories) {
-            return (
-                Some(Reply::Error(format!(
-                    "NOPERM User {} has no permissions to run the '{}' command",
-                    identity.user_name, spec.name
-                ))),
-                false,
-            );
+            return self.refuse(Reply::Error(format!(
+                "NOPERM User {} has no permissions to run the '{}' command",
+                identity.user_name, spec.name
+            )));
         }
         let keys = commands::command_keys(spec, arguments);
         if let Some(refused) = keys
             .iter()
             .find(|key| !identity.rules.allows_key(key, spec.write))
         {
-            return (
-                Some(Reply::Error(format!(
-                    "NOPERM User {} has no permissions to access one of the keys used as \
-                     arguments: {refused}",
-                    identity.user_name
-                ))),
-                false,
-            );
+            return self.refuse(Reply::Error(format!(
+                "NOPERM User {} has no permissions to access one of the keys used as \
+                 arguments: {refused}",
+                identity.user_name
+            )));
         }
         if spec.write && !facts.writable {
             // The engine's own answer on a replica: "You can't write against a read only
             // replica."
-            return (
-                Some(Reply::Error(
-                    "READONLY You can't write against a read only replica.".to_string(),
-                )),
-                false,
-            );
+            return self.refuse(Reply::Error(
+                "READONLY You can't write against a read only replica.".to_string(),
+            ));
         }
         // A PARTITIONED keyspace is served per shard: each shard serves only the slots its
         // `Slots` names, so a command whose key belongs to another shard is answered with
@@ -373,8 +364,15 @@ impl Session {
             if let Some(refusal) =
                 slot_routing::slot_refusal(&keys, facts.serving_slots, &facts.cluster_slots)
             {
-                return (Some(refusal.reply()), false);
+                return self.refuse(refusal.reply());
             }
+        }
+        // Inside an open transaction block every command but the block's own is QUEUED rather
+        // than run, which is what `EXEC` later runs ([`super::transactions`]). Reached only
+        // after the checks above, so a command the session would have refused is refused here
+        // too rather than queued.
+        if self.transaction.is_open() && transactions::queued_rather_than_run(spec.name) {
+            return (Some(self.transaction.queue(arguments)), false);
         }
         // The command is about to be EXECUTED, and how long that takes is what the engine's
         // slow log records it by.
@@ -387,6 +385,7 @@ impl Session {
             "echo" => Reply::Bulk(arguments[1].clone()),
             "reset" => {
                 self.identity = None;
+                self.transaction.forget();
                 Reply::Status("RESET".to_string())
             }
             "select" => match String::from_utf8_lossy(&arguments[1]).parse::<i64>() {
@@ -396,6 +395,9 @@ impl Session {
                 Err(_) => Reply::Error("ERR value is not an integer or out of range".to_string()),
             },
             "client" => self.client_command(arguments),
+            "multi" => self.transaction.begin(),
+            "discard" => self.transaction.discard(),
+            "exec" => self.exec().await,
             "command" => command_command(arguments),
             "info" => Reply::Bulk(self.info(&facts).into_bytes()),
             "config" => self.config_command(&facts, arguments),
@@ -416,6 +418,50 @@ impl Session {
         // answered before this point, so no credential reaches the log.
         self.record_slow_command(&facts, arguments, started.elapsed());
         (Some(reply), false)
+    }
+
+    /// The reply a command the session REFUSES gets, and the mark that refusal leaves on an
+    /// open transaction block.
+    ///
+    /// A client that sent a command into a block was told it would be queued; one that was
+    /// refused instead is not in the block, so its `EXEC` runs nothing and aborts rather than
+    /// running a block that is missing a command ([`super::transactions`]).
+    fn refuse(&mut self, reply: Reply) -> (Option<Reply>, bool) {
+        self.transaction.note_refusal();
+        (Some(reply), false)
+    }
+
+    /// `EXEC`: run the commands this connection queued, in the order it queued them, and
+    /// answer one element per command — each being that command's own reply.
+    ///
+    /// The block runs one command at a time with the connection YIELDING between them, so a
+    /// block of many commands neither holds the runtime nor outruns a cancellation or a
+    /// shutdown, and the bytes the whole answer carries are bounded by what one reply may
+    /// ([`commands::reply_too_large`]) rather than only per command — a short request cannot
+    /// ask this process to hold an answer whose size the request chose.
+    ///
+    /// Boxed because it re-enters [`Session::answer`], which is what runs each queued command
+    /// through the same checks and the same keyspace a command outside a block goes through.
+    fn exec(&mut self) -> Pin<Box<dyn Future<Output = Reply> + Send + '_>> {
+        Box::pin(async move {
+            let queued = match self.transaction.take() {
+                Pending::WithoutMulti => return transactions::exec_without_multi(),
+                Pending::Aborted => return transactions::abort_reply(),
+                Pending::Queued(queued) => queued,
+            };
+            let mut replies = Vec::with_capacity(queued.len());
+            let mut carried = 0usize;
+            for arguments in &queued {
+                ::tokio::task::yield_now().await;
+                let reply = self.answer(arguments).await.0.unwrap_or(Reply::Nil);
+                carried = carried.saturating_add(reply.carried_bytes());
+                if carried > super::keyspace::MAX_REPLY_BYTES {
+                    return commands::reply_too_large();
+                }
+                replies.push(reply);
+            }
+            Reply::Array(replies)
+        })
     }
 
     /// Record the command `arguments`, which took `took` to execute, in the slow log of the

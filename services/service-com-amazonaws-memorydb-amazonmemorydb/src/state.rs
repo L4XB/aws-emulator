@@ -2659,6 +2659,30 @@ impl StoredCluster {
 }
 
 impl StoredShard {
+    /// Whether this shard has a REPLICA: a node beside the one that carries the primary
+    /// role, which is what a failover can move that role to.
+    ///
+    /// The shard's first node is the one that carries the role (see [`StoredShard::failover`]),
+    /// so every node after it is a replica.
+    pub fn has_a_replica(&self) -> bool {
+        self.nodes.len() > 1
+    }
+
+    /// Move the PRIMARY role of this shard to its next node, answering whether it moved.
+    ///
+    /// The role lives in the ORDER the shard holds its nodes in — the first is the primary,
+    /// which is the node a session on the cluster's socket reports itself as and the one a
+    /// cluster-aware client is told owns the shard's slots — so a failover rotates that order
+    /// rather than keeping a role flag beside it, and every later read of the cluster reports
+    /// the node the role moved to. A shard with no replica has nothing to move it to.
+    pub fn failover(&mut self) -> bool {
+        if !self.has_a_replica() {
+            return false;
+        }
+        self.nodes.rotate_left(1);
+        true
+    }
+
     /// The modelled `Shard` for this stored shard.
     pub fn to_api(&self) -> Shard {
         Shard {
@@ -3014,6 +3038,9 @@ pub fn already_exists_message(kind: ResourceKind, name: &str) -> String {
         ResourceKind::ParameterGroup | ResourceKind::MultiRegionParameterGroup => {
             "Parameter Group already exists.".to_string()
         }
+        // A cluster's own template names NO cluster: it states that the name the request
+        // carried is taken, in the service's own words.
+        ResourceKind::Cluster => "Cluster with specified name already exists.".to_string(),
         _ => format!("{} {name} already exists.", kind.label()),
     }
 }
@@ -3329,6 +3356,56 @@ pub fn description_rejection(description: Option<&str>) -> Option<String> {
     })
 }
 
+/// How few minutes a cluster's maintenance window may span.
+///
+/// The service's own floor, as the model states it for `MaintenanceWindow`: "The minimum
+/// maintenance window is a 60 minute period."
+pub const MIN_MAINTENANCE_WINDOW_MINUTES: i64 = 60;
+
+/// How many minutes the weekly maintenance window `window` spans, or `None` when it is not a
+/// window at all.
+///
+/// A window is written `ddd:hh24:mi-ddd:hh24:mi` in UTC, the days being the ones the model
+/// lists (`sun mon tue wed thu fri sat`), and it may WRAP the week — `sat:23:00-sun:01:00` is
+/// two hours — so the span is taken modulo the week.
+fn maintenance_window_minutes(window: &str) -> Option<i64> {
+    const DAYS: &[&str] = &["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+    const MINUTES_PER_WEEK: i64 = 7 * 24 * 60;
+    let minute_of_week = |point: &str| -> Option<i64> {
+        let mut parts = point.split(':');
+        let day = parts.next()?.to_ascii_lowercase();
+        let hour = parts.next()?.parse::<i64>().ok()?;
+        let minute = parts.next()?.parse::<i64>().ok()?;
+        if parts.next().is_some() || !(0..24).contains(&hour) || !(0..60).contains(&minute) {
+            return None;
+        }
+        let day = DAYS.iter().position(|named| *named == day)?;
+        let day = i64::try_from(day).ok()?;
+        Some(day * 24 * 60 + hour * 60 + minute)
+    };
+    let (start, end) = window.split_once('-')?;
+    let (start, end) = (minute_of_week(start)?, minute_of_week(end)?);
+    Some(match end >= start {
+        true => end - start,
+        false => MINUTES_PER_WEEK - start + end,
+    })
+}
+
+/// Why `window` cannot be a cluster's maintenance window, or `None` when it can (and when the
+/// request carried none at all).
+///
+/// The one rule a window is judged by here is its LENGTH: a window shorter than
+/// [`MIN_MAINTENANCE_WINDOW_MINUTES`] is a value the service does not accept, so neither the
+/// create that sets one nor the update that replaces one may store it — and the cluster keeps
+/// the window it had. The caller maps the sentence onto its modelled
+/// `InvalidParameterValueException` (HTTP 400).
+pub fn maintenance_window_rejection(window: Option<&str>) -> Option<String> {
+    let spans = maintenance_window_minutes(window?)?;
+    (spans < MIN_MAINTENANCE_WINDOW_MINUTES).then(|| {
+        format!("Maintenance window must be at least {MIN_MAINTENANCE_WINDOW_MINUTES} minutes.")
+    })
+}
+
 /// Whether a cluster served WITHOUT in-transit encryption may be governed by the ACL
 /// `acl_name`, and the service's sentence when it may not.
 ///
@@ -3387,6 +3464,26 @@ pub const NO_SUCH_CLUSTER_MESSAGE: &str = "Specified cluster does not exist";
 /// [`NO_SUCH_CLUSTER_MESSAGE`] and the describe's names the cluster it was asked about
 /// ([`not_found_message`]) — so each one states the sentence recorded for it.
 pub const CLUSTER_NOT_FOUND_MESSAGE: &str = "Cluster not found.";
+
+/// What a shard failover answers a shard whose layout holds no replica with.
+///
+/// A failover moves a shard's primary role to a REPLICA, so a shard laid out with none
+/// cannot serve the call at all: the refusal names the shard and states what that shard
+/// needs for a failover to be possible, which is why it is the parameter COMBINATION fault
+/// (this cluster's layout together with this call) rather than a bad value. The service's own
+/// sentence carries no full stop.
+pub fn shard_needs_a_replica_message(shard_name: &str) -> String {
+    format!("Shard {shard_name} needs a replica in order to invoke failover-shard API")
+}
+
+/// What a call answers a `ShardName` the cluster it names holds no shard for with.
+///
+/// The colon form the service reports an unresolved resource a request merely POINTED AT in,
+/// the same one [`referenced_cluster_not_found_message`] uses: the kind, then the name the
+/// request carried, and no full stop.
+pub fn shard_not_found_message(shard_name: &str) -> String {
+    format!("Shard not found: {shard_name}")
+}
 
 /// What a call whose SUBJECT is another resource answers a `ClusterName` this store holds
 /// no cluster for with: the cluster a snapshot create is asked to copy.

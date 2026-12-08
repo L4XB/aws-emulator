@@ -56,6 +56,25 @@ impl Reply {
         Self::Bulk(text.into().into_bytes())
     }
 
+    /// How many bytes of VALUE this reply carries, counting every element of an array.
+    ///
+    /// What a caller that builds a reply out of many commands' replies bounds the whole of it
+    /// by — a transaction block's `EXEC` — so the bytes one request can make this process hold
+    /// are capped across the block and not only per command.
+    pub fn carried_bytes(&self) -> usize {
+        match self {
+            Self::Status(text) | Self::Error(text) => text.len(),
+            // A number is answered as its decimal form, which is at most this many digits.
+            Self::Integer(_) => INTEGER_REPLY_BYTES,
+            Self::Bulk(bytes) => bytes.len(),
+            Self::Nil => 0,
+            Self::Array(elements) => elements
+                .iter()
+                .map(|element| element.carried_bytes().saturating_add(ELEMENT_OVERHEAD_BYTES))
+                .fold(0usize, usize::saturating_add),
+        }
+    }
+
     /// This reply as the RESP frame it is.
     fn frame(self) -> OwnedFrame {
         match self {
@@ -70,6 +89,13 @@ impl Reply {
         }
     }
 }
+
+/// What one element of an array reply costs beside the bytes it carries: the length header
+/// the frame puts in front of it, so an array of empty elements is not accounted as nothing.
+const ELEMENT_OVERHEAD_BYTES: usize = 16;
+
+/// What an integer reply carries: the longest decimal form a 64-bit integer takes.
+const INTEGER_REPLY_BYTES: usize = 20;
 
 /// One error message as the wire may carry it: with the newlines in it mapped to spaces.
 ///

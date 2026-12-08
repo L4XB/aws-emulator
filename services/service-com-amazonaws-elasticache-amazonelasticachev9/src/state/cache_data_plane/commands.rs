@@ -36,6 +36,15 @@ use std::time::{Duration, SystemTime};
 use super::keyspace::{Keyspace, Limits, Value, WriteRefusal};
 use super::resp_frame::Reply;
 
+/// The LIST family's own commands.
+mod lists;
+/// The SET family's own commands.
+mod sets;
+/// The SORTED SET family's own commands.
+mod sorted_sets;
+/// The STREAM family's own commands.
+mod streams;
+
 /// How many keys one `SCAN` answers with, which is the cursor's step.
 pub const SCAN_PAGE: usize = 100;
 
@@ -119,6 +128,60 @@ pub const CATALOG: &[CommandSpec] = &[
     CommandSpec { name: "hvals", arity: 2, write: false, keys: Some((1, 1, 1)), categories: &["read", "hash", "slow"] },
     CommandSpec { name: "hincrby", arity: 4, write: true, keys: Some((1, 1, 1)), categories: &["write", "hash", "fast"] },
     CommandSpec { name: "hincrbyfloat", arity: 4, write: true, keys: Some((1, 1, 1)), categories: &["write", "hash", "fast"] },
+    // Lists.
+    CommandSpec { name: "lpush", arity: -3, write: true, keys: Some((1, 1, 1)), categories: &["write", "list", "fast"] },
+    CommandSpec { name: "rpush", arity: -3, write: true, keys: Some((1, 1, 1)), categories: &["write", "list", "fast"] },
+    CommandSpec { name: "lpushx", arity: -3, write: true, keys: Some((1, 1, 1)), categories: &["write", "list", "fast"] },
+    CommandSpec { name: "rpushx", arity: -3, write: true, keys: Some((1, 1, 1)), categories: &["write", "list", "fast"] },
+    CommandSpec { name: "lpop", arity: -2, write: true, keys: Some((1, 1, 1)), categories: &["write", "list", "fast"] },
+    CommandSpec { name: "rpop", arity: -2, write: true, keys: Some((1, 1, 1)), categories: &["write", "list", "fast"] },
+    CommandSpec { name: "llen", arity: 2, write: false, keys: Some((1, 1, 1)), categories: &["read", "list", "fast"] },
+    CommandSpec { name: "lrange", arity: 4, write: false, keys: Some((1, 1, 1)), categories: &["read", "list", "slow"] },
+    CommandSpec { name: "lindex", arity: 3, write: false, keys: Some((1, 1, 1)), categories: &["read", "list", "slow"] },
+    CommandSpec { name: "lset", arity: 4, write: true, keys: Some((1, 1, 1)), categories: &["write", "list", "slow"] },
+    CommandSpec { name: "ltrim", arity: 4, write: true, keys: Some((1, 1, 1)), categories: &["write", "list", "slow"] },
+    CommandSpec { name: "lrem", arity: 4, write: true, keys: Some((1, 1, 1)), categories: &["write", "list", "slow"] },
+    CommandSpec { name: "linsert", arity: 5, write: true, keys: Some((1, 1, 1)), categories: &["write", "list", "slow"] },
+    // Sets.
+    CommandSpec { name: "sadd", arity: -3, write: true, keys: Some((1, 1, 1)), categories: &["write", "set", "fast"] },
+    CommandSpec { name: "srem", arity: -3, write: true, keys: Some((1, 1, 1)), categories: &["write", "set", "fast"] },
+    CommandSpec { name: "scard", arity: 2, write: false, keys: Some((1, 1, 1)), categories: &["read", "set", "fast"] },
+    CommandSpec { name: "sismember", arity: 3, write: false, keys: Some((1, 1, 1)), categories: &["read", "set", "fast"] },
+    CommandSpec { name: "smismember", arity: -3, write: false, keys: Some((1, 1, 1)), categories: &["read", "set", "fast"] },
+    CommandSpec { name: "smembers", arity: 2, write: false, keys: Some((1, 1, 1)), categories: &["read", "set", "slow"] },
+    CommandSpec { name: "spop", arity: -2, write: true, keys: Some((1, 1, 1)), categories: &["write", "set", "fast"] },
+    CommandSpec { name: "srandmember", arity: -2, write: false, keys: Some((1, 1, 1)), categories: &["read", "set", "slow"] },
+    CommandSpec { name: "sinter", arity: -2, write: false, keys: Some((1, -1, 1)), categories: &["read", "set", "slow"] },
+    CommandSpec { name: "sunion", arity: -2, write: false, keys: Some((1, -1, 1)), categories: &["read", "set", "slow"] },
+    CommandSpec { name: "sdiff", arity: -2, write: false, keys: Some((1, -1, 1)), categories: &["read", "set", "slow"] },
+    // Sorted sets.
+    CommandSpec { name: "zadd", arity: -4, write: true, keys: Some((1, 1, 1)), categories: &["write", "sortedset", "fast"] },
+    CommandSpec { name: "zincrby", arity: 4, write: true, keys: Some((1, 1, 1)), categories: &["write", "sortedset", "fast"] },
+    CommandSpec { name: "zscore", arity: 3, write: false, keys: Some((1, 1, 1)), categories: &["read", "sortedset", "fast"] },
+    CommandSpec { name: "zmscore", arity: -3, write: false, keys: Some((1, 1, 1)), categories: &["read", "sortedset", "fast"] },
+    CommandSpec { name: "zcard", arity: 2, write: false, keys: Some((1, 1, 1)), categories: &["read", "sortedset", "fast"] },
+    CommandSpec { name: "zcount", arity: 4, write: false, keys: Some((1, 1, 1)), categories: &["read", "sortedset", "fast"] },
+    CommandSpec { name: "zrank", arity: -3, write: false, keys: Some((1, 1, 1)), categories: &["read", "sortedset", "fast"] },
+    CommandSpec { name: "zrevrank", arity: -3, write: false, keys: Some((1, 1, 1)), categories: &["read", "sortedset", "fast"] },
+    CommandSpec { name: "zrem", arity: -3, write: true, keys: Some((1, 1, 1)), categories: &["write", "sortedset", "fast"] },
+    CommandSpec { name: "zrange", arity: -4, write: false, keys: Some((1, 1, 1)), categories: &["read", "sortedset", "slow"] },
+    CommandSpec { name: "zrevrange", arity: -4, write: false, keys: Some((1, 1, 1)), categories: &["read", "sortedset", "slow"] },
+    CommandSpec { name: "zrangebyscore", arity: -4, write: false, keys: Some((1, 1, 1)), categories: &["read", "sortedset", "slow"] },
+    CommandSpec { name: "zrevrangebyscore", arity: -4, write: false, keys: Some((1, 1, 1)), categories: &["read", "sortedset", "slow"] },
+    CommandSpec { name: "zremrangebyrank", arity: 4, write: true, keys: Some((1, 1, 1)), categories: &["write", "sortedset", "slow"] },
+    CommandSpec { name: "zremrangebyscore", arity: 4, write: true, keys: Some((1, 1, 1)), categories: &["write", "sortedset", "slow"] },
+    // Streams.
+    CommandSpec { name: "xadd", arity: -5, write: true, keys: Some((1, 1, 1)), categories: &["write", "stream", "fast"] },
+    CommandSpec { name: "xlen", arity: 2, write: false, keys: Some((1, 1, 1)), categories: &["read", "stream", "fast"] },
+    CommandSpec { name: "xrange", arity: -4, write: false, keys: Some((1, 1, 1)), categories: &["read", "stream", "slow"] },
+    CommandSpec { name: "xrevrange", arity: -4, write: false, keys: Some((1, 1, 1)), categories: &["read", "stream", "slow"] },
+    CommandSpec { name: "xdel", arity: -3, write: true, keys: Some((1, 1, 1)), categories: &["write", "stream", "fast"] },
+    CommandSpec { name: "xtrim", arity: -4, write: true, keys: Some((1, 1, 1)), categories: &["write", "stream", "slow"] },
+    // Transactions, which are the CONNECTION's own: the session serves these, since what a
+    // block holds is the connection's and not the keyspace's ([`super::transactions`]).
+    CommandSpec { name: "multi", arity: 1, write: false, keys: None, categories: &["fast", "transaction"] },
+    CommandSpec { name: "exec", arity: 1, write: false, keys: None, categories: &["slow", "transaction"] },
+    CommandSpec { name: "discard", arity: 1, write: false, keys: None, categories: &["fast", "transaction"] },
     // Keyspace, per key.
     CommandSpec { name: "del", arity: -2, write: true, keys: Some((1, -1, 1)), categories: &["keyspace", "write", "slow"] },
     CommandSpec { name: "unlink", arity: -2, write: true, keys: Some((1, -1, 1)), categories: &["keyspace", "write", "fast"] },
@@ -164,9 +227,25 @@ const STRING_OPERANDS: &[&str] = &[
 /// the string readers are [`STRING_OPERANDS`]; and a command that works on the KEY rather
 /// than its value (`DEL`, `EXISTS`, `TYPE`, the expiry family, `OBJECT`) is defined on a key
 /// of any type, so it names none.
+/// The data types a command family is defined on: the ACL category the engine groups that
+/// family under, and the name the type itself answers to `TYPE`.
+///
+/// One list rather than a check per family: a command of a type's own family is defined on
+/// that type, so the catalog's own category is what says which type its keys must hold.
+const TYPED_FAMILIES: &[(&str, &str)] = &[
+    ("hash", "hash"),
+    ("list", "list"),
+    ("set", "set"),
+    ("sortedset", "zset"),
+    ("stream", "stream"),
+];
+
 pub fn required_type(spec: &CommandSpec) -> Option<&'static str> {
-    if spec.categories.contains(&"hash") {
-        return Some("hash");
+    if let Some((_, held)) = TYPED_FAMILIES
+        .iter()
+        .find(|(family, _)| spec.categories.contains(family))
+    {
+        return Some(held);
     }
     if STRING_OPERANDS.contains(&spec.name) {
         return Some("string");
@@ -177,6 +256,16 @@ pub fn required_type(spec: &CommandSpec) -> Option<&'static str> {
 /// The engine's own refusal of a command sent against a key holding another data type.
 pub fn wrong_type() -> Reply {
     Reply::Error("WRONGTYPE Operation against a key holding the wrong kind of value".to_string())
+}
+
+/// The refusal a request gets when the answer it asks for would carry more than one reply may
+/// ([`super::keyspace::MAX_REPLY_BYTES`]).
+///
+/// Public because the SESSION needs it too: a transaction block's `EXEC` answers one element
+/// per queued command, so the bytes it would carry are bounded across the whole block by the
+/// same ceiling one command's answer is.
+pub fn reply_too_large() -> Reply {
+    refusal_reply(WriteRefusal::ReplyTooLarge)
 }
 
 /// The record of the command `name`, or `None` for one this data plane does not serve.
@@ -687,6 +776,21 @@ pub fn execute(
             .next()
             .map_or(Reply::Nil, Reply::text),
         "scan" => scan_command(arguments, keyspace, now),
+        // The commands of one data type's own family, each over the type's own value: a
+        // family's catalog entry carries its ACL category ([`TYPED_FAMILIES`]), which is what
+        // sends it to the module that serves it.
+        _typed if spec.categories.contains(&"list") => {
+            lists::execute(spec, arguments, &key, keyspace, limits, now)
+        }
+        _typed if spec.categories.contains(&"set") => {
+            sets::execute(spec, arguments, &keys, keyspace, limits, now)
+        }
+        _typed if spec.categories.contains(&"sortedset") => {
+            sorted_sets::execute(spec, arguments, &key, keyspace, limits, now)
+        }
+        _typed if spec.categories.contains(&"stream") => {
+            streams::execute(spec, arguments, &key, keyspace, limits, now)
+        }
         // Every command in the catalog is either answered above or by the session; a name
         // that reaches here is one the catalog carries and nothing serves, which is an
         // honest `unknown command` rather than a silent success.
@@ -764,8 +868,68 @@ fn value_encoding(value: &Value) -> &'static str {
                 "hashtable"
             }
         }
+        Value::List(elements) => {
+            let flat = elements.len() <= LISTPACK_LIST_ENTRIES
+                && elements
+                    .iter()
+                    .all(|element| element.len() <= LISTPACK_HASH_VALUE_BYTES);
+            if flat {
+                "listpack"
+            } else {
+                "quicklist"
+            }
+        }
+        Value::Set(members) => {
+            let integers = members.iter().all(|member| {
+                std::str::from_utf8(member)
+                    .ok()
+                    .and_then(|text| text.parse::<i64>().ok())
+                    .is_some()
+            });
+            if integers && members.len() <= INTSET_SET_ENTRIES {
+                "intset"
+            } else if members.len() <= LISTPACK_SET_ENTRIES
+                && members
+                    .iter()
+                    .all(|member| member.len() <= LISTPACK_HASH_VALUE_BYTES)
+            {
+                "listpack"
+            } else {
+                "hashtable"
+            }
+        }
+        Value::SortedSet(members) => {
+            let flat = members.len() <= LISTPACK_SORTED_SET_ENTRIES
+                && members
+                    .keys()
+                    .all(|member| member.len() <= LISTPACK_HASH_VALUE_BYTES);
+            if flat {
+                "listpack"
+            } else {
+                "skiplist"
+            }
+        }
+        // A stream is held in its own representation whatever it carries, which is the one
+        // name the engine reports for one.
+        Value::Stream(_) => "stream",
     }
 }
+
+/// How many elements the engine holds a list as a flat `listpack` up to, past which it is a
+/// `quicklist` — the engine's own `list-max-listpack-size` default.
+const LISTPACK_LIST_ENTRIES: usize = 128;
+
+/// How many members the engine holds an all-integer set as an `intset` up to — the engine's own
+/// `set-max-intset-entries` default.
+const INTSET_SET_ENTRIES: usize = 512;
+
+/// How many members the engine holds a set as a flat `listpack` up to, past which it is a
+/// `hashtable` — the engine's own `set-max-listpack-entries` default.
+const LISTPACK_SET_ENTRIES: usize = 128;
+
+/// How many members the engine holds a sorted set as a flat `listpack` up to, past which it is
+/// a `skiplist` — the engine's own `zset-max-listpack-entries` default.
+const LISTPACK_SORTED_SET_ENTRIES: usize = 128;
 
 /// How many fields the engine holds a hash as a flat `listpack` up to, past which it is a
 /// `hashtable` — the engine's own `hash-max-listpack-entries` default.

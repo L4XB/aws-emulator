@@ -80,6 +80,7 @@ pub mod resp_frame;
 pub mod resp_wire;
 pub mod slot_routing;
 pub mod slow_log;
+pub mod transactions;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;

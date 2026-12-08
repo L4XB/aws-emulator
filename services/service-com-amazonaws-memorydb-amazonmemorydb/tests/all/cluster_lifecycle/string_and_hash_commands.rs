@@ -213,7 +213,7 @@ async fn a_keys_life_is_the_one_its_own_write_gave_it() {
     let (_router, _engine, mut session) = session_on("expiry", case).await;
 
     assert_eq!(
-        command(case, &mut session, &["TTL", "never-written"]).await,
+        command(case, &mut session, &["TTL", "{t}never-written"]).await,
         Resp::Integer(-2),
         "case {case:?}: TTL of a key the cluster does not hold must be -2"
     );
@@ -372,85 +372,88 @@ async fn a_hash_is_read_and_written_per_field() {
 /// The rows span what the rule generalises over: which type the key holds, whether the
 /// command refused reads or writes, and which of the two families it belongs to — including
 /// the commands the engine defines on a key of ANY type, which are refused nothing.
+///
+/// Every key here carries ONE hash tag (`{t}`), because a cluster serves a command that names
+/// more than one key only where all of them hash to the same slot.
 #[tokio::test]
 async fn a_key_of_one_type_refuses_the_commands_of_another() {
     let case = "data types and the wrong-type refusal";
     let (_router, _engine, mut session) = session_on("types", case).await;
     let rows: &[(&[&str], Answer)] = &[
-        (&["HSET", "hash-key", "field", "value"], Answer::Integer(1)),
-        (&["SET", "string-key", "held"], Answer::Status("OK")),
+        (&["HSET", "{t}hash-key", "field", "value"], Answer::Integer(1)),
+        (&["SET", "{t}string-key", "held"], Answer::Status("OK")),
         // What each key holds, by the type's own name.
-        (&["TYPE", "hash-key"], Answer::Status("hash")),
-        (&["TYPE", "string-key"], Answer::Status("string")),
-        (&["TYPE", "never-written"], Answer::Status("none")),
+        (&["TYPE", "{t}hash-key"], Answer::Status("hash")),
+        (&["TYPE", "{t}string-key"], Answer::Status("string")),
+        (&["TYPE", "{t}never-written"], Answer::Status("none")),
         // The string commands against the key holding a hash: read and write alike.
-        (&["GET", "hash-key"], Answer::Error(WRONG_TYPE)),
-        (&["GETDEL", "hash-key"], Answer::Error(WRONG_TYPE)),
-        (&["STRLEN", "hash-key"], Answer::Error(WRONG_TYPE)),
+        (&["GET", "{t}hash-key"], Answer::Error(WRONG_TYPE)),
+        (&["GETDEL", "{t}hash-key"], Answer::Error(WRONG_TYPE)),
+        (&["STRLEN", "{t}hash-key"], Answer::Error(WRONG_TYPE)),
         (
-            &["GETRANGE", "hash-key", "0", "-1"],
+            &["GETRANGE", "{t}hash-key", "0", "-1"],
             Answer::Error(WRONG_TYPE),
         ),
         (
-            &["SETRANGE", "hash-key", "0", "x"],
+            &["SETRANGE", "{t}hash-key", "0", "x"],
             Answer::Error(WRONG_TYPE),
         ),
-        (&["APPEND", "hash-key", "x"], Answer::Error(WRONG_TYPE)),
-        (&["INCR", "hash-key"], Answer::Error(WRONG_TYPE)),
-        (&["INCRBY", "hash-key", "1"], Answer::Error(WRONG_TYPE)),
-        (&["DECR", "hash-key"], Answer::Error(WRONG_TYPE)),
-        (&["INCRBYFLOAT", "hash-key", "1"], Answer::Error(WRONG_TYPE)),
-        (&["GETSET", "hash-key", "x"], Answer::Error(WRONG_TYPE)),
-        (&["SET", "hash-key", "x", "GET"], Answer::Error(WRONG_TYPE)),
+        (&["APPEND", "{t}hash-key", "x"], Answer::Error(WRONG_TYPE)),
+        (&["INCR", "{t}hash-key"], Answer::Error(WRONG_TYPE)),
+        (&["INCRBY", "{t}hash-key", "1"], Answer::Error(WRONG_TYPE)),
+        (&["DECR", "{t}hash-key"], Answer::Error(WRONG_TYPE)),
+        (&["INCRBYFLOAT", "{t}hash-key", "1"], Answer::Error(WRONG_TYPE)),
+        (&["GETSET", "{t}hash-key", "x"], Answer::Error(WRONG_TYPE)),
+        (&["SET", "{t}hash-key", "x", "GET"], Answer::Error(WRONG_TYPE)),
         // The hash commands against the key holding a string: the mirror of the same rule.
-        (&["HGET", "string-key", "field"], Answer::Error(WRONG_TYPE)),
+        (&["HGET", "{t}string-key", "field"], Answer::Error(WRONG_TYPE)),
         (
-            &["HSET", "string-key", "field", "v"],
+            &["HSET", "{t}string-key", "field", "v"],
             Answer::Error(WRONG_TYPE),
         ),
         (
-            &["HSETNX", "string-key", "field", "v"],
+            &["HSETNX", "{t}string-key", "field", "v"],
             Answer::Error(WRONG_TYPE),
         ),
-        (&["HDEL", "string-key", "field"], Answer::Error(WRONG_TYPE)),
-        (&["HLEN", "string-key"], Answer::Error(WRONG_TYPE)),
-        (&["HGETALL", "string-key"], Answer::Error(WRONG_TYPE)),
-        (&["HKEYS", "string-key"], Answer::Error(WRONG_TYPE)),
-        (&["HVALS", "string-key"], Answer::Error(WRONG_TYPE)),
-        (&["HEXISTS", "string-key", "field"], Answer::Error(WRONG_TYPE)),
-        (&["HMGET", "string-key", "field"], Answer::Error(WRONG_TYPE)),
+        (&["HDEL", "{t}string-key", "field"], Answer::Error(WRONG_TYPE)),
+        (&["HLEN", "{t}string-key"], Answer::Error(WRONG_TYPE)),
+        (&["HGETALL", "{t}string-key"], Answer::Error(WRONG_TYPE)),
+        (&["HKEYS", "{t}string-key"], Answer::Error(WRONG_TYPE)),
+        (&["HVALS", "{t}string-key"], Answer::Error(WRONG_TYPE)),
+        (&["HEXISTS", "{t}string-key", "field"], Answer::Error(WRONG_TYPE)),
+        (&["HMGET", "{t}string-key", "field"], Answer::Error(WRONG_TYPE)),
         (
-            &["HINCRBY", "string-key", "field", "1"],
+            &["HINCRBY", "{t}string-key", "field", "1"],
             Answer::Error(WRONG_TYPE),
         ),
         (
-            &["HINCRBYFLOAT", "string-key", "field", "1"],
+            &["HINCRBYFLOAT", "{t}string-key", "field", "1"],
             Answer::Error(WRONG_TYPE),
         ),
         // Nothing the refusals touched was written: both keys hold what they held.
-        (&["HGET", "hash-key", "field"], Answer::Bulk("value")),
-        (&["GET", "string-key"], Answer::Bulk("held")),
-        (&["HLEN", "hash-key"], Answer::Integer(1)),
+        (&["HGET", "{t}hash-key", "field"], Answer::Bulk("value")),
+        (&["GET", "{t}string-key"], Answer::Bulk("held")),
+        (&["HLEN", "{t}hash-key"], Answer::Integer(1)),
         // The commands the engine defines on a key of ANY type are refused neither key: they
         // work on the key rather than on its value.
-        (&["EXISTS", "hash-key", "string-key"], Answer::Integer(2)),
-        (&["TTL", "hash-key"], Answer::Integer(-1)),
-        (&["PERSIST", "hash-key"], Answer::Integer(0)),
-        (&["EXPIRE", "hash-key", "100"], Answer::Integer(1)),
-        (&["PERSIST", "hash-key"], Answer::Integer(1)),
+        (&["EXISTS", "{t}hash-key", "{t}string-key"], Answer::Integer(2)),
+        (&["TTL", "{t}hash-key"], Answer::Integer(-1)),
+        (&["PERSIST", "{t}hash-key"], Answer::Integer(0)),
+        (&["EXPIRE", "{t}hash-key", "100"], Answer::Integer(1)),
+        (&["PERSIST", "{t}hash-key"], Answer::Integer(1)),
         // `MGET` answers the null reply for a key that holds no string rather than refusing
         // the whole command, which is the engine's own answer for it.
         (
-            &["MGET", "string-key", "hash-key", "never-written"],
+            &["MGET", "{t}string-key", "{t}hash-key", "{t}never-written"],
             Answer::Array(&[Some("held"), None, None]),
         ),
         // A write that REPLACES whatever the key held is defined on a key of any type, so a
         // key holding a hash takes it — and holds a string afterwards.
-        (&["SETNX", "hash-key", "x"], Answer::Integer(0)),
-        (&["SET", "hash-key", "now-a-string"], Answer::Status("OK")),
-        (&["TYPE", "hash-key"], Answer::Status("string")),
-        (&["GET", "hash-key"], Answer::Bulk("now-a-string")),
-        (&["DEL", "hash-key", "string-key"], Answer::Integer(2)),
+        (&["SETNX", "{t}hash-key", "x"], Answer::Integer(0)),
+        (&["SET", "{t}hash-key", "now-a-string"], Answer::Status("OK")),
+        (&["TYPE", "{t}hash-key"], Answer::Status("string")),
+        (&["GET", "{t}hash-key"], Answer::Bulk("now-a-string")),
+        (&["DEL", "{t}hash-key", "{t}string-key"], Answer::Integer(2)),
     ];
     exchange(case, &mut session, rows).await;
 }

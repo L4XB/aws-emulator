@@ -64,6 +64,26 @@ mod restricted_command_surface;
 #[path = "cluster_lifecycle/string_and_hash_commands.rs"]
 mod string_and_hash_commands;
 
+/// What a served cluster's RESP wire does with the LIST, SET, SORTED SET and STREAM a client
+/// writes, with the hash slots its keys fall in, and with the transaction block it opens on the
+/// connection. A child module of this suite for the same reason [`snapshots`] is: it drives
+/// this suite's harness (the router, the served cluster, the RESP session) rather than standing
+/// up a second one.
+#[path = "cluster_lifecycle/list_set_and_stream_commands.rs"]
+mod list_set_and_stream_commands;
+
+/// The weekly maintenance window a cluster carries, over the create and the update that set
+/// one. A child module of this suite for the same reason [`snapshots`] is: it drives this
+/// suite's harness rather than standing up a second one.
+#[path = "cluster_lifecycle/maintenance_window.rs"]
+mod maintenance_window;
+
+/// `FailoverShard`: moving one shard's primary role to a replica. A child module of this suite
+/// for the same reason [`snapshots`] is: it drives this suite's harness rather than standing up
+/// a second one.
+#[path = "cluster_lifecycle/shard_failover.rs"]
+mod shard_failover;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_memorydb_amazonmemorydb::state::{
     ACCESS_CONTROL_PAGE_SIZE_WINDOW, CLUSTER_PAGE_SIZE_WINDOW,

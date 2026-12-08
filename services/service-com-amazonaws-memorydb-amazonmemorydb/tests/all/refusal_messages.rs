@@ -517,7 +517,7 @@ async fn an_already_exists_refusal_uses_the_template_of_its_resource_kind() {
             "CreateCluster",
             "ClusterAlreadyExistsFault",
             "dup-cluster",
-            "Cluster dup-cluster already exists.",
+            "Cluster with specified name already exists.",
         ),
     ];
 

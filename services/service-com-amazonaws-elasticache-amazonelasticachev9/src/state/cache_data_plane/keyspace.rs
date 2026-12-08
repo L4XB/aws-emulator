@@ -43,8 +43,22 @@
 //! the CLOCK owed, not one the read decided), and the sweep over a whole keyspace
 //! ([`Keyspace::expire_due`]) is bounded by the key count above.
 
+/// The LIST type's own value and the commands' reads and writes over it.
+pub mod lists;
+/// The SET type's own value and the commands' reads and writes over it.
+pub mod sets;
+/// The SORTED SET type's own value, its scores, and the reads and writes over it.
+pub mod sorted_sets;
+/// The STREAM type's own value — its ids and entries — and the reads and writes over it.
+pub mod streams;
+
 use std::collections::BTreeMap;
 use std::time::SystemTime;
+
+use lists::ListElements;
+use sets::SetMembers;
+use sorted_sets::SortedSetMembers;
+use streams::StreamLog;
 
 /// The most memory ONE cache's keyspace may hold in this emulator, whatever `maxmemory`
 /// the cache's parameter group publishes for its node type.
@@ -203,6 +217,16 @@ pub enum WriteRefusal {
     ReplyTooLarge,
 }
 
+/// What ONE element of a container value costs beside the bytes it carries: a list element, a
+/// set or sorted-set member, a hash field and the entry of a stream each sit in a node of the
+/// structure that holds it, with its own allocation and its own book-keeping.
+///
+/// Counted so the per-value and per-keyspace ceilings bound what one cache really occupies
+/// rather than only the payload a client sent: a container of very many very short elements —
+/// an empty element costs no payload at all — would otherwise be accounted as almost nothing
+/// while holding tens of bytes of heap per element.
+pub const ELEMENT_OVERHEAD_BYTES: usize = 64;
+
 /// The fields of one hash, in field order: each field name and the string it holds.
 pub type HashFields = BTreeMap<Vec<u8>, Vec<u8>>;
 
@@ -221,6 +245,18 @@ pub enum Value {
     /// A hash: the fields of one key, each field holding a string. Ordered by field name,
     /// so a walk over one is deterministic.
     Hash(HashFields),
+    /// A list: the elements of one key in the order the pushes put them, which is the order
+    /// `LRANGE` walks and the two ends `LPUSH` and `RPUSH` add to.
+    List(ListElements),
+    /// A set: the members of one key, each held once however often it is added. Ordered by
+    /// member, so a walk over one is deterministic.
+    Set(SetMembers),
+    /// A sorted set: the members of one key and the score each carries, which is what they
+    /// are ordered by when the set is read.
+    SortedSet(SortedSetMembers),
+    /// A stream: the entries of one key in id order, with the id the last entry took, so no
+    /// id is ever handed out twice.
+    Stream(StreamLog),
 }
 
 impl Value {
@@ -230,6 +266,11 @@ impl Value {
         match self {
             Self::String(_) => "string",
             Self::Hash(_) => "hash",
+            Self::List(_) => "list",
+            Self::Set(_) => "set",
+            // The engine's own name for the sorted set type, which is the one `TYPE` answers.
+            Self::SortedSet(_) => "zset",
+            Self::Stream(_) => "stream",
         }
     }
 
@@ -237,7 +278,7 @@ impl Value {
     pub fn as_string(&self) -> Option<&[u8]> {
         match self {
             Self::String(bytes) => Some(bytes),
-            Self::Hash(_) => None,
+            _of_another_type => None,
         }
     }
 
@@ -245,7 +286,7 @@ impl Value {
     pub fn as_hash(&self) -> Option<&HashFields> {
         match self {
             Self::Hash(fields) => Some(fields),
-            Self::String(_) => None,
+            _of_another_type => None,
         }
     }
 
@@ -256,8 +297,32 @@ impl Value {
             Self::String(bytes) => bytes.len(),
             Self::Hash(fields) => fields
                 .iter()
-                .map(|(field, value)| field.len().saturating_add(value.len()))
+                .map(|(field, value)| {
+                    field
+                        .len()
+                        .saturating_add(value.len())
+                        .saturating_add(ELEMENT_OVERHEAD_BYTES)
+                })
                 .fold(0usize, usize::saturating_add),
+            Self::List(elements) => elements
+                .iter()
+                .map(|element| element.len().saturating_add(ELEMENT_OVERHEAD_BYTES))
+                .fold(0usize, usize::saturating_add),
+            Self::Set(members) => members
+                .iter()
+                .map(|member| member.len().saturating_add(ELEMENT_OVERHEAD_BYTES))
+                .fold(0usize, usize::saturating_add),
+            // Every member, and the score each carries.
+            Self::SortedSet(members) => members
+                .keys()
+                .map(|member| {
+                    member
+                        .len()
+                        .saturating_add(std::mem::size_of::<f64>())
+                        .saturating_add(ELEMENT_OVERHEAD_BYTES)
+                })
+                .fold(0usize, usize::saturating_add),
+            Self::Stream(log) => log.bytes(),
         }
     }
 }

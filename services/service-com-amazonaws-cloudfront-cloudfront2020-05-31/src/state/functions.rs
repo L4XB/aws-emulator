@@ -142,11 +142,12 @@ pub struct StoredFunctionStage {
     pub code: Vec<u8>,
     /// `FunctionSummary$Status` — "The status of the CloudFront function."
     ///
-    /// The status of the `DEVELOPMENT` stage, which is a property of the stage itself
-    /// ([`FUNCTION_STATUS_UNPUBLISHED`] until a publish copies it). A published stage's
-    /// status follows the ATTACHMENTS the stored distributions carry rather than this field,
-    /// so every read of the `LIVE` stage answers from the derivation the store makes at that
-    /// instant ([`ComAmazonawsCloudfrontCloudfront20200531State::function_summary`]).
+    /// The status a function reports while NOTHING has published it
+    /// ([`FUNCTION_STATUS_UNPUBLISHED`]): that is the one state the stage record itself
+    /// answers. From the first publish on, the status is a property of the FUNCTION rather
+    /// than of the stage a read addresses, so every read answers from the derivation the
+    /// store makes at that instant
+    /// ([`ComAmazonawsCloudfrontCloudfront20200531State::function_status`]).
     pub status: String,
     /// The version token the last mutation of this stage handed back, and the single
     /// source of truth for every `If-Match` check against it.
@@ -394,8 +395,12 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     }
 
     /// Replace the code and the configuration of the `DEVELOPMENT` stage of the function
-    /// `name` names, and report the record as it now stands — or `None` when the store
-    /// holds no such function.
+    /// `name` names, and report the projection of that stage and the version token it now
+    /// stands at — or `None` when the store holds no such function.
+    ///
+    /// The write and its PROJECTION in one step, so the status the answer carries is the
+    /// function's as the store stands once the write has landed
+    /// ([`Self::function_summary`]) rather than a second read's.
     ///
     /// "You can update a function's code or the comment that describes the function. You
     /// cannot update a function's name", and an update addresses no stage: the function's
@@ -416,32 +421,35 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         config: FunctionConfig,
         code: Vec<u8>,
         now: SystemTime,
-    ) -> Option<&StoredFunction> {
+    ) -> Option<(FunctionSummary, String)> {
         let stored = self.functions.get(name)?;
-        if function_stage_already_holds(
+        if !function_stage_already_holds(
             &stored.development.config,
             &stored.development.code,
             &config,
             &code,
         ) {
-            return self.functions.get(name);
+            let etag = self.next_etag();
+            let stored = self.functions.get_mut(name)?;
+            stored.development.config = config;
+            stored.development.code = code;
+            stored.development.last_modified_time = now;
+            stored.development.etag = etag.clone();
+            // The token this function now stands at is one it HAS held from here on, so a
+            // caller that read a version before this update is told its precondition evaluated
+            // to false rather than that the version it read was never one of this function's.
+            // The window is bounded ([`MAX_HELD_FUNCTION_VERSIONS`]): the oldest token leaves
+            // it rather than the record growing with the number of updates a caller makes.
+            if stored.versions.len() >= MAX_HELD_FUNCTION_VERSIONS {
+                stored.versions.pop_front();
+            }
+            stored.versions.push_back(etag);
         }
-        let etag = self.next_etag();
-        let stored = self.functions.get_mut(name)?;
-        stored.development.config = config;
-        stored.development.code = code;
-        stored.development.last_modified_time = now;
-        stored.development.etag = etag.clone();
-        // The token this function now stands at is one it HAS held from here on, so a caller
-        // that read a version before this update is told its precondition evaluated to false
-        // rather than that the version it read was never one of this function's. The window is
-        // bounded ([`MAX_HELD_FUNCTION_VERSIONS`]): the oldest token leaves it rather than the
-        // record growing with the number of updates a caller makes.
-        if stored.versions.len() >= MAX_HELD_FUNCTION_VERSIONS {
-            stored.versions.pop_front();
-        }
-        stored.versions.push_back(etag);
-        Some(stored)
+        let function = self.functions.get(name)?;
+        Some((
+            self.function_summary(function, &function.development),
+            function.development.etag.clone(),
+        ))
     }
 
     /// Whether any distribution this store holds attaches the function `arn`.
@@ -476,26 +484,48 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         }
     }
 
+    /// `FunctionSummary$Status` the function `function` reports — whatever stage a read
+    /// addresses.
+    ///
+    /// The status is a property of the FUNCTION, not of the stage the read names: it reports
+    /// how far the function has got — never published, published and attached to nothing, or
+    /// published and run by a distribution — and a function has one such state whichever of
+    /// its stages a caller happens to read. Recorded behaviour: a describe of the stage a
+    /// function is created in, taken after a publish of that function, reports the published
+    /// status rather than the unpublished one, so the stage a read addresses decides the
+    /// code, the configuration, the timestamps and the version token it answers with, and not
+    /// this member.
+    ///
+    /// So a function nothing has published reports what its own record holds
+    /// ([`FUNCTION_STATUS_UNPUBLISHED`]), and a function a publish has copied into the `LIVE`
+    /// stage reports what the stored distributions say about it at this instant
+    /// ([`Self::published_function_status`]) — the one derivation every reader goes through,
+    /// so the publish, every describe, every listing, a test run and the still-in-use refusal
+    /// can never disagree about where a function stands.
+    pub fn function_status<'f>(&self, function: &'f StoredFunction) -> &'f str {
+        match function.live {
+            Some(_) => self.published_function_status(&function.arn),
+            None => &function.development.status,
+        }
+    }
+
     /// The `FunctionSummary` a read of `stage` of `function` reports.
     ///
     /// The projection of the stored stage record ([`StoredFunctionStage::to_summary`]), with
-    /// the one member a stage record cannot answer alone: the `LIVE` stage's status, which
-    /// follows the attachments the stored distributions carry at this instant
-    /// ([`Self::published_function_status`]). A `DEVELOPMENT` stage is attached to nothing —
-    /// "your functions must be published to the LIVE stage to associate them with a cache
-    /// behavior" — so it keeps the status its own record holds.
+    /// the one member a stage record cannot answer alone: the status, which is the FUNCTION's
+    /// rather than the stage's ([`Self::function_status`]) — so the two stages of one function
+    /// report the same status, and the stage a read addresses decides everything else.
     ///
-    /// ONE projection for every function read, so `DescribeFunction`, `ListFunctions`,
-    /// `TestFunction` and the publish itself answer with the same status for the same stage.
+    /// ONE projection for every function read, so `CreateFunction`, `UpdateFunction`,
+    /// `DescribeFunction`, `ListFunctions`, `TestFunction` and the publish itself answer with
+    /// the same status for the same function.
     pub fn function_summary(
         &self,
         function: &StoredFunction,
         stage: &StoredFunctionStage,
     ) -> FunctionSummary {
         let mut summary = stage.to_summary(&function.name, &function.arn);
-        if stage.stage == FUNCTION_STAGE_LIVE {
-            summary.status = Some(self.published_function_status(&function.arn).to_string());
-        }
+        summary.status = Some(self.function_status(function).to_string());
         summary
     }
 

@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `Status` every read of a CloudFront function's PUBLISHED stage reports, end to end
-//! over HTTP.
+//! The `Status` every read of a PUBLISHED CloudFront function reports, end to end over
+//! HTTP.
 //!
 //! Every assertion goes through the router, so each case exercises routing, restXml
 //! (de)serialization, the handler, the persisted state and serialization — the same path a
 //! client takes.
 //!
-//! The rule under test: the status a read reports for a function's `LIVE` stage is DERIVED,
-//! at the instant of the read, from the attachments the stored distributions carry — a
-//! function at least one stored cache behaviour attaches by `FunctionARN` reports `DEPLOYED`,
-//! and one nothing attaches reports `UNASSOCIATED`. An attachment is made and removed by
-//! writes to the DISTRIBUTION, which touch no function record, so the status follows an
-//! attachment made AFTER the publish and dropped after that, with no republish in between;
-//! and every reader of the stage answers the same value, because they all go through the one
-//! projection. The `DEVELOPMENT` stage is attached to nothing — "your functions must be
-//! published to the `LIVE` stage to associate them with a cache behavior" — so it keeps
-//! reporting `UNPUBLISHED` throughout.
+//! The rule under test: the status a read reports for a PUBLISHED function is DERIVED, at the
+//! instant of the read, from the attachments the stored distributions carry — a function at
+//! least one stored cache behaviour attaches by `FunctionARN` reports `DEPLOYED`, and one
+//! nothing attaches reports `UNASSOCIATED`. An attachment is made and removed by writes to the
+//! DISTRIBUTION, which touch no function record, so the status follows an attachment made
+//! AFTER the publish and dropped after that, with no republish in between; and every reader
+//! answers the same value, because they all go through the one projection. The status is the
+//! FUNCTION's rather than one stage's, so a read of the stage the function was created in
+//! reports it too.
 //!
 //! The rows differ along everything the rule generalises over: WHERE the attaching behaviour
 //! sits (the default cache behaviour, or an ordered one that another behaviour attaching
@@ -242,8 +241,9 @@ async fn tested_status(
         .to_string()
 }
 
-/// Assert every reader of the `LIVE` stage of `name` reports `expected`, and that the
-/// `DEVELOPMENT` stage beside it still reports the status of a stage nothing published.
+/// Assert every reader of the `LIVE` stage of `name` reports `expected`, and that a read of
+/// the stage the function was created in reports it too — the status is the FUNCTION's, so the
+/// stage a read addresses does not change it.
 ///
 /// `version` is the token both stages of the function stand at, which the test the reads go
 /// through is checked against.
@@ -272,9 +272,9 @@ async fn assert_live_status(
     let development = describe_function(router, name, Some(STAGE_DEVELOPMENT)).await;
     let development_status = member(development.root(), "Status", case, &development.raw);
     assert_eq!(
-        development_status, STATUS_UNPUBLISHED,
-        "case {case}: expected the DEVELOPMENT stage to report Status {STATUS_UNPUBLISHED}, got \
-         {development_status:?}"
+        development_status, expected,
+        "case {case}: expected the DEVELOPMENT stage of the published function to report Status \
+         {expected}, got {development_status:?}"
     );
 }
 
@@ -380,6 +380,16 @@ async fn the_published_status_follows_the_attachments_the_distributions_carry() 
         let name = format!("published_status_row_{index}");
         let version = created(&router, case, &name).await;
         let arn = function_arn(&router, case, &name).await;
+
+        // The positive control for the derivation: while NOTHING has published the function,
+        // the status it reports is the one of a function that has never been published.
+        let unpublished = describe_function(&router, &name, Some(STAGE_DEVELOPMENT)).await;
+        let before = member(unpublished.root(), "Status", case, &unpublished.raw);
+        assert_eq!(
+            before, STATUS_UNPUBLISHED,
+            "case {case}: expected Status {STATUS_UNPUBLISHED} before the publish, got \
+             {before:?}"
+        );
 
         // Nothing attaches the function yet, so the publish — and every read of the stage it
         // wrote — reports the published-but-unattached status.

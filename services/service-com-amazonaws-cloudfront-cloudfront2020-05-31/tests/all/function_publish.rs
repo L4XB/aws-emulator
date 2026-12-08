@@ -11,7 +11,7 @@
 //!   stage to LIVE"): the stage it writes carries the configuration, the code and the VERSION
 //!   TOKEN that stage holds, keeps the function's created time and is last modified at the
 //!   publish, so a later describe and get of `LIVE` answer from that record — while the stage
-//!   the publish READ keeps its own status and version token;
+//!   the publish READ keeps its code, its configuration and its version token;
 //! * a publish MINTS no version: it models no new-version output member, so immediately after
 //!   one both stages report the token the last mutation of `DEVELOPMENT` handed back, and the
 //!   token a caller held across the publish still satisfies a precondition against either
@@ -25,9 +25,11 @@
 //!   and its `DEVELOPMENT` stage stands at the version it stood at;
 //! * a name no function holds is "The function does not exist" (`NoSuchFunctionExists`, HTTP
 //!   404), whatever the `If-Match` carries, and publishes nothing;
-//! * the status the written stage reports is computed from the stored distributions: a
-//!   function a cache behaviour attaches by ARN is published as deployed, and one nothing
-//!   attaches as unassociated.
+//! * the status a read reports is the FUNCTION's rather than one stage's, and it is computed
+//!   from the stored distributions: a function nothing has published reports itself
+//!   unpublished, a published one a cache behaviour attaches by ARN reports itself deployed,
+//!   and a published one nothing attaches reports itself unassociated — whichever of its two
+//!   stages the read addresses.
 //!
 //! The table rows differ along everything the copy generalises over — the name's length
 //! (both published bounds of `FunctionName`) and character classes, the runtime (every value
@@ -57,10 +59,10 @@ use crate::function_update::update_function;
 const STAGE_DEVELOPMENT: &str = "DEVELOPMENT";
 const STAGE_LIVE: &str = "LIVE";
 
-/// The status a stage that has never been published reports.
+/// The status a function nothing has published reports.
 const STATUS_UNPUBLISHED: &str = "UNPUBLISHED";
 
-/// The status a published stage reports while no distribution attaches the function, and the
+/// The status a published function reports while no distribution attaches it, and the
 /// one it reports while a distribution does.
 const STATUS_UNASSOCIATED: &str = "UNASSOCIATED";
 const STATUS_DEPLOYED: &str = "DEPLOYED";
@@ -228,11 +230,24 @@ async fn a_publish_copies_development_into_live_and_the_reads_report_it() {
     for create in create_table(&kvs_arn) {
         let case = create.case;
         let created_etag = create_one(&router, &create).await;
+        let created = describe_function(&router, &create.name, None).await;
         let created_time = member(
-            describe_function(&router, &create.name, None).await.root(),
+            created.root(),
             "FunctionMetadata/CreatedTime",
             case,
             "the describe of the created function",
+        );
+        // The control for the status below: before the publish, the function reports the
+        // status of one that has never been published.
+        let before = member(
+            created.root(),
+            "Status",
+            case,
+            "the describe of the created function",
+        );
+        assert_eq!(
+            before, STATUS_UNPUBLISHED,
+            "case {case}: expected Status {STATUS_UNPUBLISHED} before the publish, got {before:?}"
         );
 
         let published = publish_function(&router, &create.name, &created_etag).await;
@@ -310,8 +325,9 @@ async fn a_publish_copies_development_into_live_and_the_reads_report_it() {
             code.etag
         );
 
-        // The stage the publish READ is untouched: still the unpublished stage, at the
-        // version the create handed back, serving the code it stored.
+        // The stage the publish READ is untouched: same code, same configuration and still at
+        // the version the create handed back — while the status it reports is the FUNCTION's,
+        // which the publish moved, so the stage a read addresses does not change it.
         let development = describe_function(&router, &create.name, Some(STAGE_DEVELOPMENT)).await;
         assert_eq!(
             development.status, 200,
@@ -322,7 +338,7 @@ async fn a_publish_copies_development_into_live_and_the_reads_report_it() {
             &development,
             &create,
             STAGE_DEVELOPMENT,
-            STATUS_UNPUBLISHED,
+            STATUS_UNASSOCIATED,
             "the describe of DEVELOPMENT",
         );
         assert_eq!(

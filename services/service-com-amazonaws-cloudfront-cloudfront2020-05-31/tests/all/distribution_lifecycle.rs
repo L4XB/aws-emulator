@@ -2241,15 +2241,26 @@ async fn the_clock_settles_propagation_and_invalidation() {
         immediate.root().text_at("InProgressInvalidationBatches")
     );
 
-    // Once the span has passed, the clock has settled both — without any call having
-    // asked for it.
-    tokio::time::sleep(PROPAGATION_DELAY + Duration::from_millis(250)).await;
-
-    let settled = get_distribution(&router, &id).await;
+    // The clock settles both, with no call having asked for it. The CONDITION is what is
+    // waited for — looked for again until it holds or a generous deadline passes — so no
+    // assertion below depends on how fast the host runs.
+    let deadline = Instant::now() + READY_DEADLINE;
+    let settled = loop {
+        let read = get_distribution(&router, &id).await;
+        if read.root().text_at("Status") == Some(DEPLOYED) {
+            break read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case settled: the distribution never reached {DEPLOYED}, last answer {}",
+            read.raw
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
     assert_eq!(
         settled.root().text_at("Status"),
-        Some("Deployed"),
-        "case settled: expected Deployed, got {:?}",
+        Some(DEPLOYED),
+        "case settled: expected {DEPLOYED}, got {:?}",
         settled.root().text_at("Status")
     );
     assert_eq!(
@@ -2258,7 +2269,18 @@ async fn the_clock_settles_propagation_and_invalidation() {
         "case settled: expected no batch in progress, got {:?}",
         settled.root().text_at("InProgressInvalidationBatches")
     );
-    let settled_invalidation = get_invalidation(&router, &id, &invalidation_id).await;
+    let settled_invalidation = loop {
+        let read = get_invalidation(&router, &id, &invalidation_id).await;
+        if read.root().text_at("Status") == Some("Completed") {
+            break read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case settled: the invalidation never reached Completed, last answer {}",
+            read.raw
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
     assert_eq!(
         settled_invalidation.root().text_at("Status"),
         Some("Completed"),

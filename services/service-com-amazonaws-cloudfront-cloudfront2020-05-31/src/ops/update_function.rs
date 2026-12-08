@@ -239,7 +239,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let Some(stored) = store.apply_function_update(
+        // The write and the PROJECTION of the stage it wrote, in one step: the status the
+        // answer carries is the FUNCTION's as the store now stands — which an update does not
+        // move, because an update is not a publish.
+        let Some((summary, etag)) = store.apply_function_update(
             &input.name,
             input.function_config,
             input.function_code,
@@ -254,13 +257,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(UpdateFunctionOutput {
             // "Contains configuration information and metadata about a CloudFront
             // function" — the projection of the stage this call just wrote.
-            function_summary: Some(stored.development.to_summary(&stored.name, &stored.arn)),
+            function_summary: Some(summary),
             // "The version identifier for the current version of the CloudFront function":
             // the token the stage stands at now — a fresh one where this call replaced what
             // was stored, so the version it replaced no longer satisfies an `If-Match`, and
             // the one the stage already carried where it stored exactly that
             // (`crate::state::function_stage_already_holds`).
-            e_tag: Some(stored.development.etag.clone()),
+            e_tag: Some(etag),
         })
     }
 }

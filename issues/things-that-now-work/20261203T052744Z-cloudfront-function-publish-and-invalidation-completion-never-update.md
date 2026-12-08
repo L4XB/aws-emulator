@@ -64,3 +64,29 @@ Model evidence (services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/s
 5. Positive control for cause 2: immediately after the create and before the batch completes, the same member must report the number of batches still in progress (1), so the fix must decrement on completion rather than always report 0.
 6. Confirm the modeled contract with smithy_query(query='operation', operation='PublishFunction,DescribeFunction,GetDistribution,CreateInvalidation', model_path='services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json') and smithy_query(query='shape', shape='FunctionSummary,Distribution').
 7. Re-replay both steps (cloudfront-function-js-1-empty-comment-publish-live-and-development-etags-and-not-found#task#7 and cloudfront-icc-reference-invalidation-settles-completed#task#3); both causes must close before submitting.
+
+## Resolution
+
+Cause 1 — FIXED. `FunctionSummary$Status` is now a property of the function rather than of the
+stage a read addresses: the stored pre-publish status while nothing has published the function,
+and the derivation from the stored distributions' attachments once a publish has copied it into
+the `LIVE` stage. Every function read goes through the one projection
+(`ComAmazonawsCloudfrontCloudfront20200531State::function_summary`), so the create, the update,
+the publish, both describes, the listing and a test run agree. Covered by
+`services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/tests/all/function_status_is_the_functions_own.rs`
+and the sibling `function_association_status.rs` (the attached case reports `DEPLOYED`, which is
+what the corpus records, not the `ASSOCIATED` this report's step 3 predicted).
+
+Cause 2 — DECLINED. `Distribution$InProgressInvalidationBatches` already reports what the model
+documents, counted from the batches a distribution holds that have not finished, which is also
+what step 5 above requires. The recorded answer cannot be reconciled with that count: in the
+same fixture the recorded `CreateInvalidation` response reports the batch `InProgress` while the
+`GetDistribution` taken under a second later reports 0 batches in progress, so at one instant
+the recorded service says both that the batch is running and that none is. The residual
+difference is that service's own per-run propagation timing for the statistic, not the quantity
+the member reports, and the alternatives are worse: a constant 0 contradicts both the
+documentation and the `TooManyInvalidationsInProgress` refusal this emulator drives from the same
+in-flight batches, and a lag long enough to answer 0 at that instant never contains a batch at
+all. The derivation is therefore left as it stands, and the replay key
+`cloudfront|GetDistribution|2xx->2xx|$.Distribution.InProgressInvalidationBatches` stays open by
+decision.

@@ -45,8 +45,8 @@ use crate::function_publish::{create_one, publish_function};
 const STAGE_DEVELOPMENT: &str = "DEVELOPMENT";
 const STAGE_LIVE: &str = "LIVE";
 
-/// The status a stage that has never been published reports, and the one a published stage
-/// nothing attaches reports.
+/// The status a function nothing has published reports, and the one a published function
+/// nothing attaches reports — under either of its stages, because the status is the function's.
 const STATUS_UNPUBLISHED: &str = "UNPUBLISHED";
 const STATUS_UNASSOCIATED: &str = "UNASSOCIATED";
 
@@ -168,6 +168,17 @@ fn ordered_published_names(table: &[Create]) -> Vec<String> {
 /// projected from and the status that stage holds.
 type Item = (String, &'static str, &'static str);
 
+/// The status the function `name` reports — the FUNCTION's rather than one stage's: a function
+/// `published` names reports the published-but-unattached status under BOTH of its stages, and
+/// one nothing published reports itself unpublished under the only stage it has.
+fn status_of(published: &[String], name: &str) -> &'static str {
+    if published.iter().any(|it| it == name) {
+        STATUS_UNASSOCIATED
+    } else {
+        STATUS_UNPUBLISHED
+    }
+}
+
 /// The items a listing that applies NO filter serves: every stage record each function holds,
 /// the stage a function is created in first, in name order.
 fn unfiltered_items(table: &[Create]) -> Vec<Item> {
@@ -175,11 +186,25 @@ fn unfiltered_items(table: &[Create]) -> Vec<Item> {
     ordered_names(table)
         .into_iter()
         .flat_map(|name| {
-            let mut items = vec![(name.clone(), STAGE_DEVELOPMENT, STATUS_UNPUBLISHED)];
+            let status = status_of(&published, &name);
+            let mut items = vec![(name.clone(), STAGE_DEVELOPMENT, status)];
             if published.contains(&name) {
-                items.push((name, STAGE_LIVE, STATUS_UNASSOCIATED));
+                items.push((name, STAGE_LIVE, status));
             }
             items
+        })
+        .collect()
+}
+
+/// The items a listing filtered on the stage a function is created in serves: one per stored
+/// function, each reporting the status of the function it is projected from.
+fn development_items(table: &[Create]) -> Vec<Item> {
+    let published = ordered_published_names(table);
+    ordered_names(table)
+        .into_iter()
+        .map(|name| {
+            let status = status_of(&published, &name);
+            (name, STAGE_DEVELOPMENT, status)
         })
         .collect()
 }
@@ -230,7 +255,6 @@ fn distinct(names: &[String]) -> Vec<String> {
 async fn the_listing_reports_the_stored_functions_of_the_stage_asked_for() {
     let router = emulator();
     let table = seed(&router, "function_list_store").await;
-    let all = ordered_names(&table);
     let published = ordered_published_names(&table);
 
     for (case, query, expected) in [
@@ -238,7 +262,7 @@ async fn the_listing_reports_the_stored_functions_of_the_stage_asked_for() {
         (
             "the stage a function is created in",
             format!("?Stage={STAGE_DEVELOPMENT}"),
-            items_of_stage(all.clone(), STAGE_DEVELOPMENT, STATUS_UNPUBLISHED),
+            development_items(&table),
         ),
         (
             "the published stage",
@@ -262,7 +286,8 @@ async fn the_listing_reports_the_stored_functions_of_the_stage_asked_for() {
         );
         assert_eq!(
             page.statuses, statuses,
-            "case {case}: expected each item to report the status its stage holds, got {:?}",
+            "case {case}: expected each item to report the status of the function it is \
+             projected from, got {:?}",
             page.statuses
         );
         assert_eq!(
@@ -377,14 +402,13 @@ async fn the_live_listing_reports_exactly_what_a_publish_promoted() {
 async fn the_pages_enumerate_every_function_exactly_once() {
     let router = emulator();
     let table = seed(&router, "function_page_store").await;
-    let all = ordered_names(&table);
 
     for (stage_case, query, expected) in [
         ("no stage at all", String::new(), unfiltered_items(&table)),
         (
             "the stage a function is created in",
             format!("&Stage={STAGE_DEVELOPMENT}"),
-            items_of_stage(all.clone(), STAGE_DEVELOPMENT, STATUS_UNPUBLISHED),
+            development_items(&table),
         ),
         (
             "the published stage",

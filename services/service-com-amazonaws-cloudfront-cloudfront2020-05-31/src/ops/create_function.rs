@@ -275,7 +275,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // answers from this record, never from the request that is being served.
             tags,
         };
-        let function_summary = stored.development.to_summary(&stored.name, &stored.arn);
+        // The projection every function read goes through, so the status this answer carries
+        // is the one a later describe or listing of the same function reports: the status of
+        // a function nothing has published yet.
+        let function_summary = store.function_summary(&stored, &stored.development);
         // "The URL of the CloudFront function": the function resource under the endpoint
         // this request reached, addressed by the ARN this create minted — the identifier
         // the create hands back and the one later calls attach the function by.

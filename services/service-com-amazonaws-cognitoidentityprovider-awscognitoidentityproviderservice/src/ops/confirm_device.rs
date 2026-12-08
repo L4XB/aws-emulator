@@ -260,14 +260,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(no_device_credentials());
         }
         // The material a confirmation registers has to be material of the group
-        // the device exchange runs over: a password verifier spelled as a
-        // negative number is no value of that group
-        // ([`crate::state::device_verifier_is_negative`]), so it is refused here
+        // the device exchange runs over: a salt or a password verifier spelled
+        // as a negative number is no value of that group
+        // ([`crate::state::device_secret_is_negative`]), so it is refused here
         // rather than stored as a device secret no later sign-in could ever
-        // prove a claim against.
-        if crate::state::device_verifier_is_negative(input.device_secret_verifier_config.as_ref())
-        {
-            return Err(invalid_device_credentials());
+        // prove a claim against. Refused BEFORE the device key is resolved and
+        // before anything is written, so the device the request names is left
+        // exactly as it was — unconfirmed, and remembered by nothing.
+        if crate::state::device_secret_is_negative(input.device_secret_verifier_config.as_ref()) {
+            return Err(negative_device_secret());
         }
         // Only an UNCONFIRMED device key a sign-in of THIS user minted can be
         // confirmed: the key is "an identifier used in generating the
@@ -408,13 +409,15 @@ fn no_device_credentials() -> ConfirmDeviceError {
     .into()
 }
 
-/// The refusal for a request whose device credentials are no SRP material of
-/// this exchange's group ([`crate::state::device_verifier_is_negative`]): it
-/// names the member class at fault and what is wrong with it, and carries no
-/// value from the request, so every such refusal reads the same.
-fn invalid_device_credentials() -> ConfirmDeviceError {
+/// The refusal for a request whose salt or password verifier is spelled as a
+/// NEGATIVE number ([`crate::state::device_secret_is_negative`]), so it is no
+/// SRP material of this exchange's group. Amazon Cognito reports the sign it
+/// read, naming the two members the rule covers and quoting neither value
+/// ([`crate::state::NEGATIVE_DEVICE_SECRET_MESSAGE`]), so every such refusal
+/// reads the same.
+fn negative_device_secret() -> ConfirmDeviceError {
     ConfirmDeviceErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some("Invalid device credentials given, invalid password verifier".to_string()),
+        message: Some(crate::state::NEGATIVE_DEVICE_SECRET_MESSAGE.to_string()),
         // "The reason code of the exception" (this service's model) names a
         // further classification Amazon Cognito reports only for some refusals;
         // none applies to device credentials, so none is invented.

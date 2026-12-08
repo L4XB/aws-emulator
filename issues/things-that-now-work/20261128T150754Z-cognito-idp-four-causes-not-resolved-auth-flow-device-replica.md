@@ -32,3 +32,35 @@ Every user-state write the two fixtures name is now refused in a Region holding 
 
 ## Rule
 A Region holding only a secondary replica of a user pool serves no call that creates or changes a user's own stored state, and an HTTP status, an error code and an error message are each a requirement of the operation that answers them.
+
+## Resolution
+Causes 1 and 2 are fixed and their units pass:
+
+* a device registration whose salt OR password verifier is spelled as a negative
+  number is refused `InvalidParameterException` "Found negative value for salt or
+  password verifier." and leaves the device unregistered;
+* a sign-in a pool's MFA configuration leaves no registerable factor for is
+  refused as the missing MFA method it is — `MFAMethodNotFoundException` "No MFA
+  mechanism registered in the account." on the operations whose model declares
+  that error.
+
+Cause 3's rule is applied to every remaining operation that creates or changes a
+user's own stored state (self-service and administrative sign-out, software-token
+association, verification and deletion, passkey registration and deletion, group
+membership, sign-up and both confirmations, administrative user creation,
+deactivation and activation, password-reset and code requests, MFA settings,
+token revocation, identity linking and auth-event feedback), each refused
+`OperationNotEnabledException` in a Region holding only a secondary replica.
+
+The two remaining keys of the two replica fixtures are NOT resolved, and they are
+not a wording or a scope question: both name an operation this API serves
+ANONYMOUSLY (`DeleteUserAttributes`, `ChangePassword` — `@optionalAuth` with no
+auth scheme), and each fixture calls that SAME operation in the pool's own Region
+(served) and in the replica Region (refused). Such a request carries no Region
+anywhere — no SigV4 credential scope, and a `Host` of the emulator's own
+`127.0.0.1:<port>` rather than a regional endpoint — so the two calls are
+identical at the emulator and no rule can serve one and refuse the other. Making
+the gate refuse an anonymous write of any replicated pool was measured: the same
+fixtures then diverge on their PRIMARY-Region call of the same operation. A
+replay client that addresses the anonymous operations at a per-Region host (or
+signs them) is what would settle these two.

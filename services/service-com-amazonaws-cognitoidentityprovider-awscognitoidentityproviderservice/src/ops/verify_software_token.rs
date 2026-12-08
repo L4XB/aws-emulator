@@ -196,9 +196,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Request metadata only: the user this registration is for is named by the
-        // credential in the body, not by the request's signature.
-        let _ = ctx;
+        // Request metadata only but for the Region it names, which decides
+        // whether this write is served for the pool at all
+        // ([`crate::state::UserPool::region_withholds_pool_write`]): the user
+        // this registration is for is named by the credential in the body, not
+        // by the request's signature.
+        let region = crate::state::named_request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
@@ -219,6 +222,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 now,
             )
             .map_err(caller_rejected)?;
+        // Registering a factor is a write of the user's own stored state, which
+        // is the pool's OWN data rather than one replica's configuration, so a
+        // Region holding a secondary replica of the pool does not serve it —
+        // while its reads of the same user are still served there. Asked before
+        // the code is checked, so a Region that registers nothing consumes
+        // nothing either.
+        if guard
+            .pool(&caller.user_pool_id)
+            .is_some_and(|pool| pool.region_withholds_pool_write(region.as_deref(), now))
+        {
+            return Err(operation_not_enabled_in_region());
+        }
         match guard.register_software_token(&caller, &input.user_code, now) {
             crate::state::SoftwareTokenRegistration::Registered => {}
             // A user that has associated no private key holds no software token
@@ -298,6 +313,18 @@ fn code_mismatch() -> VerifySoftwareTokenError {
 fn session_resolves_nothing() -> VerifySoftwareTokenError {
     VerifySoftwareTokenErrorModeled::CodeMismatchException(CodeMismatchException {
         message: Some(crate::state::CHALLENGE_SESSION_MISMATCH_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> VerifySoftwareTokenError {
+    VerifySoftwareTokenErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
     })
     .into()
 }

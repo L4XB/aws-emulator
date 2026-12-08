@@ -757,15 +757,23 @@ async fn a_pool_that_requires_mfa_asks_a_user_with_no_factor_to_set_one_up() {
             let case = format!("{case}, through {operation}");
             let (status, payload) = dispatch(&emulator, operation, body, signed).await;
             if row.refused {
+                // The state is one missing MFA method, which the administrative
+                // sign-in's model declares `MFAMethodNotFoundException` for and
+                // the self-service one does not
+                // (`smithy_query(query="operation",operation="InitiateAuth")`
+                // lists no such error), so the public operation answers the
+                // client-error class it does declare. The SENTENCE is the same
+                // one either way: both report the same state.
+                let expected_code = match operation {
+                    "AdminInitiateAuth" => "MFAMethodNotFoundException",
+                    _ => "InvalidParameterException",
+                };
                 assert_eq!(
                     (status, payload["__type"].as_str(), payload["message"].as_str()),
                     (
                         400,
-                        Some("InvalidParameterException"),
-                        Some(
-                            "SMS configuration and Auto verification for phone_number are \
-                             required when MFA is required/optional"
-                        )
+                        Some(expected_code),
+                        Some("No MFA mechanism registered in the account.")
                     ),
                     "case {case:?}: a required factor the user can set none up for leaves no \
                      challenge, got {status} with {payload}"

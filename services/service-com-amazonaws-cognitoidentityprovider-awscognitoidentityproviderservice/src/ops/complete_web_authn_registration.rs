@@ -178,7 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
@@ -187,6 +187,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // against the clock, and the credential this call registers is created at
         // that same instant.
         let now = ::std::time::SystemTime::now();
+        // WHICH Region the request NAMES decides whether this write is served
+        // for the pool at all
+        // ([`crate::state::UserPool::region_withholds_pool_write`]).
+        let region = crate::state::named_request_region(ctx.parts());
 
         let mut guard = state.lock();
 
@@ -196,6 +200,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let (pool, user) = guard
                 .signed_in_user(&input.access_token, now)
                 .map_err(token_rejected)?;
+            // A registered passkey is the pool's OWN data rather than one
+            // replica's configuration, so a Region holding a secondary replica
+            // of the pool does not serve this write — while its reads of the
+            // same user are still served there.
+            if pool.region_withholds_pool_write(region.as_deref(), now) {
+                return Err(operation_not_enabled_in_region());
+            }
             (
                 pool.id.clone(),
                 user.username.clone(),
@@ -688,6 +699,20 @@ fn invalid_parameter(message: String) -> CompleteWebAuthnRegistrationError {
         message: Some(message),
         reason_code: None,
     })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> CompleteWebAuthnRegistrationError {
+    CompleteWebAuthnRegistrationErrorModeled::OperationNotEnabledException(
+        OperationNotEnabledException {
+            message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
     .into()
 }
 

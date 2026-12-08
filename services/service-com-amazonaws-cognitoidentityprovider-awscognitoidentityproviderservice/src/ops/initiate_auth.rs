@@ -2091,9 +2091,16 @@ fn invalid_parameter(message: String) -> InitiateAuthError {
     .into()
 }
 
-/// This operation's `InvalidParameterException` for a sign-in the pool's own MFA
-/// configuration leaves no answerable challenge for
+/// This operation's refusal for a sign-in the pool's own MFA configuration
+/// leaves no answerable challenge for: the pool requires a second factor and the
+/// user registered none it offers a way to register, reported with the sentence
+/// every sign-in entry point of this service states that one state with
 /// ([`crate::state::MFA_REQUIRED_WITHOUT_METHOD_MESSAGE`]).
+///
+/// `InvalidParameterException` rather than the missing-method error the
+/// administrative sign-in raises: this operation's model declares no
+/// `MFAMethodNotFoundException`, so that error is not one it may answer at all,
+/// and this is the client-error class it does declare.
 fn mfa_required_without_method() -> InitiateAuthError {
     invalid_parameter(crate::state::MFA_REQUIRED_WITHOUT_METHOD_MESSAGE.to_string())
 }

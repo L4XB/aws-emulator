@@ -302,6 +302,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ForgotPassword<En
                 crate::state::PROPAGATED_ADDRESS_FORBIDDEN_MESSAGE.to_string(),
             ));
         }
+        // WHICH Region the request NAMES decides whether this write is served
+        // for the pool at all
+        // ([`crate::state::UserPool::region_withholds_pool_write`]).
+        let region = crate::state::named_request_region(ctx.parts());
         // The code is issued under this service's lock, and that lock is RELEASED before
         // the pool's custom email sender is invoked: nothing else of this service can be
         // served while a function is being waited for.
@@ -312,7 +316,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ForgotPassword<En
         // yet" (`LambdaConfigType$UserMigration`) — so the reset is decided again over the
         // state that migration left, and a username the function declined is the one this
         // operation refuses as unknown.
-        let asked = match self.ask_for_reset(input, true)? {
+        let asked = match self.ask_for_reset(input, true, region.as_deref())? {
             Asked::Reset(asked) => asked,
             Asked::MigrateUser { user_pool_id } => {
                 crate::state::lambda_triggers::user_migration::fire_user_migration(
@@ -333,7 +337,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ForgotPassword<En
                 )
                 .await
                 .map_err(migration_failed)?;
-                match self.ask_for_reset(input, false)? {
+                match self.ask_for_reset(input, false, region.as_deref())? {
                     Asked::Reset(asked) => asked,
                     // The second pass asks for no migration, so this cannot be reached.
                     Asked::MigrateUser { .. } => return Err(user_not_found()),
@@ -422,6 +426,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ForgotPassword<En
         &self,
         input: &ForgotPasswordInput,
         may_migrate: bool,
+        region: Option<&str>,
     ) -> Result<Asked, ForgotPasswordError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
@@ -435,6 +440,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ForgotPassword<En
             .pool_of_client(&input.client_id)
             .ok_or_else(client_not_found)?;
         let user_pool_id = pool.id.clone();
+        // Asking for a reset ISSUES a code against the user and puts that user
+        // in a reset-required state, which is the pool's OWN data rather than
+        // one replica's configuration, so a Region holding a secondary replica
+        // of the pool does not serve it — while its reads of the same user are
+        // still served there.
+        if pool.region_withholds_pool_write(region, now) {
+            return Err(operation_not_enabled_in_region());
+        }
         let client = pool
             .clients
             .get(&input.client_id)
@@ -710,6 +723,18 @@ fn invalid_parameter(message: String) -> ForgotPasswordError {
         // `reasonCode` is AWS's own classification of the bad parameter and this
         // service's model documents no value for it, so nothing is invented here.
         reason_code: None,
+    })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> ForgotPasswordError {
+    ForgotPasswordErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
     })
     .into()
 }

@@ -391,7 +391,7 @@ async fn a_device_verifier_spelled_as_a_negative_number_is_not_registered() {
                 (
                     400,
                     "InvalidParameterException",
-                    "Invalid device credentials given, invalid password verifier"
+                    "Found negative value for salt or password verifier."
                 ),
                 "case {case:?}: a negative verifier is refused, got {status} with {payload}"
             );

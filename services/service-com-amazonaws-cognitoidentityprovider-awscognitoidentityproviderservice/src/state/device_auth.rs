@@ -483,18 +483,32 @@ fn presented<'r>(
         .ok_or(DeviceAuthRefusal::MissingResponse(entry))
 }
 
-/// Whether the password verifier `configuration` registers is spelled as a
-/// NEGATIVE number, so it is no value of the group the device exchange runs
-/// over.
+/// The sentence a device registration carrying a NEGATIVE salt or password
+/// verifier is refused with ([`device_secret_is_negative`]).
+///
+/// Amazon Cognito reports the SIGN it read rather than which of the two members
+/// carried it, and the whole sentence is fixed text: it quotes neither value,
+/// neither member name nor the device. Stated once here so that the operation
+/// that registers device credentials and any later reader of this rule cannot
+/// word the same refusal differently.
+pub const NEGATIVE_DEVICE_SECRET_MESSAGE: &str =
+    "Found negative value for salt or password verifier.";
+
+/// Whether EITHER value `configuration` registers — the password verifier or
+/// the salt it was derived with — is spelled as a NEGATIVE number, so it is no
+/// value of the group the device exchange runs over.
 ///
 /// A verifier is `v = g^x mod N`, a value of the group — a NON-NEGATIVE number
 /// — and both sides of this exchange read one from its big-endian spelling as a
 /// SIGNED integer, which is why every value either side writes carries a leading
 /// zero byte where its first byte's top bit would otherwise be set
 /// ([`padded`]). Material whose first byte has that bit set therefore states a
-/// negative number: no verifier any device password derives, and nothing a later
-/// sign-in of that device could prove a claim against. So it is refused where it
-/// is REGISTERED rather than stored as a device secret that can never be used.
+/// negative number: no verifier any device password derives and no salt one was
+/// derived with, and nothing a later sign-in of that device could prove a claim
+/// against. So it is refused where it is REGISTERED rather than stored as a
+/// device secret that can never be used, and the two members are judged by the
+/// one rule because the sign is a property of the SPELLING, not of which number
+/// it spells.
 ///
 /// The SIGN is what this decides, and nothing else: whether the number it spells
 /// is one the exchange can actually run over — non-zero modulo the group's prime
@@ -502,22 +516,24 @@ fn presented<'r>(
 /// ([`device_srp_material`]), which answers no challenge for a device whose
 /// material fails it.
 ///
-/// Asked of the value as submitted: a configuration that carries no verifier at
-/// all registers nothing to judge here, and one whose verifier is not base64 of
-/// anything carries no number either — both are the ABSENCE of material, which
-/// the registering operation reports as what it is.
+/// Asked of the values as submitted: a configuration that carries neither value
+/// registers nothing to judge here, and a value that is not base64 of anything
+/// carries no number either — both are the ABSENCE of material, which the
+/// registering operation reports as what it is.
 #[must_use]
-pub fn device_verifier_is_negative(
-    configuration: Option<&DeviceSecretVerifierConfigType>,
-) -> bool {
-    let Some(registered) = configuration.and_then(|configuration| {
-        configuration
-            .password_verifier
-            .as_deref()
-            .filter(|verifier| !verifier.is_empty())
-    }) else {
+pub fn device_secret_is_negative(configuration: Option<&DeviceSecretVerifierConfigType>) -> bool {
+    let Some(configuration) = configuration else {
         return false;
     };
+    [&configuration.password_verifier, &configuration.salt]
+        .into_iter()
+        .filter_map(|value| value.as_deref().filter(|value| !value.is_empty()))
+        .any(spelled_negative)
+}
+
+/// Whether `registered` — one base64 member of a device's SRP material — spells
+/// a negative number: its leading decoded byte carries the sign bit.
+fn spelled_negative(registered: &str) -> bool {
     decode_base64(registered)
         .as_deref()
         .and_then(<[u8]>::first)

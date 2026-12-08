@@ -301,7 +301,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResendConfirmatio
         // The code is issued under this service's lock, and that lock is RELEASED before
         // any of the pool's trigger functions is invoked: nothing else of this service can be
         // served while a function is being waited for.
-        let resent = self.resend(input)?;
+        let resent = self.resend(
+            input,
+            // WHICH Region the request NAMES decides whether this write is
+            // served for the pool at all
+            // ([`crate::state::UserPool::region_withholds_pool_write`]).
+            crate::state::named_request_region(ctx.parts()).as_deref(),
+        )?;
 
         // Whatever this pool's `LambdaConfig` puts over the message this resend sent is fired
         // here, with the app client this request named as the event's caller: a custom sender
@@ -356,7 +362,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResendConfirmatio
     /// Everything here happens under this service's lock, which this call OWNS: the lock
     /// is taken and released inside it, so its caller holds none of it while it invokes a
     /// trigger function.
-    fn resend(&self, input: &ResendConfirmationCodeInput) -> Result<Resent, ResendConfirmationCodeError> {
+    fn resend(
+        &self,
+        input: &ResendConfirmationCodeInput,
+        region: Option<&str>,
+    ) -> Result<Resent, ResendConfirmationCodeError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
@@ -369,6 +379,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResendConfirmatio
             .pool_of_client(&input.client_id)
             .ok_or_else(client_not_found)?;
         let user_pool_id = pool.id.clone();
+        // Resending ISSUES a code against the user, which is the pool's OWN data
+        // rather than one replica's configuration, so a Region holding a
+        // secondary replica of the pool does not serve it — while its reads of
+        // the same user are still served there.
+        if pool.region_withholds_pool_write(region, now) {
+            return Err(operation_not_enabled_in_region());
+        }
         let client = pool
             .clients
             .get(&input.client_id)
@@ -559,6 +576,20 @@ fn invalid_parameter(message: String) -> ResendConfirmationCodeError {
         // service's model documents no value for it, so nothing is invented here.
         reason_code: None,
     })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> ResendConfirmationCodeError {
+    ResendConfirmationCodeErrorModeled::OperationNotEnabledException(
+        OperationNotEnabledException {
+            message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
     .into()
 }
 

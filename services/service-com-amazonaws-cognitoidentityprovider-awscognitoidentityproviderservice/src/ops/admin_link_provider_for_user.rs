@@ -188,11 +188,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
+        // WHICH Region the request NAMES decides whether this write is served
+        // for the pool at all
+        // ([`crate::state::UserPool::region_withholds_pool_write`]).
+        let region = crate::state::named_request_region(ctx.parts());
 
         // The source identifier must name a provider, an attribute and a value:
         // that triple is the KEY the link is stored under, and the one a later
@@ -211,6 +215,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let pool = guard
             .pool_mut(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+        // The identities linked to a user are the pool's OWN data rather than
+        // one replica's configuration, so a Region holding a secondary replica
+        // of the pool does not serve this write — while its reads of the same
+        // user are still served there.
+        if pool.region_withholds_pool_write(region.as_deref(), now) {
+            return Err(operation_not_enabled_in_region());
+        }
 
         // "An external IdP account for a user who doesn't exist yet in the user
         // pool. This user must be a federated user (for example, a SAML or
@@ -297,6 +308,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         user.user_last_modified_date = now;
         Ok(AdminLinkProviderForUserOutput {})
     }
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> AdminLinkProviderForUserError {
+    AdminLinkProviderForUserErrorModeled::OperationNotEnabledException(
+        OperationNotEnabledException {
+            message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
+    .into()
 }
 
 /// This operation's `ResourceNotFoundException` for an absent user pool.

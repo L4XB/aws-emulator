@@ -360,16 +360,15 @@ pub const EMAIL_ATTRIBUTE: &str = "email";
 ///
 /// `MfaConfiguration` of [`MFA_REQUIRED`] is the mode in which "MFA tokens are
 /// required for all user sign-ins" (this service's model), and the factor such a
-/// pool challenges over rests on the configuration this sentence names: a caller
-/// to send the message through and the phone number auto-verified, since a code
-/// is sent only to a number the pool verifies. A pool that requires a factor and
-/// leaves its user with no method to set up cannot complete any sign-in of that
-/// user, and Amazon Cognito reports the configuration that is missing rather
-/// than serving a setup challenge that names no method. Fixed text: it names
-/// neither the pool, the user nor the mode asked for.
-pub const MFA_REQUIRED_WITHOUT_METHOD_MESSAGE: &str =
-    "SMS configuration and Auto verification for phone_number are required when MFA is \
-     required/optional";
+/// pool challenges over has to be one the user REGISTERED: the setup challenge is
+/// answered by registering one, so a pool that requires a factor and leaves its
+/// user with no method to register cannot complete any sign-in of that user.
+/// Amazon Cognito reports that as the missing registration it is — the state
+/// `MFAMethodNotFoundException` is declared for, "thrown when Amazon Cognito
+/// can't find a multi-factor authentication (MFA) method" (this service's model)
+/// — rather than as a parameter of the request. Fixed text: it names neither the
+/// pool, the user, the mode asked for nor any method.
+pub const MFA_REQUIRED_WITHOUT_METHOD_MESSAGE: &str = "No MFA mechanism registered in the account.";
 
 /// The `ChallengeParameters` of the challenge `factor` asks for, beside the
 /// `ChallengeName` it is outstanding under and the code it delivered — or `None`

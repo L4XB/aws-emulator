@@ -199,12 +199,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "input for any custom workflows that this action triggers" that does reach the
         // function, as the request assigned it.
         let caller = crate::state::lambda_triggers::Caller::of(ctx.parts(), None);
+        // WHICH Region the request NAMES decides whether this write is served
+        // for the pool at all
+        // ([`crate::state::UserPool::region_withholds_pool_write`]).
+        let region = crate::state::named_request_region(ctx.parts());
 
         let dispatch = {
             let mut guard = state.lock();
             let pool = guard
                 .pool_mut(&input.user_pool_id)
                 .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+            // A user's confirmation state is the pool's OWN data rather than one
+            // replica's configuration, so a Region holding a secondary replica
+            // of the pool does not serve this write — while its reads of the
+            // same user are still served there. Asked before anything is
+            // written, and before any trigger stage is reached.
+            if pool.region_withholds_pool_write(region.as_deref(), now) {
+                return Err(operation_not_enabled_in_region());
+            }
             let user = pool.user_mut(&input.username).ok_or_else(user_not_found)?;
             // This operation "confirms user sign-up" (its own doc): an account something
             // already confirmed, or one that never signed up in this pool and so owes no
@@ -284,6 +296,18 @@ fn trigger_failed(failure: crate::state::lambda_triggers::Failure) -> AdminConfi
             .into()
         }
     }
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> AdminConfirmSignUpError {
+    AdminConfirmSignUpErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+    })
+    .into()
 }
 
 /// This operation's `ResourceNotFoundException` for an absent user pool.

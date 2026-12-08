@@ -1802,11 +1802,18 @@ fn operation_not_enabled_in_region() -> AdminRespondToAuthChallengeError {
     .into()
 }
 
-/// This operation's `InvalidParameterException` for a sign-in the pool's own MFA
-/// configuration leaves no answerable challenge for
+/// This operation's `MFAMethodNotFoundException` for a sign-in the pool's own MFA
+/// configuration leaves no answerable challenge for: the pool requires a second
+/// factor and the user registered none it offers a way to register, which is the
+/// missing MFA method this error is declared for
 /// ([`crate::state::MFA_REQUIRED_WITHOUT_METHOD_MESSAGE`]).
 fn mfa_required_without_method() -> AdminRespondToAuthChallengeError {
-    invalid_parameter(crate::state::MFA_REQUIRED_WITHOUT_METHOD_MESSAGE.to_string())
+    AdminRespondToAuthChallengeErrorModeled::MFAMethodNotFoundException(
+        MFAMethodNotFoundException {
+            message: Some(crate::state::MFA_REQUIRED_WITHOUT_METHOD_MESSAGE.to_string()),
+        },
+    )
+    .into()
 }
 
 /// The modelled server error for an engine this service cannot reach.

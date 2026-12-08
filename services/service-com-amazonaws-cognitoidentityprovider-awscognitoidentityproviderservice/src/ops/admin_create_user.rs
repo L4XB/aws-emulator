@@ -346,7 +346,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminCreateUser<E
         // The create is decided under this service's lock, and that lock is RELEASED before
         // the pool's pre-sign-up function is invoked: nothing else of this service can be
         // served while a function is being waited for.
-        let creating = match self.plan(&input, caller)? {
+        let creating = match self.plan(
+            &input,
+            caller,
+            // WHICH Region the request NAMES decides whether this write is
+            // served for the pool at all
+            // ([`crate::state::UserPool::region_withholds_pool_write`]).
+            crate::state::named_request_region(ctx.parts()).as_deref(),
+        )? {
             Planned::Resent { answer, invitation } => {
                 // A resend "resend[s] the invitation message to a user that already exists"
                 // (`AdminCreateUser.MessageAction`), so the message it sends again is
@@ -469,6 +476,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminCreateUser<E
         &self,
         input: &AdminCreateUserInput,
         caller: crate::state::lambda_triggers::Caller<'_>,
+        region: Option<&str>,
     ) -> Result<Planned, AdminCreateUserError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
@@ -479,6 +487,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminCreateUser<E
         let pool = guard
             .pool_mut(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+        // A user account is the pool's OWN data rather than one replica's
+        // configuration, so a Region holding a secondary replica of the pool
+        // does not serve this write — while its reads of the pool's users are
+        // still served there. Asked before anything is stored and before any
+        // trigger stage is reached.
+        if pool.region_withholds_pool_write(region, now) {
+            return Err(operation_not_enabled_in_region());
+        }
 
         // A temporary password has to satisfy the pool's password policy.
         if let Some(message) = input
@@ -1115,6 +1131,18 @@ fn trigger_failed(failure: crate::state::lambda_triggers::Failure) -> AdminCreat
 /// (`AdminCreateUser.MessageAction`), and the user that still holds an unreplaced temporary
 /// password is the one this status names (`UserStatusType`).
 const RESENDABLE_STATUS: crate::state::UserStatus = crate::state::UserStatus::ForceChangePassword;
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> AdminCreateUserError {
+    AdminCreateUserErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+    })
+    .into()
+}
 
 /// This operation's `ResourceNotFoundException` for an absent user pool.
 fn user_pool_not_found(user_pool_id: &str) -> AdminCreateUserError {

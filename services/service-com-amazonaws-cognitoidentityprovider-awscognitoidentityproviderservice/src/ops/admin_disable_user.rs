@@ -163,6 +163,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(internal_error());
         };
 
+        // WHICH Region the request NAMES decides whether this write is served
+        // for the pool at all
+        // ([`crate::state::UserPool::region_withholds_pool_write`]).
+        let region = crate::state::named_request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
         // The STORED username, which is what the user's tokens were recorded
@@ -172,6 +176,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let pool = guard
                 .pool_mut(&input.user_pool_id)
                 .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+            // Whether a user profile is active is the pool's OWN data rather
+            // than one replica's configuration, so a Region holding a secondary
+            // replica of the pool does not serve this write — while its reads of
+            // the same user are still served there.
+            if pool.region_withholds_pool_write(region.as_deref(), now) {
+                return Err(operation_not_enabled_in_region());
+            }
             let user = pool.user_mut(&input.username).ok_or_else(user_not_found)?;
             user.enabled = false;
             user.user_last_modified_date = now;
@@ -188,6 +199,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.revoke_user_tokens(&input.user_pool_id, &stored_username);
         Ok(AdminDisableUserOutput {})
     }
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> AdminDisableUserError {
+    AdminDisableUserErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+    })
+    .into()
 }
 
 /// This operation's `ResourceNotFoundException` for an absent user pool.

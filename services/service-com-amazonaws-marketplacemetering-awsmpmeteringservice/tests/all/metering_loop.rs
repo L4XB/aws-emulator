@@ -622,6 +622,185 @@ async fn resolve_customer_refuses_unknown_and_expired_tokens() {
     .await;
 }
 
+/// What the stored registration NAMES, and nothing else: a member the registration
+/// does not carry is left out of the response rather than answered blank.
+///
+/// The rows differ along WHICH of the registration's members carry a value — the token
+/// table spells "carries none" as the empty string — and each one is checked both ways:
+/// a member the registration names is answered with the stored value, a member it does
+/// not name is absent from the body altogether. The test states the rule for itself
+/// (`named` below) rather than asking the crate, so no code under test decides what its
+/// own answer should be.
+#[tokio::test]
+async fn resolve_customer_omits_every_member_the_registration_does_not_carry() {
+    let (router, engine) = seeded();
+
+    /// The value a stored member names, or `None` when it names nothing.
+    fn named(value: &str) -> Option<&str> {
+        (!value.is_empty()).then_some(value)
+    }
+
+    let rows: Vec<(&str, &str, TokenEntry)> = vec![
+        (
+            "legacy registration identified by CustomerIdentifier alone",
+            "legacy-registration-without-an-account-id",
+            TokenEntry {
+                customer_identifier: "Lp8TgKBdc2w".to_string(),
+                customer_aws_account_id: String::new(),
+                product_code: PRODUCT.to_string(),
+                license_arn: Some(
+                    "arn:aws:license-manager:us-east-1:315241236658:license/l-4ae811".to_string(),
+                ),
+                metadata: Some(Metadata {
+                    agreement_id: Some("agmt-2kk91ba7zz0".to_string()),
+                }),
+                expires_at: None,
+            },
+        ),
+        (
+            "new-style registration identified by account id alone",
+            "new-style-registration-without-an-identifier",
+            TokenEntry {
+                customer_identifier: String::new(),
+                customer_aws_account_id: "739481202011".to_string(),
+                product_code: PRODUCT.to_string(),
+                license_arn: Some(
+                    "arn:aws:license-manager:us-east-1:739481202011:license/l-b7701c".to_string(),
+                ),
+                metadata: None,
+                expires_at: None,
+            },
+        ),
+        (
+            "registration naming its buyer by neither form",
+            "registration-naming-no-buyer",
+            TokenEntry {
+                customer_identifier: String::new(),
+                customer_aws_account_id: String::new(),
+                product_code: PRODUCT.to_string(),
+                license_arn: Some(
+                    "arn:aws:license-manager:us-east-1:600000000002:license/l-0d12fa".to_string(),
+                ),
+                metadata: None,
+                expires_at: None,
+            },
+        ),
+        (
+            "registration stored with a blank LicenseArn",
+            "registration-with-a-blank-license-arn",
+            TokenEntry {
+                customer_identifier: "Qb2rXy9".to_string(),
+                customer_aws_account_id: "991112223334".to_string(),
+                product_code: PRODUCT.to_string(),
+                license_arn: Some(String::new()),
+                metadata: None,
+                expires_at: None,
+            },
+        ),
+        (
+            "registration carrying no product code",
+            "registration-without-a-product-code",
+            TokenEntry {
+                customer_identifier: "Rk3mZz1".to_string(),
+                customer_aws_account_id: "100000000007".to_string(),
+                product_code: String::new(),
+                license_arn: None,
+                metadata: None,
+                expires_at: None,
+            },
+        ),
+        (
+            "registration carrying every member",
+            "registration-carrying-every-member",
+            TokenEntry {
+                customer_identifier: CUSTOMER_BY_IDENTIFIER.to_string(),
+                customer_aws_account_id: CUSTOMER_BY_ACCOUNT.to_string(),
+                product_code: UNSUBSCRIBED_PRODUCT.to_string(),
+                license_arn: Some(
+                    "arn:aws:license-manager:us-east-1:315241236658:license/l-99c0b4".to_string(),
+                ),
+                metadata: Some(Metadata {
+                    agreement_id: Some("agmt-5pp03cq1xy2".to_string()),
+                }),
+                expires_at: Some(SystemTime::now() + Duration::from_secs(3600)),
+            },
+        ),
+    ];
+
+    {
+        let state = engine.state::<MeteringState>();
+        let mut state = state.lock();
+        for (_, token, entry) in &rows {
+            state
+                .registration_tokens
+                .insert((*token).to_string(), entry.clone());
+        }
+    }
+
+    for (label, token, entry) in &rows {
+        let body = ok_call(&router, "ResolveCustomer", &json!({"RegistrationToken": token})).await;
+
+        let expected: [(&str, Option<&str>); 4] = [
+            ("CustomerIdentifier", named(&entry.customer_identifier)),
+            (
+                "CustomerAWSAccountId",
+                named(&entry.customer_aws_account_id),
+            ),
+            ("ProductCode", named(&entry.product_code)),
+            ("LicenseArn", entry.license_arn.as_deref().and_then(named)),
+        ];
+        for (member, expected) in expected {
+            let actual = body.get(member);
+            match expected {
+                Some(expected) => assert_eq!(
+                    actual.and_then(Value::as_str),
+                    Some(expected),
+                    "case {label:?}: expected the stored {member} {expected:?}, got {body}"
+                ),
+                None => assert!(
+                    actual.is_none(),
+                    "case {label:?}: the registration carries no {member}, so the member must be \
+                     left out, got {actual:?} in {body}"
+                ),
+            }
+        }
+
+        // Nothing is answered blank, whichever member it is: an empty string is how the
+        // store says "none", never a value on the wire.
+        let blank: Vec<&String> = body
+            .as_object()
+            .unwrap_or_else(|| panic!("case {label:?}: expected a JSON object, got {body}"))
+            .iter()
+            .filter(|(_, value)| value.as_str() == Some(""))
+            .map(|(member, _)| member)
+            .collect();
+        assert!(
+            blank.is_empty(),
+            "case {label:?}: no member may be answered blank, got {blank:?} in {body}"
+        );
+
+        // When the account id IS answered it satisfies `CustomerAWSAccountId`'s own
+        // modelled constraints — `@length` 1..255 and pattern `^[0-9]+$`.
+        if let Some(account_id) = body.get("CustomerAWSAccountId").and_then(Value::as_str) {
+            assert!(
+                (1..=255).contains(&account_id.len())
+                    && account_id.chars().all(|c| c.is_ascii_digit()),
+                "case {label:?}: CustomerAWSAccountId is `^[0-9]+$`, len 1..255, got \
+                 {account_id:?}"
+            );
+        }
+
+        // A read answers the same registration every time: the lookup wrote nothing.
+        let repeated =
+            ok_call(&router, "ResolveCustomer", &json!({"RegistrationToken": token})).await;
+        assert_eq!(
+            repeated, body,
+            "case {label:?}: the same token must resolve to the same registration, got {body} \
+             then {repeated}"
+        );
+    }
+}
+
 /// The signature is minted once per (product, public-key version, nonce) and read
 /// back afterwards, and `PublicKeyRotationTimestamp` is reported only for a version
 /// whose rotation instant has passed.

@@ -222,16 +222,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Every member is answered from what the stored registration NAMES: the store
+        // spells "this registration carries none" as the empty string (see
+        // `crate::state::stored_member`), so a member the registration does not carry is
+        // left out of the response, as the optional member it is, rather than returned
+        // blank. `ResolveCustomerResult$CustomerIdentifier` is the member that is
+        // routinely absent — "for new SaaS product integrations, this field is not
+        // populated", the seller identifying the customer by account id and license ARN
+        // instead — and `CustomerAWSAccountId` is absent for the mirror case, a legacy
+        // registration that names its buyer by `CustomerIdentifier` alone.
         Ok(ResolveCustomerOutput {
-            // `ResolveCustomerResult$CustomerIdentifier` is not populated for a new SaaS
-            // integration, which identifies the customer by account id and license ARN
-            // instead; a token registered without one is stored with it empty and the
-            // member is left out of the response rather than returned blank.
-            customer_identifier: Some(token.customer_identifier.clone())
-                .filter(|identifier| !identifier.is_empty()),
-            product_code: Some(token.product_code.clone()),
-            customer_aws_account_id: Some(token.customer_aws_account_id.clone()),
-            license_arn: token.license_arn.clone(),
+            customer_identifier: crate::state::stored_member(&token.customer_identifier),
+            product_code: crate::state::stored_member(&token.product_code),
+            customer_aws_account_id: crate::state::stored_member(&token.customer_aws_account_id),
+            license_arn: token
+                .license_arn
+                .as_deref()
+                .and_then(crate::state::stored_member),
             metadata: token.metadata.clone(),
         })
     }

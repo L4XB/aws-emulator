@@ -79,8 +79,12 @@ pub struct TokenEntry {
     /// (`ResolveCustomerResult$CustomerIdentifier`).
     pub customer_identifier: String,
     /// The buyer's AWS account id — digits only, as `CustomerAWSAccountId`'s
-    /// `^[0-9]+$` pattern requires.
+    /// `^[0-9]+$` pattern requires. EMPTY for a registration minted without one (a
+    /// legacy integration that names its buyer by `CustomerIdentifier` alone), for
+    /// which `ResolveCustomer` leaves the member out of the response.
     pub customer_aws_account_id: String,
+    /// The product the registration was minted for. EMPTY for a registration that
+    /// carries none, for which the member is left out of the response.
     pub product_code: String,
     pub license_arn: Option<String>,
     pub metadata: Option<Metadata>,
@@ -422,6 +426,21 @@ pub fn dedup_key(
 /// infinity so a pre-1970 timestamp buckets the same way as any other.
 pub fn hour_bucket(timestamp_secs: i64) -> i64 {
     timestamp_secs.div_euclid(USAGE_BUCKET_SECS)
+}
+
+/// A stored string as the optional response member it fills — `Some` only when the
+/// stored record NAMES something.
+///
+/// Every identity this store holds as a plain `String` spells "carries none" as the
+/// empty string (a registration without a legacy `CustomerIdentifier`, a license
+/// granted without an account id — see [`License::names_customer`], which guards on
+/// exactly that before comparing either form). A member the record does not carry is
+/// therefore left OUT of the response rather than answered blank, which is also all its
+/// own modelled constraints allow: `CustomerAWSAccountId` is `@length` 1..255 with
+/// pattern `^[0-9]+$`, which the empty string satisfies neither of.
+#[must_use]
+pub fn stored_member(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 /// `time` as whole epoch seconds.

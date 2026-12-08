@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DetectText
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DetectText`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DetectText::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this operation answers
+//!
+//! The text of ONE submitted image, so the whole answer is read off the image the request
+//! carried and nothing of this service's store is read or written. The image is taken in
+//! whichever way the request submitted it and decoded under this operation's own published
+//! limits, so every refusal — the content ceiling, the formats this service reads, the
+//! dimensions it decodes, an object of the store it cannot read, an `Image` that identifies
+//! no single source — is an answer about that image, in the modelled error AWS answers that
+//! condition with. WHICH words the pixels spell is a text-detection model's reading, and no
+//! such model runs in this process, so the detections are none and no model version is
+//! reported: see [`crate::state::text_detection`], which both text analyses of this service
+//! share.
 //!
 //! ## Shape of an operation
 //!
@@ -107,6 +111,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// Every modelled error this handler answers with is built through this trait, so each one
+// carries its `Code` member beside its `Message`.
+use crate::state::modeled_error::ModeledError;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -182,18 +190,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DetectText` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DetectTextErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DetectText"))
+        // Stateless: the whole answer is read off the image the request submitted, so there
+        // is no stored resource to read or write and the engine this operation was
+        // constructed with goes unused. `ctx` is what the S3-sourced read of the image goes
+        // through.
+        let _ = &self.engine;
+
+        // What the request ASKS FOR is settled before the image is resolved for it: an area
+        // of the image this analysis cannot be narrowed to is refused here, so the answer is
+        // the parameter that is wrong and not whatever the decoder or the object store would
+        // have said about the image.
+        if let Some(refusal) = crate::state::text_detection::refused_region(
+            Self::NAME,
+            input
+                .filters
+                .as_ref()
+                .and_then(|filters| filters.regions_of_interest.as_deref()),
+        ) {
+            return Err(DetectTextErrorModeled::InvalidParameterException(refusal).into());
+        }
+
+        let detected = crate::state::text_detection::text_in_submitted_image(
+            ctx,
+            &input.image,
+            // The limits of the general image surface: this operation publishes no content
+            // ceiling or resolution of its own, so it analyses what the rest of that
+            // surface does.
+            crate::state::image_source::ImageLimits::general(),
+        )
+        .await
+        .map_err(unreadable_error)?;
+
+        Ok(DetectTextOutput {
+            // "An array of text that was detected in the input image" — empty for an image
+            // no word was read off, which is also the answer AWS gives for an image carrying
+            // no text. `Filters` narrows what such an array reports, so there is nothing
+            // left for it to narrow here.
+            text_detections: Some(detected),
+            // "The model version used to detect text": no text-detection model read this
+            // image, so there is no version of one to report.
+            text_model_version: None,
+        })
     }
+}
+
+/// The modelled answer for an image whose text could not be read: one modelled error per
+/// reason, each carrying the reason's own message.
+fn unreadable_error(reason: crate::state::image_source::UnreadableImage) -> DetectTextError {
+    use crate::state::image_source::UnreadableImage;
+
+    let message = reason.message().to_string();
+    match reason {
+        UnreadableImage::InvalidFormat(_) => DetectTextErrorModeled::InvalidImageFormatException(
+            InvalidImageFormatException::with_message(message),
+        ),
+        UnreadableImage::TooLarge(_) => DetectTextErrorModeled::ImageTooLargeException(
+            ImageTooLargeException::with_message(message),
+        ),
+        UnreadableImage::S3Unreadable(_) => DetectTextErrorModeled::InvalidS3ObjectException(
+            InvalidS3ObjectException::with_message(message),
+        ),
+        UnreadableImage::InvalidParameter(_) => DetectTextErrorModeled::InvalidParameterException(
+            InvalidParameterException::with_message(message),
+        ),
+        // Nothing was established about the image itself, so this is the server fault it is
+        // rather than anything about the request.
+        UnreadableImage::NotAnalysed(_) => {
+            DetectTextErrorModeled::InternalServerError(InternalServerError::with_message(message))
+        }
+    }
+    .into()
 }

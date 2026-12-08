@@ -295,48 +295,19 @@ fn analysis_parameters(
 /// The modelled refusal of a `Filters.RegionsOfInterest` entry this analysis cannot be narrowed
 /// to, or `None` when every region the request named is one it can.
 ///
-/// A text analysis is narrowed to RECTANGLES, one per region: `Filters.RegionsOfInterest` "uses
-/// a `BoundingBox` object to set the region of the screen"
-/// (`smithy_query(query="shape",shape="StartTextDetectionFilters")`), while the
-/// `RegionOfInterest` shape the list is of models both a `BoundingBox` and a `Polygon` member,
-/// because it is the one shape every region of this API is stated by — the areas a stream
-/// processor watches are stated by polygons. Both members are optional in the shape, so neither
-/// a region stated by a polygon nor a region that states no box at all violates a modelled
-/// constraint, and the operation's own validation is what refuses them:
-///
-/// * a region that STATES a polygon asks for an area that is not a rectangle, which this
-///   operation does not support — whether it states a box beside it or not, and whatever points
-///   the polygon carries;
-/// * a region that states NO box has nothing to narrow the analysis to, since the box is what
-///   states the area: its `BoundingBox` is left out, or stated as the null that carries not one
-///   coordinate of a rectangle.
-///
-/// Each is answered with `InvalidParameterException` — "input parameter violated a constraint" —
-/// worded for the condition by
-/// [`crate::state::modeled_error::polygon_region_of_interest_unsupported`] and
-/// [`crate::state::modeled_error::region_of_interest_without_bounding_box`]. The unsupported
-/// region is reported first: that a region is not a rectangle at all is the more basic of the
-/// two, and a polygon region naming no box is refused for the polygon it states rather than for
-/// the box it does not.
+/// The rule is the same for every text analysis of this API — a region is a RECTANGLE, and a
+/// region stating a polygon or no box at all is the parameter that violated a constraint — so it
+/// lives once in [`crate::state::text_detection::refused_region`], which states it and words
+/// both refusals. `api` is this operation, the one variable part of the polygon refusal's
+/// sentence.
 fn refused_region(api: &str, input: &StartTextDetectionInput) -> Option<StartTextDetectionError> {
-    let regions = input
-        .filters
-        .as_ref()
-        .and_then(|filters| filters.regions_of_interest.as_deref())
-        .unwrap_or_default();
-    let refusal = if regions.iter().any(|region| region.polygon.is_some()) {
-        crate::state::modeled_error::polygon_region_of_interest_unsupported(api)
-    } else if regions.iter().any(|region| {
-        region.bounding_box.as_ref().is_none_or(|area| {
-            [area.width, area.height, area.left, area.top]
-                .iter()
-                .all(Option::is_none)
-        })
-    }) {
-        crate::state::modeled_error::region_of_interest_without_bounding_box()
-    } else {
-        return None;
-    };
+    let refusal = crate::state::text_detection::refused_region(
+        api,
+        input
+            .filters
+            .as_ref()
+            .and_then(|filters| filters.regions_of_interest.as_deref()),
+    )?;
     Some(StartTextDetectionErrorModeled::InvalidParameterException(refusal).into())
 }
 

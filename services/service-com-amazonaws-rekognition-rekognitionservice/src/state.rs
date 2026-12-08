@@ -64,6 +64,14 @@
 //! it covers a body part are a judgement no detector here makes, so each person the summary
 //! covers is reported as one whose PPE adornment could not be determined.
 //!
+//! The TEXT of a submitted image is answered by the same rule, in [`text_detection`]: the
+//! image is read and decoded, so what the operation's own ceilings, dimensions and formats
+//! admit is established about the very image the caller submitted, while WHICH words its
+//! pixels spell is a text-detection model's reading and no such model runs here — so the
+//! words reported are none rather than a string, a box and a confidence nothing read. The
+//! regions of the frame such an analysis can be narrowed to are one rule for both text
+//! operations and live there too.
+//!
 //! The same rule governs a video, over media this process really reads: a `Start…` operation
 //! establishes with this emulator's own Amazon S3 that the object it was given is served and
 //! takes the media in ([`video_source`]), records the request as a job of [`video_jobs`] and
@@ -104,6 +112,7 @@ pub mod label_detection;
 pub mod label_taxonomy;
 pub mod modeled_error;
 pub mod project_policies;
+pub mod text_detection;
 pub mod user_search;
 pub mod video_analysis;
 pub mod video_jobs;

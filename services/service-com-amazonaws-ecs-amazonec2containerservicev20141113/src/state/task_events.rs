@@ -453,13 +453,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         }
     }
 
-    /// Keep the running pump's task handle, aborting the one it replaces.
+    /// Keep the running pump's task handle, aborting the EARLIER pump's handle it replaces.
     ///
-    /// The replaced handle is a pump that has already ended — by standing down, or on its
-    /// wake-up cap — so the abort is normally a no-op; it is what guarantees the invariant
-    /// anyway, that no earlier pump task is still running beside the one that now holds the
-    /// claim.
-    pub fn set_task_clock_pump(&mut self, handle: ::tokio::task::JoinHandle<()>) {
+    /// A handle exists only once its task has been spawned, so it cannot be stored in the
+    /// critical section its claim was taken in and may arrive after a LATER pump has taken the
+    /// claim. Such a handle belongs to a pump that has already stood down, so it is aborted and
+    /// nothing is installed: replacing unconditionally would abort the pump now driving this
+    /// store, and an aborted pump releases nothing — the claim it holds would be held for good,
+    /// leaving every transition this clock owes to whoever calls next.
+    pub fn set_task_clock_pump(&mut self, generation: u64, handle: ::tokio::task::JoinHandle<()>) {
+        if self.task_clock_pump_generation != generation || !self.task_clock_pump_running {
+            handle.abort();
+            return;
+        }
         if let Some(previous) = self.task_clock_pump.replace(handle) {
             previous.abort();
         }
@@ -1097,9 +1103,11 @@ fn spawn_task_clock_pump<Eng: Send + Sync + 'static>(
             state.lock().release_task_clock_pump(generation);
         }
     });
-    // The handle is kept so the pump it replaces is aborted rather than merely forgotten:
-    // that is what guarantees no earlier pump task runs beside the one holding the claim.
-    pumped.lock().set_task_clock_pump(handle);
+    // The handle is kept for the claim it belongs to, so the pump it replaces is aborted
+    // rather than merely forgotten. The claim is what decides: this pump may already have
+    // stood down and a later one may be driving the store by now, and aborting THAT one would
+    // hold its claim for good (`set_task_clock_pump`).
+    pumped.lock().set_task_clock_pump(generation, handle);
 }
 
 /// ONE pass of the clock: materialise everything the stored due instants have already made

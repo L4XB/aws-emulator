@@ -2531,8 +2531,9 @@ pub struct ComAmazonawsBatchAwsbatchv20160810State {
     /// Which claim the running pump holds, so a pump releases its OWN claim and never
     /// a later pump's (see [`Self::release_clock_pump`]).
     clock_pump_generation: u64,
-    /// The running clock pump's task handle, kept so the pump it replaces is aborted
-    /// rather than merely forgotten (see [`Self::set_clock_pump`]).
+    /// The task handle of the pump holding the claim, kept so an EARLIER pump is aborted
+    /// rather than merely forgotten — never the one now driving this store
+    /// (see [`Self::set_clock_pump`]).
     clock_pump: Option<::tokio::task::JoinHandle<()>>,
 }
 
@@ -3699,7 +3700,8 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// caller may start one, `None` when one is already running.
     ///
     /// The generation is what makes a release safe: a pump releases its own claim
-    /// and never a later pump's (see [`Self::release_clock_pump`]).
+    /// and never a later pump's (see [`Self::release_clock_pump`]), and only the
+    /// claim holder's task handle is kept (see [`Self::set_clock_pump`]).
     pub fn start_clock_pump(&mut self) -> Option<u64> {
         if self.clock_pump_running {
             return None;
@@ -3720,13 +3722,20 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         }
     }
 
-    /// Keep the running pump's task handle, aborting the one it replaces.
+    /// Keep the task handle of the pump that took the claim `generation`, aborting the
+    /// EARLIER pump's handle it replaces.
     ///
-    /// The replaced handle is a pump that has already ended — by standing down, or
-    /// on its wake-up cap — so the abort is normally a no-op; it is what guarantees
-    /// the invariant anyway, that no earlier pump task is still running beside the
-    /// one that now holds the claim.
-    pub fn set_clock_pump(&mut self, handle: ::tokio::task::JoinHandle<()>) {
+    /// A handle exists only once its task has been spawned, so it cannot be stored in the
+    /// critical section its claim was taken in and may arrive after a LATER pump has taken
+    /// the claim. Such a handle belongs to a pump that has already stood down, so it is
+    /// aborted and nothing is installed: replacing unconditionally would abort the pump now
+    /// driving this store, and an aborted pump releases nothing — the claim it holds would be
+    /// held for good, leaving every transition the clock owes to whoever calls next.
+    pub fn set_clock_pump(&mut self, generation: u64, handle: ::tokio::task::JoinHandle<()>) {
+        if !self.clock_pump_running || self.clock_pump_generation != generation {
+            handle.abort();
+            return;
+        }
         if let Some(previous) = self.clock_pump.replace(handle) {
             previous.abort();
         }

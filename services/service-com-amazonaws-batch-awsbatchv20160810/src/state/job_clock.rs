@@ -159,8 +159,10 @@ pub fn drive_job_clock<Eng: Send + Sync + 'static>(
             state.lock().release_clock_pump(generation);
         }
     });
-    // The handle is kept so the pump it replaces is aborted rather than merely
-    // forgotten: that is what guarantees no earlier pump task runs beside the one
-    // holding the claim.
-    pumped.lock().set_clock_pump(handle);
+    // The handle is kept for the claim it belongs to, so the pump it replaces is aborted
+    // rather than merely forgotten. The claim is what decides: this pump may already have
+    // stood down and a later one may be driving the store by now, and aborting THAT one
+    // would hold its claim forever, leaving every transition the clock owes to whoever
+    // calls next (`state::set_clock_pump`).
+    pumped.lock().set_clock_pump(generation, handle);
 }

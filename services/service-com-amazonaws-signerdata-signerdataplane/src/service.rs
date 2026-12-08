@@ -306,37 +306,50 @@ pub use service_common::signer_input_refusals::{
     absent_member_constraint, missing_list_member_constraint,
 };
 
-/// How this service states a refusal whose every violation is a required LIST
-/// member the request supplied nothing for: one clause per member, in the order
-/// the violations arrive (the model's member order), each naming the member and
+/// Whether `violation` reports a required LIST member the request supplied nothing
+/// for — the one class whose clause this service's own wording replaces, because an
+/// absent query-bound list and an empty one are the same request.
+///
+/// The ONE statement of that rule: every path below that words such a refusal asks
+/// this function — [`missing_member_refusal`] for that member alone,
+/// [`absent_member_refusal`] to tell the single-value class apart from it, and
+/// [`absent_list_member_refusal`] for its clause beside other violations — so no two
+/// of them can come to classify a violation differently.
+fn absent_list_member(violation: &Violation) -> bool {
+    violation.kind == ViolationKind::MissingRequiredMember && is_list_member(&violation.path)
+}
+
+/// How this service states a refusal whose ONE violation is a required LIST member
+/// the request supplied nothing for: that member's own sentence alone, naming it and
 /// the constraint it actually violated.
 ///
 /// `None` for every other refusal, which is then offered to
 /// [`absent_member_refusal`], then to [`absent_list_member_refusal`], and failing
 /// those keeps the framework's own wording: a value present but outside a declared
-/// bound is already described accurately, with the offending value echoed.
+/// bound is already described accurately, with the offending value echoed. A refusal
+/// carrying SEVERAL violations is [`absent_list_member_refusal`]'s whether they are all
+/// such members or not, so this crate never spells an envelope or a separator of its
+/// own for one: there is exactly one home for stating several clauses together.
 fn missing_member_refusal(violations: &[Violation]) -> Option<Refused> {
-    if violations.is_empty() {
+    let [violation] = violations else {
         return None;
-    }
-    let mut clauses = Vec::with_capacity(violations.len());
-    for violation in violations {
-        if violation.kind != ViolationKind::MissingRequiredMember || !is_list_member(&violation.path)
-        {
-            return None;
-        }
-        clauses.push(missing_list_member_constraint(&violation.path));
+    };
+    if !absent_list_member(violation) {
+        return None;
     }
     Some(Refused {
         code: VALIDATION_EXCEPTION_CODE.to_string(),
-        message: clauses.join("; "),
+        message: missing_list_member_constraint(&violation.path),
     })
 }
 
 /// How this service states a refusal of ONE required single-value member the
 /// request supplied nothing for.
 ///
-/// `None` for anything else — a LIST member ([`missing_member_refusal`]), a
+/// `None` for anything else — a LIST member, which is the class
+/// [`absent_list_member`] names and which earns its own sentence
+/// ([`missing_member_refusal`] for that member alone, [`absent_list_member_refusal`]
+/// beside other violations) — a
 /// value that was PRESENT and outside a bound, and a request that left SEVERAL
 /// members out: the sentence states ONE rule, so a refusal carrying more than
 /// one violation keeps the framework's enumerating envelope rather than reading
@@ -346,7 +359,7 @@ fn absent_member_refusal(violations: &[Violation]) -> Option<Refused> {
     let [violation] = violations else {
         return None;
     };
-    if violation.kind != ViolationKind::MissingRequiredMember || is_list_member(&violation.path) {
+    if violation.kind != ViolationKind::MissingRequiredMember || absent_list_member(violation) {
         return None;
     }
     Some(Refused {
@@ -375,11 +388,6 @@ fn absent_member_refusal(violations: &[Violation]) -> Option<Refused> {
 /// [`service_common::validation_message::envelope_over`], so neither the count word nor
 /// the separator is spelled in this crate.
 fn absent_list_member_refusal(violations: &[Violation]) -> Option<Refused> {
-    /// Whether `violation` reports a required LIST member the request supplied nothing
-    /// for — the one class whose clause this wording replaces.
-    fn absent_list_member(violation: &Violation) -> bool {
-        violation.kind == ViolationKind::MissingRequiredMember && is_list_member(&violation.path)
-    }
     if !violations.iter().any(absent_list_member) {
         return None;
     }

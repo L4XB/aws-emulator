@@ -17,6 +17,12 @@
 //!    framework's own walk renders a long value as a prefix plus `... [<n> bytes]`, which
 //!    is wire text AWS never emits.
 //!
+//! 3. WHICH of those sentences an absent member earns is decided by ONE classification of
+//!    the violation — whether the model binds a LIST to the member it names — and every
+//!    wording this endpoint has for such a refusal asks that one classification, so the
+//!    class a member belongs to cannot depend on how many members the request left out or
+//!    on which wording states the refusal.
+//!
 //! The cases are TABLES. The rows differ along what each rule generalises over: which
 //! member supplied nothing and whether it is the list one, how many members supplied
 //! nothing at once, and — for the clause — the LENGTH of the refused value walked across
@@ -404,5 +410,148 @@ async fn a_timestamp_in_any_form_still_lets_another_member_decide_the_refusal() 
             "case {case}: expected the refusal to name the member whose modelled bound the \
              request violated, got {body}"
         );
+    }
+}
+
+/// The one input member this model targets at a LIST, and the four it targets at a single
+/// value: all five are `@required` + `@httpQuery`
+/// (`smithy_query(query="operation", operation="GetRevocationStatus")`).
+const LIST_MEMBER: &str = "certificateHashes";
+const SINGLE_VALUE_MEMBERS: [&str; 4] = [
+    "signatureTimestamp",
+    "platformId",
+    "profileVersionArn",
+    "jobArn",
+];
+
+/// The sentence a member the model binds a LIST to earns when the request supplied nothing
+/// for it: the constraint such a member actually violated, since on the query string an
+/// absent list and an empty one are the same request.
+fn list_sentence(member: &str) -> String {
+    format!("{member} must not be null or empty")
+}
+
+/// The framework's own clause for a member whose value really was null — what a
+/// single-value member earns inside a refusal reporting several violations.
+fn framework_null_clause(member: &str) -> String {
+    format!("Value null at '{member}' failed to satisfy constraint: Member must not be null")
+}
+
+/// The sentence a SINGLE-VALUE member earns when its absence is the one rule the refusal
+/// states: this endpoint's own `Invalid <member>: …` voice.
+fn service_absent_sentence(member: &str) -> String {
+    format!("Invalid {member}: value must not be null")
+}
+
+/// The whole message a refusal carrying ONE absent member states, by that member's class.
+fn sentence_alone(member: &str) -> String {
+    if member == LIST_MEMBER {
+        list_sentence(member)
+    } else {
+        service_absent_sentence(member)
+    }
+}
+
+/// The clause an absent member earns INSIDE the framework's enumerating envelope, by that
+/// member's class: the list member's own sentence, the framework's clause for a
+/// single-value member.
+fn clause_beside_others(member: &str) -> String {
+    if member == LIST_MEMBER {
+        list_sentence(member)
+    } else {
+        framework_null_clause(member)
+    }
+}
+
+/// One classification of an absent member — is it a member the model binds a LIST to? —
+/// decides the sentence on every wording path this endpoint has for such a refusal.
+///
+/// The rows span what that classification generalises over, driving each path through the
+/// operation: the LIST member omitted on its own (the bare list sentence), each
+/// single-value member omitted on its own (the bare `Invalid <member>` sentence), the list
+/// member omitted beside one, two and four others (its sentence as one clause of the
+/// framework's enumerating envelope), and sets with NO list member among them (the
+/// framework's own wording, kept whole). Whatever the row, the classification is a fact
+/// about the MEMBER: the list member never earns a clause asserting its value was null,
+/// and no single-value member earns the list sentence.
+#[tokio::test]
+async fn one_classification_of_an_absent_member_decides_every_wording_path() {
+    let emulator = Emulator::new();
+    let profile = profile_version_arn("classified");
+    let job = job_arn("classified");
+    let hash = certificate_hash("classified");
+    let complete = params(
+        base_instant(),
+        PLATFORM,
+        &profile,
+        &job,
+        std::slice::from_ref(&hash),
+    );
+
+    let mut rows: Vec<Vec<&str>> = vec![vec![LIST_MEMBER]];
+    rows.extend(SINGLE_VALUE_MEMBERS.map(|member| vec![member]));
+    rows.push(vec![LIST_MEMBER, "jobArn"]);
+    rows.push(vec![LIST_MEMBER, "platformId", "signatureTimestamp"]);
+    rows.push(vec![
+        LIST_MEMBER,
+        "signatureTimestamp",
+        "platformId",
+        "profileVersionArn",
+        "jobArn",
+    ]);
+    rows.push(vec!["platformId", "jobArn"]);
+    rows.push(vec![
+        "signatureTimestamp",
+        "platformId",
+        "profileVersionArn",
+    ]);
+
+    for omitted in rows {
+        let case = format!("omitted={omitted:?}");
+        let partial: Vec<(&str, String)> = complete
+            .iter()
+            .filter(|(name, _)| !omitted.contains(name))
+            .cloned()
+            .collect();
+        let (status, body) = emulator.get(&partial).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected HTTP 400, got {status} with {body}"
+        );
+        let stated = message(&body);
+        if let [only] = omitted.as_slice() {
+            assert_eq!(
+                stated,
+                sentence_alone(only),
+                "case {case}: expected the sentence {only}'s class earns on its own, got \
+                 {stated:?}"
+            );
+        } else {
+            assert!(
+                stated.starts_with(&format!("{} validation errors detected: ", omitted.len())),
+                "case {case}: expected the framework's envelope over {} clauses, got {stated:?}",
+                omitted.len()
+            );
+            for member in &omitted {
+                assert!(
+                    stated.contains(&clause_beside_others(member)),
+                    "case {case}: expected the clause {member}'s class earns beside others \
+                     ({:?}), got {stated:?}",
+                    clause_beside_others(member)
+                );
+            }
+        }
+        assert!(
+            !stated.contains(&framework_null_clause(LIST_MEMBER)),
+            "case {case}: expected no clause asserting {LIST_MEMBER} carried a value, got \
+             {stated:?}"
+        );
+        for member in SINGLE_VALUE_MEMBERS {
+            assert!(
+                !stated.contains(&list_sentence(member)),
+                "case {case}: expected the list sentence never stated for the single-value \
+                 member {member}, got {stated:?}"
+            );
+        }
     }
 }

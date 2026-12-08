@@ -31,6 +31,12 @@
 //! record, which no feature group may declare
 //! ([`crate::state::reserved_feature_posted`]) — names no feature of the group and is
 //! refused with `ValidationError` (400), exactly as a whole-record write refuses it. So is a
+//! posted feature the group's recorded `FeatureDefinitions` do not DECLARE
+//! ([`crate::state::undefined_feature_refusal`]): a feature group's features are the ones
+//! the control plane recorded with it, so a posted name outside them belongs to no column of
+//! the group and is refused rather than appended to the record — a column a whole-record
+//! write of the same name is refused for is not one a partial update may merge in, nor one
+//! the reads of this plane would then serve under a name they insist does not exist. So is a
 //! posted value the group's SCHEMA cannot hold: a value anywhere but in `ValueAsString` for
 //! a feature the group declares as holding one value, and a value no declared `FeatureType`
 //! can hold ([`crate::state::record_schema`]) — the member a value belongs in and the type
@@ -306,7 +312,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // disagree with what is stored.
         let posted_features = crate::state::held_feature_values(&input.features);
 
-        // The two rules every write of this plane reads a posted VALUE by, applied to the
+        // The rules every write of this plane reads a posted record by, applied to the
         // features an update posts: a value no declared `FeatureType` can hold is a
         // malformed value in the request ([`crate::state::unparseable_value`]), and the
         // value of a feature the group declares as holding one value is in `ValueAsString`
@@ -317,6 +323,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // unchanged", so a feature this call does not name keeps the value the record holds
         // for it.
         if let Some(message) = crate::state::unparseable_value(&definition, &input.features) {
+            return Err(validation(message));
+        }
+        // The rule every write of this plane reads a posted record's NAMES by, applied to the
+        // features an update posts: the features a feature group has are the
+        // `FeatureDefinitions` the control plane recorded with it
+        // ([`crate::state::undefined_feature_refusal`]), so a posted name outside them
+        // belongs to no column of this group and the update is refused rather than merged —
+        // this operation is the one that GROWS a record, and a column a whole-record write of
+        // the same name is refused for is not one a partial update may append, nor one the
+        // reads of this plane would then serve under a name they insist does not exist
+        // ([`crate::state::projection_refusal`]).
+        if let Some(message) = crate::state::undefined_feature_refusal(&definition, &input.features)
+        {
             return Err(validation(message));
         }
         if let Some(message) = crate::state::scalar_member_refusal(&definition, &posted_features) {

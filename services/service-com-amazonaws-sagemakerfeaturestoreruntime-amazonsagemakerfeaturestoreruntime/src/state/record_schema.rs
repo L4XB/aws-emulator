@@ -45,8 +45,8 @@ pub fn required_feature_missing(feature_name: &str) -> String {
     )
 }
 
-/// The refusal a whole-record write answers for a record naming a feature the group's
-/// schema does not declare.
+/// The refusal a write answers for a record naming a feature the group's schema does not
+/// declare.
 ///
 /// The refusal names the FEATURE GROUP rather than the stray feature: what the record
 /// contains does not fit the group it was written to, and "Features cannot be removed from
@@ -56,6 +56,45 @@ pub fn undefined_features(group: &str) -> String {
         "Validation Error: Provided values for Feature(s) contain invalid entries which \
          don't exist in FeatureGroup [{group}]."
     )
+}
+
+/// The refusal a write answers for `record` naming a feature the group's recorded schema
+/// does not declare ([`undefined_features`]), or `None` when every name it states is a
+/// feature that group declares.
+///
+/// Read by EVERY write of this data plane, whole-record or partial: the features a feature
+/// group has are the `FeatureDefinitions` the control plane recorded with it, so a posted
+/// name outside them belongs to no column of the group the write targets and is refused the
+/// same way whichever call states it — a partial update cannot merge a column into a record
+/// that a whole-record write of the same name is refused for, and that every read of this
+/// plane then insists does not exist ([`crate::state::projection_refusal`], the read-side
+/// counterpart of this rule).
+///
+/// EVERY name the request states is read, not one per feature name: a request naming a stray
+/// feature twice states it twice.
+pub fn undefined_feature_refusal(
+    definition: &::service_common::feature_store_groups::FeatureGroupRecord,
+    record: &[crate::ops::types::FeatureValue],
+) -> Option<String> {
+    undefined_feature_refusal_declared(definition, &definition.features_by_name(), record)
+}
+
+/// [`undefined_feature_refusal`] against a schema index already built, so a caller that
+/// holds a record against several of these rules indexes the group's schema ONCE.
+fn undefined_feature_refusal_declared(
+    definition: &::service_common::feature_store_groups::FeatureGroupRecord,
+    declared: &DeclaredFeatures<'_>,
+    record: &[crate::ops::types::FeatureValue],
+) -> Option<String> {
+    // A group whose schema was recorded declares every feature a record of it may name: a
+    // record naming any other belongs to no such group. Where NO schema was recorded there
+    // is nothing to hold the names against, and the two features the definition fixes are
+    // all that is known of the group.
+    (!declared.is_empty()
+        && record
+            .iter()
+            .any(|posted| !declared.contains_key(posted.feature_name.as_str())))
+    .then(|| undefined_features(&definition.name))
 }
 
 /// The refusal a write answers for a feature whose value is NOT in `ValueAsString` while
@@ -199,17 +238,12 @@ pub fn whole_record_refusal(
     record: &[crate::ops::types::FeatureValue],
     held: &[&crate::ops::types::FeatureValue],
 ) -> Option<String> {
-    // A group whose schema was recorded declares every feature a record of it may name: a
-    // record naming any other belongs to no such group. Where NO schema was recorded there
-    // is nothing to hold the names against, and the two features the definition fixes are
-    // all that is known of the group.
+    // A group whose schema was recorded declares every feature a record of it may name: the
+    // rule every write of this plane reads a posted record's names by
+    // ([`undefined_feature_refusal`]), read here against the index this caller builds once.
     let declared = definition.features_by_name();
-    if !declared.is_empty()
-        && record
-            .iter()
-            .any(|posted| !declared.contains_key(posted.feature_name.as_str()))
-    {
-        return Some(undefined_features(&definition.name));
+    if let Some(message) = undefined_feature_refusal_declared(definition, &declared, record) {
+        return Some(message);
     }
 
     // The two features every record of the group carries a value for, read from the

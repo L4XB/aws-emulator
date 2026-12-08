@@ -30,16 +30,23 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::sagemaker_feature_store_control_plane_handoff::{
-    build_router, create_feature_group, dispatch, feature, record, Answer,
+    build_router, dispatch, feature, record, Answer,
 };
 
 /// The feature group every row below writes to.
 const GROUP: &str = "updatecount";
 
-/// The feature names the created group fixes (`sagemaker_feature_store_control_plane_handoff`
-/// creates it with these), which are the two features RULE 2 is about.
+/// The feature names the created group fixes, which are the two features RULE 2 is about.
 const IDENTIFIER_FEATURE: &str = "record_id";
 const EVENT_TIME_FEATURE: &str = "event_time";
+
+/// The most features any row below names, so the group is created DECLARING each of them.
+///
+/// The ceiling is a rule of the CALL, and a call only reaches it with features the group
+/// has: the features a feature group has are the `FeatureDefinitions` it was created with,
+/// so a posted name outside them is refused for THAT by every write of this data plane
+/// (`Provided values for Feature(s) contain invalid entries…`) and would never be counted.
+const MOST_FEATURES_NAMED: usize = 250;
 
 /// The event time the seeded record is written with, so an update that posts none keeps
 /// it and one that posts an unreadable one is refused for that alone.
@@ -54,7 +61,7 @@ const DOCUMENTED_FEATURE_CEILING: usize = 100;
 async fn seeded() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = build_router(&engine);
-    let created = create_feature_group(&router, GROUP, true).await;
+    let created = create_group(&router).await;
     assert_eq!(
         created.status, 200,
         "case \"CreateFeatureGroup\": expected HTTP 200, got {} with body {}",
@@ -74,6 +81,35 @@ async fn seeded() -> MultiServiceRouter {
         put.status, put.body
     );
     router
+}
+
+/// `CreateFeatureGroup` on the control plane — the only thing that fixes the group's two
+/// key feature names and records the schema its records are held against — declaring the
+/// key features, the `feature_a` the seeded record carries and every `feature_<index>` the
+/// rows below name.
+async fn create_group(router: &MultiServiceRouter) -> Answer {
+    let mut definitions = vec![
+        json!({ "FeatureName": IDENTIFIER_FEATURE, "FeatureType": "String" }),
+        json!({ "FeatureName": EVENT_TIME_FEATURE, "FeatureType": "Fractional" }),
+        json!({ "FeatureName": "feature_a", "FeatureType": "String" }),
+    ];
+    definitions.extend((0..MOST_FEATURES_NAMED).map(|index| {
+        json!({ "FeatureName": format!("feature_{index}"), "FeatureType": "String" })
+    }));
+    dispatch(
+        router,
+        "POST",
+        "/",
+        &[("x-amz-target", "SageMaker.CreateFeatureGroup")],
+        Some(json!({
+            "FeatureGroupName": GROUP,
+            "RecordIdentifierFeatureName": IDENTIFIER_FEATURE,
+            "EventTimeFeatureName": EVENT_TIME_FEATURE,
+            "FeatureDefinitions": definitions,
+            "OnlineStoreConfig": { "EnableOnlineStore": true }
+        })),
+    )
+    .await
 }
 
 /// `UpdateRecord` on the seeded record, with the `Features` given.

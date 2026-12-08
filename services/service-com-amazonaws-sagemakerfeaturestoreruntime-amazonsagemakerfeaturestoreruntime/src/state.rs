@@ -48,7 +48,8 @@ pub mod page_cursor;
 pub mod record_schema;
 
 pub use record_schema::{
-    required_feature_missing, scalar_member_refusal, unparseable_value, value_as_string_required,
+    required_feature_missing, scalar_member_refusal, undefined_feature_refusal, unparseable_value,
+    value_as_string_required,
 };
 
 /// The most feature groups one emulator keeps an OnlineStore for.

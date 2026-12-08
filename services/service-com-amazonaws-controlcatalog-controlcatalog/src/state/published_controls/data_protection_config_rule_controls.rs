@@ -79,7 +79,9 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("ATHENA_WORKGROUP_ENCRYPTED_AT_REST"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the first of its detective controls over
+        // Amazon Athena.
+        designators: &["CONFIG.ATHENA.DT.1"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -90,7 +92,10 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "dax-encryption-enabled",
-        name: "Checks that Amazon DynamoDB Accelerator (DAX) clusters are encrypted",
+        // The control's published name, which reads "Checks if …" where the implementing
+        // rule's description below reads "Checks that …": the two are separate published
+        // strings, so neither is rewritten to match the other.
+        name: "Checks if Amazon DynamoDB Accelerator (DAX) clusters are encrypted",
         description: "Checks that Amazon DynamoDB Accelerator (DAX) clusters are \
                       encrypted. The rule is NON_COMPLIANT if a DAX cluster is not \
                       encrypted.",
@@ -99,7 +104,9 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("DAX_ENCRYPTION_ENABLED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the second of its detective controls over
+        // Amazon DynamoDB Accelerator.
+        designators: &["CONFIG.DAX.DT.2"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -120,7 +127,9 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("KINESIS_STREAM_ENCRYPTED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the second of its detective controls over
+        // Amazon Kinesis.
+        designators: &["CONFIG.KINESIS.DT.2"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -133,15 +142,21 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         slug: "elasticache-repl-grp-encrypted-at-rest",
         name: "Checks if Amazon ElastiCache replication groups have encryption-at-rest \
                enabled",
+        // The implementing rule's own criterion, which names the key list it takes as its
+        // input parameter beside the setting it reads.
         description: "Checks if Amazon ElastiCache replication groups have \
-                      encryption-at-rest enabled. The rule is NON_COMPLIANT if \
-                      'AtRestEncryptionEnabled' is disabled.",
+                      encryption-at-rest enabled. The rule is NON_COMPLIANT for an \
+                      ElastiCache replication group if 'AtRestEncryptionEnabled' is \
+                      disabled or if the KMS key ARN does not match the approvedKMSKeyArns \
+                      parameter.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("ELASTICACHE_REPL_GRP_ENCRYPTED_AT_REST"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the sixth of its detective controls over
+        // Amazon ElastiCache.
+        designators: &["CONFIG.ELASTICACHE.DT.6"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -227,15 +242,21 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         slug: "elasticache-repl-grp-encrypted-in-transit",
         name: "Checks if Amazon ElastiCache replication groups have encryption-in-transit \
                enabled",
+        // The implementing rule's own criterion, worded as the criterion of the
+        // encryption-at-rest control over the same resource is: it names the replication
+        // group the setting is read on.
         description: "Checks if Amazon ElastiCache replication groups have \
-                      encryption-in-transit enabled. The rule is NON_COMPLIANT if \
-                      'TransitEncryptionEnabled' is disabled.",
+                      encryption-in-transit enabled. The rule is NON_COMPLIANT for an \
+                      ElastiCache replication group if 'TransitEncryptionEnabled' is \
+                      disabled.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("ELASTICACHE_REPL_GRP_ENCRYPTED_IN_TRANSIT"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the eighth of its detective controls over
+        // Amazon ElastiCache.
+        designators: &["CONFIG.ELASTICACHE.DT.8"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -257,7 +278,9 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("MSK_IN_CLUSTER_NODE_REQUIRE_TLS"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the fifth of its detective controls over
+        // Amazon Managed Streaming for Apache Kafka.
+        designators: &["CONFIG.MSK.DT.5"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -278,7 +301,9 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("OPENSEARCH_HTTPS_REQUIRED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the twelfth of its detective controls over
+        // Amazon OpenSearch Service.
+        designators: &["CONFIG.OPENSEARCH.DT.12"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -300,6 +325,41 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
 /// not this crate holds the instant; a row this table does not name at all is served under
 /// an identifier minted from its slug.
 pub(super) const PUBLISHED_DATA_PROTECTION_CATALOG_RECORDS: &[PublishedCatalogRecord] = &[
+    PublishedCatalogRecord {
+        slug: "athena-workgroup-encrypted-at-rest",
+        identifier: "2qk419909irkwq4l3uistcphn",
+        release_time: Some(1_686_873_600),
+    },
+    PublishedCatalogRecord {
+        slug: "dax-encryption-enabled",
+        identifier: "9msdhdahlvjr0j2jj6kguvzyn",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "kinesis-stream-encrypted",
+        identifier: "6u0kww8esj0lcjf72i3duupeu",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "elasticache-repl-grp-encrypted-at-rest",
+        identifier: "6qg13kdauc354l7fv9aowjnkk",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "elasticache-repl-grp-encrypted-in-transit",
+        identifier: "bp9l5hn2iig6rjuabn3xvwkf1",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "msk-in-cluster-node-require-tls",
+        identifier: "ld3b6fk2215jn9op0jlk15e2",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "opensearch-https-required",
+        identifier: "b11dsp1kbt9r0e3wbju3sayip",
+        release_time: None,
+    },
     PublishedCatalogRecord {
         slug: "acm-pca-root-ca-disabled",
         identifier: "dko768m656poh0kaq5f16xyzs",

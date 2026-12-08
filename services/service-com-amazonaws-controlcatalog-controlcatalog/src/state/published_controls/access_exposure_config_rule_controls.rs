@@ -77,16 +77,21 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "emr-master-no-public-ip",
-        name: "Checks if Amazon Elastic MapReduce (EMR) clusters' master nodes have public \
-               IPs",
-        description: "Checks if Amazon Elastic MapReduce (EMR) clusters' master nodes have \
-                      public IPs. The rule is NON_COMPLIANT if the master node has a \
-                      public IP.",
+        // Control Tower's own published control name and description, which is what the
+        // catalog publishes for the control it publishes under an `AWS-GR_…` designator —
+        // not the implementing AWS Config managed rule's wording: the name states the
+        // condition the control detects and the description restates it, followed by the
+        // rule's own compliance criterion, as the other detective controls Control Tower
+        // publishes are worded.
+        name: "Detect whether any Amazon EMR cluster master nodes have public IP addresses",
+        description: "Detects whether any Amazon EMR cluster master nodes have public IP \
+                      addresses. The rule is NON_COMPLIANT if the master node has a public \
+                      IP address.",
         behavior: DETECTIVE,
         severity: HIGH,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("EMR_MASTER_NO_PUBLIC_IP"),
-        control_tower_identifier: None,
+        control_tower_identifier: Some("AWS-GR_EMR_MASTER_NO_PUBLIC_IP"),
         designators: NO_DESIGNATORS,
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
@@ -258,6 +263,11 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
 /// not this crate holds the instant; a row this table does not name at all is served under
 /// an identifier minted from its slug.
 pub(super) const PUBLISHED_ACCESS_EXPOSURE_CATALOG_RECORDS: &[PublishedCatalogRecord] = &[
+    PublishedCatalogRecord {
+        slug: "emr-master-no-public-ip",
+        identifier: "5cnql6so7p7bs0khdjodjr9e2",
+        release_time: None,
+    },
     PublishedCatalogRecord {
         slug: "s3-bucket-level-public-access-prohibited",
         identifier: "2i4ram4ies12xq8qqfu4sj959",

@@ -1143,7 +1143,9 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
     PublishedImplementation {
         rule: "ELASTICACHE_REPL_GRP_ENCRYPTED_AT_REST",
         governed_resources: &["AWS::ElastiCache::ReplicationGroup"],
-        parameter_requirement_summary: "NONE",
+        // The rule takes the keys an encrypted replication group's data may be encrypted
+        // with as its input parameter, so the control accepts a parameter.
+        parameter_requirement_summary: "OPTIONAL",
         severity: "MEDIUM",
         scope: "REGIONAL",
     },
@@ -1331,6 +1333,20 @@ const UNPUBLISHED_IMPLEMENTATIONS: &[&str] = &[
     "s3_bucket_acl_prohibited",
 ];
 
+/// One published string read as the restatement of another.
+///
+/// A control's `Name` and its `Description` are two strings the publishing surface words
+/// each on its own, and the catalog serves each as published rather than rewriting one to
+/// match the other: the conjunction that OPENS the check can differ between them ("Checks
+/// that …" beside "Checks if …"). A test that reads the description as restating the name
+/// therefore reads both through here, which normalises that opening conjunction and nothing
+/// else — every later word is still compared as published, so a paraphrased body is still
+/// caught.
+fn restated(text: &str) -> String {
+    text.strip_prefix("Checks that ")
+        .map_or_else(|| text.to_string(), |rest| format!("Checks if {rest}"))
+}
+
 /// A filter that names a published implementation answers with the published control rows
 /// that match it, never with an empty page: each row is carried by the
 /// `Implementations.Identifiers` page at every page size, by the page its implementation
@@ -1438,8 +1454,9 @@ async fn a_filter_naming_a_published_implementation_answers_with_its_control_row
                 );
             } else {
                 assert!(
-                    description.starts_with(name) && description.len() > name.len(),
-                    "case {case}: expected a description opening with the published name \
+                    restated(description).starts_with(&restated(name))
+                        && description.len() > name.len(),
+                    "case {case}: expected a description restating the published name \
                      {name:?}, got {description:?}"
                 );
             }

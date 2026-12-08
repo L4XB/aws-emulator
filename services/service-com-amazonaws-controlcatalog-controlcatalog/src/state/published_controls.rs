@@ -3269,6 +3269,13 @@ const CONFIG_RULE_PARAMETERS: &[(&str, &[(&str, &str)])] = &[
     ("S3_DEFAULT_ENCRYPTION_KMS", &[("kmsKeyArns", OPTIONAL)]),
     // The TLS security policies a domain's HTTPS endpoint may be configured with.
     ("OPENSEARCH_HTTPS_REQUIRED", &[("tlsPolicies", OPTIONAL)]),
+    // The keys a replication group's data at rest may be encrypted with, which the rule
+    // compares the group's key against: a control over this rule therefore accepts a
+    // parameter and summarises its requirement as OPTIONAL rather than NONE.
+    (
+        "ELASTICACHE_REPL_GRP_ENCRYPTED_AT_REST",
+        &[("approvedKMSKeyArns", OPTIONAL)],
+    ),
     // The buckets whose public bucket-level settings the check exempts.
     (
         "S3_BUCKET_LEVEL_PUBLIC_ACCESS_PROHIBITED",

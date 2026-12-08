@@ -59,16 +59,21 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
         slug: "cloudtrail-s3-dataevents-enabled",
         name: "Checks if at least one AWS CloudTrail trail is logging Amazon Simple \
                Storage Service (Amazon S3) data events for all S3 buckets",
+        // The implementing rule's own criterion, which the catalog publishes as written:
+        // it is stated over the trails that exist rather than over a missing
+        // configuration.
         description: "Checks if at least one AWS CloudTrail trail is logging Amazon Simple \
                       Storage Service (Amazon S3) data events for all S3 buckets. The rule \
-                      is NON_COMPLIANT if trails that log data events for S3 buckets are \
-                      not configured.",
+                      is NON_COMPLIANT if there are trails or if no trails record S3 data \
+                      events.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("CLOUDTRAIL_S3_DATAEVENTS_ENABLED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the fifth of its detective controls over
+        // AWS CloudTrail.
+        designators: &["CONFIG.CLOUDTRAIL.DT.5"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -157,7 +162,9 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("EKS_CLUSTER_LOGGING_ENABLED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the fourth of its detective controls over
+        // Amazon Elastic Kubernetes Service.
+        designators: &["CONFIG.EKS.DT.4"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -276,6 +283,16 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
 /// not this crate holds the instant; a row this table does not name at all is served under
 /// an identifier minted from its slug.
 pub(super) const PUBLISHED_OBSERVABILITY_CATALOG_RECORDS: &[PublishedCatalogRecord] = &[
+    PublishedCatalogRecord {
+        slug: "cloudtrail-s3-dataevents-enabled",
+        identifier: "1m3wi9y66gi199vwyqmu4lm4l",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "eks-cluster-logging-enabled",
+        identifier: "n761ztipe2x0pp5mgaid4dnn",
+        release_time: None,
+    },
     PublishedCatalogRecord {
         slug: "security-hub-enabled",
         identifier: "1klk5z4sby5l0cfx65dmq2dsk",

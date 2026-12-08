@@ -8,6 +8,30 @@ Issue-Commit: 7300602cd0fc37394a6328fdd869591f4a36c031
 
 # codebuild__codepipeline__ecr: an ECR image push still never starts the pipeline its EventBridge rule targets, so neither the image-tag filter nor the target-permission differential can be graded
 
+> _Worked and needs no further fixer: cause 1 of 1 is SERVED — the delivery this report calls
+> absent happens, so there is no divergence on any graded value — and this report lives under
+> things-that-now-work/ for that reason. A push an ENABLED rule's `EventPattern` matches (the
+> `detail.image-tag` list included) starts one execution of the pipeline the rule targets under
+> the role the target names, `ListPipelineExecutions` reports its `pipelineExecutionId` outside
+> the baseline, and `GetPipelineExecution` reports `artifactRevisions[0].revisionId` as the
+> pushed image's digest; a push the filter does not admit, a rule that is not ENABLED and a
+> target role that does not allow `codepipeline:StartPipelineExecution` on that pipeline each
+> start nothing. What never settles is the CHECKS' own absence windows, quoted under ## Evidence
+> ("NO new pipelineExecutionId for at least 60 s" and "none for at least 90 s"): each is at or
+> beyond the harness's 60 s per-check cap, so no answer the emulator gives can end those loops
+> early — which is why both checks die inside `_assert_no_new_execution` rather than on a wire
+> step, and why the replay key of each MOVED there from `_poll_until` (the positive wait for a
+> new execution) in the sweep that filed
+> `20261022T172625Z-codebuild-codepipeline-ecr-ci-chain-pipeline-executions-never.md`, whose
+> positive-half siblings of this same suite (`ecr-image-push-triggers-codepipeline-eventbridge-execution`,
+> `codepipeline-execution-includes-ecr-image-digest-as-source-revision`,
+> `ecr-push-to-untracked-repository-does-not-trigger-pipeline`) carry no replay key any more. The
+> evidence is `core/router/tests/all/ecr_push_starts_its_pipeline_under_verified_signatures.rs`,
+> which asserts every one of those values on a router that verifies every signature, over a table
+> of tags, filters, rule states and target-role grants rather than the recorded input alone,
+> beside `core/router/tests/all/ecr_push_triggers_its_pipeline.rs` and
+> `core/router/tests/all/ecr_push_starts_an_approval_gated_pipeline.rs`._
+
 > _Note: this issue was identified against the code base at commit `7300602cd0fc37394a6328fdd869591f4a36c031`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

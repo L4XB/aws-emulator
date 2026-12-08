@@ -20,16 +20,23 @@ use super::*;
 /// a guessed binding (see [`crate::state::descriptive_quota_code`]).
 ///
 /// That listing states two further quotas of this service — the DATA CAPACITY one index
-/// may hold (`L-2EDD261C`, measured in megabytes and published as a hard limit) and the
-/// CREDENTIALS of Amazon Quick Automate (`L-29203CBA`, published as adjustable) — and the
+/// may hold (`L-2EDD261C`, measured in megabytes and published as a hard limit, with the
+/// sentence it states for it) and the CREDENTIALS of Amazon Quick Automate (`L-29203CBA`,
+/// published as adjustable, with the sentence it states for it) — and the
 /// SENTENCE this service publishes under three codes whose quota was already published here
 /// (`L-1389E97F`, `L-E653EE50` and `L-CD711E4F`), the last two of which it publishes as NOT
-/// adjustable, so each of those rows carries what that listing states for its own code. It
-/// names one more plane, the days a pinned or in-folder conversation's history is retained
-/// for (`L-197D9B71`), without its limit: the figure of this service's other
-/// retention-in-days rows is NOT that plane's — the recorded listing of this code reports a
-/// different one — so publishing a row for it would serve a limit AWS contradicts, and it is
-/// published under no row until its own figure can be sourced.
+/// adjustable, so each of those rows carries what that listing states for its own code.
+///
+/// It states three more planes of this service, with the limit each is published at: the
+/// DAYS a pinned or in-folder conversation's history is retained for (`L-197D9B71`), the
+/// SIZE one file attachment may reach (`L-1BEE4AC3`, measured in megabytes) and the LENGTH
+/// a custom agent's instructions may run to (`L-FDFAC9CF`), so each is published below
+/// under its own code at that limit. The SENTENCE and the ADJUSTABILITY of those three are
+/// not stated anywhere available here, so each row carries the wording and the
+/// adjustability this service publishes its own CLASS in — its retention-in-days rows, its
+/// megabyte-measured attachment rows and its custom-agent limits are all published as hard
+/// limits — and each is marked where it is built so the class it was taken from is named
+/// beside it (see the module header).
 pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
     vec![
         // The CONCURRENT TOOL EXECUTIONS of the account's agents, beside the connectors it
@@ -110,12 +117,53 @@ pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
         quota("Maximum total data capacity of an index", 60_000.0)
             .code("L-2EDD261C")
             .unit("Megabytes")
-            .fixed(),
+            .fixed()
+            .describe("The maximum total data capacity in megabytes (MBs) of an index."),
         // The CREDENTIALS of Amazon Quick Automate, published under the code the recorded
-        // listing states for the plane, at its published default and as adjustable. The
-        // sentence this service publishes for it is not among the data available here, so the
-        // row carries none.
-        quota("Amazon Quick Automate Maximum Credentials", 200.0).code("L-29203CBA"),
+        // listing states for the plane, at its published default, as adjustable and with the
+        // sentence it states for it — which this service words without a closing period, the
+        // voice it publishes its other Quick Automate planes in.
+        quota("Amazon Quick Automate Maximum Credentials", 200.0)
+            .code("L-29203CBA")
+            .describe(
+                "Maximum number of credentials allowed across all Automation Groups in \
+                 Amazon Quick Automate",
+            ),
+        // The DAYS a pinned or in-folder conversation's history is retained for, published
+        // under the code and at the limit the recorded listing states for the plane. Its
+        // sentence and its adjustability are stated nowhere available here, so the row
+        // carries the form this service's SOURCED retention-in-days rows are published in
+        // (`L-7DB5CFE0` and `L-90F283DF` above): a hard limit, worded as the number of days
+        // the thing retained is kept. Both are this catalog's choice rather than a published
+        // fact and are replaced the moment the service's own can be sourced.
+        quota("Pinned and in-folder conversation history retention in days", 750.0)
+            .code("L-197D9B71")
+            .fixed()
+            .describe(
+                "The number of days pinned and in-folder conversation history is retained.",
+            ),
+        // The SIZE one file attachment may reach, published under the code, at the limit and
+        // in the megabytes the recorded listing states for the plane. Its sentence and its
+        // adjustability are the form this service's SOURCED megabyte-measured attachment row
+        // (`L-26532294` above) is published in — a hard limit whose sentence names the unit —
+        // rather than a cited fact, and are marked here as such.
+        quota("Maximum file attachment size", 50.0)
+            .code("L-1BEE4AC3")
+            .unit("Megabytes")
+            .fixed()
+            .describe("The maximum size in megabytes (MBs) of a file attachment."),
+        // The LENGTH a custom agent's instructions may run to, published under the code and
+        // at the limit the recorded listing states for the plane, and counted rather than
+        // measured, so the row carries this service's countable unit. Its sentence and its
+        // adjustability are the form this service's SOURCED custom-agent limits
+        // (`L-8926DD84` and `L-90F283DF` above) are published in — hard limits of the agent —
+        // rather than a cited fact, and are marked here as such.
+        quota("Maximum custom agent instruction length", 50_000.0)
+            .code("L-FDFAC9CF")
+            .fixed()
+            .describe(
+                "The maximum number of characters in the instructions of a custom agent.",
+            ),
         quota("Maximum total artifact storage per user", 51_200.0)
             .code("L-CD711E4F")
             .unit("Megabytes")

@@ -1519,8 +1519,8 @@ const ROWS: &[Row] = &[
         context: None,
     },
     // The data capacity ONE INDEX may hold, measured in megabytes and published as a hard
-    // limit, and the credentials of the account's automation: two planes this service
-    // publishes no sentence for, so neither row publishes one.
+    // limit, and the credentials of the account's automation: the recorded listing states the
+    // sentence this service publishes under each code, so each row carries its own.
     Row {
         service_code: "quicksight",
         service_name: "Amazon QuickSight",
@@ -1529,7 +1529,7 @@ const ROWS: &[Row] = &[
         value: 60_000.0,
         unit: "Megabytes",
         adjustable: false,
-        description: "",
+        description: "The maximum total data capacity in megabytes (MBs) of an index.",
         period: None,
         metric: Metric::None,
         context: None,
@@ -1542,7 +1542,8 @@ const ROWS: &[Row] = &[
         value: 200.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "Maximum number of credentials allowed across all Automation Groups in \
+                      Amazon Quick Automate",
         period: None,
         metric: Metric::None,
         context: None,
@@ -1558,6 +1559,51 @@ const ROWS: &[Row] = &[
         adjustable: false,
         description: "The maximum total size in gigabytes (GBs) of files associated with a \
                       custom agent.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    // Three further planes of this service, each published under the code and at the limit
+    // the recorded listing states for it: a RETENTION counted in days, a SIZE measured in
+    // megabytes and a LENGTH counted in characters. Their sentences are stated nowhere
+    // available here, so each row carries the wording of its own class and this suite pins
+    // what the listing does state (see `src/state/quota_rows/quicksight.rs`).
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-197D9B71",
+        quota_name: "Pinned and in-folder conversation history retention in days",
+        value: 750.0,
+        unit: "None",
+        adjustable: false,
+        description: "The number of days pinned and in-folder conversation history is \
+                      retained.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-1BEE4AC3",
+        quota_name: "Maximum file attachment size",
+        value: 50.0,
+        unit: "Megabytes",
+        adjustable: false,
+        description: "The maximum size in megabytes (MBs) of a file attachment.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-FDFAC9CF",
+        quota_name: "Maximum custom agent instruction length",
+        value: 50_000.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of characters in the instructions of a custom agent.",
         period: None,
         metric: Metric::None,
         context: None,

@@ -11,9 +11,9 @@
 //! * BINDING: each pinned code appears exactly once in its service's published catalog and
 //!   reports its own quota's facts, through `ListAWSDefaultServiceQuotas` and through the
 //!   single `GetAWSDefaultServiceQuota` read alike.
-//! * SENTENCE: a row carries AWS's published text verbatim where this checkout can cite it
-//!   and NO `Description` member at all where it cannot, so no client reads a sentence
-//!   authored here.
+//! * SENTENCE: a row carries AWS's published text verbatim where this checkout can cite it,
+//!   and where it cannot the row words one in its service's own voice, which this suite
+//!   therefore does not pin.
 //! * IDENTITY: within each catalog one code carries one quota and one quota is published
 //!   under one code, so a plane whose code a sourced binding took answers that code no
 //!   longer — it is published under the code AWS publishes it under, or under no row at all.
@@ -31,7 +31,7 @@
 //! `Gigabytes` units; adjustable beside fixed rows; limits from 5 to 60 000; the one-hour
 //! window Amazon RDS publishes its resource counts over beside rows published over no window;
 //! rows metered by an `AWS/Usage` resource count beside rows metered by nothing; and rows that
-//! publish AWS's sentence beside rows that publish none.
+//! publish AWS's cited sentence beside rows whose sentence no source here states.
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`, `resource_count`) is the one
 //! `quota_workflow.rs` owns.
@@ -51,8 +51,6 @@ const SERVICE_CODES: &[&str] = &["quicksight", "rds", "redshift", "s3"];
 enum Sentence {
     /// AWS's own published sentence, verbatim.
     Published(&'static str),
-    /// AWS publishes NO sentence for this quota, so the row publishes no member at all.
-    Unpublished,
     /// AWS publishes a sentence for this quota that no source available here states, so the
     /// row words one in its service's own voice: a choice of this catalog rather than a
     /// published fact, which this suite therefore does not pin.
@@ -130,7 +128,9 @@ fn rows() -> Vec<Row> {
             value: 60_000.0,
             unit: "Megabytes",
             adjustable: false,
-            sentence: Sentence::Unpublished,
+            sentence: Sentence::Published(
+                "The maximum total data capacity in megabytes (MBs) of an index.",
+            ),
             period: None,
             metric: None,
         },
@@ -141,7 +141,24 @@ fn rows() -> Vec<Row> {
             value: 200.0,
             unit: "None",
             adjustable: true,
-            sentence: Sentence::Unpublished,
+            sentence: Sentence::Published(
+                "Maximum number of credentials allowed across all Automation Groups in \
+                 Amazon Quick Automate",
+            ),
+            period: None,
+            metric: None,
+        },
+        // The DAYS a pinned or in-folder conversation's history is retained for: a plane
+        // whose code, name and limit the recorded listing states and whose sentence it does
+        // not, so the row words one of its own class and this suite pins everything but it.
+        Row {
+            service_code: "quicksight",
+            quota_code: "L-197D9B71",
+            quota_name: "Pinned and in-folder conversation history retention in days",
+            value: 750.0,
+            unit: "None",
+            adjustable: false,
+            sentence: Sentence::Unsourced,
             period: None,
             metric: None,
         },
@@ -260,7 +277,9 @@ fn rows() -> Vec<Row> {
             value: 2000.0,
             unit: "None",
             adjustable: false,
-            sentence: Sentence::Unsourced,
+            sentence: Sentence::Published(
+                "The maximum number of connections to an RA3 cluster.",
+            ),
             period: None,
             metric: None,
         },
@@ -426,7 +445,6 @@ fn expected_facts(row: &Row) -> Value {
     });
     match row.sentence {
         Sentence::Published(text) => facts["Description"] = json!(text),
-        Sentence::Unpublished => facts["Description"] = Value::Null,
         Sentence::Unsourced => {}
     }
     facts
@@ -565,8 +583,9 @@ async fn a_displaced_plane_leaves_the_code_it_moved_off() {
 }
 
 /// The table spans the class it asserts: four services, several units, both adjustabilities,
-/// both window shapes, metered and unmetered rows, and rows that publish AWS's sentence
-/// beside rows that publish none — so the rule cannot pass by matching one row's shape.
+/// both window shapes, metered and unmetered rows, and rows that publish AWS's own cited
+/// sentence beside rows whose sentence no source here states — so the rule cannot pass by
+/// matching one row's shape.
 #[test]
 fn the_pinned_table_spans_the_class() {
     let rows = rows();
@@ -602,8 +621,9 @@ fn the_pinned_table_spans_the_class() {
             .any(|row| matches!(row.sentence, Sentence::Published(_)))
             && rows
                 .iter()
-                .any(|row| matches!(row.sentence, Sentence::Unpublished)),
-        "expected the table to span rows that publish a sentence and rows that publish none"
+                .any(|row| matches!(row.sentence, Sentence::Unsourced)),
+        "expected the table to span rows that publish AWS's cited sentence and rows whose \
+         sentence no source here states"
     );
 
     let limits: BTreeSet<u64> = rows.iter().map(|row| row.value as u64).collect();

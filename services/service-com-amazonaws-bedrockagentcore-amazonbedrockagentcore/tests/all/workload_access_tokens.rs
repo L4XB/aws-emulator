@@ -1047,9 +1047,12 @@ async fn the_api_key_call_refuses_a_token_no_live_issuance_backs() {
 // `CompleteResourceTokenAuth` is the second half of the plane's OAuth2 resource-token flow:
 // the session a `sessionUri` names is a record of this plane's own making, held with the user
 // the authorization was started for, and confirming one is accepted only for a session this
-// account had issued, inside its own window, for the very user the confirmation acts for.
-// Every other session URI is one refusal class, with the single fixed sentence AWS words it
-// with, so an unrecognized session is never read as a completed authorization.
+// account had issued, inside its own window, for the very user the confirmation acts for and
+// that THAT user has authorized at the address the initiation handed out. Every other session
+// URI is one refusal class, with the single fixed sentence AWS words it with, so an
+// unrecognized session is never read as a completed authorization and holding a session's
+// handle is not the user's consent. The surface a user records an authorization at is driven
+// over the wire in `resource_token_auth_consent`.
 
 /// `CompleteResourceTokenAuth`: `POST /identities/CompleteResourceTokenAuth` (source:
 /// smithy_query query="operation" operation="CompleteResourceTokenAuth": `http`).
@@ -1113,14 +1116,37 @@ fn user_token_for(subject: &str) -> String {
     presented_user_token(&json!({"sub": subject, "iat": seconds - 30, "exp": seconds + 600}))
 }
 
-/// Hand out one PENDING user authorization session for `user`, the way the initiation of the
-/// flow records one: handed out `age` ago, for the plane's own window. The test reaches into
-/// the store the handlers share rather than waiting for a clock, which is not an emulator
-/// behaviour.
+/// Hand out one user authorization session for `user`, the way the initiation of the flow
+/// records one: handed out `age` ago, for the plane's own window, PENDING — nobody has
+/// authorized it. The test reaches into the store the handlers share rather than waiting for a
+/// clock, which is not an emulator behaviour.
 fn handed_out_session(
     engine: &engine::InMemoryEngine,
     user: &str,
     age: Duration,
+    seq: u64,
+) -> String {
+    recorded_session(engine, user, age, false, seq)
+}
+
+/// [`handed_out_session`] for a session its user has AUTHORIZED at the address the initiation
+/// hands out, which is the state a confirmation is decided from. The surface a user records
+/// that authorization at is driven over the wire in `resource_token_auth_consent`.
+fn authorized_session(
+    engine: &engine::InMemoryEngine,
+    user: &str,
+    age: Duration,
+    seq: u64,
+) -> String {
+    recorded_session(engine, user, age, true, seq)
+}
+
+/// One session of this plane held directly, pending or already authorized by its user.
+fn recorded_session(
+    engine: &engine::InMemoryEngine,
+    user: &str,
+    age: Duration,
+    authorized: bool,
     seq: u64,
 ) -> String {
     let issued_at = SystemTime::now() - age;
@@ -1134,6 +1160,7 @@ fn handed_out_session(
             user_id: user.to_string(),
             issued_at,
             expires_at: issued_at + agentcore::state::RESOURCE_TOKEN_AUTH_SESSION_TTL,
+            authorized_at: authorized.then_some(issued_at),
             confirmed_at: None,
             seq,
         },
@@ -1166,9 +1193,9 @@ fn session_is_live(engine: &engine::InMemoryEngine, session_uri: &str) -> bool {
         .is_some()
 }
 
-/// A session this account had issued is confirmed for the user it was started for: the call
-/// answers the modelled empty 200 output and the confirmation is written, so a later read of
-/// the session carries it.
+/// A session this account had issued AND its user authorized is confirmed for the user it was
+/// started for: the call answers the modelled empty 200 output and the confirmation is written,
+/// so a later read of the session carries it.
 ///
 /// The rows differ along the form of the `userIdentifier` (a `userId`, and the user's own
 /// bearer token, whose subject is the user) and the form of the user itself (both published
@@ -1215,7 +1242,7 @@ async fn a_session_this_account_issued_is_confirmed_for_its_own_user() {
 
     for (index, (case, user, by_token, age)) in cases.into_iter().enumerate() {
         let seq = u64::try_from(index).unwrap_or(0) + 1;
-        let session_uri = handed_out_session(&engine, &user, age, seq);
+        let session_uri = authorized_session(&engine, &user, age, seq);
         assert_eq!(
             session_confirmed_at(&engine, &session_uri),
             None,
@@ -1270,27 +1297,31 @@ async fn a_session_this_account_issued_is_confirmed_for_its_own_user() {
     }
 }
 
-/// A `sessionUri` no live authorization of this account stands behind is refused
+/// A `sessionUri` no live, user-authorized session of this account stands behind is refused
 /// `AccessDeniedException` (HTTP 403) with the one fixed sentence of that gate, and confirms
 /// nothing — a well-formed URI inside the modelled pattern that no initiation ever handed out
 /// included, which is the whole point of the gate: an unrecognized session is not a completed
 /// authorization.
 ///
-/// The rows span why no live session backs the URI: two well-formed URIs this plane never
+/// The rows span why no such session backs the URI: two well-formed URIs this plane never
 /// handed out (one at the longest length the shape admits), a session whose window the clock
-/// has closed, and a live session handed out for ANOTHER user, asked for both by that other
-/// user's id and by that other user's own bearer token.
+/// has closed, a live session handed out for ANOTHER user, asked for both by that other user's
+/// id and by that other user's own bearer token, and a live session of the caller's own user
+/// that user has not authorized at all.
 #[tokio::test]
 async fn a_session_no_live_authorization_backs_is_refused_with_403() {
     let (router, engine) = emulator();
 
-    let closed = handed_out_session(
+    let closed = authorized_session(
         &engine,
         "sim2real-test",
         agentcore::state::RESOURCE_TOKEN_AUTH_SESSION_TTL + Duration::from_secs(60),
         1,
     );
-    let someone_elses = handed_out_session(&engine, "user-1", Duration::from_secs(5), 2);
+    let someone_elses = authorized_session(&engine, "user-1", Duration::from_secs(5), 2);
+    // A live session of the very user the confirmation acts for, which nobody has authorized:
+    // holding its handle is not the user's consent.
+    let unauthorized = handed_out_session(&engine, "sim2real-test", Duration::from_secs(5), 4);
     // Inside `RequestUri`'s `^urn:ietf:params:oauth:request_uri:[a-zA-Z0-9-._~]+$`, so the
     // request reaches the handler and is refused by the gate rather than by a constraint.
     let never_issued = "urn:ietf:params:oauth:request_uri:9f8e7d6c5b4a39281706f5e4d3c2b1a0";
@@ -1325,6 +1356,11 @@ async fn a_session_no_live_authorization_backs_is_refused_with_403() {
             someone_elses.clone(),
             json!({"userToken": user_token_for("user-2")}),
         ),
+        (
+            "the-callers-own-live-session-no-user-has-authorized",
+            unauthorized.clone(),
+            json!({"userId": "sim2real-test"}),
+        ),
     ];
 
     assert!(
@@ -1357,8 +1393,8 @@ async fn a_session_no_live_authorization_backs_is_refused_with_403() {
         );
     }
 
-    // Nothing was confirmed: the other user's session is still pending, and the closed one is
-    // still closed.
+    // Nothing was confirmed: the other user's session is still pending, the closed one is
+    // still closed, and the session nobody authorized is as pending as it was.
     assert_eq!(
         session_confirmed_at(&engine, &someone_elses),
         None,
@@ -1368,10 +1404,15 @@ async fn a_session_no_live_authorization_backs_is_refused_with_403() {
         !session_is_live(&engine, &closed),
         "a refused confirmation must not revive a session the clock has closed"
     );
+    assert_eq!(
+        session_confirmed_at(&engine, &unauthorized),
+        None,
+        "a refused confirmation must manufacture no authorization of its own"
+    );
 
     // The gate is about the session, not about the call: the same request for the session this
-    // user really holds is confirmed.
-    let own = handed_out_session(&engine, "sim2real-test", Duration::from_secs(2), 3);
+    // user really holds and has authorized is confirmed.
+    let own = authorized_session(&engine, "sim2real-test", Duration::from_secs(2), 3);
     let (status, body) =
         complete_resource_token_auth(&router, json!({"userId": "sim2real-test"}), &own).await;
     assert_eq!(
@@ -1382,7 +1423,8 @@ async fn a_session_no_live_authorization_backs_is_refused_with_403() {
 
 /// A `userIdentifier` carrying a user bearer token this plane cannot accept is refused
 /// `UnauthorizedException` (HTTP 401) in the sentence of its own class — the token is a value
-/// to be validated, never one to be trusted — and the session the request named stays pending.
+/// to be validated, never one to be trusted — and the session the request named stays
+/// unconfirmed.
 ///
 /// The rows span why the token is not accepted: expired, expiring at this very instant, naming
 /// no expiry at all, naming no subject, unsecured (so nothing signed it), and three segments
@@ -1391,7 +1433,7 @@ async fn a_session_no_live_authorization_backs_is_refused_with_403() {
 async fn a_user_token_this_plane_cannot_accept_is_refused_with_401() {
     let (router, engine) = emulator();
     let seconds = numeric_date(SystemTime::now());
-    let session_uri = handed_out_session(&engine, "user-1", Duration::from_secs(1), 1);
+    let session_uri = authorized_session(&engine, "user-1", Duration::from_secs(1), 1);
 
     let unsecured = format!(
         "{}.{}.",

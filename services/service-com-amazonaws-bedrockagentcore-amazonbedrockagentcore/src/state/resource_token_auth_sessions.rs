@@ -12,12 +12,20 @@
 //! identity, the resource credential provider and the USER the authorization was started for.
 //!
 //! What decides a confirmation is that record, never the bytes the caller sent. A URI this
-//! plane never handed out, one whose window the clock has already closed, and one handed out
-//! for a different user are each refused as ONE class, with the single fixed sentence AWS
-//! words that refusal with ([`INVALID_OR_EXPIRED_SESSION_MESSAGE`]): a caller holding a
-//! foreign or stale session learns nothing about the sessions this account has open, and an
+//! plane never handed out, one whose window the clock has already closed, one handed out for a
+//! different user, and one whose user has not authorized it at the address the initiation
+//! handed out ([`super::resource_oauth2_authorization_url`]) are each refused as ONE class,
+//! with the single fixed sentence AWS words that refusal with
+//! ([`INVALID_OR_EXPIRED_SESSION_MESSAGE`]): a caller holding a foreign, stale or merely
+//! pending session learns nothing about the sessions this account has open, and an
 //! unrecognized session is never read as a completed authorization. Nothing of the presented
 //! URI is echoed back — it is the handle a pending authorization is completed with.
+//!
+//! The USER's authorization is therefore the gate the confirmation stands behind, and it is a
+//! record of its own ([`ResourceTokenAuthSession::authorized_at`], written by
+//! [`ResourceTokenAuthSessions::user_authorized`] where the user takes the decision): holding
+//! a session's handle is not authorizing it, so the confirmation proves an authorization that
+//! already happened instead of manufacturing one.
 //!
 //! The registry is bounded by the window of each session and by
 //! [`MAX_RESOURCE_TOKEN_AUTH_SESSIONS`], both materialised on the WRITE path, so the sessions
@@ -74,8 +82,12 @@ pub struct ResourceTokenAuthSession {
     pub issued_at: SystemTime,
     /// When the session stops being confirmable.
     pub expires_at: SystemTime,
-    /// When the user authorization was confirmed, and `None` while the session is still
-    /// pending.
+    /// When the USER authorized this flow at the address the initiation handed out, and `None`
+    /// while nobody has — which is what makes the session merely pending, and so not
+    /// confirmable.
+    pub authorized_at: Option<SystemTime>,
+    /// When the user authorization was confirmed, and `None` while the session has not been
+    /// confirmed.
     pub confirmed_at: Option<SystemTime>,
     /// The engine-wide sequence the record was written with, which orders the records the
     /// ceiling evicts.
@@ -144,15 +156,41 @@ impl ResourceTokenAuthSessions {
             .filter(|held| now < held.expires_at)
     }
 
+    /// Record that the USER of the session `session_uri` names authorized this flow at `now`.
+    ///
+    /// `Some` is the session as it stands after the authorization — a session already
+    /// authorized keeps the instant of the first, because a user cannot authorize one session
+    /// twice. `None` for a URI no live session of this plane stands behind, which the surface
+    /// the user took the decision at answers without naming any session at all.
+    ///
+    /// A WRITE, and the only one that makes a session confirmable: it is taken where the USER
+    /// decides, never on the call that asks whether they did.
+    ///
+    /// Prunes first, for the reason [`Self::record`] does.
+    pub fn user_authorized(
+        &mut self,
+        session_uri: &str,
+        now: SystemTime,
+    ) -> Option<ResourceTokenAuthSession> {
+        self.prune(now);
+        let held = self.sessions.get_mut(session_uri)?;
+        held.authorized_at = Some(held.authorized_at.unwrap_or(now));
+        Some(held.clone())
+    }
+
     /// Confirm the user authorization of the session `session_uri` names, on behalf of
     /// `user_id`.
     ///
     /// `Some` is the session as it stands after the confirmation — confirming the session is
     /// what the operation DOES, so the instant is written, and a session confirmed a second
     /// time keeps the instant of the first. `None` is the gate refusing the call: a URI this
-    /// plane never handed out, a session whose window the clock has closed, or one handed out
-    /// for another user, which a handler answers with
-    /// [`INVALID_OR_EXPIRED_SESSION_MESSAGE`].
+    /// plane never handed out, a session whose window the clock has closed, one handed out for
+    /// another user, and one whose user has NOT authorized it ([`Self::user_authorized`]),
+    /// which a handler answers with [`INVALID_OR_EXPIRED_SESSION_MESSAGE`].
+    ///
+    /// The user's authorization is checked before anything is written, so a confirmation of a
+    /// pending session leaves it exactly as pending as it was: the caller's holding the handle
+    /// is not the user's consent.
     ///
     /// Prunes first, for the reason [`Self::record`] does.
     pub fn confirm(
@@ -163,7 +201,7 @@ impl ResourceTokenAuthSessions {
     ) -> Option<ResourceTokenAuthSession> {
         self.prune(now);
         let held = self.sessions.get_mut(session_uri)?;
-        if held.user_id != user_id {
+        if held.user_id != user_id || held.authorized_at.is_none() {
             return None;
         }
         held.confirmed_at = Some(held.confirmed_at.unwrap_or(now));
@@ -242,9 +280,23 @@ mod tests {
             user_id: user.to_string(),
             issued_at,
             expires_at: issued_at + RESOURCE_TOKEN_AUTH_SESSION_TTL,
+            authorized_at: None,
             confirmed_at: None,
             seq,
         }
+    }
+
+    /// A registry holding one session for `user`, handed out at `issued_at` and authorized by
+    /// that user at the address the initiation handed out — the state a confirmation is
+    /// decided from.
+    fn with_authorized_session(
+        user: &str,
+        issued_at: SystemTime,
+        seq: u64,
+    ) -> (ResourceTokenAuthSessions, String) {
+        let (mut registry, uri) = with_session(user, issued_at, seq);
+        registry.user_authorized(&uri, issued_at);
+        (registry, uri)
     }
 
     /// A registry holding one pending session for `user`, handed out at `issued_at`.
@@ -259,24 +311,32 @@ mod tests {
         (registry, uri)
     }
 
-    /// RULE: only a session this plane handed out, still inside its own window, and handed out
-    /// for the very user the confirmation acts for is confirmable; every other session URI
-    /// resolves to nothing at all.
+    /// RULE: only a session this plane handed out, still inside its own window, handed out for
+    /// the very user the confirmation acts for AND authorized by that user is confirmable;
+    /// every other session URI resolves to nothing at all.
     #[test]
-    fn only_a_live_session_of_this_plane_for_the_same_user_confirms() {
+    fn only_a_live_authorized_session_of_this_plane_for_the_same_user_confirms() {
         let now = now();
         let issued_at = now - Duration::from_secs(60);
-        let (mut registry, live) = with_session("user-1", issued_at, 1);
+        let (mut registry, live) = with_authorized_session("user-1", issued_at, 1);
         let closed_at = now - RESOURCE_TOKEN_AUTH_SESSION_TTL;
         let closed = mint_resource_token_session_uri(closed_at, 2);
         registry.record(closed.clone(), pending("user-1", closed_at, 2), closed_at);
+        // A session of the same user the clock has not closed, which the user has not
+        // authorized at all.
+        let unconsented = mint_resource_token_session_uri(issued_at, 3);
+        registry.record(
+            unconsented.clone(),
+            pending("user-1", issued_at, 3),
+            issued_at,
+        );
 
         let confirmed = registry.confirm(&live, "user-1", now);
         assert!(
             confirmed.is_some_and(|session| session.confirmed_at == Some(now)
                 && session.user_id == "user-1"),
-            "case \"a live session of its own user\": expected the session confirmed at this \
-             instant"
+            "case \"a live authorized session of its own user\": expected the session confirmed \
+             at this instant"
         );
 
         let cases: Vec<(&str, String, &str)> = vec![
@@ -298,6 +358,11 @@ mod tests {
                 "user-1",
             ),
             ("an empty value", String::new(), "user-1"),
+            (
+                "a live session of its own user the user has not authorized",
+                unconsented.clone(),
+                "user-1",
+            ),
         ];
 
         for (case, session_uri, user) in cases {
@@ -307,6 +372,21 @@ mod tests {
                 "case {case:?}: expected no session to confirm, got {read:?}"
             );
         }
+
+        // A refused confirmation binds nothing: the session the user has not authorized is
+        // exactly as pending as it was, so the refusal manufactured no consent.
+        let held = registry.issued(&unconsented, now).cloned();
+        assert!(
+            held.is_some_and(|session| session.authorized_at.is_none()
+                && session.confirmed_at.is_none()),
+            "case \"a refused confirmation\": expected the pending session untouched"
+        );
+        // And it becomes confirmable once — and only once — the user authorizes it.
+        registry.user_authorized(&unconsented, now);
+        assert!(
+            registry.confirm(&unconsented, "user-1", now).is_some(),
+            "case \"authorized by its user\": expected the session to confirm"
+        );
 
         // The clock alone ends a session: the live one stops confirming once `now` passes the
         // instant it was handed out until, with no call made in between.
@@ -318,6 +398,53 @@ mod tests {
         );
     }
 
+    /// RULE: the user's authorization is recorded where the USER decides, once, and only for a
+    /// live session of this plane.
+    #[test]
+    fn a_user_authorization_is_recorded_once_and_only_for_a_live_session() {
+        let now = now();
+        let issued_at = now - Duration::from_secs(30);
+        let (mut registry, uri) = with_session("user-1", issued_at, 1);
+        assert_eq!(
+            registry.issued(&uri, now).and_then(|held| held.authorized_at),
+            None,
+            "case \"handed out\": expected a session nobody has authorized"
+        );
+
+        let first = registry.user_authorized(&uri, now);
+        assert_eq!(
+            first.and_then(|session| session.authorized_at),
+            Some(now),
+            "case \"the user authorizes it\": expected the instant it was authorized at"
+        );
+        let later = now + Duration::from_secs(5);
+        assert_eq!(
+            registry
+                .user_authorized(&uri, later)
+                .and_then(|session| session.authorized_at),
+            Some(now),
+            "case \"authorized again\": expected the instant of the first authorization to stand"
+        );
+
+        let closed_at = now - RESOURCE_TOKEN_AUTH_SESSION_TTL - Duration::from_secs(1);
+        let closed = mint_resource_token_session_uri(closed_at, 2);
+        registry.record(closed.clone(), pending("user-1", closed_at, 2), closed_at);
+        for (case, session_uri) in [
+            ("a session whose window the clock has closed", closed),
+            (
+                "a URI this plane never handed out",
+                mint_resource_token_session_uri(issued_at, 77),
+            ),
+            ("a value that is no session URI at all", "nothing".to_string()),
+        ] {
+            let read = registry.user_authorized(&session_uri, now);
+            assert!(
+                read.is_none(),
+                "case {case:?}: expected no session to authorize, got {read:?}"
+            );
+        }
+    }
+
     /// RULE: confirming a session is what records the confirmation, and confirming one twice
     /// states the same confirmation rather than a second one; a READ of a session changes
     /// nothing a later caller sees.
@@ -325,7 +452,7 @@ mod tests {
     fn a_confirmation_is_recorded_once_and_a_read_changes_nothing() {
         let now = now();
         let issued_at = now - Duration::from_secs(5);
-        let (mut registry, uri) = with_session("user-1", issued_at, 1);
+        let (mut registry, uri) = with_authorized_session("user-1", issued_at, 1);
 
         let pending_before = registry.issued(&uri, now).cloned();
         assert!(

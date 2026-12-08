@@ -18,7 +18,7 @@
 //! what this account already holds, never by the bytes of the request:
 //!
 //! * a flow that needs a USER to authorize gets the ADDRESS that authorization happens at
-//!   ([`resource_oauth2_authorization_url`]) together with the session it belongs to
+//!   ([`super::resource_oauth2_authorization_url`]) together with the session it belongs to
 //!   ([`super::ResourceTokenAuthSessions`]), until the user has authorized;
 //! * a flow that needs no user, and one whose session the user has authorized, gets the
 //!   ACCESS TOKEN of the resource ([`mint_resource_oauth2_token`]), recorded against the grant
@@ -26,12 +26,13 @@
 //!   the same token for as long as that token lives.
 //!
 //! The address is the consent page of THIS emulator, so a user agent handed one reaches this
-//! emulator rather than a vendor's authorization server on the public internet, and it is
-//! addressed by the PUSHED authorization request the session stands for and by nothing else
-//! (RFC 9126 §4's `request_uri`, which is the shape `RequestUri` spells a session URI in:
-//! `urn:ietf:params:oauth:request_uri:…`). The parameters of that authorization request — the
-//! scopes, the recipients, the caller's own `customParameters` — are not on the address: they
-//! belong to the pushed request, which is the session record itself.
+//! emulator rather than a vendor's authorization server on the public internet; it is addressed
+//! by the PUSHED authorization request the session stands for and by nothing else (RFC 9126
+//! §4's `request_uri`, which is the shape `RequestUri` spells a session URI in:
+//! `urn:ietf:params:oauth:request_uri:…`), and it is served by the module that owns that
+//! address ([`super::resource_token_auth_consent`]). The parameters of that authorization
+//! request — the scopes, the recipients, the caller's own `customParameters` — are not on the
+//! address: they belong to the pushed request, which is the session record itself.
 //!
 //! # Where a resource access token comes from
 //!
@@ -437,45 +438,8 @@ pub fn resource_oauth2_flow_needs_a_user(oauth2_flow: &str) -> String {
     )
 }
 
-/// The path this plane serves the user authorization of an OAuth2 resource-token flow at,
-/// beneath the `/identities` prefix every credential route of this service is served under
-/// (`smithy_query(query="operation", operation="GetResourceOauth2Token")` reports the URI
-/// `/identities/oauth2/token`), beside the callback the owning plane publishes for a vendor to
-/// redirect to ([`control_plane::state::OAUTH2_AUTHORIZATION_CALLBACK_PATH`]).
-const OAUTH2_AUTHORIZATION_PATH: &str = "/identities/oauth2/authorize";
-
-/// The one query field the consent page is addressed by: the `request_uri` of the authorization
-/// request that was PUSHED for the session (RFC 9126 §4), which is what `RequestUri`'s own
-/// pattern spells a session URI as — `urn:ietf:params:oauth:request_uri:…` (`smithy_query(query
-/// ="shape", shape="RequestUri")`).
-const REQUEST_URI_FIELD: &str = "request_uri";
-
-/// The address a user authorizes one resource-token flow at: the consent page of THIS emulator,
-/// addressed by the pushed authorization request the session stands for and by nothing else.
-///
-/// A URL a user agent opens later has to lead back to this emulator, so the address is composed
-/// on the endpoint the emulator is served at ([`::smithy_server_runtime::OperationContext::endpoint`])
-/// rather than on a host AWS answers on. It carries no signature and no expiry of its own: the
-/// authorization request it names is the session this plane handed out, so the session's own
-/// window is what the address stops working with, and the handle is unguessable because the
-/// session URI is.
-///
-/// The parameters of the authorization request are NOT on it — the scopes, the recipients and
-/// the caller's own parameters belong to the pushed request, which is the record this plane
-/// holds, and a pushed request is addressed by its `request_uri` alone.
-#[must_use]
-pub fn resource_oauth2_authorization_url(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    session_uri: &str,
-) -> String {
-    // `RequestUri`'s pattern admits `urn:ietf:params:oauth:request_uri:[a-zA-Z0-9-._~]+` only,
-    // and every one of those characters is one a query field carries as it stands (RFC 3986
-    // §3.4), so the handle needs no escaping to survive the round trip.
-    format!(
-        "{}{OAUTH2_AUTHORIZATION_PATH}?{REQUEST_URI_FIELD}={session_uri}",
-        ctx.endpoint().as_str()
-    )
-}
+// The ADDRESS a user authorizes a flow at, and what is served there, live beside this module
+// rather than in it: see `super::resource_token_auth_consent`.
 
 /// The claims of one resource access token that are not the grant itself: who issued it, who
 /// it is for, and which client obtained it.

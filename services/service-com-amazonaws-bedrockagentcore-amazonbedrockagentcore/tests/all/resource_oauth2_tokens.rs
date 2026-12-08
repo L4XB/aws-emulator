@@ -14,7 +14,9 @@
 //! * a three-legged flow whose user has not authorized yet is answered with the
 //!   `authorizationUrl` that authorization happens at and the `sessionUri` naming the session
 //!   it belongs to, with `sessionStatus` `IN_PROGRESS` — and no access token at all, however
-//!   many times it is asked for, until `CompleteResourceTokenAuth` confirms that session;
+//!   many times it is asked for, until the user has authorized that session and
+//!   `CompleteResourceTokenAuth` has confirmed it (the user's own half of the flow is driven
+//!   end to end in `resource_token_auth_consent`);
 //! * a `sessionUri` no live session of this account stands behind is reported `FAILED`.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator serves with,
@@ -33,7 +35,7 @@ use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol 
 
 /// `GetResourceOauth2Token`: `POST /identities/oauth2/token` (source: smithy_query
 /// query="operation" operation="GetResourceOauth2Token": `http`).
-const TOKEN_ROUTE: &str = "/identities/oauth2/token";
+pub(crate) const TOKEN_ROUTE: &str = "/identities/oauth2/token";
 
 /// `GetWorkloadAccessToken`: the mint of a token for the workload itself, acting for no user.
 const WORKLOAD_TOKEN_ROUTE: &str = "/identities/GetWorkloadAccessToken";
@@ -42,25 +44,25 @@ const WORKLOAD_TOKEN_ROUTE: &str = "/identities/GetWorkloadAccessToken";
 const USER_TOKEN_ROUTE: &str = "/identities/GetWorkloadAccessTokenForUserId";
 
 /// `CompleteResourceTokenAuth`: the call that confirms a user authorization session.
-const COMPLETE_ROUTE: &str = "/identities/CompleteResourceTokenAuth";
+pub(crate) const COMPLETE_ROUTE: &str = "/identities/CompleteResourceTokenAuth";
 
 /// `CreateWorkloadIdentity`, of the CONTROL plane: where a workload identity's allowed return
 /// URLs are configured.
 const CREATE_IDENTITY_ROUTE: &str = "/identities/CreateWorkloadIdentity";
 
 /// The region every case signs for.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The workload identity every case's token is obtained from.
-const WORKLOAD: &str = "demo.agent";
+pub(crate) const WORKLOAD: &str = "demo.agent";
 
 /// The provider every case obtains a resource token of.
-const PROVIDER: &str = "partner-api";
+pub(crate) const PROVIDER: &str = "partner-api";
 
 /// The emulator: the identity plane under test, the CONTROL plane that owns the account's
 /// token vault and its workload identities, plus the shared engine so a case can seed a
 /// provider the way that plane holds one and read back what a handler recorded.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -72,7 +74,7 @@ fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 /// Send one request and return its status and parsed JSON body (`Value::Null` for an empty
 /// body). The SigV4 credential scope is what routes the request, and its region is the region
 /// the request is signed for.
-async fn post(router: &MultiServiceRouter, route: &str, body: Value) -> (u16, Value) {
+pub(crate) async fn post(router: &MultiServiceRouter, route: &str, body: Value) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri(format!(
@@ -95,7 +97,7 @@ async fn post(router: &MultiServiceRouter, route: &str, body: Value) -> (u16, Va
 }
 
 /// The modelled error code of a refusal, as the `restJson1` envelope carries it.
-fn error_code(body: &Value) -> String {
+pub(crate) fn error_code(body: &Value) -> String {
     body.get("__type")
         .and_then(Value::as_str)
         .unwrap_or_default()
@@ -118,7 +120,7 @@ fn callback_url() -> String {
 /// plane's `CreateOauth2CredentialProvider` persists one. The test reaches into the store the
 /// two planes share, because the create itself stores the provider's client secret in Secrets
 /// Manager, which is not what is under test here.
-fn held_provider(
+pub(crate) fn held_provider(
     engine: &engine::InMemoryEngine,
     name: &str,
     vendor: &str,
@@ -173,7 +175,7 @@ fn metadata_config(client_id: &str) -> control::ops::types::Oauth2ProviderConfig
 
 /// A provider configured by the location of its metadata document alone, so its issuer is the
 /// one that document is published under.
-fn discovery_config(client_id: &str) -> control::ops::types::Oauth2ProviderConfigOutput {
+pub(crate) fn discovery_config(client_id: &str) -> control::ops::types::Oauth2ProviderConfigOutput {
     control::ops::types::Oauth2ProviderConfigOutput::githubOauth2ProviderConfig(
         control::ops::types::GithubOauth2ProviderConfigOutput {
             oauth_discovery: control::ops::types::Oauth2Discovery::discoveryUrl(
@@ -195,8 +197,7 @@ async fn workload_token(router: &MultiServiceRouter) -> String {
 }
 
 /// A workload access token acting for `user`.
-async fn user_token(router: &MultiServiceRouter, user: &str) -> String {
-    let (status, body) = post(
+pub(crate) async fn user_token(router: &MultiServiceRouter, user: &str) -> String {    let (status, body) = post(
         router,
         USER_TOKEN_ROUTE,
         json!({"workloadName": WORKLOAD, "userId": user}),
@@ -207,6 +208,22 @@ async fn user_token(router: &MultiServiceRouter, user: &str) -> String {
         .as_str()
         .expect("the minted token")
         .to_string()
+}
+
+/// Hold the USER's authorization of one session, the way the address the initiation hands out
+/// records it: the test reaches into the store the handlers share, because what this suite
+/// drives is the call that READS that authorization. The surface a user records it at is driven
+/// over the wire in `resource_token_auth_consent`.
+fn user_authorized(engine: &engine::InMemoryEngine, session_uri: &str) {
+    let state = agentcore::state::service_state(engine).expect("the service state");
+    let recorded = state
+        .lock()
+        .resource_token_auth_sessions
+        .user_authorized(session_uri, SystemTime::now());
+    assert!(
+        recorded.is_some_and(|session| session.authorized_at.is_some()),
+        "the session {session_uri:?} must be one the user can authorize"
+    );
 }
 
 /// The claim set of a token this plane minted, read back out of its compact serialization.
@@ -524,7 +541,13 @@ async fn a_three_legged_flow_is_answered_with_its_token_only_once_the_user_autho
          {failed}"
     );
 
-    // The user authorizes it, through the other half of the flow.
+    // The user authorizes it, at the address the initiation handed out — which is what makes
+    // the session confirmable at all. The surface that records it is driven over the wire in
+    // `resource_token_auth_consent`; here the authorization is held directly, the way this
+    // suite holds the provider, because what is under test is the call that reads it.
+    user_authorized(&engine, &session_uri);
+
+    // And the other half of the flow confirms it.
     let (status, confirmed) = post(
         &router,
         COMPLETE_ROUTE,
@@ -575,7 +598,8 @@ async fn a_three_legged_flow_is_answered_with_its_token_only_once_the_user_autho
          {restarted}"
     );
     // The session the forced call handed out is a session of this plane's own making, which
-    // the other half of the flow confirms.
+    // the other half of the flow confirms once its user has authorized it.
+    user_authorized(&engine, &restarted_uri);
     let (status, confirmed) = post(
         &router,
         COMPLETE_ROUTE,

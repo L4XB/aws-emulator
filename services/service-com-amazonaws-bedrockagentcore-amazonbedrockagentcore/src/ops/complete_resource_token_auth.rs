@@ -14,13 +14,21 @@
 //!    validated before anything is confirmed ([`crate::state::user_of_presented_token`]) and,
 //!    when this plane cannot accept it, earns the modelled `UnauthorizedException` (401) that
 //!    class is worded with;
-//! 2. the `sessionUri` is resolved against the sessions this account had issued and CONFIRMED
-//!    for that user ([`crate::state::ResourceTokenAuthSessions::confirm`]). A URI this plane
-//!    never handed out, a session whose window the clock has closed, and one handed out for
-//!    another user are one refusal class: `AccessDeniedException` (403) with the fixed
-//!    sentence of that gate ([`crate::state::INVALID_OR_EXPIRED_SESSION_MESSAGE`]), which
-//!    quotes nothing of the request — so an unrecognized session is never read as a completed
-//!    authorization, and a caller learns nothing about the sessions this account has open.
+//! 2. the `sessionUri` is resolved against the sessions this account had issued and the user
+//!    had AUTHORIZED for that user
+//!    ([`crate::state::ResourceTokenAuthSessions::confirm`]). A URI this plane never handed
+//!    out, a session whose window the clock has closed, one handed out for another user, and
+//!    one whose user has not authorized it at the address the initiation handed out
+//!    ([`crate::state::resource_token_auth_consent`]) are one refusal class:
+//!    `AccessDeniedException` (403) with the fixed sentence of that gate
+//!    ([`crate::state::INVALID_OR_EXPIRED_SESSION_MESSAGE`]), which quotes nothing of the
+//!    request — so an unrecognized session is never read as a completed authorization, holding
+//!    a session's handle is not the user's consent, and a caller learns nothing about the
+//!    sessions this account has open.
+//!
+//! What this call does NOT do is authorize anything on the user's behalf: it CONFIRMS an
+//! authorization the user already gave, so a session nobody has authorized is refused and
+//! stays exactly as pending as it was.
 //!
 //! Whether the CALLER may complete a session of this account at all is decided first, from
 //! the IAM policies in force on the principal the request signed with
@@ -196,7 +204,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // Confirming the session is what this operation DOES, so the confirmation is written —
         // and only for a session this plane handed out, inside its own window, for that very
-        // user. Everything else is the one refusal class of this gate.
+        // user, and that the user has AUTHORIZED at the address the initiation handed out.
+        // Everything else is the one refusal class of this gate, which writes nothing.
         store
             .resource_token_auth_sessions
             .confirm(&input.session_uri, &user_id, now)

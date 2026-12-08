@@ -27,13 +27,15 @@
 //!    documented to be bound by ([`crate::state::resource_oauth2_return_url_allowed`]);
 //! 4. the flow itself decides which of the two outputs the call is answered with
 //!    ([`crate::state::resource_oauth2_tokens`]): a flow needing no user, and one whose session
-//!    the user has already authorized, are answered with the resource's `accessToken`; a flow
-//!    whose user has not authorized yet is answered with the `authorizationUrl` that
-//!    authorization happens at and the `sessionUri` naming the session it belongs to, with
-//!    `sessionStatus` `IN_PROGRESS` while it is pending. A `sessionUri` no live session of this
-//!    account stands behind is reported as `FAILED` — which is what that member is for — so a
-//!    caller learns the session cannot be carried further without being told anything about
-//!    the sessions this account holds.
+//!    has been confirmed after its user authorized it, are answered with the resource's
+//!    `accessToken`; a flow whose user has not authorized yet is answered with the
+//!    `authorizationUrl` that authorization happens at — an address of THIS emulator, which the
+//!    plane that owns it serves ([`crate::state::resource_token_auth_consent`]) — and the
+//!    `sessionUri` naming the session it belongs to, with `sessionStatus` `IN_PROGRESS`
+//!    while it is pending. A `sessionUri` no live session of this account stands behind is
+//!    reported as `FAILED` — which is what that member is for — so a caller learns the session
+//!    cannot be carried further without being told anything about the sessions this account
+//!    holds.
 //!
 //! ## Shape of an operation
 //!
@@ -319,9 +321,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         }),
                         // Still waiting on the user, so the same address is handed out again:
                         // it is the session's own handle, which has not changed.
-                        PresentedSession::Pending => {
-                            Ok(pending_authorization(ctx, &session_uri))
-                        }
+                        PresentedSession::Pending => Ok(pending_authorization(ctx, &session_uri)),
                         // The user has authorized it, so the token the flow was started for is
                         // due.
                         PresentedSession::Authorized => {
@@ -351,9 +351,12 @@ enum PresentedSession {
     /// No live session this plane handed out for this very user, provider and workload stands
     /// behind it.
     Unknown,
-    /// A session of this flow the user has not authorized yet.
+    /// A session of this flow whose user authorization has not been confirmed yet — one the
+    /// user has not authorized at the address this call hands out, and one authorized but not
+    /// yet confirmed through `CompleteResourceTokenAuth`.
     Pending,
-    /// A session the user has authorized, so the token it was started for is due.
+    /// A session confirmed after its user authorized it, so the token it was started for is
+    /// due.
     Authorized,
 }
 
@@ -450,6 +453,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetResourceOauth2
                     // stops being confirmable once the clock passes it, with no call needed to
                     // make it so.
                     expires_at: now + crate::state::RESOURCE_TOKEN_AUTH_SESSION_TTL,
+                    // Nobody has authorized it: the USER does that at the address this call
+                    // hands out, and until they have, the session is not confirmable.
+                    authorized_at: None,
                     confirmed_at: None,
                     seq,
                 },

@@ -59,6 +59,11 @@ pub(crate) mod validation;
 /// map entry's VALUE — which the handlers whose input declares such a map apply themselves.
 pub(crate) mod map_entry_constraints;
 
+/// The ONE address of this service no modelled operation describes: the page a USER authorizes
+/// an OAuth2 resource-token flow at, which `GetResourceOauth2Token` hands out in
+/// `authorizationUrl`.
+pub(crate) mod resource_token_auth_consent;
+
 /// The host-style endpoint this service is addressed by:
 /// `bedrock-agentcore.<region>.amazonaws.com`.
 ///
@@ -169,6 +174,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// ([`addressed_session_read`]).
     get_browser_session: GetBrowserSession<Eng>,
     get_code_interpreter_session: GetCodeInterpreterSession<Eng>,
+    /// The address a user authorizes a resource-token flow at, which no modelled operation
+    /// describes; see [`resource_token_auth_consent`].
+    resource_token_auth_consent: resource_token_auth_consent::ResourceTokenAuthConsent<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -186,7 +194,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 Arc::clone(&engine),
             )),
             get_browser_session: GetBrowserSession::new(Arc::clone(&engine)),
-            get_code_interpreter_session: GetCodeInterpreterSession::new(engine),
+            get_code_interpreter_session: GetCodeInterpreterSession::new(Arc::clone(&engine)),
+            resource_token_auth_consent:
+                resource_token_auth_consent::ResourceTokenAuthConsent::new(engine),
         }
     }
 }
@@ -236,6 +246,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         {
             return true;
         }
+        // And beside both, the ONE address of this service no modelled operation describes:
+        // the page a USER authorizes an OAuth2 resource-token flow at, which this service
+        // itself published in `authorizationUrl` and which neither model binds a route for. It
+        // is opened by whatever browser, probe or test holds it, so a request to it that
+        // carries no credential at all is claimed here too — the router's authentication
+        // refuses it, rather than answering as an unknown service for a URL this service
+        // handed out. See [`resource_token_auth_consent`].
+        if resource_token_auth_consent::claimed(
+            parts,
+            &[self.entry.identity().signing_name(), ENDPOINT_PREFIX],
+        ) {
+            return true;
+        }
         service_common::claims_modeled_route(
             parts,
             &[self.entry.identity().signing_name(), ENDPOINT_PREFIX],
@@ -261,6 +284,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // generated table and keeps answering the framework's "modeled but not served"
         // response rather than being half-served here.
         if req.method() != http::Method::POST.as_str() {
+            // The address a user authorizes a resource-token flow at: opened with a `GET` (or
+            // the `HEAD` that asks only what is there), and named HERE rather than answered
+            // from `override_routing_error`, because the router verifies a request against
+            // the schemes the NAMED operation declares before running it — so naming it is
+            // what puts this surface behind the emulator's own authentication, which the
+            // signature in the published address satisfies.
+            if resource_token_auth_consent::ResourceTokenAuthConsent::<Eng>::serves(req) {
+                return Some(&self.resource_token_auth_consent as &dyn ErasedOperation);
+            }
             // The two session reads, which the route matcher cannot name for a request
             // carrying no `sessionId`: named here from the method and the URI, so the
             // request walk refuses the absent `@required` member as the modelled
@@ -279,6 +311,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return None;
         }
         let path = service_common::request_path(req.uri());
+        // The user's own DECISION at that same address, which is a `POST` because it WRITES
+        // the authorization the confirmation of the session then proves.
+        if resource_token_auth_consent::ResourceTokenAuthConsent::<Eng>::serves(req) {
+            return Some(&self.resource_token_auth_consent as &dyn ErasedOperation);
+        }
         let addresses_tool_invocation = service_common::nth_path_segment(path, 0)
             == Some(CODE_INTERPRETERS_SEGMENT)
             && service_common::nth_path_segment(path, 2) == Some(TOOLS_SEGMENT)

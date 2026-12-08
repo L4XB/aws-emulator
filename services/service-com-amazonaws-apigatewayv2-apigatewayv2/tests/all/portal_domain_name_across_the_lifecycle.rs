@@ -8,16 +8,16 @@
 //! The rule, one level above the recorded cases that filed the issue (a `GetPortal` and an
 //! `UpdatePortal` whose member was asserted by SHAPE rather than by value):
 //!
-//! > A member a service GENERATES and types as a DOMAIN NAME carries a host NAME — dot-separated
-//! > labels of letters, digits and hyphens, each at most the octets RFC 1035 allows, with no
-//! > scheme, userinfo, path or port in it, and not an address literal
+//! > A member a service GENERATES and MANAGES as the address a resource's own plane is reached
+//! > at carries an address THIS emulator answers that plane on — the `host:port` of the
+//! > listener the core opened for the resource
 //! > (`crate::portal_lifecycle::assert_announced_default_domain`, the tree's one reading of that
 //! > for this member). Here the member is
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName`, "the portal default domain name.
 //! > This domain name is generated and managed by API Gateway", `@required` and typed
 //! > `__stringMin3Max256`
-//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). It is minted ONCE
-//! > from the portal's own identity and is therefore a fact of the RECORD: no view of the portal
+//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). It is settled ONCE
+//! > from the portal's own listener and is therefore a fact of the RECORD: no view of the portal
 //! > substitutes the authority the reading call reached this emulator at, and no work the service
 //! > carries out on the portal afterwards — a preview, a publish, a take-down, a delete — moves
 //! > it.
@@ -25,11 +25,11 @@
 //! What this suite spans, and what the siblings span: the STAGE of the portal's life a view is
 //! taken at is the dimension asserted here, because a value "generated and managed" by the
 //! service has to be invariant under every build the service performs on the resource afterwards.
-//! That the generated name is one this service ANSWERS for is
+//! That the published address is one this service ANSWERS for is
 //! `portal_read_and_update_publish_a_domain_name`'s and `portal_default_domain_is_claimed`'s
-//! subject, the address with a port that the URL-typed members carry is
-//! `portal_default_domain_is_dialable`'s, and the endpoints and Regions a create resolves the
-//! name through are `portal_default_domain_name_is_generated`'s. The checks themselves are the
+//! subject, dialling it over a real socket is `portal_default_domain_is_dialable`'s, and the
+//! endpoints and Regions a create resolves it through are
+//! `portal_default_domain_name_is_generated`'s. The checks themselves are the
 //! shared ones in `portal_lifecycle`, so this suite states no second reading of the member's
 //! form.
 //!
@@ -49,8 +49,7 @@ use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
 
 use crate::api_lifecycle::{as_str, call_at_host, emulator};
 use crate::portal_lifecycle::{
-    assert_announced_default_domain, assert_generated_domain_name, brought_domain_in,
-    default_domain_name, portal_content,
+    assert_announced_default_domain, brought_domain_in, default_domain_name, portal_content,
 };
 
 /// How long a reading loop may keep looking for the condition it waits for before the case
@@ -97,17 +96,17 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// Assert one view's body reports `expected` as the portal's generated default domain name, in
+/// Assert one view's body reports `expected` as the portal's published default domain, in
 /// the form the shared check holds every reader of the member to: the value is the record's, so
-/// every view reports that one name whatever stage the portal is at.
+/// every view reports that one address whatever stage the portal is at.
 fn assert_view_reports(case: &str, view: &str, body: &Value, portal_id: &str, expected: &str) {
     let labelled = format!("{case}: {view}");
     let name = default_domain_name(&labelled, body);
     assert_announced_default_domain(&labelled, &name, portal_id);
     assert_eq!(
         name, expected,
-        "case {case:?}: {view} must report the name generated for the portal, got {name:?} \
-         beside {expected:?} in {body}"
+        "case {case:?}: {view} must report the address this emulator serves the portal at, got \
+         {name:?} beside {expected:?} in {body}"
     );
 }
 
@@ -256,25 +255,22 @@ async fn look_again() {
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 }
 
-/// RULE: the generated default domain name a portal publishes is a DOMAIN NAME and a fact of the
-/// record — the read and update views report that one name at every stage of the portal's life,
+/// RULE: the default domain a portal publishes is a fact of the
+/// record — the read and update views report that one address at every stage of the portal's life,
 /// including while the service is building a preview or a publication and on the tombstone a
 /// deleted portal reads back as.
 #[tokio::test]
-async fn every_stage_of_a_portal_publishes_the_generated_domain_name() {
+async fn every_stage_of_a_portal_publishes_the_same_default_domain() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();
         let (portal_id, created) = portal_of_row(&emulator, &row).await;
         let published = default_domain_name(&format!("{case}: CreatePortal"), &created);
-        // The whole value, Region included: this row knows which Region the portal was created
-        // in, so the name is asserted as the one generated from the portal's own identity.
-        assert_generated_domain_name(case, &published, &portal_id, row.region);
         assert_announced_default_domain(case, &published, &portal_id);
         assert_ne!(
             published, row.host,
-            "case {case:?}: the endpoint this emulator is reached at is not the portal's own \
-             generated name, got {published:?}"
+            "case {case:?}: the endpoint this emulator is reached at is the front door and not \
+             the portal's own published address, got {published:?}"
         );
 
         // Stage 1: nothing has been built for the portal yet.

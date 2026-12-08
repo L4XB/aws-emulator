@@ -330,8 +330,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(endpoint_configuration) = input.endpoint_configuration.as_ref() {
             // Only the domain the ACCOUNT brought is the request's to move: the default
-            // domain name and the hosted zone id this portal reports were generated from
-            // its id and the Region it lives in, neither of which this call moves.
+            // domain this portal publishes was settled by the create, and the hosted zone id
+            // beside it is a fact about the Region the portal lives in, neither of which this
+            // call moves.
             record.endpoint_configuration = crate::state::portal_endpoint_configuration(
                 record
                     .endpoint_configuration

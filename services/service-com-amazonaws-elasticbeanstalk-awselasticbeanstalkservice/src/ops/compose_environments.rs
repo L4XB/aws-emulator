@@ -468,6 +468,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<(CreateEnvironmentOutput, StartedComponent), ComposeEnvironmentsError> {
         let manifest = &component.manifest;
+        // Where this emulator ANSWERS the environment's traffic, read before the
+        // store is borrowed to launch into: the two addresses a description
+        // publishes are addresses on it
+        // ([`crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::plane_authority`]).
+        let plane_authority = store.plane_authority().to_string();
         // "Each source bundle must include an environment manifest that
         // specifies the name of the environment and the name of the solution
         // stack to use": a solution stack name names a platform version out of
@@ -589,7 +594,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
         let output = crate::state::environment_description!(
             CreateEnvironmentOutput,
             &environment,
-            store.plane_authority()
+            &plane_authority
         );
         let environment_id = environment.environment_id.clone();
         // The launch has STARTED here; the event for its completion is recorded

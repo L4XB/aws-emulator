@@ -16,7 +16,8 @@
 //! > the front door's answer for a request no service claimed. A name in the zone AWS
 //! > generates those domains in resolves nowhere near this process, so what is announced is
 //! > the address of the socket this emulator opened for the portal — and, where it could open
-//! > none, a name in a zone it may announce in, served at its own endpoint.
+//! > none, the name AWS generates for that portal, which is then the one host that names it,
+//! > served at this emulator's own endpoint.
 //!
 //! The rows span what the rule generalises over: how many portal products the portal includes
 //! (none, the one the recorded case carried, and two), the `EndpointConfiguration` the create

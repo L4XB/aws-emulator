@@ -44,7 +44,12 @@
 //!
 //! The dial (`alb_desync_mitigation_and_forwarded_for::raw_exchange`), the move to `active`
 //! (`alb_data_plane::settle`), the metric read (`alb_request_metrics::series_sum`) and the wire
-//! harness (`provisioning_loop`) are the crate's own; nothing here restates them.
+//! harness (`provisioning_loop`) are the crate's own; nothing here restates them. The deployment
+//! these rows are stood up by (`Family`, `Row`, `body_of`, `Published`, `deploy`) and the dial
+//! that holds an address to accepting a connection (`accepts_a_connection`) are `pub(crate)` in
+//! turn: the suite that holds a published address RESOLVED by this machine and served at what
+//! the resolver answers (`crate::published_authority_resolves_and_serves`) stands its own rows up
+//! through them, so this topology is deployed one way in this crate.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -76,8 +81,13 @@ const LOOK_AGAIN: Duration = Duration::from_millis(10);
 /// The two families whose listeners carry the traffic a client sends, which is what decides
 /// both what the published address must show and how an ARN and a CloudWatch dimension name the
 /// load balancer.
+///
+/// `pub(crate)` with [`Row`], [`Published`], [`body_of`] and [`deploy`] below: the suite that
+/// holds the published address is RESOLVED by this machine and served at what the resolver
+/// answers (`crate::published_authority_resolves_and_serves`) stands its rows up the same way,
+/// and the crate keeps one deployment of this topology rather than two.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Family {
+pub(crate) enum Family {
     /// Listeners that answer the client's own request.
     Application,
     /// Listeners that hand the connection they accept to what their target group selects.
@@ -86,7 +96,7 @@ enum Family {
 
 impl Family {
     /// The `Type` a create names this family by (`LoadBalancerTypeEnum`).
-    fn lb_type(self) -> &'static str {
+    pub(crate) fn lb_type(self) -> &'static str {
         match self {
             Self::Application => "application",
             Self::Network => "network",
@@ -94,7 +104,7 @@ impl Family {
     }
 
     /// The listener protocol this family carries a client's traffic over.
-    fn listener_protocol(self) -> &'static str {
+    pub(crate) fn listener_protocol(self) -> &'static str {
         match self {
             Self::Application => "HTTP",
             Self::Network => "TCP",
@@ -102,14 +112,18 @@ impl Family {
     }
 }
 
-/// One row: the case, the load balancer's `Name`, its family and scheme, and how many subnets
-/// it is placed in.
-struct Row {
-    case: &'static str,
-    name: &'static str,
-    family: Family,
-    scheme: &'static str,
-    subnets: usize,
+/// One row: the case, the load balancer's `Name`, its family and scheme, the `Port` its listener
+/// declares and how many subnets it is placed in.
+pub(crate) struct Row {
+    pub(crate) case: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) family: Family,
+    pub(crate) scheme: &'static str,
+    /// "The port on which the load balancer is listening" (`CreateListenerInput$Port`) — a
+    /// property of the LISTENER, which the address the control plane publishes does not carry,
+    /// so a row may declare any port and the rows of the resolution suite differ along it.
+    pub(crate) listener_port: &'static str,
+    pub(crate) subnets: usize,
 }
 
 /// Both families against both schemes.
@@ -119,6 +133,7 @@ const ROWS: &[Row] = &[
         name: "published-app-public",
         family: Family::Application,
         scheme: "internet-facing",
+        listener_port: "80",
         subnets: 2,
     },
     Row {
@@ -126,6 +141,7 @@ const ROWS: &[Row] = &[
         name: "published-app-private",
         family: Family::Application,
         scheme: "internal",
+        listener_port: "80",
         subnets: 2,
     },
     Row {
@@ -133,6 +149,7 @@ const ROWS: &[Row] = &[
         name: "published-net-public",
         family: Family::Network,
         scheme: "internet-facing",
+        listener_port: "80",
         subnets: 1,
     },
     Row {
@@ -140,26 +157,27 @@ const ROWS: &[Row] = &[
         name: "published-net-private",
         family: Family::Network,
         scheme: "internal",
+        listener_port: "80",
         subnets: 3,
     },
 ];
 
 /// The body the Application rows' listener answers with, which is its own: a row dialling one
 /// address must be answered by the load balancer it dialled and by no other.
-fn body_of(row: &Row) -> String {
+pub(crate) fn body_of(row: &Row) -> String {
     format!("answered-by-{}", row.name)
 }
 
 /// What one row's load balancer published: the ARN it was minted with and the address it
 /// reports as its `DNSName`.
-struct Published {
-    arn: String,
-    address: String,
+pub(crate) struct Published {
+    pub(crate) arn: String,
+    pub(crate) address: String,
 }
 
 /// Create the load balancer `row` describes, give it the listener its family carries traffic
 /// over, and place the move to `active` the clock owes it.
-async fn deploy(
+pub(crate) async fn deploy(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
     row: &Row,
@@ -193,7 +211,7 @@ async fn deploy(
     let mut form = action("CreateListener");
     form.push(p("LoadBalancerArn", &arn));
     form.push(p("Protocol", row.family.listener_protocol()));
-    form.push(p("Port", "80"));
+    form.push(p("Port", row.listener_port));
     match row.family {
         // An Application listener answers the client's own request, so its default action is
         // the answer this row asserts.
@@ -238,7 +256,7 @@ async fn tcp_target_group(router: &MultiServiceRouter, row: &Row) -> String {
     let mut form = action("CreateTargetGroup");
     form.push(p("Name", row.name));
     form.push(p("Protocol", "TCP"));
-    form.push(p("Port", "80"));
+    form.push(p("Port", row.listener_port));
     form.push(p("VpcId", "vpc-12345678"));
     let reply = call(router, &form).await;
     assert_eq!(
@@ -274,7 +292,12 @@ fn dialable(row: &Row, address: &str) -> u16 {
 ///
 /// Only the PORT is taken from the published value, exactly as the crate's own exchange does:
 /// the core binds its listeners on this machine, so the dial is to loopback.
-async fn accepts_a_connection(row: &Row, port: u16) {
+///
+/// `pub(crate)` for the resolution suite (`crate::published_authority_resolves_and_serves`),
+/// which calls it with the port THIS MACHINE'S RESOLVER answered the published authority with,
+/// having first held that answer to the loopback interface the core binds on — one dial for the
+/// crate, so no suite writes a second.
+pub(crate) async fn accepts_a_connection(row: &Row, port: u16) {
     let dialed = tokio::time::timeout(
         BUDGET,
         tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),

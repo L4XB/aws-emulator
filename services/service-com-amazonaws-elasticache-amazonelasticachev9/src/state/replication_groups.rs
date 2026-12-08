@@ -944,13 +944,13 @@ pub struct ReplicationGroupRecord {
     /// [`TEST_FAILOVER_IN_PROGRESS_MESSAGE`]. Keyed by `NodeGroupId`, so it
     /// holds at most one entry per shard the group has.
     pub test_failovers_in_flight: BTreeMap<String, SystemTime>,
-    /// How many shard-reconfiguration calls on this group have been ADMITTED but
-    /// have not answered yet: what tells a second such call that it collided with
-    /// one being admitted alongside it, rather than that it found the group in a
-    /// status it had already published (see
+    /// How many shard-reconfiguration calls on this group are still having their
+    /// admission taken ([`RESHARD_ADMISSION_SPAN`]): what tells a second such call
+    /// that it collided with one being admitted alongside it, rather than that it
+    /// found the group in a status it had already published (see
     /// [`ReplicationGroupRecord::reshard_admission_in_flight`]). `ReplicationGroup`
     /// models no member for it, so it is state only, and it is back to zero as soon
-    /// as the call that raised it answers.
+    /// as the call that raised it has spent that span and answered.
     ///
     /// An ATOMIC counter behind a handle rather than a plain number, because the
     /// guard that gives an admission back ([`ReshardAdmission`]) is dropped by a
@@ -1075,17 +1075,17 @@ impl ReplicationGroupRecord {
             .is_some_and(|due| now < *due)
     }
 
-    /// Whether a shard reconfiguration of this group has been admitted and has
-    /// not answered yet: the conflict between two such calls being admitted at
-    /// once, which ElastiCache tells the one that lost to try again
-    /// ([`RESHARD_COLLISION_MESSAGE`]) rather than reporting the status the
-    /// winner has not published to anybody yet.
+    /// Whether a shard reconfiguration of this group is still having its
+    /// admission taken ([`RESHARD_ADMISSION_SPAN`]): the conflict between two
+    /// such calls being admitted at once, which ElastiCache tells the one that
+    /// lost to try again ([`RESHARD_COLLISION_MESSAGE`]) rather than reporting
+    /// the status the winner has not published to anybody yet.
     pub fn reshard_admission_in_flight(&self) -> bool {
         self.reshard_admissions.load(Ordering::Relaxed) > 0
     }
 
-    /// The counter a shard reconfiguration of this group raises while it is
-    /// admitted, as the handle its guard gives it back through
+    /// The counter a shard reconfiguration of this group raises while its
+    /// admission is being taken, as the handle its guard gives it back through
     /// ([`ReshardAdmission`]).
     ///
     /// Handed out rather than written through the record, so the guard needs
@@ -1096,16 +1096,15 @@ impl ReplicationGroupRecord {
         Arc::clone(&self.reshard_admissions)
     }
 
-    /// Record that a shard reconfiguration of this group has been admitted, and
-    /// has not answered yet; see
+    /// Record that a shard reconfiguration of this group is being admitted; see
     /// [`ReplicationGroupRecord::reshard_admission_in_flight`].
     pub fn begin_reshard_admission(&mut self) {
         self.reshard_admissions.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Record that an admitted shard reconfiguration of this group is answering,
-    /// so the status it left the group in is one every later caller reads as
-    /// published; the other half of
+    /// Record that an admitted shard reconfiguration of this group has spent its
+    /// admission span and is answering, so the status it left the group in is one
+    /// every later caller reads as published; the other half of
     /// [`ReplicationGroupRecord::begin_reshard_admission`].
     pub fn end_reshard_admission(&mut self) {
         end_reshard_admission(&self.reshard_admissions);

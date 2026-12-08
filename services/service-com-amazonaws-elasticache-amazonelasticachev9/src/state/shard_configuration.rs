@@ -35,7 +35,48 @@ use super::*;
 /// `modifying` — which is what makes two reshards released together resolve to
 /// exactly one winner. It is the window that exclusion needs, and nothing more:
 /// a caller polling the group reaches `available` from the read that follows it.
-pub const RESHARD_WORK: Duration = Duration::from_millis(500);
+///
+/// It covers the span the admitting call itself spends being admitted
+/// ([`RESHARD_ADMISSION_SPAN`]) AND leaves the group `modifying` for about as
+/// long again after that call has answered, which is the window in which the
+/// refusal on the PUBLISHED status ([`replication_group_modify_state_refusal`])
+/// is what a caller reads.
+pub const RESHARD_WORK: Duration = Duration::from_millis(750);
+
+/// How long ElastiCache spends ADMITTING a shard reconfiguration on a
+/// replication group before the call that asked for it answers: the window in
+/// which a second reshard of the same group, dispatched beside the first,
+/// reaches that admission while it is still being taken and collides with it
+/// ([`RESHARD_COLLISION_MESSAGE`]).
+///
+/// CHOSEN rather than documented — what it stands in for is the time the service
+/// itself spends admitting one reshard, which is what makes two reshards a
+/// client dispatches together overlap one another. It is what makes the
+/// collision refusal reachable at all: an admission that began and ended inside
+/// one sub-millisecond handler span would be over before a second request
+/// dispatched beside it could be read off its own socket, deserialized and
+/// validated, so every loser would read the status the winner had by then
+/// published and the collision sentence would never answer. A caller that waits
+/// for its answer before asking again is never inside the span, because the
+/// answer is only sent once the span has elapsed — so a reshard sent after an
+/// earlier one answered is refused on the published status instead
+/// ([`replication_group_modify_state_refusal`]).
+///
+/// Wide enough to cover the spread in which requests a client releases together
+/// arrive — each on a connection of its own, signed and handshaked separately —
+/// and short enough to cost an admitted reshard a fraction of the span the work
+/// it starts then stays under way for ([`RESHARD_WORK`]). It is spent only by a
+/// reshard that was ADMITTED: every refusal of this operation answers without
+/// entering it.
+///
+/// Sub-second on purpose, where a status change this service owes a resource is
+/// spanned in seconds: this is not a transition a caller polls for but the
+/// LATENCY of one call, which answers rather than being waited on, so it is
+/// measured against the round trip a client takes to ask again (what separates a
+/// request dispatched beside this one from one sent after its answer) and has to
+/// stay well inside the work it admits ([`RESHARD_WORK`]), which the group is
+/// still `modifying` for after the answer.
+pub const RESHARD_ADMISSION_SPAN: Duration = Duration::from_millis(250);
 
 /// How ElastiCache refuses a shard-configuration change on a replication group
 /// whose keyspace is not partitioned: the operation configures the shards of a
@@ -50,27 +91,36 @@ pub const SHARDS_NEED_CLUSTER_MODE_MESSAGE: &str =
 /// reshard could not be carried out and that it is worth retrying, which is what
 /// a caller whose reshard lost such a race acts on.
 ///
-/// This is the answer only while the reshard that won has not answered its own
-/// caller yet, so the status it left the group in has been published to nobody:
-/// there is no state for the loser to be told to wait for, only the collision.
-/// Once that status IS published, a later change to the group is refused on the
-/// status itself, with the one sentence this service words that gate in
+/// This is the answer only while an admission of a reshard of that group is
+/// still being taken ([`RESHARD_ADMISSION_SPAN`]), so the status it left the
+/// group in has been handed to nobody: there is no state for the loser to be
+/// told to wait for, only the collision. Once that admission is over and its
+/// call has answered, a later change to the group is refused on the status
+/// itself, with the one sentence this service words that gate in
 /// ([`replication_group_modify_state_refusal`]). Wholly fixed text: neither the
 /// group nor the status it is in appears in it.
 pub const RESHARD_COLLISION_MESSAGE: &str =
     "Could not reshard replication group. Please try again later.";
 
-/// The admission of ONE shard-reconfiguration call on one replication group, held
-/// for as long as that call has not answered.
+/// The admission of ONE shard-reconfiguration call on one replication group,
+/// held for as long as that admission is being taken.
 ///
 /// Raising it is what tells a reshard arriving alongside this one that it collided
-/// with a call whose status change has been published to nobody
+/// with an admission whose status change has been published to nobody
 /// ([`RESHARD_COLLISION_MESSAGE`]), and dropping it is what makes the group's
 /// status one every later caller is refused on
 /// ([`replication_group_modify_state_refusal`]). It is a GUARD rather than a pair
 /// of calls so that the admission cannot outlive its call: a handler whose future
 /// is dropped part-way — a caller that went away — gives it back here, instead of
 /// leaving the group answering the collision sentence for good.
+///
+/// Its span is the service's own ([`RESHARD_ADMISSION_SPAN`]), not the handler's:
+/// the call that raised it spends what is left of that span and gives the
+/// admission back in the one step that ends it
+/// ([`ReshardAdmission::give_back_after_the_span`]), before it answers — so a
+/// reshard dispatched beside it reaches the admission while it is still being
+/// taken however quickly this process gets through the writing of it, and the
+/// guard cannot be read as alive once its span has been spent.
 ///
 /// What it holds is the group's own admission COUNTER
 /// ([`ReplicationGroupRecord::reshard_admissions`]), not a handle on the store:
@@ -80,6 +130,11 @@ pub const RESHARD_COLLISION_MESSAGE: &str =
 /// either side.
 pub struct ReshardAdmission {
     admissions: Arc<AtomicUsize>,
+    /// The instant this admission is taken up to: the end of
+    /// [`RESHARD_ADMISSION_SPAN`], on the RUNTIME's clock, which is the clock the
+    /// call waiting it out is held on, so a test can drive the span instead of
+    /// waiting for it.
+    taken_until: ::tokio::time::Instant,
 }
 
 impl ReshardAdmission {
@@ -93,15 +148,31 @@ impl ReshardAdmission {
         store: &mut ComAmazonawsElasticacheAmazonelasticachev9State,
         replication_group_id: &str,
     ) -> Self {
+        let taken_until = ::tokio::time::Instant::now() + RESHARD_ADMISSION_SPAN;
         let Some(group) = store.replication_groups.get_mut(replication_group_id) else {
             return Self {
                 admissions: Arc::new(AtomicUsize::new(0)),
+                taken_until,
             };
         };
         group.begin_reshard_admission();
         Self {
             admissions: group.reshard_admission_counter(),
+            taken_until,
         }
+    }
+
+    /// Hold the call that raised this admission for what is left of the span the
+    /// service spends taking it ([`RESHARD_ADMISSION_SPAN`]), then give the
+    /// admission back: the admission is over no sooner than the service's own is,
+    /// and no later than this call's answer.
+    ///
+    /// It CONSUMES the guard, so the admission cannot be observed still raised
+    /// once its span has been spent. Nothing is held across the wait but the
+    /// admission itself: the store's lock is released before this is awaited, and
+    /// a span that has already elapsed returns straight away.
+    pub async fn give_back_after_the_span(self) {
+        ::tokio::time::sleep_until(self.taken_until).await;
     }
 }
 

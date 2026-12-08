@@ -284,15 +284,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cannot take another change.
         //
         // WHICH sentence says so depends on whether the status this call reads
-        // has been published to anybody. A reshard that was admitted and has
-        // not answered its own caller yet left a status no caller has been
-        // handed, so a second reshard arriving alongside it has not found the
-        // group in a state to wait for — it collided, and is told to try again
-        // (`crate::state::RESHARD_COLLISION_MESSAGE`). Once that status is
-        // published, every change to the group — a reshard among them — is
-        // refused on the status itself, with the one sentence this service words
-        // that gate in (`crate::state::replication_group_modify_state_refusal`),
-        // which states the state a modification requires.
+        // has been published to anybody. A reshard whose admission on this group
+        // is still being taken (`crate::state::RESHARD_ADMISSION_SPAN`) left a
+        // status no caller has been handed, so a second reshard arriving
+        // alongside it has not found the group in a state to wait for — it
+        // collided at the admission itself, and is told to try again
+        // (`crate::state::RESHARD_COLLISION_MESSAGE`). Once that admission is
+        // over its call has answered and the status is published, so every
+        // change to the group — a reshard among them — is refused on the status
+        // itself, with the one sentence this service words that gate in
+        // (`crate::state::replication_group_modify_state_refusal`), which states
+        // the state a modification requires.
         if group.status != crate::state::STATUS_AVAILABLE {
             let message = if group.reshard_admission_in_flight() {
                 crate::state::RESHARD_COLLISION_MESSAGE.to_string()
@@ -479,11 +481,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::STORE_UNAVAILABLE,
             ));
         };
-        // This call is now ADMITTED and has not answered yet, which is what a
-        // second reshard arriving alongside it is told it collided with: the
-        // `modifying` status the write above left has been handed to nobody until
-        // this call answers it. The admission is a GUARD, so a call whose future
-        // is dropped part-way gives it back rather than leaving the group
+        // This call is now ADMITTED, and the admission on the group is what a
+        // second reshard arriving alongside it collides with: the `modifying`
+        // status the write above left has been handed to nobody while this
+        // admission is being taken. The admission is a GUARD, so a call whose
+        // future is dropped part-way gives it back rather than leaving the group
         // answering the collision sentence for good.
         let admission = crate::state::ReshardAdmission::raise(&mut store, &group_id);
         (replication_group, admission)
@@ -498,11 +500,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the pass reconciles that inventory with the cache nodes this store holds now
         // (`crate::state::ec2_cache_node_interfaces`).
         crate::state::ec2_cache_node_interfaces::settle_cache_node_interfaces(&*self.engine);
-        // The admission ends where the answer begins: from here the group's
-        // `modifying` status is one a caller has been handed, so the next change
-        // to it is refused on that status rather than on a collision with this
-        // call.
-        drop(admission);
+        // The admission is the SERVICE's own work on the group, so it lasts the
+        // span that work takes (`crate::state::RESHARD_ADMISSION_SPAN`) rather
+        // than however long this process needed to write the change: this call
+        // answers when the admission is over, which is what a reshard dispatched
+        // beside it collides with and what a reshard sent after this answer is
+        // past. Giving it back is the same step as spending the span, so from
+        // here the group's `modifying` status is one a caller has been handed and
+        // the next change to it is refused on that status rather than on a
+        // collision with this call.
+        admission.give_back_after_the_span().await;
         let replication_group = state
             .lock()
             .modeled_replication_group(&group_id)

@@ -143,7 +143,7 @@ fn replication_completes_at(
     configuration: &ReplicationConfiguration,
     table: &Table,
 ) -> SystemTime {
-    let since = configuration.configured_at.max(table.modified_at);
+    let since = configuration.configured_at.max(table.last_changed_at());
     since
         .checked_add(REPLICATION_COMPLETION_DELAY)
         .unwrap_or(since)

@@ -2,11 +2,13 @@
 
 //! What a table reports about having been MODIFIED.
 //!
-//! The rule under test: `GetTable`'s `modifiedBy` is the account that last
-//! modified the table, and the member is `@required`, so every 200 carries it —
-//! a table that still stands as its create left it reports the account that
-//! created it, beside a `modifiedAt` that is still the instant of the create,
-//! and every operation that changes the table writes both from that point on.
+//! The rule under test: a table carries a modification stamp only once an
+//! operation has CHANGED it since its create, so `GetTable` answers
+//! `modifiedBy` — the account that last modified the table — and `modifiedAt`
+//! only from that point on, and omits both members on a table that still stands
+//! as its create left it. (Recorded behaviour: a read of a freshly created table
+//! carries neither key, which is what lets a client tell a never-modified table
+//! from a modified one.)
 //!
 //! The rows span what the rule generalises over: how the table was created (by a
 //! caller's `CreateTable`, and by the in-process create another emulated service
@@ -107,9 +109,8 @@ async fn created(
     }
 }
 
-/// Assert `read` reports a table nothing has modified: the account that created
-/// it as the one that last modified it, and a last-modified instant that is
-/// still the instant it was created.
+/// Assert `read` reports a table nothing has modified: NEITHER member of the
+/// modification pair is answered, because no modification has happened.
 fn assert_unmodified(read: &Reply, case: &str) {
     assert_eq!(
         read.status, 200,
@@ -117,24 +118,22 @@ fn assert_unmodified(read: &Reply, case: &str) {
         status = read.status,
         body = read.body
     );
+    for member in ["modifiedBy", "modifiedAt"] {
+        assert!(
+            read.body.get(member).is_none(),
+            "case {case:?}: a table nothing has modified answers no {member}, got {actual:?}",
+            actual = read.body.get(member)
+        );
+    }
+    // The create's own bookkeeping is untouched by the omission: who created the
+    // table, and when, are answered as ever.
     assert_eq!(
-        read.optional_text("modifiedBy").as_deref(),
+        read.optional_text("createdBy").as_deref(),
         Some(ACCOUNT),
-        "case {case:?}: a table nothing has modified reports the account that created it, got \
-         {actual:?}",
-        actual = read.optional_text("modifiedBy")
+        "case {case:?}: the creating account is answered, got {actual:?}",
+        actual = read.optional_text("createdBy")
     );
-    assert_eq!(
-        read.optional_text("modifiedBy"),
-        read.optional_text("createdBy"),
-        "case {case:?}: the modifying account must be the creating one, got {actual:?}",
-        actual = read.optional_text("modifiedBy")
-    );
-    assert_eq!(
-        timestamp_seconds(&read.body, "modifiedAt", case),
-        timestamp_seconds(&read.body, "createdAt", case),
-        "case {case:?}: a table nothing has modified was last modified when it was created"
-    );
+    timestamp_seconds(&read.body, "createdAt", case);
 }
 
 /// Assert `read` reports a table that HAS been modified: the modifying account,
@@ -160,7 +159,7 @@ fn assert_modified(read: &Reply, case: &str) {
 }
 
 #[tokio::test]
-async fn a_table_nothing_has_modified_reports_the_account_that_created_it() {
+async fn a_table_nothing_has_modified_reports_no_modification_stamp() {
     let emulator = Emulator::new();
 
     // (case, whether the create describes the table's metadata, whether the

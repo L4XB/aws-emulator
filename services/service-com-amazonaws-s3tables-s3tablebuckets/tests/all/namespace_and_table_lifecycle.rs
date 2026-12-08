@@ -182,9 +182,10 @@ async fn bucket_for(emulator: &Emulator, case: &CreateCase) -> String {
 
 /// Every string member `GetTable` must answer with, as `(member, value)`.
 ///
-/// `modifiedBy` is among them: it is `@required`, so it is answered on every
-/// read, and on a table nothing has changed since its create it is the creating
-/// account (`tests/all/get_table_required_members.rs` spans that rule).
+/// The modification pair (`modifiedBy`/`modifiedAt`) is NOT among them: a table
+/// nothing has changed since its create carries no modification stamp at all,
+/// so a read of one answers neither member (`tests/all/table_modification_record.rs`
+/// and `tests/all/table_modification_stamp.rs` span that rule).
 fn table_members(reply: &Reply) -> Vec<(&'static str, String)> {
     [
         "name",
@@ -193,7 +194,6 @@ fn table_members(reply: &Reply) -> Vec<(&'static str, String)> {
         "versionToken",
         "warehouseLocation",
         "createdBy",
-        "modifiedBy",
         "ownerAccountId",
         "format",
         "namespaceId",
@@ -407,7 +407,6 @@ async fn a_created_namespace_and_table_are_readable_field_for_field() {
                 format!("s3://{table_id}--table-s3"),
             ),
             ("createdBy", ACCOUNT.to_string()),
-            ("modifiedBy", ACCOUNT.to_string()),
             ("ownerAccountId", ACCOUNT.to_string()),
             ("format", OpenTableFormat::Iceberg.as_wire().to_string()),
             ("namespaceId", namespace_id.clone()),
@@ -426,26 +425,21 @@ async fn a_created_namespace_and_table_are_readable_field_for_field() {
             label = case.label
         );
         let created_at = timestamp_seconds(&read.body, "createdAt", case.label);
-        let modified_at = timestamp_seconds(&read.body, "modifiedAt", case.label);
         assert!(
             created_at >= before - 1.0 && created_at <= now_seconds() + 1.0,
             "case {label:?}: the table's createdAt {created_at} must lie in the window the \
              create ran in",
             label = case.label
         );
-        assert_eq!(
-            modified_at, created_at,
-            "case {label:?}: a table nothing has changed was last modified when it was created",
-            label = case.label
-        );
-        assert_eq!(
-            read.optional_text("modifiedBy"),
-            read.optional_text("createdBy"),
-            "case {label:?}: a table nothing has changed was last modified by the account that \
-             created it, got {actual:?}",
-            label = case.label,
-            actual = read.optional_text("modifiedBy")
-        );
+        for member in ["modifiedAt", "modifiedBy"] {
+            assert!(
+                read.body.get(member).is_none(),
+                "case {label:?}: a table nothing has changed since its create answers no \
+                 {member}, got {actual:?}",
+                label = case.label,
+                actual = read.body.get(member)
+            );
+        }
 
         // The metadata file exists only for a table whose create described its
         // metadata, and it sits under that table's own warehouse location.
@@ -636,12 +630,31 @@ async fn list_tables_reports_the_stored_order_filtered_and_paged() {
         let read = emulator
             .get_table(REGION, &bucket_arn, namespace, name)
             .await;
-        for member in ["tableARN", "type", "createdAt", "modifiedAt"] {
+        for member in ["tableARN", "type", "createdAt"] {
             assert_eq!(
                 summary.get(member),
                 read.body.get(member),
                 "case {namespace:?}/{name:?}: the summary's {member} must be the stored one"
             );
+        }
+        // A row's `modifiedAt` reports WHEN the record last changed and never
+        // who changed it, so it is answered on every row; the read answers the
+        // modification pair only once something HAS modified the table. The two
+        // views therefore carry the same instant from the first change on, and
+        // before one the row stands at the instant the table was created.
+        match read.body.get("modifiedAt") {
+            Some(modified) => assert_eq!(
+                summary.get("modifiedAt"),
+                Some(modified),
+                "case {namespace:?}/{name:?}: a modified table's row reports the change the \
+                 read reports"
+            ),
+            None => assert_eq!(
+                summary.get("modifiedAt"),
+                summary.get("createdAt"),
+                "case {namespace:?}/{name:?}: an unmodified table's row reports the instant it \
+                 was created, got {summary}"
+            ),
         }
         // A summary reports the table's own record; the ids of the namespace and the
         // table bucket it sits in are reported by the reads of those resources, which

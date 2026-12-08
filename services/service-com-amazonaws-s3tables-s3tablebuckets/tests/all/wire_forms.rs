@@ -258,14 +258,29 @@ async fn every_reported_instant_is_an_rfc3339_date_time_string() {
                 .await;
             assert_eq!(read_table.status, 200, "case {case:?}: GetTable: {read_table:?}");
             let row = summary_of(&rows, table, case);
-            for member in ["createdAt", "modifiedAt"] {
-                let described = date_time_text(&read_table.body, member, case);
-                assert_eq!(
-                    date_time_text(row, member, case),
-                    described,
+            let described_created = date_time_text(&read_table.body, "createdAt", case);
+            assert_eq!(
+                date_time_text(row, "createdAt", case),
+                described_created,
+                "case {case:?}: table {table:?}: the listing row and the describe report \
+                 createdAt differently"
+            );
+            // A row reports WHEN the record last changed on every row, while the
+            // describe answers the modification pair only once something has
+            // modified the table — so the two agree on the instant from the
+            // first change on, and before one the row stands at the create's.
+            let listed_modified = date_time_text(row, "modifiedAt", case);
+            match read_table.optional_text("modifiedAt") {
+                Some(described) => assert_eq!(
+                    listed_modified, described,
                     "case {case:?}: table {table:?}: the listing row and the describe report \
-                     {member} differently"
-                );
+                     modifiedAt differently"
+                ),
+                None => assert_eq!(
+                    listed_modified, described_created,
+                    "case {case:?}: table {table:?}: an unmodified table's row reports the \
+                     instant it was created"
+                ),
             }
         }
 

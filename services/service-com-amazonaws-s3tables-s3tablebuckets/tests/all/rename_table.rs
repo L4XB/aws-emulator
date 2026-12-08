@@ -13,8 +13,10 @@
 //! `/tables/{tableBucketARN}/{namespace}/{name}/rename`, 204, no output members, so the
 //! move is only observable through the reads).
 //!
-//! RULE 2 — a rename is a MUTATION of the table's coordinates only: it settles the
-//! instant the table was last modified at and LEAVES `versionToken` as it was. The token
+//! RULE 2 — a rename is a MUTATION of the table's coordinates only: it stamps the table's
+//! modification pair — the instant it was last modified at beside the account that
+//! modified it, neither of which a never-modified table reports at all — and LEAVES
+//! `versionToken` as it was. The token
 //! is the caller's precondition over the table's open-table metadata, and a move changes
 //! nothing inside that metadata, so the token a caller read before the move still
 //! describes the table afterwards and the next conditional call carrying it is honoured
@@ -63,7 +65,7 @@ use service_com_amazonaws_s3tables_s3tablebuckets::state::{
     TABLE_ALREADY_EXISTS_MESSAGE, TABLE_NOT_FOUND_MESSAGE, TABLE_VERSION_TOKEN_MISMATCH_MESSAGE,
 };
 
-use crate::harness::{expected_bucket_arn, served, timestamp_seconds, Emulator, Reply};
+use crate::harness::{expected_bucket_arn, served, timestamp_seconds, Emulator, Reply, ACCOUNT};
 use crate::table_maintenance_configuration::{reported_task, Reported};
 use crate::wire_forms::{
     assert_canonical_uuid, assert_table_version_token, summary_of, table_id_of,
@@ -232,7 +234,16 @@ async fn a_rename_moves_the_one_stored_table_to_its_new_coordinates() {
         let version_token = before.text("versionToken");
         let warehouse = before.text("warehouseLocation");
         let created_at = timestamp_seconds(&before.body, "createdAt", case);
-        let modified_at = timestamp_seconds(&before.body, "modifiedAt", case);
+        // Nothing has modified the table yet, so the read answers neither member of the
+        // modification pair — the rename below is the change that stamps one.
+        for member in ["modifiedAt", "modifiedBy"] {
+            assert!(
+                before.body.get(member).is_none(),
+                "case {case:?}: a table nothing has modified answers no {member}, got \
+                 {actual:?}",
+                actual = before.body.get(member)
+            );
+        }
 
         let target_namespace = step.new_namespace.unwrap_or(SOURCE_NAMESPACE);
         let target_name = step.new_name.unwrap_or(MOVED_TABLE);
@@ -323,9 +334,16 @@ async fn a_rename_moves_the_one_stored_table_to_its_new_coordinates() {
         );
         let moved_modified_at = timestamp_seconds(&after.body, "modifiedAt", case);
         assert!(
-            moved_modified_at >= modified_at,
-            "case {case:?}: expected modifiedAt at or after {modified_at}, got \
+            moved_modified_at >= created_at,
+            "case {case:?}: expected modifiedAt at or after the create's {created_at}, got \
              {moved_modified_at}"
+        );
+        assert_eq!(
+            after.optional_text("modifiedBy").as_deref(),
+            Some(ACCOUNT),
+            "case {case:?}: the account that renamed the table is the one reported as having \
+             modified it, got {actual:?}",
+            actual = after.optional_text("modifiedBy")
         );
 
         // RULE 1 + RULE 4: the listing holds the moved table under its new coordinates
@@ -582,7 +600,7 @@ async fn a_refused_rename_states_its_class_and_moves_nothing() {
         assert_eq!(before.status, 200, "case {case:?}: GetTable: {before:?}");
         let version_token = before.text("versionToken");
         let table_arn = before.text("tableARN");
-        let modified_at = timestamp_seconds(&before.body, "modifiedAt", case);
+        let modification = before.body.get("modifiedAt").cloned();
 
         let mut request = json!({});
         if let Some(namespace) = refusal.new_namespace {
@@ -650,10 +668,10 @@ async fn a_refused_rename_states_its_class_and_moves_nothing() {
             "case {case:?}: a refused rename changed the table's ARN"
         );
         assert_eq!(
-            timestamp_seconds(&after.body, "modifiedAt", case),
-            modified_at,
-            "case {case:?}: a refused rename changed the instant the table was last \
-             modified at"
+            after.body.get("modifiedAt").cloned(),
+            modification,
+            "case {case:?}: a refused rename changed what the table reports about having \
+             been modified"
         );
         let sibling = fixture.read(SOURCE_NAMESPACE, SIBLING_TABLE).await;
         assert_eq!(

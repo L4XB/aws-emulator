@@ -1,0 +1,144 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.s3tables#GetTableResponse": {
+      "type": "structure",
+      "members": {
+        "name": {
+          "target": "com.amazonaws.s3tables#TableName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "type": {
+          "target": "com.amazonaws.s3tables#TableType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "tableARN": {
+          "target": "com.amazonaws.s3tables#TableARN",
+          "traits": { "smithy.api#required": {} }
+        },
+        "namespace": {
+          "target": "com.amazonaws.s3tables#NamespaceList",
+          "traits": { "smithy.api#required": {} }
+        },
+        "namespaceId": {
+          "target": "com.amazonaws.s3tables#NamespaceId",
+          "traits": { "smithy.api#default": null }
+        },
+        "versionToken": {
+          "target": "com.amazonaws.s3tables#VersionToken",
+          "traits": { "smithy.api#required": {} }
+        },
+        "metadataLocation": { "target": "com.amazonaws.s3tables#MetadataLocation" },
+        "warehouseLocation": {
+          "target": "com.amazonaws.s3tables#WarehouseLocation",
+          "traits": { "smithy.api#required": {} }
+        },
+        "createdAt": {
+          "target": "smithy.api#Timestamp",
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#timestampFormat": "date-time"
+          }
+        },
+        "createdBy": {
+          "target": "com.amazonaws.s3tables#AccountId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "managedByService": { "target": "smithy.api#String" },
+        "modifiedAt": {
+          "target": "smithy.api#Timestamp",
+          "traits": { "smithy.api#timestampFormat": "date-time" }
+        },
+        "modifiedBy": { "target": "com.amazonaws.s3tables#AccountId" },
+        "ownerAccountId": {
+          "target": "com.amazonaws.s3tables#AccountId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "format": {
+          "target": "com.amazonaws.s3tables#OpenTableFormat",
+          "traits": { "smithy.api#required": {} }
+        },
+        "tableBucketId": { "target": "com.amazonaws.s3tables#TableBucketId" },
+        "managedTableInformation": {
+          "target": "com.amazonaws.s3tables#ManagedTableInformation"
+        }
+      }
+    },
+    "com.amazonaws.s3tables#TableName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 255 },
+        "smithy.api#pattern": "^[0-9a-z_]*$"
+      }
+    },
+    "com.amazonaws.s3tables#TableType": {
+      "type": "enum",
+      "members": {
+        "CUSTOMER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "customer" }
+        },
+        "AWS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "aws" }
+        }
+      }
+    },
+    "com.amazonaws.s3tables#TableARN": {
+      "type": "string",
+      "traits": {
+        "aws.api#arnReference": { "type": "AWS::S3Tables::Table" },
+        "smithy.api#length": { "min": 1, "max": 2048 },
+        "smithy.api#pattern": "^(arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:bucket/[a-z0-9_-]{3,63}/table/[a-zA-Z0-9-_]{1,255})$"
+      }
+    },
+    "com.amazonaws.s3tables#NamespaceList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.s3tables#NamespaceName" }
+    },
+    "com.amazonaws.s3tables#NamespaceName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 255 },
+        "smithy.api#pattern": "^[0-9a-z_]*$"
+      }
+    },
+    "com.amazonaws.s3tables#NamespaceId": { "type": "string" },
+    "com.amazonaws.s3tables#VersionToken": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 2048 }
+      }
+    },
+    "com.amazonaws.s3tables#MetadataLocation": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 2048 }
+      }
+    },
+    "com.amazonaws.s3tables#WarehouseLocation": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 2048 }
+      }
+    },
+    "com.amazonaws.s3tables#AccountId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 12, "max": 12 },
+        "smithy.api#pattern": "^[0-9].*$"
+      }
+    },
+    "com.amazonaws.s3tables#OpenTableFormat": {
+      "type": "enum",
+      "members": {
+        "ICEBERG": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ICEBERG" }
+        }
+      }
+    },
+    "com.amazonaws.s3tables#TableBucketId": { "type": "string" },
+    "com.amazonaws.s3tables#ManagedTableInformation": { "type": "structure" }
+  }
+}

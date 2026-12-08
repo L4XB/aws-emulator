@@ -688,10 +688,10 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             warehouse_location,
             created_at: now,
             created_by: account.clone(),
-            // Nothing has changed the table since the migration created it, so
-            // its last modification is that creation.
-            modified_at: now,
-            modified_by: account.clone(),
+            // Nothing has changed the table since the migration created it, and
+            // a create is not a modification, so the record carries no
+            // modification stamp yet.
+            modification: None,
             owner_account_id: account,
             encryption,
             storage_class,

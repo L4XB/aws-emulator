@@ -6,12 +6,13 @@
 //! Two rules, both about the same read:
 //!
 //! 1. every member `GetTableResponse` marks `@required` is on EVERY success, and
-//!    `modifiedBy` — "the ID of the account that last modified the table" — is
-//!    the account that created the table until a change to it records another,
-//!    the same way `modifiedAt` stands at the create's instant until one does. A
-//!    strongly typed client reads a required member unconditionally, so a
-//!    response that leaves one off is a missing-field failure against the
-//!    emulator where AWS always answers.
+//!    the modification pair — `modifiedBy`, "the ID of the account that last
+//!    modified the table", beside the `modifiedAt` that says when — is answered
+//!    only once something HAS modified the table: a table that still stands as
+//!    its create left it carries neither key (recorded behaviour), and both
+//!    appear together from the first change on. A strongly typed client reads a
+//!    required member unconditionally, so a response that leaves one off is a
+//!    missing-field failure against the emulator where AWS always answers.
 //! 2. the read is decided against the resource-based policy attached to the
 //!    table: an explicit `Deny` matching the action and the table refuses it
 //!    with 403 `AccessDeniedException` and IAM's explicit-deny sentence, and the
@@ -44,12 +45,14 @@ const TABLE_FORMAT: &str = "ICEBERG";
 /// HTTP 403).
 const ACCESS_DENIED: &str = "AccessDeniedException";
 
-/// Every member `GetTableResponse` marks `@required`, read off the model
-/// (`smithy_query(query="operation", operation="GetTable")` — the `output`
-/// members carrying `"required": true`). The optional members
+/// Every member a `GetTable` 200 answers whatever has happened to the table,
+/// read off the model (`smithy_query(query="operation", operation="GetTable")` —
+/// the `output` members carrying `"required": true`). The optional members
 /// (`namespaceId`, `metadataLocation`, `managedByService`, `tableBucketId`,
 /// `managedTableInformation`) are deliberately NOT here: a read answers those
-/// only where the record carries them.
+/// only where the record carries them. Nor is the modification pair
+/// (`modifiedAt`, `modifiedBy`), which a table answers only once something has
+/// modified it — the rule the rows below cross every case with.
 const REQUIRED_MEMBERS: &[&str] = &[
     "name",
     "type",
@@ -59,15 +62,16 @@ const REQUIRED_MEMBERS: &[&str] = &[
     "warehouseLocation",
     "createdAt",
     "createdBy",
-    "modifiedAt",
-    "modifiedBy",
     "ownerAccountId",
     "format",
 ];
 
 /// The members of `GetTableResponse` whose target is `AccountId`, which the
-/// model constrains to `@length(12, 12)` and `@pattern("^[0-9].*$")`.
-const ACCOUNT_MEMBERS: &[&str] = &["createdBy", "modifiedBy", "ownerAccountId"];
+/// model constrains to `@length(12, 12)` and `@pattern("^[0-9].*$")`, and which
+/// a read answers whatever has happened to the table. `modifiedBy` targets the
+/// same shape and is asserted the same way where it IS answered
+/// ([`assert_account_id`]).
+const ACCOUNT_MEMBERS: &[&str] = &["createdBy", "ownerAccountId"];
 
 /// The metadata a create carries when the case describes the table's metadata.
 fn iceberg_metadata() -> Value {
@@ -141,8 +145,18 @@ async fn created(
     }
 }
 
-/// Assert `read` is a 200 carrying every required member, and that each
-/// `AccountId` member satisfies the constraints the model puts on that shape.
+/// Assert `value` is an account id as the model constrains `AccountId`:
+/// `@length(12, 12)` and `@pattern("^[0-9].*$")`.
+fn assert_account_id(value: &str, member: &str, case: &str) {
+    assert!(
+        value.chars().count() == 12 && value.starts_with(|first: char| first.is_ascii_digit()),
+        "case {case:?}: {member} must be an account id, got {value:?}"
+    );
+}
+
+/// Assert `read` is a 200 carrying every member a read always answers, and that
+/// each `AccountId` member satisfies the constraints the model puts on that
+/// shape.
 fn assert_whole_record(read: &Reply, case: &str) {
     assert_eq!(
         read.status, 200,
@@ -162,11 +176,7 @@ fn assert_whole_record(read: &Reply, case: &str) {
         let value = read
             .optional_text(member)
             .unwrap_or_else(|| panic!("case {case:?}: {member} must be a string: {}", read.body));
-        assert!(
-            value.chars().count() == 12
-                && value.starts_with(|first: char| first.is_ascii_digit()),
-            "case {case:?}: {member} must be an account id, got {value:?}"
-        );
+        assert_account_id(&value, member, case);
     }
 }
 
@@ -206,33 +216,22 @@ async fn every_required_member_of_a_table_read_is_answered_under_both_addressing
         ] {
             let case = format!("{case}, addressed by {mode}");
             assert_whole_record(&read, &case);
-            // A table nothing has changed since its create was last modified BY
-            // that create: the creating account, at the creating instant.
-            assert_eq!(
-                read.optional_text("modifiedBy"),
-                read.optional_text("createdBy"),
-                "case {case:?}: an unchanged table reports the account that created it as the \
-                 one that last modified it, got {actual:?}",
-                actual = read.optional_text("modifiedBy")
-            );
-            assert_eq!(
-                read.optional_text("modifiedBy").as_deref(),
-                Some(ACCOUNT),
-                "case {case:?}: the account that created the table is this account, got \
-                 {actual:?}",
-                actual = read.optional_text("modifiedBy")
-            );
-            assert_eq!(
-                timestamp_seconds(&read.body, "modifiedAt", &case),
-                timestamp_seconds(&read.body, "createdAt", &case),
-                "case {case:?}: an unchanged table was last modified when it was created"
-            );
+            // A table nothing has changed since its create has not been
+            // modified at all, so neither member of the modification pair is
+            // answered.
+            for member in ["modifiedBy", "modifiedAt"] {
+                assert!(
+                    read.body.get(member).is_none(),
+                    "case {case:?}: an unchanged table answers no {member}, got {actual:?}",
+                    actual = read.body.get(member)
+                );
+            }
         }
     }
 }
 
 #[tokio::test]
-async fn a_changed_table_still_answers_every_required_member() {
+async fn a_changed_table_answers_the_modification_pair_beside_every_other_member() {
     let emulator = Emulator::new();
     let table = created(&emulator, "required-members-changed", "user_events", false, false).await;
 
@@ -264,12 +263,14 @@ async fn a_changed_table_still_answers_every_required_member() {
 
     let changed = emulator.get_table_by_arn(REGION, &table.table_arn).await;
     assert_whole_record(&changed, "after a metadata-location update");
+    let modified_by = changed
+        .optional_text("modifiedBy")
+        .unwrap_or_else(|| panic!("the modifying account is answered: {}", changed.body));
+    assert_account_id(&modified_by, "modifiedBy", "after a metadata-location update");
     assert_eq!(
-        changed.optional_text("modifiedBy").as_deref(),
-        Some(ACCOUNT),
+        modified_by, ACCOUNT,
         "case \"after a metadata-location update\": the modifying account is answered, got \
-         {actual:?}",
-        actual = changed.optional_text("modifiedBy")
+         {modified_by:?}"
     );
     assert!(
         timestamp_seconds(&changed.body, "modifiedAt", "after a metadata-location update")

@@ -491,18 +491,31 @@ async fn a_bucket_encryption_write_changes_the_configuration_a_read_reports_and_
                 "case {label:?}: table {table:?}: the read reports a different tableARN \
                  from the create"
             );
-            for (member, row_text) in [
-                ("createdAt", &after[table].created_at),
-                ("modifiedAt", &after[table].modified_at),
-            ] {
-                assert_eq!(
-                    described.text(member),
-                    *row_text,
-                    "case {label:?}: table {table:?}: the read reports {member} as \
-                     {actual:?}, not the {row_text:?} the listing row carries",
-                    actual = described.text(member)
+            assert_eq!(
+                described.text("createdAt"),
+                after[table].created_at,
+                "case {label:?}: table {table:?}: the read reports createdAt as {actual:?}, \
+                 not the {expected:?} the listing row carries",
+                actual = described.text("createdAt"),
+                expected = after[table].created_at
+            );
+            // A row reports WHEN the record last changed on every row, while the read
+            // answers its modification pair only once something has MODIFIED the table —
+            // nothing in this suite does, so the read answers neither member and the row
+            // stands at the instant the table was created.
+            for member in ["modifiedAt", "modifiedBy"] {
+                assert!(
+                    described.body.get(member).is_none(),
+                    "case {label:?}: table {table:?}: a table nothing has modified answers \
+                     no {member}, got {actual:?}",
+                    actual = described.body.get(member)
                 );
             }
+            assert_eq!(
+                after[table].modified_at, after[table].created_at,
+                "case {label:?}: table {table:?}: an unmodified table's row reports the \
+                 instant it was created"
+            );
         }
     }
 }

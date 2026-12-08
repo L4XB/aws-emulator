@@ -1162,14 +1162,14 @@ pub struct Table {
     pub warehouse_location: String,
     pub created_at: SystemTime,
     pub created_by: String,
-    pub modified_at: SystemTime,
-    /// The account that last MODIFIED the table. A table nothing has changed
-    /// since it was created was last modified BY ITS CREATION, so this is the
-    /// creating account until a change records another — the same way
-    /// [`Table::modified_at`] stands at the instant of the create until one
-    /// does. Every handler that changes a table writes it
-    /// ([`Table::record_modification`]).
-    pub modified_by: String,
+    /// What last MODIFIED the table, and `None` on a table nothing has changed
+    /// since its create: a create is not a modification, so the record carries
+    /// no modification stamp until an operation that changes the table writes
+    /// one ([`Table::record_modification`]), which is what lets a caller tell a
+    /// never-modified table from a modified one. The instant a view reports as
+    /// the record's last change, which falls back to the create for a table
+    /// that has none, is [`Table::last_changed_at`].
+    pub modification: Option<TableModification>,
     pub owner_account_id: String,
     pub encryption: Option<BucketEncryption>,
     pub storage_class: Option<StorageClass>,
@@ -1222,13 +1222,31 @@ pub struct Table {
     pub tags: BTreeMap<String, String>,
 }
 
+/// What last modified a table: when the change happened and which account made
+/// it, held together because neither fact exists without the other — a table
+/// nothing has changed since its create carries neither.
+#[derive(Debug, Clone)]
+pub struct TableModification {
+    pub at: SystemTime,
+    pub by: String,
+}
+
 impl Table {
     /// Record that `account` modified this table `at`: the one place a table's
     /// modification bookkeeping is written, so every handler that changes a
     /// table leaves the same two facts behind it.
     pub fn record_modification(&mut self, account: String, at: SystemTime) {
-        self.modified_at = at;
-        self.modified_by = account;
+        self.modification = Some(TableModification { at, by: account });
+    }
+
+    /// The instant this record last CHANGED: the modification's instant once
+    /// something has modified the table, and the create's until then — the one
+    /// instant a view that reports a last-changed time without saying who
+    /// changed it answers from.
+    pub fn last_changed_at(&self) -> SystemTime {
+        self.modification
+            .as_ref()
+            .map_or(self.created_at, |modification| modification.at)
     }
 }
 

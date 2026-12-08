@@ -235,7 +235,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             r#type: table.table_type.as_wire().to_string(),
                             table_arn: table.table_arn.clone(),
                             created_at: ::aws_smithy_types::DateTime::from(table.created_at),
-                            modified_at: ::aws_smithy_types::DateTime::from(table.modified_at),
+                            // A summary row reports WHEN the record last
+                            // changed and never WHO changed it — the member is
+                            // answered on every row, so a table nothing has
+                            // modified since its create reports the create's
+                            // instant ([`crate::state::Table::last_changed_at`]).
+                            modified_at: ::aws_smithy_types::DateTime::from(
+                                table.last_changed_at(),
+                            ),
                             // Reported only for a table a service manages, so a
                             // table a caller created carries no such member.
                             managed_by_service: table.managed_by_service.clone(),

@@ -237,14 +237,27 @@ async fn assert_rows(
                 "case {case_label:?}: expected {member} to be an RFC 3339 date-time string, got \
                  {actual:?}"
             );
-            let expected = described.text(member);
-            assert_eq!(
-                actual.and_then(Value::as_str),
-                Some(expected.as_str()),
-                "case {case_label:?}: the row reports {member} as {actual:?}, not the {expected:?} \
-                 the read of the same table reports"
-            );
         }
+        assert_eq!(
+            row.get("createdAt").and_then(Value::as_str),
+            Some(described.text("createdAt").as_str()),
+            "case {case_label:?}: the row reports createdAt as {actual:?}, not the one the read \
+             of the same table reports",
+            actual = row.get("createdAt")
+        );
+        // A row reports WHEN the record last changed on every row; the read answers its
+        // modification pair only once something has MODIFIED the table, so the instant a
+        // row carries for a record nothing has changed since its create is the create's.
+        let expected_modified = described
+            .optional_text("modifiedAt")
+            .unwrap_or_else(|| described.text("createdAt"));
+        assert_eq!(
+            row.get("modifiedAt").and_then(Value::as_str),
+            Some(expected_modified.as_str()),
+            "case {case_label:?}: the row reports modifiedAt as {actual:?}, not the \
+             {expected_modified:?} the record last changed at",
+            actual = row.get("modifiedAt")
+        );
         let created_at = timestamp_seconds(row, "createdAt", &case_label);
         let modified_at = timestamp_seconds(row, "modifiedAt", &case_label);
         assert!(

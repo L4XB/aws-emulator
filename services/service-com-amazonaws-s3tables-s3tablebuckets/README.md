@@ -14,7 +14,9 @@ cargo test  -p service-com-amazonaws-s3tables-s3tablebuckets
 service-com-amazonaws-s3tables-s3tablebuckets/
 ├── build.rs              # calls emulator_core_build_support::generate(...)
 ├── smithy-model/
-│   └── com-amazonaws-s3tables-s3tablebuckets.json      # the Smithy model — drives routing + wire shapes
+│   ├── com-amazonaws-s3tables-s3tablebuckets.json      # the Smithy model — drives routing + wire shapes
+│   ├── local-additions.json  # overlay model for the one response shape AWS answers narrower than the snapshot declares
+│   └── LOCAL-ADDITIONS.md    # what the overlay restates, and why
 ├── OPERATIONS.md         # every operation's contract, re-rendered from the model
 ├── tests/
 │   └── state_roundtrip.rs  # compiled example of the state API

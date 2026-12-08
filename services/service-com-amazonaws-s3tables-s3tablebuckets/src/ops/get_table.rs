@@ -67,10 +67,9 @@
 //! * `managedTableInformation` (ManagedTableInformation) — If this table is managed by S3
 //!   Tables, contains additional information such as replication details.
 //! * `metadataLocation` (MetadataLocation, len 1..2048) — The metadata location of the table.
-//! * `modifiedAt` (Timestamp) **required** — The date and time the table was last modified
-//!   on.
-//! * `modifiedBy` (AccountId, len 12..12, pattern ^[0-9].*$) **required** — The ID of the
-//!   account that last modified the table.
+//! * `modifiedAt` (Timestamp) — The date and time the table was last modified on.
+//! * `modifiedBy` (AccountId, len 12..12, pattern ^[0-9].*$) — The ID of the account that
+//!   last modified the table.
 //! * `name` (TableName, len 1..255, pattern ^[0-9a-z_]*$) **required** — The name of the
 //!   table.
 //! * `namespace` (NamespaceList) **required** — The namespace associated with the table.
@@ -250,11 +249,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // replica, so the member that reports a managed table's replication carries
             // nothing.
             managed_by_service: table.managed_by_service.clone(),
-            modified_at: ::aws_smithy_types::DateTime::from(table.modified_at),
-            // The account that last modified the table, as the record carries
-            // it: the creating account on a table nothing has changed since its
-            // create, and the account of the last change from then on.
-            modified_by: table.modified_by.clone(),
+            // WHEN the table was last modified and by WHICH account, as the
+            // record carries them: a create is no modification, so a table
+            // nothing has changed since its create answers NEITHER member, and
+            // both are answered together from the change that wrote them.
+            modified_at: table
+                .modification
+                .as_ref()
+                .map(|modification| ::aws_smithy_types::DateTime::from(modification.at)),
+            modified_by: table
+                .modification
+                .as_ref()
+                .map(|modification| modification.by.clone()),
             owner_account_id: table.owner_account_id.clone(),
             format: table.format.as_wire().to_string(),
             table_bucket_id: Some(table.table_bucket_id.clone()),

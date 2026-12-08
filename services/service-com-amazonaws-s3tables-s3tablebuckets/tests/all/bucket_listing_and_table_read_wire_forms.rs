@@ -11,7 +11,10 @@
 //! (`smithy_query(query="shape", shape="TableBucketSummary,GetTableResponse")` reports
 //! `"timestampFormat": "date-time"` on all three), and the value is the stored record's
 //! instant, so the text a row carries is the text the read of the same record carries —
-//! whichever view produced the row, and whichever form addressed the read.
+//! whichever view produced the row, and whichever form addressed the read. A table read
+//! answers its modification pair (`modifiedAt` beside the `modifiedBy` that says who) only
+//! once something has MODIFIED the table, so a read of one nothing has changed since its
+//! create carries neither member.
 //!
 //! RULE 2 — every IDENTIFIER this service MINTS is a canonical hyphenated UUID (8-4-4-4-12,
 //! lowercase): a `tableBucketId`, a `namespaceId` and the id segment after `/table/` in a
@@ -385,28 +388,37 @@ async fn both_addressing_forms_of_a_table_read_report_the_same_wire_forms() {
         let by_arn = emulator.get_table_by_arn(fixture.region, &table_arn).await;
         assert_eq!(by_arn.status, 200, "case {case:?}: GetTable by the ARN: {by_arn:?}");
 
-        let mut instants: Vec<(String, String)> = Vec::new();
+        let mut instants: Vec<(String, Option<String>)> = Vec::new();
         for (form, read) in [("the triple", &by_triple), ("the table ARN", &by_arn)] {
             let case = format!("{case} / addressed by {form}");
 
-            // RULE 1: both instants are JSON strings in the modelled date-time format, and
-            // the record was last modified no earlier than it was created.
-            for member in ["createdAt", "modifiedAt"] {
-                let actual = read.body.get(member);
-                assert!(
-                    actual.is_some_and(Value::is_string),
-                    "case {case:?}: expected {member} to be an RFC 3339 date-time string, got \
-                     {actual:?}"
-                );
-            }
-            let created_at = timestamp_seconds(&read.body, "createdAt", &case);
-            let modified_at = timestamp_seconds(&read.body, "modifiedAt", &case);
+            // RULE 1: the create's instant is a JSON string in the modelled date-time
+            // format. The modification pair is answered only once something has MODIFIED
+            // the table, and both members travel together; where it is answered, the
+            // record was last modified no earlier than it was created.
+            let actual = read.body.get("createdAt");
             assert!(
-                modified_at >= created_at,
-                "case {case:?}: the table was last modified at {modified_at}, before it was \
-                 created at {created_at}"
+                actual.is_some_and(Value::is_string),
+                "case {case:?}: expected createdAt to be an RFC 3339 date-time string, got \
+                 {actual:?}"
             );
-            instants.push((read.text("createdAt"), read.text("modifiedAt")));
+            let created_at = timestamp_seconds(&read.body, "createdAt", &case);
+            match (read.body.get("modifiedAt"), read.body.get("modifiedBy")) {
+                (None, None) => {}
+                (Some(_), Some(_)) => {
+                    let modified_at = timestamp_seconds(&read.body, "modifiedAt", &case);
+                    assert!(
+                        modified_at >= created_at,
+                        "case {case:?}: the table was last modified at {modified_at}, before it \
+                         was created at {created_at}"
+                    );
+                }
+                (at, by) => panic!(
+                    "case {case:?}: the modification pair is answered together or not at all, \
+                     got modifiedAt {at:?} beside modifiedBy {by:?}"
+                ),
+            }
+            instants.push((read.text("createdAt"), read.optional_text("modifiedAt")));
 
             // RULE 2: the three minted ids the read reports are canonical UUIDs, and the
             // two container ids are the ones the reads of those containers report.

@@ -88,22 +88,22 @@ pub fn kms_key_refusal(kms_key_arn: &str) -> String {
 pub fn asymmetric_kms_key_refusal(kms_key_arn: &str) -> String {
     format!(
         "The KMS key {kms_key_arn} you provided is an asymmetric key. EventBridge Scheduler \
-         requires symmetric keys to encrypt and decrypt data."
+         requires symmetric keys to encrypt and decrypt your data at rest."
     )
 }
 
 /// How EventBridge Scheduler words a refusal of a write whose customer managed key KMS reports
 /// in a key state that admits no cryptographic use.
 ///
-/// Two variable parts, in the one sentence of this class: the key the request named,
-/// interpolated as the request stated it, and the state KMS reported it in, stated as that
-/// state's own words (`service_common::kms_key::key_state_prose`) — so a disabled key and one
-/// whose deletion is scheduled are reported in the same sentence without a case for either.
+/// Two variable parts, in the ONE sentence of this class — nothing follows it: the key the
+/// request named, interpolated as the request stated it, and the state KMS reported it in,
+/// stated as that state's own words (`service_common::kms_key::key_state_prose`) — so a
+/// disabled key and one whose deletion is scheduled are reported in the same sentence without a
+/// case for either.
 #[must_use]
 pub fn unusable_kms_key_refusal(kms_key_arn: &str, key_state: &str) -> String {
     format!(
-        "The KMS key {kms_key_arn} you provided is {}. EventBridge Scheduler requires enabled \
-         keys to encrypt and decrypt data.",
+        "The KMS key {kms_key_arn} that you provided is {}.",
         ::service_common::kms_key::key_state_prose(key_state)
     )
 }

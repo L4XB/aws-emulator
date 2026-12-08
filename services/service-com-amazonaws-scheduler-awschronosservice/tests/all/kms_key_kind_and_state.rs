@@ -269,7 +269,7 @@ fn the_asymmetric_refusal_states_aws_wording_around_the_key_the_request_named() 
     for key_arn in rows {
         let expected = format!(
             "The KMS key {key_arn} you provided is an asymmetric key. EventBridge Scheduler \
-             requires symmetric keys to encrypt and decrypt data."
+             requires symmetric keys to encrypt and decrypt your data at rest."
         );
         let sentence = asymmetric_kms_key_refusal(&key_arn);
         assert_eq!(
@@ -279,11 +279,11 @@ fn the_asymmetric_refusal_states_aws_wording_around_the_key_the_request_named() 
     }
 }
 
-/// The sentence a key-state refusal states, pinned as AWS words it: fixed text around the key
-/// the request named and the state KMS reported it in, that state stated as its own words. The
-/// rows are the `KeyState` values a key a client holds can be reported in, so no one state has
-/// a sentence of its own (source: `smithy_query(query="shape",shape="KeyState")` of the key
-/// service's model).
+/// The sentence a key-state refusal states, pinned as AWS words it: ONE sentence, fixed text
+/// around the key the request named and the state KMS reported it in, that state stated as its
+/// own words. The rows are the `KeyState` values a key a client holds can be reported in, so no
+/// one state has a sentence of its own (source: `smithy_query(query="shape",shape="KeyState")`
+/// of the key service's model).
 #[test]
 fn the_key_state_refusal_states_aws_wording_around_the_state_kms_reported() {
     let key_arn = format!(
@@ -302,8 +302,7 @@ fn the_key_state_refusal_states_aws_wording_around_the_state_kms_reported() {
     ];
     for (state, prose) in rows {
         let expected = format!(
-            "The KMS key {key_arn} you provided is {prose}. EventBridge Scheduler requires \
-             enabled keys to encrypt and decrypt data."
+            "The KMS key {key_arn} that you provided is {prose}."
         );
         let sentence = unusable_kms_key_refusal(&key_arn, state);
         assert_eq!(

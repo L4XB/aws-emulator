@@ -323,7 +323,7 @@ async fn a_profile_reports_its_field_patterns_in_the_order_submitted() {
 /// its mappings are reported with the values the request submitted for them by the create that
 /// submitted them, a section the request left out is reported as the mapping the service
 /// supplies for it, and every read of the record reports the record's own query argument
-/// forwarding flag — set wherever the stored section maps a query argument to a profile
+/// forwarding flag — the one the stated section submitted
 /// (`field_level_encryption_stored_query_arg_forwarding.rs` tables that rule).
 #[tokio::test]
 async fn a_configuration_reports_the_values_submitted() {

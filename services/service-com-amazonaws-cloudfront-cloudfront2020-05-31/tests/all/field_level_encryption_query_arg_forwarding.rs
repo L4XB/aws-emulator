@@ -239,7 +239,7 @@ async fn created(router: &MultiServiceRouter, row: &Row) -> (String, String, Ans
 }
 
 /// The create answers with the forwarding flag its request submitted, and every reader of the
-/// stored configuration reports the flag that record is held with.
+/// stored configuration reports that same flag — the one the record is held with.
 #[tokio::test]
 async fn a_configuration_is_stored_with_the_forwarding_flag_its_request_submitted() {
     let router = emulator();

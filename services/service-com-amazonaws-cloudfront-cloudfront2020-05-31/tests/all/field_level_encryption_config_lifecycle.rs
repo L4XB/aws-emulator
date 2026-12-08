@@ -27,7 +27,7 @@
 //! * `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is a `@required` member of a
 //!   STATED section with no `@default`, so it is wholly caller-supplied: the call that submits
 //!   a configuration answers with the boolean it submitted and the RECORD carries that same
-//!   boolean ([`stored_query_arg_forwarding`]);
+//!   boolean ([`Config::effective_query_arg`]);
 //! * a mapping list is bounded, and a configuration past the bound is refused
 //!   (`TooManyFieldLevelEncryptionQueryArgProfiles` /
 //!   `TooManyFieldLevelEncryptionContentTypeProfiles`, 400);
@@ -355,7 +355,7 @@ impl Config {
     /// for a READ of the stored configuration — reports the configuration the stored record
     /// runs under: every member this request carried, for a member it left out the value
     /// CloudFront supplies for it, and the query argument-profile forwarding flag the request
-    /// stated ([`stored_query_arg_forwarding`]).
+    /// stated ([`Config::effective_query_arg`]).
     pub(crate) fn assert_matches(&self, config: &Node, context: &str, raw: &str) {
         self.assert_members(config, context, raw, self.effective_query_arg());
     }
@@ -455,18 +455,14 @@ impl Config {
     }
 
     /// The `QueryArgProfileConfig` the stored RECORD carries: the section this request
-    /// submits, forwarding flag included ([`stored_query_arg_forwarding`]) — or, for a request
-    /// that states no section at all, the mapping that maps nothing and so forwards every
-    /// request whose named profile it cannot resolve.
+    /// submits, forwarding flag included, since that member is wholly caller-supplied — or, for
+    /// a request that states no section at all, the mapping that maps nothing and so forwards
+    /// every request whose named profile it cannot resolve.
+    ///
+    /// The same section the SUBMITTING call answers with ([`Self::submitted_query_arg`]): the
+    /// record and the mutation's own answer cannot disagree.
     pub(crate) fn effective_query_arg(&self) -> Section<QueryArgMapping> {
-        match &self.query_arg {
-            Some(section) => {
-                let mut stored = section.clone();
-                stored.forward_when_unknown = stored_query_arg_forwarding(section);
-                stored
-            }
-            None => Section::new(true, Some(Vec::new())),
-        }
+        self.submitted_query_arg()
     }
 
     /// The `QueryArgProfileConfig` the call that SUBMITTED this configuration answers with: the
@@ -487,15 +483,6 @@ impl Config {
             .clone()
             .unwrap_or_else(supplied_content_type)
     }
-}
-
-/// What `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` the stored RECORD carries
-/// for a request that submitted `section`: the flag that section stated, whatever its
-/// `QueryArgProfiles` map ([`Config::effective_query_arg`] states the rule).
-///
-/// Spelled out here rather than taken from the crate, so a changed rule fails these suites.
-pub(crate) fn stored_query_arg_forwarding(section: &Section<QueryArgMapping>) -> bool {
-    section.forward_when_unknown
 }
 
 /// The content type-profile mapping a configuration that states none is stored with: the one

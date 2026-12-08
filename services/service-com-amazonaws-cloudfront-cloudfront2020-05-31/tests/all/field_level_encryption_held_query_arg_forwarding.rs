@@ -165,15 +165,6 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// What `ForwardWhenQueryArgProfileIsUnknown` the record is HELD with for a section declaring
-/// `declared` over `row`'s wrapper: the declared boolean, whatever that wrapper maps.
-///
-/// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
-fn held(row: &Row, declared: bool) -> bool {
-    let _ = row;
-    declared
-}
-
 /// `ForwardWhenContentTypeIsUnknown` every projection reports for `row`: the one a stated
 /// section submitted, or the documented default of that member — "If false (the default), an
 /// error is returned if the content type is unknown"
@@ -342,8 +333,9 @@ async fn created(
 }
 
 /// Assert that every READER of the configuration `id` reports the posture the record is held
-/// with, at the version token `etag`: the resource read, the configuration-document read and the
-/// summary the listing carries.
+/// with — the one the request `declared`, whatever its section maps — at the version token
+/// `etag`: the resource read, the configuration-document read and the summary the listing
+/// carries.
 async fn assert_every_reader(
     router: &MultiServiceRouter,
     id: &str,
@@ -351,7 +343,7 @@ async fn assert_every_reader(
     declared: bool,
     etag: &str,
 ) {
-    let expected = held(row, declared);
+    let expected = declared;
 
     let read = get_config(router, id).await;
     assert_eq!(
@@ -461,9 +453,9 @@ async fn an_update_answers_its_own_posture_and_the_round_trip_converges() {
         );
         assert_every_reader(&router, &id, row, row.declared, &version).await;
 
-        // The document the READER reported, submitted straight back: the posture it carries is
-        // the held one, so the record keeps it and the readers report it unchanged.
-        let reported = held(row, row.declared);
+        // The document the READER reported, submitted straight back: it carries the posture the
+        // record holds, so the record keeps it and the readers report it unchanged.
+        let reported = row.declared;
         let back = config(row, &reference, &profile, reported);
         let again = update_config(&router, &id, &back.xml(), Some(&version)).await;
         assert_eq!(

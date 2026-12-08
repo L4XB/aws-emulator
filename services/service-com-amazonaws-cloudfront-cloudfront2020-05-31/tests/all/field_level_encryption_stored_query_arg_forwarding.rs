@@ -18,7 +18,7 @@
 //! trip of the configuration is a fixed point.
 //!
 //! The sibling flag `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is stored
-//! exactly as submitted under every row, which is what scopes the reading rule to the query
+//! exactly as submitted under every row, which is what scopes the rule to the query
 //! argument-profile section's own flag.
 //!
 //! The rows differ along what the rule generalises over: how many query arguments the stated
@@ -54,11 +54,12 @@ const SETTINGS: [bool; 2] = [true, false];
 const QUERY_ARGS: [&str; 3] = ["fle-profile", "alt-profile", "profile&arg"];
 
 /// What `ForwardWhenQueryArgProfileIsUnknown` the stored RECORD carries for a section that
-/// submitted `flag` over `mapped` mappings: the flag that section submitted, whatever it maps.
+/// submitted `flag` over `_mapped` mappings: the submitted setting, whatever the section maps —
+/// the member is `@required` with no `@default` and no service-supplied value, so the mapping
+/// count does not enter into it.
 ///
 /// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
-fn stored_flag(flag: bool, mapped: usize) -> bool {
-    let _ = mapped;
+fn stored_flag(flag: bool, _mapped: usize) -> bool {
     flag
 }
 

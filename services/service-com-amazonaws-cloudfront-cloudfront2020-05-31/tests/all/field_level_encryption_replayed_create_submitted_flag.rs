@@ -238,7 +238,7 @@ async fn a_repeat_that_flips_the_flag_is_a_different_configuration() {
             answer.raw
         );
 
-        // Neither answer stored anything: the record still carries what the first create left
+        // The refusal stored nothing: the record still carries what the first create left
         // behind, at the version it was stored under.
         let read = get_config_document(&router, &id).await;
         assert_eq!(

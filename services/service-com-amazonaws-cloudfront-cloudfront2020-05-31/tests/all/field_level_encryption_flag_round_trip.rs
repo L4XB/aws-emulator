@@ -86,11 +86,11 @@ const CASES: &[Mappings] = &[
 const SETTINGS: [bool; 2] = [true, false];
 
 /// What `ForwardWhenQueryArgProfileIsUnknown` every READER reports for a section that submitted
-/// `submitted` over `mappings`: the submitted boolean, whatever the section maps.
+/// `submitted` over `_mappings`: the submitted boolean, whatever the section maps — the member is
+/// `@required` with no `@default` and no service-supplied value.
 ///
 /// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
-fn stored_query_arg_flag(submitted: bool, mappings: &Mappings) -> bool {
-    let _ = mappings;
+fn stored_query_arg_flag(submitted: bool, _mappings: &Mappings) -> bool {
     submitted
 }
 

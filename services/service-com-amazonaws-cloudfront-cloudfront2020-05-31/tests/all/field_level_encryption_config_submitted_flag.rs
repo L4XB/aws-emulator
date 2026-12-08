@@ -8,7 +8,8 @@
 //! client takes.
 //!
 //! RULE: a configuration member the request STATES is projected verbatim by the call that
-//! submitted it; only a member the request leaves out carries a value the service supplies.
+//! submitted it AND by every later reader of the record; only a member the request leaves out
+//! carries a value the service supplies.
 //! `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is a
 //! REQUIRED boolean the model gives no default and no server-side override
 //! (`smithy_query(query="shape",shape="FieldLevelEncryptionConfig,QueryArgProfileConfig,ContentTypeProfileConfig")`),
@@ -33,8 +34,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{emulator, Answer, Node};
 use crate::field_level_encryption_config_lifecycle::{
-    create_config, get_config, get_config_document, stored_query_arg_forwarding, Config,
-    ContentTypeMapping, QueryArgMapping, Section,
+    create_config, get_config, get_config_document, Config, ContentTypeMapping, QueryArgMapping,
+    Section,
 };
 use crate::field_level_encryption_config_update::update_config;
 use crate::field_level_encryption_profile_lifecycle::store_profile;
@@ -290,7 +291,6 @@ async fn a_create_echoes_the_submitted_forwarding_flags_and_both_reads_agree() {
             .as_ref()
             .expect("every row of this table states a query argument section");
         let submitted = section.forward_when_unknown;
-        let stored = stored_query_arg_forwarding(section);
         let (id, etag, create) = created(&router, &row).await;
         assert_submitted_flags(&create, &row, submitted, "CreateFieldLevelEncryptionConfig");
         assert_comment(&create, &row, "CreateFieldLevelEncryptionConfig");
@@ -301,7 +301,7 @@ async fn a_create_echoes_the_submitted_forwarding_flags_and_both_reads_agree() {
             "case {:?}: expected HTTP 200 from GetFieldLevelEncryption, got {} with {}",
             row.case, read.status, read.raw
         );
-        assert_submitted_flags(&read, &row, stored, "GetFieldLevelEncryption");
+        assert_submitted_flags(&read, &row, submitted, "GetFieldLevelEncryption");
         assert_comment(&read, &row, "GetFieldLevelEncryption");
         assert_eq!(
             read.header("etag"),
@@ -320,7 +320,7 @@ async fn a_create_echoes_the_submitted_forwarding_flags_and_both_reads_agree() {
         assert_submitted_flags(
             &document,
             &row,
-            stored,
+            submitted,
             "GetFieldLevelEncryptionConfig",
         );
         assert_comment(&document, &row, "GetFieldLevelEncryptionConfig");
@@ -356,11 +356,7 @@ async fn an_update_that_submits_the_other_setting_stores_that_setting() {
             }),
             ..row.clone()
         };
-        let stored = toggled
-            .query_arg
-            .as_ref()
-            .map(stored_query_arg_forwarding)
-            .expect("the toggled configuration states a query argument section");
+        let stored = !submitted;
         let updated = update_config(&router, &id, &toggled.xml(), Some(&etag)).await;
         assert_eq!(
             updated.status, 200,

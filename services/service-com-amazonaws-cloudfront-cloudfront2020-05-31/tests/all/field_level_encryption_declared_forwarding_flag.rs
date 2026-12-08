@@ -56,11 +56,11 @@ const SETTINGS: [bool; 2] = [true, false];
 
 /// What `ForwardWhenQueryArgProfileIsUnknown` every READER of the stored record reports for a
 /// section that declared `declared` over `mapped` mappings: the declared boolean, whatever the
-/// section maps.
+/// section maps — the member is `@required` with no `@default` and no service-supplied value, so
+/// nothing but the request decides it.
 ///
 /// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
-fn stored_flag(declared: bool, mapped: usize) -> bool {
-    let _ = mapped;
+fn stored_flag(declared: bool, _mapped: usize) -> bool {
     declared
 }
 

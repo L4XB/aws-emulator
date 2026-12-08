@@ -273,7 +273,8 @@ impl Row {
 
         // `QueryArgProfileConfig` is the mapping every stored configuration carries, so a
         // configuration created without one is summarised with the mapping that maps
-        // nothing; one that states a section is summarised with it as the record HOLDS it.
+        // nothing; one that states a section is summarised with it as the record HOLDS it —
+        // which is as the request stated it.
         let query_arg = self.effective_query_arg();
         self.assert_section(
             summary,

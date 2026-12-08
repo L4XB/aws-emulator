@@ -12,7 +12,7 @@
 //! section carries is the boolean the create's own answer and the update's answer report, and
 //! the boolean the RECORD those calls leave behind carries: `GetFieldLevelEncryption`,
 //! `GetFieldLevelEncryptionConfig` and every `FieldLevelEncryptionSummary` the listing carries
-//! report that same boolean, whatever the section's mappings map ([`reported_posture`]). The
+//! report that same boolean, whatever the section's mappings map. The
 //! posture is a property of
 //! the query argument section ALONE: nothing else about the submitted
 //! configuration moves it, so a configuration that states no `ContentTypeProfileConfig` — which
@@ -141,15 +141,6 @@ fn content_type_forwarding(row: &Row) -> bool {
         ContentType::LeftOut => SUPPLIED_CONTENT_TYPE_FORWARDING,
         ContentType::Stated { forwarding, .. } => forwarding,
     }
-}
-
-/// What `ForwardWhenQueryArgProfileIsUnknown` every READER of the stored record reports for a
-/// row that declared `declared`: the declared boolean, whatever the section maps.
-///
-/// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
-fn reported_posture(row: &Row, declared: bool) -> bool {
-    let _ = row;
-    declared
 }
 
 /// The configuration `row` submits, declaring `declared` for the query argument section so one
@@ -305,8 +296,8 @@ async fn created(router: &MultiServiceRouter, row: &Row, document: &Config) -> (
 }
 
 /// Assert that every READER of the stored configuration `id` reports the posture the record is
-/// held with for a row that declared `declared`: the resource read, the configuration-document
-/// read and the summary the listing carries.
+/// held with for a row that declared `declared` — that declared boolean, whatever the section
+/// maps: the resource read, the configuration-document read and the summary the listing carries.
 async fn assert_every_reader(
     router: &MultiServiceRouter,
     id: &str,
@@ -314,7 +305,7 @@ async fn assert_every_reader(
     declared: bool,
     etag: &str,
 ) {
-    let reported = reported_posture(row, declared);
+    let reported = declared;
     let read = get_config(router, id).await;
     assert_eq!(
         read.status, 200,

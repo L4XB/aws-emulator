@@ -246,6 +246,7 @@ async fn active_workspace(emulator: &Emulator) -> String {
             "accountAccessType": "CURRENT_ACCOUNT",
             "permissionType": "CUSTOMER_MANAGED",
             "authenticationProviders": ["AWS_SSO"],
+            "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
             "grafanaVersion": FIXTURE_GRAFANA_VERSION,
         })),
     )
@@ -353,6 +354,7 @@ async fn in_flight_fixture(emulator: &Emulator, started_by: StartedBy, case: &st
                     "accountAccessType": "CURRENT_ACCOUNT",
                     "permissionType": "CUSTOMER_MANAGED",
                     "authenticationProviders": ["AWS_SSO"],
+                    "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
                     "grafanaVersion": FIXTURE_GRAFANA_VERSION,
                 })),
             )

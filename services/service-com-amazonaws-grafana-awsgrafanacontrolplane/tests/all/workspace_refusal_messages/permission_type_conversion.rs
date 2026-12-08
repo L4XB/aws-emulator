@@ -38,7 +38,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::{
-    active_workspace, at, customer_managed_create, customer_managed_without_role_create, describe,
+    active_workspace, at, customer_managed_create, describe,
     emulator, service_managed_create, service_managed_with_role_create, update, workspace_of,
     Answer, ACTIVE, CLOCK_DEADLINE, CREATED_ROLE, CUSTOMER_MANAGED, FIELD_VALIDATION_FAILED,
     ORGANIZATION_ROLE, POLL_INTERVAL, SERVICE_MANAGED, UPDATED_ROLE,
@@ -139,11 +139,6 @@ fn updates_asking_for_the_ruled_out_move() -> Vec<(&'static str, Value, Value)> 
         (
             "the move alone, on a workspace holding the role a customer-managed one needs",
             customer_managed_create(),
-            json!({"permissionType": SERVICE_MANAGED}),
-        ),
-        (
-            "the move on a customer-managed workspace holding no role",
-            customer_managed_without_role_create(),
             json!({"permissionType": SERVICE_MANAGED}),
         ),
         (

@@ -185,6 +185,7 @@ async fn new_workspace(emulator: &Emulator) -> String {
             "accountAccessType": "CURRENT_ACCOUNT",
             "permissionType": "CUSTOMER_MANAGED",
             "authenticationProviders": ["AWS_SSO"],
+            "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
         })),
     )
     .await;

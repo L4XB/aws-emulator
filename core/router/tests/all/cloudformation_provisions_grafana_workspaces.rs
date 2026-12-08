@@ -321,6 +321,7 @@ const ROWS: &[Row] = &[
                "Properties":{"AccountAccessType":"CURRENT_ACCOUNT",
                  "AuthenticationProviders":["AWS_SSO"],
                  "PermissionType":"CUSTOMER_MANAGED",
+                 "RoleArn":"arn:aws:iam::000000000000:role/grafana-workspace",
                  "GrafanaVersion":"9.4",
                  "DataSources":["CLOUDWATCH","PROMETHEUS"],
                  "NotificationDestinations":["SNS"],
@@ -338,6 +339,7 @@ const ROWS: &[Row] = &[
             reported: &[
                 ("/accountAccessType", "CURRENT_ACCOUNT"),
                 ("/permissionType", "CUSTOMER_MANAGED"),
+                ("/workspaceRoleArn", ROLE_ARN),
                 ("/authentication/providers/0", "AWS_SSO"),
                 ("/grafanaVersion", "9.4"),
                 ("/dataSources/0", "CLOUDWATCH"),
@@ -365,7 +367,8 @@ const ROWS: &[Row] = &[
                "Secondary":{"Type":"AWS::Grafana::Workspace",
                  "Properties":{"AccountAccessType":"CURRENT_ACCOUNT",
                    "AuthenticationProviders":["SAML","AWS_SSO"],
-                   "PermissionType":"CUSTOMER_MANAGED"}}},
+                   "PermissionType":"CUSTOMER_MANAGED",
+                   "RoleArn":"arn:aws:iam::000000000000:role/grafana-workspace"}}},
              "Outputs":{"PrimaryId":{"Value":{"Ref":"Primary"}},
                "SecondaryId":{"Value":{"Ref":"Secondary"}}}}"#,
         workspaces: &[
@@ -389,6 +392,7 @@ const ROWS: &[Row] = &[
                     ("/authentication/providers/0", "SAML"),
                     ("/authentication/providers/1", "AWS_SSO"),
                     ("/permissionType", "CUSTOMER_MANAGED"),
+                    ("/workspaceRoleArn", ROLE_ARN),
                     ("/status", "ACTIVE"),
                 ],
             },

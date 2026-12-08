@@ -152,6 +152,7 @@ async fn create_workspace(router: &MultiServiceRouter, tags: &BTreeMap<String, S
         "accountAccessType": "CURRENT_ACCOUNT",
         "permissionType": "CUSTOMER_MANAGED",
         "authenticationProviders": ["AWS_SSO"],
+        "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
     });
     if !tags.is_empty() {
         request["tags"] = json!(tags);

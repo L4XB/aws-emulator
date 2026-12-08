@@ -354,13 +354,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `permissionType` states the same kind of rule about `workspaceRoleArn`:
         // "If you SPECIFY this as CUSTOMER_MANAGED, you must also specify a
         // workspaceRoleArn that the workspace will use for accessing Amazon Web
-        // Services resources" — the condition is on the member this request
-        // carries, so an update that names something else entirely is not judged
-        // against it. The role is judged on the POST-patch record, as
+        // Services resources". The role is judged on the POST-patch record, as
         // `workspaceRoleArn` words it from its own side ("If this workspace has
         // permissionType CUSTOMER_MANAGED, then this role is required"), so the
         // request may carry the role with the permission type or rely on the one an
-        // earlier call stored.
+        // earlier call stored. The judgement is the one `CreateWorkspace`, the other
+        // writer of this record, makes on the record its own call leaves behind, so
+        // both make it through one construction.
         let permission_after = input
             .permission_type
             .as_deref()
@@ -369,26 +369,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .workspace_role_arn
             .as_deref()
             .or(workspace.workspace_role_arn.as_deref());
-        if input.permission_type.as_deref() == Some(PERMISSION_TYPE_CUSTOMER_MANAGED)
-            && role_after.is_none()
+        if let Some(refusal) =
+            crate::state::workspace_role_arn_required(permission_after, role_after)
         {
-            return Err(UpdateWorkspaceErrorModeled::ValidationException(
-                ValidationException {
-                    message: format!(
-                        "workspaceRoleArn is required when permissionType is \
-                         {PERMISSION_TYPE_CUSTOMER_MANAGED}"
-                    ),
-                    reason: FIELD_VALIDATION_FAILED.to_string(),
-                    field_list: Some(vec![ValidationExceptionField {
-                        name: "workspaceRoleArn".to_string(),
-                        message: format!(
-                            "required when permissionType is \
-                             {PERMISSION_TYPE_CUSTOMER_MANAGED}"
-                        ),
-                    }]),
-                },
-            )
-            .into());
+            return Err(UpdateWorkspaceErrorModeled::ValidationException(refusal).into());
         }
 
         // `organizationRoleName` states the rule from the other direction: it

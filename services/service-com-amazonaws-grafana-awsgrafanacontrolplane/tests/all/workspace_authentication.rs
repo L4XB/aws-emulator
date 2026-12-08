@@ -111,6 +111,7 @@ async fn create_with(router: &MultiServiceRouter, providers: &[&str]) -> String 
             "accountAccessType": "CURRENT_ACCOUNT",
             "permissionType": "CUSTOMER_MANAGED",
             "authenticationProviders": providers,
+            "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
         })),
     )
     .await;

@@ -172,6 +172,7 @@ async fn active_workspace(emulator: &Emulator, grafana_version: &str) -> String 
             "accountAccessType": "CURRENT_ACCOUNT",
             "permissionType": "CUSTOMER_MANAGED",
             "authenticationProviders": ["AWS_SSO"],
+            "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
             "grafanaVersion": grafana_version,
         })),
     )

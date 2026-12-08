@@ -403,6 +403,7 @@ fn calls() -> Vec<Call> {
                 "accountAccessType": "CURRENT_ACCOUNT",
                 "permissionType": "CUSTOMER_MANAGED",
                 "authenticationProviders": ["AWS_SSO"],
+                "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
             })),
             about_one_workspace: false,
             served_member: "workspace",
@@ -460,6 +461,7 @@ async fn given_workspace(router: &MultiServiceRouter, engine: &Arc<engine::InMem
             "accountAccessType": "CURRENT_ACCOUNT",
             "permissionType": "CUSTOMER_MANAGED",
             "authenticationProviders": ["AWS_SSO"],
+            "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
         })),
     )
     .await;
@@ -612,6 +614,7 @@ async fn a_user_key_is_judged_on_its_own_policies_and_the_account_key_is_served(
         "accountAccessType": "CURRENT_ACCOUNT",
         "permissionType": "CUSTOMER_MANAGED",
         "authenticationProviders": ["AWS_SSO"],
+        "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
     });
 
     // (case, the user's policy, the refusal it meets)

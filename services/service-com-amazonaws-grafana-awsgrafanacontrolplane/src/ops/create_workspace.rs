@@ -277,6 +277,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
         }
 
+        // `permissionType` states a cross-member rule of the same shape about the role a
+        // workspace it makes customer managed must hold: a create through this API "must
+        // also specify a workspaceRoleArn", which `workspaceRoleArn` itself words as a
+        // condition on the RECORD ("If this workspace has permissionType CUSTOMER_MANAGED,
+        // then this role is required"). So a create that would mint a customer-managed
+        // workspace holding no role is refused rather than stored for `DescribeWorkspace`
+        // to report it without one — the same judgement `UpdateWorkspace`, the other
+        // writer of this record, makes on the record its own patch leaves behind, through
+        // the same construction.
+        if let Some(refusal) = crate::state::workspace_role_arn_required(
+            &input.permission_type,
+            input.workspace_role_arn.as_deref(),
+        ) {
+            return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
+        }
+
         // Each member of `vpcConfiguration` states, in its own documentation, that
         // duplicates are not allowed, and neither list shape is `@uniqueItems`, so a
         // repeated id is refused here rather than stored for a read to report — the same

@@ -76,19 +76,25 @@ const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
 /// The endpoint host every request below reaches this emulator on.
 const EMULATOR_HOST: &str = "127.0.0.1:9297";
 
+/// The IAM role a fixture create of a `CUSTOMER_MANAGED` workspace carries: `IamRoleArn`
+/// is modelled only `@length(min: 1, max: 2048)`, so any role ARN serves.
+const FIXTURE_ROLE: &str = "arn:aws:iam::000000000000:role/GrafanaFixture";
+
 /// The endpoint a workspace is announced at: the address every request below reaches this
 /// emulator on, spelled out here independently of the crate's own constants.
 fn expected_endpoint() -> String {
     EMULATOR_HOST.to_string()
 }
 
-/// A create request with only the three required members, for a case that is about
-/// something other than the optional ones.
+/// A create request with only the three required members and the IAM role a
+/// `CUSTOMER_MANAGED` workspace must hold, for a case that is about something other than
+/// the optional ones.
 fn minimal_create() -> Value {
     json!({
         "accountAccessType": "CURRENT_ACCOUNT",
         "permissionType": "CUSTOMER_MANAGED",
         "authenticationProviders": ["AWS_SSO"],
+        "workspaceRoleArn": FIXTURE_ROLE,
     })
 }
 
@@ -306,6 +312,7 @@ async fn a_created_workspace_is_described_from_what_was_stored() {
                 "accountAccessType": "CURRENT_ACCOUNT",
                 "permissionType": "CUSTOMER_MANAGED",
                 "authenticationProviders": ["AWS_SSO"],
+                "workspaceRoleArn": FIXTURE_ROLE,
                 "workspaceName": "demo",
                 "workspaceDescription": "bootstrap demo",
                 "tags": {"env": "test"},
@@ -327,6 +334,7 @@ async fn a_created_workspace_is_described_from_what_was_stored() {
                 "accountAccessType": "ORGANIZATION",
                 "permissionType": "CUSTOMER_MANAGED",
                 "authenticationProviders": ["SAML"],
+                "workspaceRoleArn": FIXTURE_ROLE,
                 "workspaceOrganizationalUnits": ["ou-1234-abcdefgh", "ou-1234-ijklmnop"],
                 "organizationRoleName": "GrafanaOrganizationRole",
                 "stackSetName": "grafana-stack-set",
@@ -350,6 +358,7 @@ async fn a_created_workspace_is_described_from_what_was_stored() {
                 "accountAccessType": "CURRENT_ACCOUNT",
                 "permissionType": "CUSTOMER_MANAGED",
                 "authenticationProviders": ["AWS_SSO"],
+                "workspaceRoleArn": FIXTURE_ROLE,
                 "grafanaVersion": "9.4",
                 "ipAddressType": "DualStack",
                 "kmsKeyId": "alias/grafana",

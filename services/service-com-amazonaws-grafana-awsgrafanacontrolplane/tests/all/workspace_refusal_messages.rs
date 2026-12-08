@@ -24,8 +24,8 @@
 //!    required by, or admitted only with, another member's value — has that condition
 //!    judged against the record the request would LEAVE BEHIND, and a combination it
 //!    rules out is 400 `ValidationException` naming the member at fault, with nothing
-//!    written. On `UpdateWorkspace` those conditions are the `workspaceRoleArn` a request
-//!    that sets `permissionType` to `CUSTOMER_MANAGED` must leave the workspace holding,
+//!    written. On `UpdateWorkspace` those conditions are the `workspaceRoleArn` a record
+//!    whose `permissionType` is `CUSTOMER_MANAGED` must hold,
 //!    `organizationRoleName` being admitted only on a customer-managed workspace, and the
 //!    one move `permissionType` may not be used for — a `CUSTOMER_MANAGED` workspace to
 //!    `SERVICE_MANAGED`, a conversion available only in the Amazon Managed Grafana console.
@@ -78,6 +78,15 @@ mod validation_exception_reason;
 /// `emulator`, `call` and `Answer`.
 #[path = "workspace_refusal_messages/quota_refusal_resources.rs"]
 mod quota_refusal_resources;
+
+/// The same question asked of the cross-member condition `workspaceRoleArn` carries, on
+/// EVERY writer of a workspace record rather than the update alone: whether a
+/// customer-managed workspace holding no role can reach the store.
+///
+/// A child module of this suite for the same reason as the ones above, and sharing the same
+/// `emulator`, `call` and `Answer`.
+#[path = "workspace_refusal_messages/workspace_role_arn_condition.rs"]
+mod workspace_role_arn_condition;
 
 /// The same question asked of the cross-member condition `organizationRoleName` carries, on
 /// EVERY writer of a workspace record rather than the update alone: which records the member
@@ -475,17 +484,6 @@ fn service_managed_with_role_create() -> Value {
     })
 }
 
-/// A create of a customer-managed workspace holding no role: `CreateWorkspace` admits
-/// one, and an update that names neither member of the pair is not judged against the
-/// condition `permissionType` states for a request that sets it.
-fn customer_managed_without_role_create() -> Value {
-    json!({
-        "accountAccessType": "CURRENT_ACCOUNT",
-        "permissionType": CUSTOMER_MANAGED,
-        "authenticationProviders": ["AWS_SSO"],
-    })
-}
-
 /// A create of a customer-managed workspace carrying the role such a workspace needs.
 fn customer_managed_create() -> Value {
     json!({
@@ -512,9 +510,12 @@ async fn update_workspace_refuses_the_member_combinations_the_model_rules_out() 
             "workspaceRoleArn",
         ),
         (
-            "the update re-states customer managed on a workspace that holds no role",
-            customer_managed_without_role_create(),
-            json!({"permissionType": CUSTOMER_MANAGED}),
+            // The role is judged first, so the refusal names it even though the request
+            // also carries a member whose own condition the record would satisfy.
+            "the update turns a workspace holding no role customer managed, beside the \
+             Organizations role name only such a record admits",
+            service_managed_create(),
+            json!({"permissionType": CUSTOMER_MANAGED, "organizationRoleName": ORGANIZATION_ROLE}),
             "workspaceRoleArn",
         ),
         (
@@ -658,13 +659,14 @@ async fn update_workspace_accepts_what_the_post_update_record_satisfies() {
             ],
         ),
         (
-            "an update naming neither member, on a customer-managed workspace holding no role",
-            customer_managed_without_role_create(),
+            "an update naming neither member, on a customer-managed workspace holding the \
+             role such a record must carry",
+            customer_managed_create(),
             json!({"workspaceName": "renamed"}),
             vec![
                 ("/name", json!("renamed")),
                 ("/permissionType", json!(CUSTOMER_MANAGED)),
-                ("/workspaceRoleArn", Value::Null),
+                ("/workspaceRoleArn", json!(CREATED_ROLE)),
             ],
         ),
     ];

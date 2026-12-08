@@ -154,12 +154,14 @@ async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: Option
     Answer { status, body }
 }
 
-/// The three members `CreateWorkspace` requires.
+/// The three members `CreateWorkspace` requires, and the IAM role a `CUSTOMER_MANAGED`
+/// workspace must hold.
 fn minimal_create() -> Value {
     json!({
         "accountAccessType": "CURRENT_ACCOUNT",
         "permissionType": "CUSTOMER_MANAGED",
         "authenticationProviders": ["AWS_SSO"],
+        "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
     })
 }
 

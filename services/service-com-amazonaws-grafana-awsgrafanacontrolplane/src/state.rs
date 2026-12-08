@@ -1816,6 +1816,41 @@ pub fn organization_role_name_not_permitted(
     })
 }
 
+/// The modelled `ValidationException` for a request that would leave a workspace whose
+/// `permissionType` is `CUSTOMER_MANAGED` holding NO `workspaceRoleArn`, or `None` when
+/// the record the request leaves behind satisfies the member.
+///
+/// `workspaceRoleArn` states the condition as one on the RECORD — "If this workspace has
+/// `permissionType` `CUSTOMER_MANAGED`, then this role is required" — and
+/// `permissionType` states it from the call's side, that a create through this API "must
+/// also specify a `workspaceRoleArn`". So every writer of a workspace judges the pair
+/// against the permission type and the role its own request leaves behind — the ones it
+/// sets, or the ones already stored — and a combination one writer refuses cannot reach
+/// the store through another for `DescribeWorkspace` to report. `reason` is
+/// `FIELD_VALIDATION_FAILED` and the field list names the member at fault, exactly as
+/// this service's other member refusals do.
+pub fn workspace_role_arn_required(
+    permission_type_after: &str,
+    workspace_role_arn_after: Option<&str>,
+) -> Option<ValidationException> {
+    if permission_type_after != PERMISSION_TYPE_CUSTOMER_MANAGED
+        || workspace_role_arn_after.is_some()
+    {
+        return None;
+    }
+    Some(ValidationException {
+        message: format!(
+            "workspaceRoleArn is required when permissionType is \
+             {PERMISSION_TYPE_CUSTOMER_MANAGED}"
+        ),
+        reason: "FIELD_VALIDATION_FAILED".to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: "workspaceRoleArn".to_string(),
+            message: format!("required when permissionType is {PERMISSION_TYPE_CUSTOMER_MANAGED}"),
+        }]),
+    })
+}
+
 /// The modelled `ValidationException` for a `vpcConfiguration` one of whose id lists
 /// carries the same id twice, or `None` when every entry of both lists is distinct.
 ///

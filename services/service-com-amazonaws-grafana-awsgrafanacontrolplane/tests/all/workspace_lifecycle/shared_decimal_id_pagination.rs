@@ -160,6 +160,7 @@ async fn create_workspace(router: &MultiServiceRouter) -> String {
             "accountAccessType": "CURRENT_ACCOUNT",
             "permissionType": "CUSTOMER_MANAGED",
             "authenticationProviders": ["AWS_SSO"],
+            "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
         })),
     )
     .await;

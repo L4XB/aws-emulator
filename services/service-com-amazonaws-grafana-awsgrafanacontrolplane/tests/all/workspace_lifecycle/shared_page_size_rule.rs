@@ -115,6 +115,9 @@ async fn create_workspace(router: &MultiServiceRouter, permission_type: &str) ->
             "accountAccessType": "CURRENT_ACCOUNT",
             "permissionType": permission_type,
             "authenticationProviders": ["AWS_SSO"],
+            // The role a `CUSTOMER_MANAGED` record must hold, carried whatever the
+            // permission type under test, which no other member's condition mentions.
+            "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
         })),
     )
     .await;

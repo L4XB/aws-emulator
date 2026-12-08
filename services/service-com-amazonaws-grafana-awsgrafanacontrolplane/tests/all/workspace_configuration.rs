@@ -133,13 +133,14 @@ async fn update_configuration(
     .await
 }
 
-/// A create request carrying only the three required members, plus whatever `extra`
-/// members a case needs.
+/// A create request carrying only the three required members and the IAM role a
+/// `CUSTOMER_MANAGED` workspace must hold, plus whatever `extra` members a case needs.
 fn create_request(extra: Value) -> Value {
     let mut request = json!({
         "accountAccessType": "CURRENT_ACCOUNT",
         "permissionType": "CUSTOMER_MANAGED",
         "authenticationProviders": ["AWS_SSO"],
+        "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
     });
     let object = request.as_object_mut().expect("the request is an object");
     for (key, value) in extra.as_object().expect("the extra members are an object") {

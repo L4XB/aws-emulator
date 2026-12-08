@@ -170,6 +170,7 @@ async fn create_workspace(emulator: &Emulator, case: &str) -> String {
             "accountAccessType": "CURRENT_ACCOUNT",
             "permissionType": "CUSTOMER_MANAGED",
             "authenticationProviders": ["AWS_SSO"],
+            "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
             "grafanaVersion": FIXTURE_GRAFANA_VERSION,
         })),
     )

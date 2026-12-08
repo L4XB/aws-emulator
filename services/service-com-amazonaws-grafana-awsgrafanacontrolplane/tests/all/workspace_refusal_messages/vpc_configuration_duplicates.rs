@@ -273,11 +273,15 @@ fn configurations_the_rule_admits() -> Vec<(&'static str, Value)> {
 }
 
 /// A create the model admits, carrying `configuration` as its `vpcConfiguration`.
+///
+/// `workspaceRoleArn` is carried because the record is `CUSTOMER_MANAGED`, which the
+/// member's own documentation requires a role of.
 fn create_with(configuration: Value) -> Value {
     json!({
         "accountAccessType": "CURRENT_ACCOUNT",
         "permissionType": "CUSTOMER_MANAGED",
         "authenticationProviders": ["AWS_SSO"],
+        "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
         "vpcConfiguration": configuration,
     })
 }

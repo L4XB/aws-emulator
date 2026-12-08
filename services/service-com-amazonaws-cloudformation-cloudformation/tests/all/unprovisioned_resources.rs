@@ -125,11 +125,32 @@ async fn resource_types_with_no_provisioner_are_declared_only_and_the_stack_comp
         "Resources": {
             "Alarm": {
                 "Type": "AWS::CloudWatch::Alarm",
-                "Properties": { "AlarmName": "declared-only-alarm" }
+                // The members CloudWatch needs to create an alarm at all: the declaration is
+                // really put to that service, so a declaration short of them is refused there
+                // and fails the resource.
+                "Properties": {
+                    "AlarmName": "declared-only-alarm",
+                    "Namespace": "Custom/DeclaredOnly",
+                    "MetricName": "Published",
+                    "Statistic": "Sum",
+                    "Period": 60,
+                    "EvaluationPeriods": 1,
+                    "Threshold": 1.0,
+                    "ComparisonOperator": "GreaterThanOrEqualToThreshold"
+                }
             },
             "Second": {
                 "Type": "AWS::CloudWatch::Alarm",
-                "Properties": { "AlarmName": "declared-only-second-alarm" }
+                "Properties": {
+                    "AlarmName": "declared-only-second-alarm",
+                    "Namespace": "Custom/DeclaredOnly",
+                    "MetricName": "Published",
+                    "Statistic": "Sum",
+                    "Period": 60,
+                    "EvaluationPeriods": 1,
+                    "Threshold": 1.0,
+                    "ComparisonOperator": "GreaterThanOrEqualToThreshold"
+                }
             }
         },
         "Outputs": {

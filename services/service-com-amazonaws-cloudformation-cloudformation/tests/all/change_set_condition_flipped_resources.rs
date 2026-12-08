@@ -158,6 +158,17 @@ fn topic_template(stack: &str, first_phase: &str, second_phase: &str) -> String 
                 "Type": "AWS::CloudWatch::Alarm",
                 "Properties": {
                     "AlarmName": format!("{stack}-reader"),
+                    // The members an alarm has to carry to be created at all — the series it
+                    // watches, the statistic over it, the cadence, the look-back and the
+                    // comparison against the threshold — are the same on both sides of the
+                    // flip, so the only property this revision edits is the tag below.
+                    "Namespace": "Custom/ConditionFlip",
+                    "MetricName": "Published",
+                    "Statistic": "Sum",
+                    "Period": 60,
+                    "EvaluationPeriods": 1,
+                    "Threshold": 1.0,
+                    "ComparisonOperator": "GreaterThanOrEqualToThreshold",
                     "Tags": [{ "Key": "topic", "Value": topic_arn }],
                 },
             },

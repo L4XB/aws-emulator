@@ -46,9 +46,11 @@ use crate::stack_lifecycle::{
 /// `TopicName` is the property `AWS::SNS::Topic` takes its physical name from and
 /// `AlarmName` the one `AWS::CloudWatch::Alarm` does (CloudFormation's own convention: the
 /// type's last segment plus `Name`), so an edit to either recreates its resource while an
-/// edit to `DisplayName` does not. The reader is an ALARM because the rows below deploy this
-/// one template to SEVERAL stacks of one account: this emulator provisions nothing for that
-/// type, so no owning service is asked to hold two resources of the same name.
+/// edit to `DisplayName` does not. The alarm carries the members CloudWatch needs to create one
+/// at all — the series it watches, the statistic over it, the cadence, the look-back and the
+/// comparison against the threshold — because the declaration is really put to that service;
+/// they are the same on both sides of every edit below, so none of them is part of a plan. Each
+/// case deploys this template on its OWN engine, so two cases are never two creates of one name.
 fn base_template() -> String {
     r#"{"Parameters":{"TopicName":{"Type":"String","Default":"first-topic"},
          "Label":{"Type":"String","Default":"first-label"}},
@@ -57,6 +59,9 @@ fn base_template() -> String {
             "TopicName":{"Ref":"TopicName"},"DisplayName":{"Ref":"Label"}}},
          "Reader":{"Type":"AWS::CloudWatch::Alarm","Properties":{
             "AlarmName":"reader-alarm",
+            "Namespace":"Custom/ChangeSetPreview","MetricName":"Published","Statistic":"Sum",
+            "Period":60,"EvaluationPeriods":1,"Threshold":1,
+            "ComparisonOperator":"GreaterThanOrEqualToThreshold",
             "Tags":[{"Key":"topic","Value":{"Fn::GetAtt":["Topic","TopicArn"]}}]}}}}"#
         .to_string()
 }

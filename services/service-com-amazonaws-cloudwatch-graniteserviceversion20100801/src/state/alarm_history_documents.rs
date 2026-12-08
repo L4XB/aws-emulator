@@ -665,12 +665,24 @@ pub(crate) fn alarm_configuration_document(alarm: &MetricAlarm) -> Value {
 fn metric_alarm_document(alarm: &MetricAlarm, style: AlarmDocument) -> Value {
     let mut config = Map::new();
     insert_member(&mut config, "alarmName", json_text(&alarm.alarm_name));
+    // An alarm-HISTORY snapshot states the alarm's DESCRIPTION before its ARN, which is the
+    // order the recorded documents of this service carry those two members in; a configuration
+    // record states them the way the model lists them.
+    if style == AlarmDocument::History {
+        insert_member(
+            &mut config,
+            "alarmDescription",
+            json_text(&alarm.alarm_description),
+        );
+    }
     insert_member(&mut config, "alarmArn", json_text(&alarm.alarm_arn));
-    insert_member(
-        &mut config,
-        "alarmDescription",
-        json_text(&alarm.alarm_description),
-    );
+    if style == AlarmDocument::Configuration {
+        insert_member(
+            &mut config,
+            "alarmDescription",
+            json_text(&alarm.alarm_description),
+        );
+    }
     if style == AlarmDocument::History {
         insert_member(
             &mut config,
@@ -709,32 +721,42 @@ fn metric_alarm_document(alarm: &MetricAlarm, style: AlarmDocument) -> Value {
             history_statistic(alarm),
         ),
     }
-    insert_member(
-        &mut config,
-        "dimensions",
-        alarm
-            .dimensions
-            .as_deref()
-            .map(|dimensions| dimensions_document(dimensions, style)),
-    );
-    insert_member(&mut config, "period", alarm.period.map(Value::from));
-    insert_member(&mut config, "unit", json_text(&alarm.unit));
-    insert_member(
-        &mut config,
-        "evaluationPeriods",
-        alarm.evaluation_periods.map(Value::from),
-    );
-    insert_member(
-        &mut config,
-        "datapointsToAlarm",
-        alarm.datapoints_to_alarm.map(Value::from),
-    );
-    insert_member(&mut config, "threshold", alarm.threshold.map(Value::from));
-    insert_member(
-        &mut config,
-        "comparisonOperator",
-        json_text(&alarm.comparison_operator),
-    );
+    // WHAT the alarm grades, in the order each serialisation states it. The two differ in more
+    // than one place, so this whole run of members is stated per style rather than member by
+    // member: an alarm-HISTORY snapshot states the width of a period before the dimension set,
+    // and the threshold and the comparison before the counts the verdict is made over, which is
+    // the order the recorded documents of this service carry — while a configuration record
+    // follows the model's own member order.
+    let dimensions = alarm
+        .dimensions
+        .as_deref()
+        .map(|dimensions| dimensions_document(dimensions, style));
+    let period = alarm.period.map(Value::from);
+    let unit = json_text(&alarm.unit);
+    let evaluation_periods = alarm.evaluation_periods.map(Value::from);
+    let datapoints_to_alarm = alarm.datapoints_to_alarm.map(Value::from);
+    let threshold = alarm.threshold.map(Value::from);
+    let comparison_operator = json_text(&alarm.comparison_operator);
+    match style {
+        AlarmDocument::History => {
+            insert_member(&mut config, "period", period);
+            insert_member(&mut config, "dimensions", dimensions);
+            insert_member(&mut config, "threshold", threshold);
+            insert_member(&mut config, "comparisonOperator", comparison_operator);
+            insert_member(&mut config, "evaluationPeriods", evaluation_periods);
+            insert_member(&mut config, "datapointsToAlarm", datapoints_to_alarm);
+            insert_member(&mut config, "unit", unit);
+        }
+        AlarmDocument::Configuration => {
+            insert_member(&mut config, "dimensions", dimensions);
+            insert_member(&mut config, "period", period);
+            insert_member(&mut config, "unit", unit);
+            insert_member(&mut config, "evaluationPeriods", evaluation_periods);
+            insert_member(&mut config, "datapointsToAlarm", datapoints_to_alarm);
+            insert_member(&mut config, "threshold", threshold);
+            insert_member(&mut config, "comparisonOperator", comparison_operator);
+        }
+    }
     insert_member(
         &mut config,
         "treatMissingData",

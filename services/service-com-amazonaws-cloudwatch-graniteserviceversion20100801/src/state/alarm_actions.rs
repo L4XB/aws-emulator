@@ -167,6 +167,34 @@ impl ConfiguredActions for crate::ops::types::PutLogAlarmInput {
     }
 }
 
+/// Why one of the actions in `actions` is no Amazon Resource Name at all, or `None` when every
+/// one of them is written as one.
+///
+/// "Each action is specified as an Amazon Resource Name (ARN)"
+/// (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="AlarmActions")`) — an action is
+/// identified by its ARN and by nothing else, so a value that is not one (the bare NAME of a
+/// topic, a queue URL, a sentence) identifies nothing this alarm could ever execute. CloudWatch
+/// refuses the whole write rather than storing it: the refusal names the value the request
+/// carried, which is the one part of it a caller has to repair, and the alarm the write would
+/// have replaced keeps the configuration — and the configuration history — it already had.
+///
+/// Read through the ONE ARN parse this emulator has (`service_common::arn`), so what counts as an
+/// ARN here is what counts as one everywhere else, and applied to all three action lists of every
+/// alarm writer ([`ConfiguredActions`]), whose members document the same action values.
+#[must_use]
+pub fn malformed_action_arn_error(actions: [Option<&[String]>; 3]) -> Option<String> {
+    actions
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|action| ::service_common::arn::parse(action).is_none())
+        .map(|action| format!("{MALFORMED_ACTION_ARN}{action}"))
+}
+
+/// How CloudWatch states that an action value could not be read as an ARN: fixed text, followed
+/// by the value the request carried.
+const MALFORMED_ACTION_ARN: &str = "Invalid arn syntax: ";
+
 /// Why one of the actions in `actions` names a vendor whose relative-id FORM CloudWatch
 /// publishes, with a relative id that form does not admit — `None` when every action is one of
 /// that vendor's own, or names a resource of a vendor this rule does not judge.

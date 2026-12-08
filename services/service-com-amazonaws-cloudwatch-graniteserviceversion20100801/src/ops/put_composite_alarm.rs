@@ -313,6 +313,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx.parts());
+        // An action is named by an ARN and by nothing else — this writer's action lists carry
+        // the same action values the metric alarm writer's do — so a value that is not one
+        // names nothing this alarm could execute and the write is refused before it is made.
+        if let Some(message) = crate::state::malformed_action_arn_error(input.action_lists()) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(message));
+        }
+
         // An alarm's actions are executed in the Region the alarm lives in, so one naming
         // another Region could never run: the request is refused before the write, so nothing
         // is created and an alarm this call would have replaced keeps the actions it had.

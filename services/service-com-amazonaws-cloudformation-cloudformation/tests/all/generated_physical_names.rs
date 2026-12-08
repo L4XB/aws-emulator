@@ -193,6 +193,20 @@ fn properties(resource_type: &str) -> Value {
             "BillingMode": "PAY_PER_REQUEST"
         });
     }
+    // An `AWS::CloudWatch::Alarm` is created through `PutMetricAlarm`, which needs the series
+    // the alarm watches, the statistic over it, the cadence, the look-back and the comparison
+    // against the threshold before it will create one at all.
+    if resource_type == "AWS::CloudWatch::Alarm" {
+        return json!({
+            "Namespace": "Custom/GeneratedNames",
+            "MetricName": "Published",
+            "Statistic": "Sum",
+            "Period": 60,
+            "EvaluationPeriods": 1,
+            "Threshold": 1.0,
+            "ComparisonOperator": "GreaterThanOrEqualToThreshold"
+        });
+    }
     json!({})
 }
 
@@ -586,9 +600,18 @@ async fn a_name_the_template_declares_is_not_fitted() {
     ];
     let mut resources = serde_json::Map::new();
     for (_, logical_id, declared, _) in cases {
+        // The declaration carries the name under test beside the members CloudWatch needs to
+        // create an alarm at all ([`properties`]).
+        let mut alarm = properties("AWS::CloudWatch::Alarm");
+        if let Some(members) = alarm.as_object_mut() {
+            members.insert(
+                "AlarmName".to_string(),
+                Value::String((*declared).to_string()),
+            );
+        }
         resources.insert(
             (*logical_id).to_string(),
-            json!({"Type": "AWS::CloudWatch::Alarm", "Properties": {"AlarmName": declared}}),
+            json!({"Type": "AWS::CloudWatch::Alarm", "Properties": alarm}),
         );
     }
     let template = json!({"Resources": resources}).to_string();

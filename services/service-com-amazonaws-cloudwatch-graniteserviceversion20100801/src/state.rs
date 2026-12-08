@@ -68,7 +68,9 @@ pub mod alarm_actions;
 /// vendor publishes the form of its relative id — re-exported beside this module's own
 /// [`foreign_action_region_error`], the other rule every alarm writer judges those same lists
 /// by, so the pair reads alike wherever it is applied.
-pub use alarm_actions::{unknown_action_relative_id_error, ConfiguredActions};
+pub use alarm_actions::{
+    malformed_action_arn_error, unknown_action_relative_id_error, ConfiguredActions,
+};
 
 /// The event a change to an ALARM's CONFIGURATION publishes onto the account's default event
 /// bus, and the writes that publish none.

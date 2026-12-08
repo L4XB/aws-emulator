@@ -398,6 +398,21 @@ const EVALUATION_PERIODS: &str = "EvaluationPeriods";
 /// The request member an extended statistic arrives on, as a refusal of its value names it.
 const EXTENDED_STATISTIC: &str = "ExtendedStatistic";
 
+/// The request member naming the metric an alarm watches, as a refusal names it.
+const METRIC_NAME: &str = "MetricName";
+
+/// The request member naming that metric's namespace.
+const NAMESPACE: &str = "Namespace";
+
+/// How CloudWatch refuses a member that has to name something and names nothing.
+///
+/// Fixed text apart from the member: what is wrong is that the member carries no value, so there
+/// is nothing of the request to echo — a blank value and an absent one are the same thing to a
+/// member whose job is to name something.
+fn blank_member_refusal(member: &str) -> String {
+    format!("{member} must not be blank")
+}
+
 /// One hour in seconds, the resolution boundary the evaluation-horizon ceiling turns on:
 /// "For alarms with a period of less than one hour (3,600 seconds), the total evaluation
 /// period can't be longer than one day (86,400 seconds)." (`PutMetricAlarmInput$Period`).
@@ -517,16 +532,36 @@ fn configuration_refusal(input: &PutMetricAlarmInput) -> Option<String> {
     // the metric it names follow it.
     if input.metrics.is_some() {
         for (member, carried) in [
-            ("MetricName", input.metric_name.is_some()),
-            ("Namespace", input.namespace.is_some()),
+            (METRIC_NAME, input.metric_name.is_some()),
+            (NAMESPACE, input.namespace.is_some()),
             ("Dimensions", input.dimensions.is_some()),
             ("Period", input.period.is_some()),
             ("Unit", input.unit.is_some()),
             ("Statistic", input.statistic.is_some()),
-            ("ExtendedStatistic", input.extended_statistic.is_some()),
+            (EXTENDED_STATISTIC, input.extended_statistic.is_some()),
         ] {
             if carried {
                 return Some(metrics_exclusive_refusal(member));
+            }
+        }
+    }
+    // "For each PutMetricAlarm operation, you must specify either MetricName, a Metrics array,
+    // or an EvaluationCriteria" (`PutMetricAlarmInput$Metrics`) — an alarm grades ONE series, and
+    // which series that is comes from exactly one of those three. A request stating the
+    // single-metric form therefore has to NAME that metric, and "a metric is uniquely defined by
+    // a name, a namespace, and zero or more dimensions"
+    // (`smithy_query(query="doc",shape="Dimension")`): a BLANK name — or a blank namespace —
+    // identifies no series at all, so the alarm such a request would configure could never grade
+    // anything. CloudWatch refuses the write, naming the member that is blank, rather than
+    // storing an alarm that watches nothing; and because it refuses, a re-put that left the
+    // metric out leaves the alarm it would have replaced watching the series it already watched.
+    if input.metrics.is_none() && input.evaluation_criteria.is_none() {
+        for (member, named) in [
+            (METRIC_NAME, input.metric_name.as_deref()),
+            (NAMESPACE, input.namespace.as_deref()),
+        ] {
+            if named.unwrap_or_default().trim().is_empty() {
+                return Some(blank_member_refusal(member));
             }
         }
     }
@@ -637,6 +672,22 @@ fn configuration_refusal(input: &PutMetricAlarmInput) -> Option<String> {
             }
         }
     }
+    // "The arithmetic operation to use when comparing the specified statistic and threshold"
+    // (`smithy_query(query="doc",shape="MetricAlarm",member="ComparisonOperator")`) is the whole
+    // of how a metric alarm reaches a verdict, so a write that states no operator configures an
+    // alarm whose evaluation could never compare anything: the member is optional in the model,
+    // and the service requires it of every alarm it grades against a threshold. CloudWatch
+    // refuses such a write outright, so the alarm a re-put without the member would have
+    // replaced keeps the configuration it has — together with the history its configuration
+    // changes are read as.
+    //
+    // An alarm whose criteria are a query of another language is the one kind that grades no
+    // statistic against a threshold of its own ("For PromQL alarms, the alarm state is instead
+    // immediately set to OK", `PutMetricAlarm`), so the comparison belongs to its query and the
+    // member is not required of it.
+    if input.comparison_operator.is_none() && input.evaluation_criteria.is_none() {
+        return Some(comparison_operator_refusal());
+    }
     // HOW the alarm states the threshold it grades against is judged before the array that
     // states the series it grades: the two members stating a threshold and the operator that
     // reads it are one block, and a request whose threshold has no single source is refused by
@@ -663,6 +714,35 @@ const RANGE_WITHOUT_BAND_REFUSAL: &str =
 /// that the array holds the query the threshold comes from.
 const UNDESIGNATED_BAND_REFUSAL: &str =
     "Metrics list must contain exactly one metric matching the ThresholdMetricId parameter";
+
+/// The request member a refusal of the comparison names, as the wire spells it.
+const COMPARISON_OPERATOR: &str = "ComparisonOperator";
+
+/// The `ComparisonOperator` values a metric alarm compared against a THRESHOLD VALUE may carry,
+/// in the order the model declares them
+/// (`smithy_query(query="shape",shape="ComparisonOperator")`): the four that read a number, which
+/// the modelled enum lists ahead of the three that read the bounds of an anomaly-detection band
+/// ("The values `LessThanLowerOrGreaterThanUpperThreshold`, `LessThanLowerThreshold`, and
+/// `GreaterThanUpperThreshold` are used only for alarms based on anomaly detection models.",
+/// `PutMetricAlarmInput$ComparisonOperator`).
+const STATIC_THRESHOLD_OPERATORS: [&str; 4] = [
+    "GreaterThanOrEqualToThreshold",
+    "GreaterThanThreshold",
+    "LessThanThreshold",
+    "LessThanOrEqualToThreshold",
+];
+
+/// How CloudWatch refuses an alarm write that states NO comparison at all.
+///
+/// A fixed sentence: it names the member and the operators that member may carry
+/// ([`STATIC_THRESHOLD_OPERATORS`]), both constants of the rule, and echoes nothing from the
+/// request — a request that named no operator carries no value to quote back.
+fn comparison_operator_refusal() -> String {
+    format!(
+        "{COMPARISON_OPERATOR} must be one of {}",
+        STATIC_THRESHOLD_OPERATORS.join(", ")
+    )
+}
 
 /// The refusal of an alarm whose THRESHOLD has no single source the evaluation can grade
 /// against, or `None` when it has one.
@@ -1051,13 +1131,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx.parts());
         // Each action ARN is judged BEFORE the members of the request are weighed against one
-        // another: an action is executed in the Region the alarm lives in, so one naming
-        // another Region could never run, and an action of a vendor whose relative-id form
-        // CloudWatch publishes has to be written in that form. Both are read off
-        // the ARN alone, so neither waits on what the alarm watches — the refusal answers a
-        // request whose metric already names an instance exactly as it answers one whose
-        // metric does not. Refused before the write, so nothing is created and an alarm this
-        // call would have replaced keeps the actions it already had.
+        // another: an action is named by an ARN and by nothing else, an action is executed in
+        // the Region the alarm lives in, so one naming another Region could never run, and an
+        // action of a vendor whose relative-id form CloudWatch publishes has to be written in
+        // that form. All three are read off the value alone, so none waits on what the alarm
+        // watches — the refusal answers a request whose metric already names an instance
+        // exactly as it answers one whose metric does not. Refused before the write, so nothing
+        // is created and an alarm this call would have replaced keeps the actions it already
+        // had.
+        if let Some(message) = crate::state::malformed_action_arn_error(input.action_lists()) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(message));
+        }
+
         if let Some(message) =
             crate::state::foreign_action_region_error(input.action_lists(), &region)
         {

@@ -60,11 +60,13 @@ use ::serde_json::Value;
 /// This service's Smithy model: the one source for which members a request must carry.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-directoryservice-directoryservice-20150416.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-directoryservice-directoryservice-20150416.json.deflate"
+    )));
 
 /// The Smithy trait that marks a member a request must carry.
 const REQUIRED_TRAIT: &str = "smithy.api#required";
@@ -129,7 +131,7 @@ fn stated_key(holder: Option<&str>, member: &str) -> String {
 /// a request-time failure, so it is not swallowed into an empty map that would quietly drop
 /// the requirement from every clause of this service.
 fn declared_request_members() -> HashMap<String, bool> {
-    let model: Value = ::serde_json::from_str(MODEL_JSON)
+    let model: Value = ::serde_json::from_str(MODEL_JSON.as_str())
         .expect("MODEL_JSON is this crate's own Smithy model and parses");
     let Some(shapes) = model.get("shapes").and_then(Value::as_object) else {
         return HashMap::new();

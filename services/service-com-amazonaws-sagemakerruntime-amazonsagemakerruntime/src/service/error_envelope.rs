@@ -67,11 +67,13 @@ use smithy_server_runtime::{
 /// and so for which values a refusal states none.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-sagemakerruntime-amazonsagemakerruntime.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-sagemakerruntime-amazonsagemakerruntime.json.deflate"
+    )));
 
 /// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`]
 /// rather than listed here.
@@ -82,7 +84,9 @@ const MODEL_JSON: &str = include_str!(concat!(
 /// because a refusal that echoed it would disclose it into every log the response passes
 /// through.
 static WITHHELD_MEMBERS: LazyLock<::service_common::sensitive_members::WithheldMembers> =
-    LazyLock::new(|| ::service_common::sensitive_members::WithheldMembers::from_model(MODEL_JSON));
+    LazyLock::new(|| {
+        ::service_common::sensitive_members::WithheldMembers::from_model(MODEL_JSON.as_str())
+    });
 
 /// The header a restJson1 client resolves the error shape from.
 const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";

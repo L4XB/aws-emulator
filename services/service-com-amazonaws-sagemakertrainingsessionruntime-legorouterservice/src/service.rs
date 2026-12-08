@@ -50,11 +50,13 @@ use std::sync::LazyLock;
 /// and so for which values a refusal states none.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-sagemakertrainingsessionruntime-legorouterservice.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-sagemakertrainingsessionruntime-legorouterservice.json.deflate"
+    )));
 
 /// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`]
 /// rather than listed here.
@@ -65,7 +67,9 @@ const MODEL_JSON: &str = include_str!(concat!(
 /// requirement and states no value — neither the submitted bytes nor the `null` the
 /// framework writes for a member that was not there at all.
 static WITHHELD_MEMBERS: LazyLock<service_common::sensitive_members::WithheldMembers> =
-    LazyLock::new(|| service_common::sensitive_members::WithheldMembers::from_model(MODEL_JSON));
+    LazyLock::new(|| {
+        service_common::sensitive_members::WithheldMembers::from_model(MODEL_JSON.as_str())
+    });
 
 /// The `com-amazonaws-sagemakertrainingsessionruntime-legorouterservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.

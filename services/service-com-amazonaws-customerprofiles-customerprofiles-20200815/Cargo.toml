@@ -7,6 +7,9 @@ publish = false
 build = "build.rs"
 
 [dependencies]
+# Holds the model the build embedded as one DEFLATE stream and inflates it on the first read,
+# so this binary's read-only data does not carry the copy expanded.
+smithy-model-embed = { path = "../smithy-model-embed" }
 # `service/modelled_refusal` and `service/unreadable_values`: the tree's shared statements
 # of a constraint-violation message, of a value a modelled member cannot be read from, and
 # of the collecting walk the violations of one request come out of.

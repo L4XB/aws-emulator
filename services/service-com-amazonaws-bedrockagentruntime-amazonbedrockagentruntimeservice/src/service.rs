@@ -167,11 +167,13 @@ fn in_stated_enum_order(refusal: &Refusal) -> Refusal {
 /// and so for which values a refusal does not echo.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-bedrockagentruntime-amazonbedrockagentruntimeservice.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-bedrockagentruntime-amazonbedrockagentruntimeservice.json.deflate"
+    )));
 
 /// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`]
 /// rather than listed here, so the decision cannot drift from the model as the model grows
@@ -183,7 +185,7 @@ const MODEL_JSON: &str = include_str!(concat!(
 /// the requirement and states no value at all.
 static WITHHELD_MEMBERS: ::std::sync::LazyLock<service_common::sensitive_members::WithheldMembers> =
     ::std::sync::LazyLock::new(|| {
-        service_common::sensitive_members::WithheldMembers::from_model(MODEL_JSON)
+        service_common::sensitive_members::WithheldMembers::from_model(MODEL_JSON.as_str())
     });
 
 /// The member paths of this model whose value a refusal withholds and which the name rule

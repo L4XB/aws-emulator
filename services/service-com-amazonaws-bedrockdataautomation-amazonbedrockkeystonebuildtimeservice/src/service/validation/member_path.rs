@@ -226,7 +226,7 @@ mod tests {
 
     /// This service's own model: the graph the paths below are read against.
     fn modelled_paths() -> ModelledPaths {
-        ModelledPaths::from_model(super::super::MODEL_JSON)
+        ModelledPaths::from_model(super::super::MODEL_JSON.as_str())
     }
 
     /// RULE: a path that crossed a union is read back as the model traverses it — the

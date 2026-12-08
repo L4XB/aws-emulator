@@ -128,11 +128,13 @@ const TAG_SELECTION_MEMBERS: &[&str] = &["tags", "tagKeys"];
 /// and so for which values a clause states none.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-licensemanagerlinuxsubscriptions-licensemanagerlinuxsubscriptions.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-licensemanagerlinuxsubscriptions-licensemanagerlinuxsubscriptions.json.deflate"
+    )));
 
 /// The members of this model whose value a clause WITHHOLDS (rule 6), read off
 /// [`MODEL_JSON`] rather than listed here — this model marks the tag selections, the
@@ -144,7 +146,7 @@ const MODEL_JSON: &str = include_str!(concat!(
 /// `@length` (`<n> entries`, `<n> items`) with no mark on it at all. The flag is honoured
 /// beside this, so a violation the walk did withhold states no value wherever it sits.
 static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
-    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON));
+    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON.as_str()));
 
 /// The separator the framework's own clause puts before the requirement, which is how
 /// [`requirement`] reads a framework wording back off a clause.

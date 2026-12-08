@@ -1374,14 +1374,15 @@ mod tests {
     /// catalogue cannot fall silently out of step with the types it is derived from.
     #[test]
     fn every_range_constrained_floating_point_member_of_the_model_is_restated() {
-        const MODEL: &str = include_str!(concat!(
-            env!("OUT_DIR"),
-            "/com-amazonaws-cloudfront-cloudfront2020-05-31.json"
-        ));
+        static MODEL: smithy_model_embed::CompressedModel =
+            smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/com-amazonaws-cloudfront-cloudfront2020-05-31.json.deflate"
+            )));
         const RANGE_TRAIT: &str = "smithy.api#range";
 
         let model: serde_json::Value =
-            serde_json::from_str(MODEL).expect("this service's model is readable JSON");
+            serde_json::from_str(MODEL.as_str()).expect("this service's model is readable JSON");
         let shapes = model["shapes"]
             .as_object()
             .expect("a Smithy model declares its shapes");

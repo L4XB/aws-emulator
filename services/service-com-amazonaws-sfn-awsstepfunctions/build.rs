@@ -12,5 +12,5 @@ fn main() {
     // into. A shape's or member's own `documentation` DOES have a reader
     // (`state::payload_size` reads the unit a `@length` bound counts in off that sentence),
     // so that entry stays.
-    smithy_model_embed::embed_wire_facts_and_documentation(std::path::Path::new(MODEL));
+    smithy_model_embed::embed_wire_facts_and_documentation_compressed(std::path::Path::new(MODEL));
 }

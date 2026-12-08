@@ -7,6 +7,9 @@ publish = false
 build = "build.rs"
 
 [dependencies]
+# Holds the model the build embedded as one DEFLATE stream and inflates it on the first read,
+# so this binary's read-only data does not carry the copy expanded.
+smithy-model-embed = { path = "../smithy-model-embed" }
 # The shared request-claim rule for a SigV4 signing name several services share.
 service-common = { path = "../common" }
 engine = { workspace = true }

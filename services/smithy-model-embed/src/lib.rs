@@ -10,11 +10,23 @@
 //! build that embeds them pays megabytes of binary for text no call consults.
 //!
 //! [`embed`] is the build-script side: it reads a model, drops the entries named, and writes
-//! the copy into `OUT_DIR` for the crate to `include_str!` instead. [`without`] is the
+//! the copy into `OUT_DIR` for the crate to include instead. [`without`] is the
 //! removal itself, made through the same JSON implementation the emulator parses a model
 //! with (`serde_json`), so the copy is the model's own document — every shape, every member
 //! and every other trait of it, read and written by the reader's own parser — with those
 //! entries gone.
+//!
+//! A facts-only copy is still text, and a crate that includes it as text pays its bytes in the
+//! read-only data of every binary it is linked into. So what a crate reading a model at run
+//! time embeds is that copy COMPRESSED ([`embed_wire_facts_compressed`], [`CompressedModel`]),
+//! inflated once on the first read.
+
+mod compressed;
+
+pub use compressed::{
+    deflate, embed_compressed, embed_wire_facts_and_documentation_compressed,
+    embed_wire_facts_compressed, inflate, CompressedModel, COMPRESSED_SUFFIX,
+};
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};

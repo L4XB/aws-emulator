@@ -59,11 +59,13 @@ use smithy_server_runtime::{Refusal, Refused};
 /// reports only what failed, and AWS states the member's whole contract).
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-osis-amazonopensearchingestionservice.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-osis-amazonopensearchingestionservice.json.deflate"
+    )));
 
 /// The wire error code for a refused request on this service — the code the
 /// framework's own default names too, kept explicit because the seam replaces
@@ -495,7 +497,7 @@ static MODEL: LazyLock<ModelIndex> = LazyLock::new(build_index);
 /// could speak for, and they keep the framework's clause.
 fn build_index() -> ModelIndex {
     let mut out = ModelIndex::default();
-    let Ok(model) = serde_json::from_str::<Value>(MODEL_JSON) else {
+    let Ok(model) = serde_json::from_str::<Value>(MODEL_JSON.as_str()) else {
         return out;
     };
     let Some(shapes) = model.get("shapes").and_then(Value::as_object) else {

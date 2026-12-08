@@ -193,11 +193,13 @@ const VALUE_SET_BUCKETS: u32 = 32;
 /// since the runtime schemas the validating walk carries hold the CONSTRAINT traits alone.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-databrew-awsgluedatabrew.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-databrew-awsgluedatabrew.json.deflate"
+    )));
 
 /// The members of this model whose value a refusal states NONE of, read off [`MODEL_JSON`]
 /// rather than listed here
@@ -207,7 +209,7 @@ const MODEL_JSON: &str = include_str!(concat!(
 ///
 /// Built once, on the first refusal that needs it, and asked per clause.
 static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
-    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON));
+    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON.as_str()));
 
 /// `violation` as a clause that states NO value where the model marks the member it is
 /// about as one this service does not disclose, and every other violation returned

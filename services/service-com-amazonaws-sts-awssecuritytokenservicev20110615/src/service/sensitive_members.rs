@@ -34,11 +34,13 @@ use serde_json::{Map, Value};
 /// This service's Smithy model: the one source for which members are `@sensitive`.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-sts-awssecuritytokenservicev20110615.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-sts-awssecuritytokenservicev20110615.json.deflate"
+    )));
 
 /// The Smithy trait that marks a shape or a member as one whose value is not to be
 /// disclosed.
@@ -67,7 +69,7 @@ pub(crate) fn withholds_value(member_path: &str) -> bool {
 /// validating walk spells a path segment ([`path::member`], asked rather than copied so
 /// the two cannot disagree about how one member is named).
 fn withheld_members() -> HashSet<String> {
-    let model: Value = serde_json::from_str(MODEL_JSON).unwrap_or(Value::Null);
+    let model: Value = serde_json::from_str(MODEL_JSON.as_str()).unwrap_or(Value::Null);
     let Some(shapes) = model.get("shapes").and_then(Value::as_object) else {
         return HashSet::new();
     };

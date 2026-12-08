@@ -167,8 +167,13 @@ const MAX_ELEMENT_DEPTH: usize = 2;
 /// value at all.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/com-amazonaws-ssmsap-ssmsap.json"));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-ssmsap-ssmsap.json.deflate"
+    )));
 
 /// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`]
 /// rather than listed here, so the rule holds for every `@sensitive` member of every
@@ -177,7 +182,7 @@ const MODEL_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/com-amazonaws-s
 /// Built once, on the first refusal that asks, and asked per clause
 /// ([`withholds_value`]).
 static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
-    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON));
+    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON.as_str()));
 
 /// Whether the clause stating `violation` quotes NO value, because what it is about is not
 /// this service's to disclose.
@@ -1120,8 +1125,8 @@ mod tests {
     /// [`WITHHELD_MEMBERS`] is built from — so the two readings cannot drift.
     #[test]
     fn every_modelled_operation_is_served_with_this_services_refusal_wording() {
-        let model: serde_json::Value =
-            serde_json::from_str(MODEL_JSON).expect("the model that generated this crate is JSON");
+        let model: serde_json::Value = serde_json::from_str(MODEL_JSON.as_str())
+            .expect("the model that generated this crate is JSON");
         let shapes = model["shapes"]
             .as_object()
             .expect("a Smithy model declares shapes");

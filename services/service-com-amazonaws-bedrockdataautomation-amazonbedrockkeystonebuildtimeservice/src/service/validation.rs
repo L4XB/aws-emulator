@@ -48,11 +48,13 @@ use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 /// graph a refusal's member path is read against ([`member_path`]).
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-bedrockdataautomation-amazonbedrockkeystonebuildtimeservice.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-bedrockdataautomation-amazonbedrockkeystonebuildtimeservice.json.deflate"
+    )));
 
 /// The members of this model whose value a refusal WITHHOLDS whatever its requirement, read
 /// off [`MODEL_JSON`] rather than listed here, so the decision cannot drift from the model
@@ -63,13 +65,15 @@ const MODEL_JSON: &str = include_str!(concat!(
 /// a request refused for the shape of a value it submitted is told which member and which
 /// requirement, and never handed that value back.
 static WITHHELD_MEMBERS: LazyLock<service_common::sensitive_members::WithheldMembers> =
-    LazyLock::new(|| service_common::sensitive_members::WithheldMembers::from_model(MODEL_JSON));
+    LazyLock::new(|| {
+        service_common::sensitive_members::WithheldMembers::from_model(MODEL_JSON.as_str())
+    });
 
 /// The shape graph of [`MODEL_JSON`], which every member path a refusal names is read
 /// against ([`member_path`]), so a path states the traversal the model declares rather than
 /// the one the read of an absent member could name.
 static MODELLED_PATHS: LazyLock<member_path::ModelledPaths> =
-    LazyLock::new(|| member_path::ModelledPaths::from_model(MODEL_JSON));
+    LazyLock::new(|| member_path::ModelledPaths::from_model(MODEL_JSON.as_str()));
 
 /// Whether the clause for `violation` states NO value.
 ///

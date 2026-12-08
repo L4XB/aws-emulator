@@ -83,11 +83,13 @@ use echo::envelope;
 /// its members are `@sensitive`, and so for which of them a clause states no value.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-socialmessaging-socialmessaging.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-socialmessaging-socialmessaging.json.deflate"
+    )));
 
 /// The members of this model whose value a clause WITHHOLDS, read off [`MODEL_JSON`] by the
 /// tree's shared reading of that rule rather than listed here.
@@ -98,7 +100,7 @@ const MODEL_JSON: &str = include_str!(concat!(
 /// otherwise carry is a value segment too. The flag is still honoured beside this, so a
 /// value the walk withheld keeps its clause valueless whatever the model reading says.
 static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
-    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON));
+    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON.as_str()));
 
 /// The error code this service names an input-constraint violation with. It is the code
 /// the framework's own refusal renderer picks, and the one the recorded responses carry;
@@ -400,7 +402,8 @@ mod tests {
     /// This service's model, parsed: the same text [`MODEL_JSON`] the service itself reads
     /// the withheld members off, so a test and the service cannot be asking two models.
     fn model() -> serde_json::Value {
-        serde_json::from_str(MODEL_JSON).expect("the model that generated this crate is JSON")
+        serde_json::from_str(MODEL_JSON.as_str())
+            .expect("the model that generated this crate is JSON")
     }
 
     /// RULE applied to the whole surface: every operation the model declares is served

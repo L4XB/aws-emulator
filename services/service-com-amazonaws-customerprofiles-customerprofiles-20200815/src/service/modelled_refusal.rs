@@ -120,17 +120,19 @@ const FRAMEWORK_MESSAGE_MEMBER: &str = "message";
 /// themselves are built from rather than listed per member here.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-customerprofiles-customerprofiles-20200815.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-customerprofiles-customerprofiles-20200815.json.deflate"
+    )));
 
 /// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`] rather
 /// than listed here. Built once, on the first refusal that needs it, and asked per clause
 /// ([`withholds_value`]).
 static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
-    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON));
+    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON.as_str()));
 
 /// Whether a clause reported at `member_path` states NO value, because the model marks the
 /// member it names `@sensitive`.

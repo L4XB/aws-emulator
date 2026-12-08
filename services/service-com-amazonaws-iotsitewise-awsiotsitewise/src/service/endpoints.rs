@@ -38,11 +38,13 @@ use ::serde_json::Value;
 /// operation.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-iotsitewise-awsiotsitewise.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-iotsitewise-awsiotsitewise.json.deflate"
+    )));
 
 /// The Smithy trait that carries an operation's endpoint host prefix.
 const ENDPOINT_TRAIT: &str = "smithy.api#endpoint";
@@ -85,7 +87,7 @@ pub fn serves_the_data_endpoint(input_shape_name: &str) -> bool {
 /// The census: every operation's `@endpoint` host prefix against the short name
 /// of the shape its input targets.
 fn host_prefixes_by_input_shape() -> HashMap<String, String> {
-    let model: Value = ::serde_json::from_str(MODEL_JSON)
+    let model: Value = ::serde_json::from_str(MODEL_JSON.as_str())
         .expect("MODEL_JSON is this crate's own Smithy model and parses");
     let Some(shapes) = model.get("shapes").and_then(Value::as_object) else {
         return HashMap::new();
@@ -122,7 +124,8 @@ mod tests {
     /// a class the crate does not know about.
     #[test]
     fn the_model_binds_every_operation_to_one_of_its_endpoints() {
-        let model: Value = ::serde_json::from_str(MODEL_JSON).expect("the shipped model parses");
+        let model: Value =
+            ::serde_json::from_str(MODEL_JSON.as_str()).expect("the shipped model parses");
         let shapes = model
             .get("shapes")
             .and_then(Value::as_object)

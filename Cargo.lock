@@ -25354,6 +25354,7 @@ name = "smithy-model-embed"
 version = "0.1.0"
 dependencies = [
  "automod",
+ "flate2",
  "serde_json",
 ]
 

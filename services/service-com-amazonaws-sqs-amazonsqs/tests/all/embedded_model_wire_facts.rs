@@ -33,11 +33,20 @@ use super::support::{
     call_in_query_mode, create_ok, emulator, error_shape, header_of, QUERY_ERROR_HEADER,
 };
 
-/// The copy this crate's build script wrote for `service` to read: the model's wire facts.
-const EMBEDDED: &str = include_str!(concat!(
+/// The copy this crate's build script wrote for `service` to read: the model's wire facts,
+/// taken from the DEFLATE stream the crate itself embeds and inflated the way it inflates it,
+/// so what is held against the shipped file below is the text the binary really carries.
+static EMBEDDED_STREAM: &[u8] = include_bytes!(concat!(
     env!("OUT_DIR"),
-    "/com-amazonaws-sqs-amazonsqs.json"
+    "/com-amazonaws-sqs-amazonsqs.json.deflate"
 ));
+
+/// That stream inflated, once per process.
+fn embedded() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| smithy_model_embed::inflate(EMBEDDED_STREAM))
+        .as_str()
+}
 
 /// The model file this crate ships and is generated from, prose and all.
 const SHIPPED: &str = include_str!("../../smithy-model/com-amazonaws-sqs-amazonsqs.json");
@@ -107,8 +116,9 @@ fn legacy_query_code_of(local: &str) -> String {
 #[test]
 fn the_embedded_copy_is_this_services_model_without_the_entries_nothing_here_reads() {
     let keys = smithy_model_embed::dropped_for_wire_facts();
+    let text = embedded();
     let shipped: Value = serde_json::from_str(SHIPPED).expect("the shipped model is a document");
-    let embedded: Value = serde_json::from_str(EMBEDDED).expect("the embedded copy parses");
+    let embedded: Value = serde_json::from_str(text).expect("the embedded copy parses");
 
     assert!(
         embedded == removed(&shipped, &keys),
@@ -124,19 +134,27 @@ fn the_embedded_copy_is_this_services_model_without_the_entries_nothing_here_rea
     for key in &keys {
         let quoted = format!("\"{key}\":");
         assert!(
-            !EMBEDDED.contains(&quoted),
+            !text.contains(&quoted),
             "case {key:?}: expected no {key} entry in the embedded copy"
         );
     }
     assert!(
-        EMBEDDED.len() < SHIPPED.len(),
+        text.len() < SHIPPED.len(),
         "expected a copy smaller than the model's {} bytes, got {}",
         SHIPPED.len(),
-        EMBEDDED.len()
+        text.len()
+    );
+    // What the binary carries is that copy compressed, which is smaller again.
+    assert!(
+        EMBEDDED_STREAM.len() < text.len(),
+        "expected the stream the binary carries to be smaller than the {} bytes it inflates \
+         to, got {}",
+        text.len(),
+        EMBEDDED_STREAM.len()
     );
     // The trait the error rows below are answered out of survived the drop.
     assert!(
-        EMBEDDED.contains(&format!("\"{QUERY_ERROR_TRAIT}\":")),
+        text.contains(&format!("\"{QUERY_ERROR_TRAIT}\":")),
         "expected the legacy query-code bindings kept in the embedded copy"
     );
 }

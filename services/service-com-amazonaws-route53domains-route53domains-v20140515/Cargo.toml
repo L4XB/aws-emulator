@@ -7,6 +7,9 @@ publish = false
 build = "build.rs"
 
 [dependencies]
+# Holds the model the build embedded as one DEFLATE stream and inflates it on the first read,
+# so this binary's read-only data does not carry the copy expanded.
+smithy-model-embed = { path = "../smithy-model-embed" }
 engine = { workspace = true }
 # The fleet's shared refusal wording: AWS's validation envelope, the value a clause
 # quotes, the members a refusal withholds and the order an enum's value set is listed in.

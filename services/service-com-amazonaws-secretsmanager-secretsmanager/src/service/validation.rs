@@ -72,11 +72,13 @@ use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 /// and so for which values a clause states none.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-secretsmanager-secretsmanager.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-secretsmanager-secretsmanager.json.deflate"
+    )));
 
 /// The members of this model whose value a clause WITHHOLDS, read off [`MODEL_JSON`] rather
 /// than listed here — this model marks the material a caller submits, `SecretString`,
@@ -89,7 +91,7 @@ const MODEL_JSON: &str = include_str!(concat!(
 /// material the member is marked to keep out of one. The flag is still honoured beside this,
 /// so a member the model marks only on one of two inputs of one name keeps its clause.
 static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
-    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON));
+    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON.as_str()));
 
 /// The error code every constraint refusal of this service travels under, which is also
 /// the code the shared rendering answers: a client branches on the code, so rewording a

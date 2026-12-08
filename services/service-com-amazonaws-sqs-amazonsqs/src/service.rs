@@ -318,15 +318,17 @@ const TYPE_MEMBER: &str = "__type";
 /// carrying that model's WIRE FACTS.
 ///
 /// The shape ids an error answer names its class under are read out of it, so the id a body
-/// carries is the id the model declares and cannot drift from it. The include is a
-/// COMPILE-TIME read of the copy this crate's build script writes from that file: a model
-/// that moves fails this crate's build, and the entries nothing here reads — the
-/// documentation written for a human reader of the API, its examples, and the endpoint and
-/// smoke test cases a code generator is given — are not linked into the binary.
-const MODEL: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-sqs-amazonsqs.json"
-));
+/// carries is the id the model declares and cannot drift from it. The include reads the copy
+/// this crate's build script writes from that file: a model that moves fails this crate's
+/// build, and the entries nothing here reads — the documentation written for a human reader
+/// of the API, its examples, and the endpoint and smoke test cases a code generator is given
+/// — are not linked into the binary. What is linked in is that copy as one DEFLATE stream,
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-sqs-amazonsqs.json.deflate"
+    )));
 
 /// The trait a model binds an error shape's LEGACY query code with, and the member of that
 /// trait holding the code.
@@ -364,7 +366,7 @@ fn modelled_classes() -> &'static std::collections::BTreeMap<String, ModelledCla
     static CLASSES: std::sync::OnceLock<std::collections::BTreeMap<String, ModelledClass>> =
         std::sync::OnceLock::new();
     CLASSES.get_or_init(|| {
-        let shapes = serde_json::from_str::<serde_json::Value>(MODEL)
+        let shapes = serde_json::from_str::<serde_json::Value>(MODEL.as_str())
             .ok()
             .and_then(|document| document.get("shapes").cloned());
         let Some(serde_json::Value::Object(shapes)) = shapes else {
@@ -806,7 +808,7 @@ fn modelled_member_names() -> &'static std::collections::BTreeMap<String, String
     static MEMBERS: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
         std::sync::OnceLock::new();
     MEMBERS.get_or_init(|| {
-        let shapes = serde_json::from_str::<serde_json::Value>(MODEL)
+        let shapes = serde_json::from_str::<serde_json::Value>(MODEL.as_str())
             .ok()
             .and_then(|document| document.get("shapes").cloned());
         let Some(serde_json::Value::Object(shapes)) = shapes else {

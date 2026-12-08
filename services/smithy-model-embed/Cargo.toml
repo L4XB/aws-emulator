@@ -10,6 +10,9 @@ publish = false
 # model with, so a facts-only copy is the model's own document minus the entries dropped —
 # no reading of the text is done here.
 serde_json = { workspace = true }
+# `flate2`: the facts-only copy goes into the build as one DEFLATE stream and is inflated on
+# the first read, so a binary this crate is linked into does not carry the copy expanded.
+flate2 = "1"
 
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs` suite in the single `all` test target.

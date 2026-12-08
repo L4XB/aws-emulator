@@ -75,6 +75,9 @@ aws-sdk-lambda = { version = "1", default-features = false }
 # the node's last expression (`state::inline_code`). Such a run is given no filesystem and no
 # seam to dispatch an AWS call on.
 service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
+# Holds the model the build embedded as one DEFLATE stream and inflates it on the first read,
+# so this binary's read-only data does not carry the copy expanded.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

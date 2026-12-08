@@ -7,17 +7,21 @@
 //! model's FACTS — every shape it declares, with its type, its members and its wire traits —
 //! and not the entries nothing in the crate reads: the documentation written for a human
 //! reader of the API, its examples, its external links, and the endpoint and smoke test
-//! cases a code generator is given.** Those entries are the bulk of a published AWS model,
-//! and a crate that embedded the file itself would put them into the read-only data of
-//! every binary it is linked into — including the one test target that links every service
-//! of this workspace at once.
+//! cases a code generator is given; and it embeds that copy COMPRESSED, inflating it on the
+//! first read.** Those dropped entries are the bulk of a published AWS model, and what is
+//! left is still megabytes of JSON across this workspace: a crate that embedded either as
+//! text would put every one of those bytes into the read-only data of every binary it is
+//! linked into — including the one test target that links every service of this workspace at
+//! once, which has a linker's own ceiling to stay under.
 //!
 //! So the embed goes through the build: a build script writes the facts-only copy into the
-//! crate's own `OUT_DIR` ([`smithy_model_embed::embed`]) and the crate includes THAT, which
-//! is what the first test reads off the source of every service crate rather than off a
-//! list written here. The second and third tests drive the two sets a build hands that
-//! function over the real corpus: the facts-only set, and the one a crate that reads a
-//! member's own documented sentence keeps that entry with.
+//! crate's own `OUT_DIR` and, beside it, that copy as one DEFLATE stream
+//! ([`smithy_model_embed::embed_wire_facts_compressed`]), and the crate includes THAT stream
+//! through [`smithy_model_embed::CompressedModel`] — which is what the first test reads off
+//! the source of every service crate rather than off a list written here. The second and
+//! third tests drive the two sets a build hands that function over the real corpus: the
+//! facts-only set, and the one a crate that reads a member's own documented sentence keeps
+//! that entry with.
 //!
 //! The cases are every service crate this workspace ships and every model they embed — a
 //! few kilobytes to several megabytes, every protocol — so a crate that embeds a model from
@@ -33,8 +37,13 @@ use serde_json::Value;
 /// generated from: it is embedded unread, so that an edit to it is a change cargo sees.
 const OVERLAY: &str = "local-additions.json";
 
-/// What a crate's source spells to include a file.
-const INCLUDE: &str = "include_str!";
+/// What a crate's source spells to include a file as TEXT, which is the spelling that puts
+/// the file's bytes into the binary expanded.
+const INCLUDE_TEXT: &str = "include_str!";
+
+/// What a crate's source spells to include a file as BYTES, which is how the compressed copy
+/// is carried.
+const INCLUDE_BYTES: &str = "include_bytes!";
 
 /// What an include of the build's own copy names the directory it reads from.
 const BUILD_DIRECTORY: &str = "env!(\"OUT_DIR\")";
@@ -101,20 +110,21 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
     held
 }
 
-/// The text of each `include_str!` invocation in `source`: what stands between the macro's
-/// name and the end of the item that holds it, which is where the included path is written.
-fn includes(source: &str) -> Vec<&str> {
-    source
-        .match_indices(INCLUDE)
-        .map(|(at, _)| {
-            let rest = &source[at + INCLUDE.len()..];
-            &rest[..rest.find(';').unwrap_or(rest.len())]
-        })
-        .collect()
+/// Each include invocation in `source`, as (the macro's name, the text between that name and
+/// the end of the item holding it, which is where the included path is written).
+fn includes(source: &str) -> Vec<(&'static str, &str)> {
+    let mut held = Vec::new();
+    for macro_name in [INCLUDE_TEXT, INCLUDE_BYTES] {
+        for (at, _) in source.match_indices(macro_name) {
+            let rest = &source[at + macro_name.len()..];
+            held.push((macro_name, &rest[..rest.find(';').unwrap_or(rest.len())]));
+        }
+    }
+    held
 }
 
 #[test]
-fn every_service_crate_embeds_its_model_through_the_builds_facts_only_copy() {
+fn every_service_crate_embeds_its_model_through_the_builds_compressed_facts_only_copy() {
     let mut embeds = 0usize;
     for crate_dir in crate_directories() {
         let models = models_of(&crate_dir);
@@ -123,7 +133,7 @@ fn every_service_crate_embeds_its_model_through_the_builds_facts_only_copy() {
         }
         for file in rust_files(&crate_dir.join("src")) {
             let source = std::fs::read_to_string(&file).expect("a source file is readable");
-            for include in includes(&source) {
+            for (macro_name, include) in includes(&source) {
                 let Some(model) = models.iter().find(|model| include.contains(model.as_str()))
                 else {
                     continue;
@@ -139,6 +149,17 @@ fn every_service_crate_embeds_its_model_through_the_builds_facts_only_copy() {
                     !include.contains(SHIPPED_DIRECTORY),
                     "case {case:?}: expected no include of the shipped model file, which \
                      carries the prose, got {include:?}"
+                );
+                let compressed = format!("{model}{}", smithy_model_embed::COMPRESSED_SUFFIX);
+                assert!(
+                    include.contains(&compressed),
+                    "case {case:?}: expected the include to name the build's compressed copy \
+                     {compressed:?}, got {include:?}"
+                );
+                assert_eq!(
+                    macro_name, INCLUDE_BYTES,
+                    "case {case:?}: expected the compressed copy to be included as bytes, got \
+                     {macro_name} over {include:?}"
                 );
             }
         }

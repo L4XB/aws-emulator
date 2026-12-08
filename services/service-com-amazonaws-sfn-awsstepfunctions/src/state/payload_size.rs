@@ -45,11 +45,13 @@ use ::serde_json::Value;
 ///
 /// Embedded from the copy this crate's build script writes out of that file, which keeps
 /// every member's own documentation — the sentence this module reads — and drops the
-/// entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-sfn-awsstepfunctions.json"
-));
+/// entries nothing here reads. The copy is carried as one DEFLATE stream and inflated on
+/// the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-sfn-awsstepfunctions.json.deflate"
+    )));
 
 /// The members of this model whose `@length` maximum is a size in UTF-8 bytes, read
 /// off [`MODEL_JSON`] rather than listed here.
@@ -60,7 +62,7 @@ const MODEL_JSON: &str = include_str!(concat!(
 /// and every member carrying it is bounded the same way (a tested state's `input`,
 /// `variables`, `context` and its mock's `result`).
 pub static PAYLOAD_MEMBERS: LazyLock<PayloadMembers> =
-    LazyLock::new(|| PayloadMembers::from_model(MODEL_JSON));
+    LazyLock::new(|| PayloadMembers::from_model(MODEL_JSON.as_str()));
 
 /// The sentence a member's own documentation carries when its `@length` bounds a
 /// payload SIZE in UTF-8 bytes rather than a count of characters.

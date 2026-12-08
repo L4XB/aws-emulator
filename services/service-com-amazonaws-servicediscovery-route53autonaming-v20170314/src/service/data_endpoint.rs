@@ -60,11 +60,13 @@ use ::smithy_server_runtime::{
 /// This service's Smithy model: the one source for which endpoint hosts an operation.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-servicediscovery-route53autonaming-v20170314.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-servicediscovery-route53autonaming-v20170314.json.deflate"
+    )));
 
 /// The Smithy trait that carries an operation's endpoint host prefix.
 const ENDPOINT_TRAIT: &str = "smithy.api#endpoint";
@@ -110,7 +112,7 @@ fn operations_on_the_data_endpoint() -> BTreeSet<String> {
 /// Each operation the model binds that carries an `@endpoint` host prefix, as
 /// `(shape name, the prefix)`.
 fn host_prefixes() -> Vec<(String, String)> {
-    let model: Value = ::serde_json::from_str(MODEL_JSON)
+    let model: Value = ::serde_json::from_str(MODEL_JSON.as_str())
         .expect("MODEL_JSON is this crate's own Smithy model and parses");
     // As loud as the parse above, and for the same reason: a document whose shapes this
     // cannot read would classify every operation with the main endpoint, which is a

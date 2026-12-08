@@ -43,19 +43,21 @@ use aws_smithy_schema_server::constraints::{self, Violation, ViolationKind};
 use aws_smithy_types::{BigDecimal, BigInteger, DateTime, Document};
 use serde_json::{Map, Value};
 
-/// This service's Smithy model, read at compile time from the copy this crate's build
-/// script writes out of the SAME file this crate's shapes are generated from: that model's
-/// WIRE FACTS, without the entries nothing here reads.
+/// This service's Smithy model, taken from the copy this crate's build script writes out of
+/// the SAME file this crate's shapes are generated from: that model's WIRE FACTS, without the
+/// entries nothing here reads, carried as one DEFLATE stream and inflated on the first read
+/// rather than held expanded in this binary's read-only data.
 ///
 /// Which values a clause withholds is the model's own `@sensitive`, so it is read off the
 /// model rather than restated here as a list of member NAMES: a name is not the trait —
 /// two filters of this service spell a member `Names`, one targeting a list of a
 /// `@sensitive` string and the other a list of a plain structure — and a restated list
 /// goes stale the moment the model changes.
-const MODEL: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-billingconductor-awsbillingconductor.json"
-));
+static MODEL: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-billingconductor-awsbillingconductor.json.deflate"
+    )));
 
 /// The trait a model writes on a shape, or on the member declaring it, whose value is
 /// never echoed back.
@@ -74,7 +76,7 @@ const MAX_COLLECTION_DEPTH: usize = 8;
 /// The model's shapes, by absolute shape id, parsed ONCE — on the first refusal this
 /// service words, and never for a request it serves.
 static SHAPES: LazyLock<Map<String, Value>> = LazyLock::new(|| {
-    match serde_json::from_str::<Value>(MODEL) {
+    match serde_json::from_str::<Value>(MODEL.as_str()) {
         Ok(Value::Object(mut model)) => match model.remove("shapes") {
             Some(Value::Object(shapes)) => shapes,
             _ => Map::new(),

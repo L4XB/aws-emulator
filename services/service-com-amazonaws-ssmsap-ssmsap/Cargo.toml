@@ -7,6 +7,9 @@ publish = false
 build = "build.rs"
 
 [dependencies]
+# Holds the model the build embedded as one DEFLATE stream and inflates it on the first read,
+# so this binary's read-only data does not carry the copy expanded.
+smithy-model-embed = { path = "../smithy-model-embed" }
 engine = { workspace = true }
 # `validation`: the element-path spelling a constraint violation on a list's element is
 # reported under, and the walk that renders the list the caller sent — the value a clause

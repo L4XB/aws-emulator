@@ -14,6 +14,7 @@ fn main() {
     // The copy the crate embeds carries the model's WIRE FACTS: the entries that are prose
     // for a human reader of the API, and the ones that are test material for a code
     // generator, have no reader here, and embedding them would put megabytes of text no
-    // served request consults into every binary this crate is linked into.
-    smithy_model_embed::embed_wire_facts(std::path::Path::new(MODEL));
+    // served request consults into every binary this crate is linked into. The copy is
+    // carried compressed, and inflated on the first read.
+    smithy_model_embed::embed_wire_facts_compressed(std::path::Path::new(MODEL));
 }

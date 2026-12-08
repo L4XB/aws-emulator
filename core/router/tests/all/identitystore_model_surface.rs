@@ -53,13 +53,20 @@ const CRATE_DIR: &str = concat!(
     "/../../services/service-com-amazonaws-identitystore-awsidentitystore"
 );
 
-/// The identity store's Smithy model, so every expectation below is derived from the model
-/// the crate is built from instead of a copy of it.
-const MODEL: &str = include_str!(concat!(
+/// Where the identity store's Smithy model sits, so every expectation below is derived from
+/// the model the crate is built from instead of a copy of it.
+///
+/// The file is OPENED when a case needs it rather than included: an include would put all of
+/// its bytes — the prose a human reader of the API is written for, and the code generator's
+/// test cases, which are the bulk of a published model — into the read-only data of this test
+/// target, the one binary that links every service crate of this workspace at once. The model
+/// is part of the source tree this suite already reads its handler files out of
+/// ([`CRATE_DIR`]), so reading it is the same read.
+const MODEL_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../services/service-com-amazonaws-identitystore-awsidentitystore",
     "/smithy-model/com-amazonaws-identitystore-awsidentitystore.json"
-));
+);
 
 /// The marker line a handler carries while it is an unimplemented scaffold: the
 /// machine-readable record of which operations are still stubs, which is why a case can
@@ -212,9 +219,11 @@ fn message_of(body: &Value) -> String {
         .to_string()
 }
 
-/// The model, parsed.
+/// The model, read off the source tree and parsed.
 fn model() -> Value {
-    serde_json::from_str(MODEL).expect("the identity store's model parses")
+    let text = std::fs::read_to_string(MODEL_PATH)
+        .unwrap_or_else(|error| panic!("read {MODEL_PATH}: {error}"));
+    serde_json::from_str(&text).expect("the identity store's model parses")
 }
 
 /// A shape's short name: what follows the `#` of its absolute id.

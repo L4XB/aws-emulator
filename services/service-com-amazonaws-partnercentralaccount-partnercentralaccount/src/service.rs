@@ -118,11 +118,13 @@ const NAMESPACE: &str = "com.amazonaws.partnercentralaccount";
 /// `@sensitive`, and so for which of them a refusal states no value.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-partnercentralaccount-partnercentralaccount.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-partnercentralaccount-partnercentralaccount.json.deflate"
+    )));
 
 /// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`] rather
 /// than listed here.
@@ -133,7 +135,9 @@ const MODEL_JSON: &str = include_str!(concat!(
 /// about one of those names the member and the requirement and states no value, because a
 /// refusal that echoed it would disclose it into every log the response passes through.
 static WITHHELD_MEMBERS: LazyLock<::service_common::sensitive_members::WithheldMembers> =
-    LazyLock::new(|| ::service_common::sensitive_members::WithheldMembers::from_model(MODEL_JSON));
+    LazyLock::new(|| {
+        ::service_common::sensitive_members::WithheldMembers::from_model(MODEL_JSON.as_str())
+    });
 
 /// The `com-amazonaws-partnercentralaccount-partnercentralaccount` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.

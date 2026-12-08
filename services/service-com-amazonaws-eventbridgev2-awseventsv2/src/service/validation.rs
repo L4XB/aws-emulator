@@ -87,11 +87,13 @@ pub const INVALID_INPUT_STATUS: u16 = 400;
 /// `@sensitive`, and so for which values a refusal states none.
 ///
 /// Embedded from the copy this crate's build script writes out of that file: the model's
-/// WIRE FACTS, without the entries nothing here reads.
-const MODEL_JSON: &str = include_str!(concat!(
-    env!("OUT_DIR"),
-    "/com-amazonaws-eventbridgev2-awseventsv2.json"
-));
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-eventbridgev2-awseventsv2.json.deflate"
+    )));
 
 /// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`]
 /// rather than listed here.
@@ -99,7 +101,7 @@ const MODEL_JSON: &str = include_str!(concat!(
 /// Built once, on the first refusal that needs it, and asked per clause
 /// ([`withholds_value`]).
 static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
-    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON));
+    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON.as_str()));
 
 /// Whether a clause reported at `member_path` states NO value: the decision this service
 /// passes to the shared wording, and the ONE place it is made, so the front door below and

@@ -44,6 +44,8 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# One module per `tests/all/<name>.rs`, so a suite is a file and nothing to declare.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # RFC 3986 percent-encoding, so a suite can put a whole ARN in the single path segment

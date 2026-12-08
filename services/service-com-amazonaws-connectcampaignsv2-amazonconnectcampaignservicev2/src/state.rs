@@ -1259,18 +1259,20 @@ impl CampaignState {
     ///
     /// A campaign in a TERMINAL state ([`Self::is_terminal`]) will never run again, so
     /// its configuration can no longer affect anything: the change is refused there with
-    /// `InvalidCampaignStateException`, which is exactly the error the model declares for
-    /// every campaign-configuration operation (`UpdateCampaignFlowAssociation`,
-    /// `UpdateCampaignSource`, …) and does NOT declare for `UpdateCampaignName`, the one
-    /// update that is independent of how the campaign runs. Every state whose run the
-    /// lifecycle can still move takes the change.
+    /// `InvalidCampaignStateException`. Which operations this gate judges is a question
+    /// about the MODEL — an operation is state-gated exactly where its own model declares
+    /// that error — and it is answered once, by the enumeration on
+    /// [`ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State::configurable_campaign`],
+    /// the gate's only entry point, rather than restated here as a second list that could
+    /// drift from it. Every state whose run the lifecycle can still move takes the
+    /// change.
     ///
     /// Which states those are is the lifecycle table's own answer and not a second list
     /// here, so this gate cannot take a change to a campaign whose run that table has
     /// already ended.
     ///
-    /// Shared by the configuration operations so two of them cannot disagree about
-    /// which states are still configurable.
+    /// Shared by the operations that enumeration names so two of them cannot disagree
+    /// about which states are still configurable.
     pub fn accepts_configuration_change(self) -> bool {
         !self.is_terminal()
     }
@@ -3541,10 +3543,11 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     /// CONFIGURATION — or the refusal that handler answers instead, judged against the
     /// state the campaign is at `now`.
     ///
-    /// The one place the configuration-change rule of this service lives, so
+    /// The one place the configuration-change rule of this service lives, so the
+    /// configuration writers whose own model declares `InvalidCampaignStateException` —
     /// `UpdateCampaignSource`, `UpdateCampaignSchedule`,
     /// `UpdateCampaignFlowAssociation`, the communication-limits, communication-time
-    /// and entry-limits updates and their deletions cannot disagree about it: the id is
+    /// and entry-limits updates and their deletions — cannot disagree about it: the id is
     /// resolved in the region the request was signed for (a campaign is reachable only
     /// through the endpoint of the region it was created in, so a configuration write
     /// never reaches another region's campaign), and the state judged is the
@@ -3556,6 +3559,15 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     /// written, and names the state it judged so the caller's refusal can report it.
     /// What belongs to the CALLING operation is only its own write and the mapping from
     /// a rejection to the error variant its model declares.
+    ///
+    /// A writer of the campaign whose own model declares NO
+    /// `InvalidCampaignStateException` is not one of those operations and does not come
+    /// through here: `UpdateCampaignName`, `UpdateCampaignChannelSubtypeConfig` and
+    /// `DeleteCampaignChannelSubtypeConfig` each declare only `ConflictException` and
+    /// `ResourceNotFoundException` beside the service-common errors, so each resolves its
+    /// campaign with [`Self::campaign_mut`] and writes in every state the store holds one
+    /// in. The model is what decides the membership of this list, not whether an
+    /// operation's name reads like a configuration change.
     ///
     /// The lookup, the check and the write happen under the one lock the caller holds,
     /// so a concurrent delete of the campaign cannot leave a configuration change on a

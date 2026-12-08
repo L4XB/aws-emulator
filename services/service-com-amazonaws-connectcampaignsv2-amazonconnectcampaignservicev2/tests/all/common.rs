@@ -460,6 +460,31 @@ pub async fn describe_campaign(
     body["campaign"].clone()
 }
 
+/// A telephony-and-SMS channel-subtype config in the minimal form each block's own shape
+/// requires: `outboundMode` and `defaultOutboundConfig` on both, `connectContactFlowId`
+/// on the telephony block, `connectSourcePhoneNumberArn` with `wisdomTemplateArn` on the
+/// SMS one.
+///
+/// Here rather than in a suite of its own so a suite that needs a campaign configured for
+/// two channels asks for it: `campaign_configuration_is_one_rule.rs` still carries its own
+/// copy of this fixture, and pointing it here is that suite's own change to make.
+pub fn two_channel_config() -> Value {
+    serde_json::json!({
+        "telephony": {
+            "outboundMode": {"agentless": {}},
+            "defaultOutboundConfig": {"connectContactFlowId": "flow-0001"}
+        },
+        "sms": {
+            "outboundMode": {"agentless": {}},
+            "defaultOutboundConfig": {
+                "connectSourcePhoneNumberArn":
+                    "arn:aws:connect:us-west-2:000000000000:phone-number/p-1",
+                "wisdomTemplateArn": "arn:aws:wisdom:us-west-2:000000000000:template/t-1"
+            }
+        }
+    })
+}
+
 /// `now + offset_secs` as the RFC 3339 instant a timestamp member carries on the wire:
 /// this service's `TimeStamp` is `@timestampFormat("date-time")`, so a negative offset
 /// is how a case puts a run window in the past.

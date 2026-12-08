@@ -19,27 +19,51 @@ use std::time::{Duration, Instant};
 use super::{PendingChange, PendingStatus};
 use crate::ops::types::CancelExportTaskOutput;
 
-/// The span ONE step of an export's progression takes.
+/// The span the WHOLE of a polled export progression is over within, in milliseconds.
+const EXPORT_PROGRESSION_MILLIS: u64 = 500;
+
+/// How many steps an export's own progression takes: the `STARTING` → `IN_PROGRESS` →
+/// `COMPLETE` walk `ExportTask$Status` publishes.
+pub const EXPORT_PROGRESSION_STEPS: u64 = 2;
+
+/// The span the WHOLE of a polled export progression is over within.
 ///
-/// `ExportTask$Status` is "the progress status of the export task" and
-/// `DescribeExportTasks` is the call a client POLLS it with, so the progression exists to be
-/// OBSERVED: a caller that reads the task after the start has to find it on its way before it
-/// finds it finished. A span shorter than the round trip of one such read is a progression no
-/// client out of this process can ever see — the task is already terminal by the time its
-/// first read arrives — so the span is this family's own rather than the one a resource of
-/// this service settles on, which no caller polls for a transient value.
+/// `ExportTask$Status` is "the progress status of the export task" and `DescribeExportTasks`
+/// is the call a client POLLS it with, so the progression exists for a client OUT OF THIS
+/// PROCESS, and TWO reads are what observing one costs that client: the read it issues
+/// straight after the call that started the export, which has to find the task on its way, and
+/// the NEXT read it issues, which has to find it finished. So the progression has to END after
+/// that client's first read and BEFORE its second — a walk still running on the second read is
+/// one the client cannot finish reading, because it has already asked twice and now waits a
+/// whole interval of its own before it may ask again, and a walk over before the first read is
+/// one it can never see at all.
 ///
-/// It is still bounded, and short beside the poll interval any client of a long-running
-/// export uses: both steps are due within a few seconds of the call that started the export,
-/// so the next poll of a client that found the task under way reports it finished.
-pub const EXPORT_STEP_SPAN: Duration = Duration::from_secs(3);
+/// Half a second is that window for a read that crosses a socket, a signature and a process
+/// boundary: longer than one such read, and no longer than two of them. The span is therefore
+/// charged ONCE for the whole progression rather than once per step — the steps are due INSIDE
+/// it ([`EXPORT_STEP_SPAN`]) and the terminal status at its end — and it is the span of the
+/// cancellation progression too ([`ExportTaskRecord::begin_cancellation`]), which a client
+/// polls the same way.
+pub const EXPORT_PROGRESSION_SPAN: Duration = Duration::from_millis(EXPORT_PROGRESSION_MILLIS);
+
+/// The span ONE step of an export's progression takes: the progression's own span
+/// ([`EXPORT_PROGRESSION_SPAN`]) shared over the steps it walks
+/// ([`EXPORT_PROGRESSION_STEPS`]), so the steps fall due inside the progression instead of the
+/// walk taking one span per step.
+///
+/// It is still this family's own span rather than the one a resource of this service settles on
+/// ([`super::STATUS_TRANSITION_DELAY`]): that one belongs to a readiness nobody polls for a
+/// transient value, while every status in this walk is one a client reads `ExportTask$Status`
+/// for.
+pub const EXPORT_STEP_SPAN: Duration =
+    Duration::from_millis(EXPORT_PROGRESSION_MILLIS / EXPORT_PROGRESSION_STEPS);
 
 /// The two steps of a progression whose span is the FAMILY's own rather than the span a
 /// resource of this service settles on ([`super::STATUS_TRANSITION_DELAY`]).
 ///
 /// They live beside [`EXPORT_STEP_SPAN`], the one span charged this way, because that is the
-/// reason they exist: a status a client POLLS for has to outlast the read that looks for it,
-/// so the caller states the span instead of taking the service's shared one.
+/// reason they exist: a progression a client POLLS for has to end between two of that
+/// client's reads, so the caller states the span instead of taking the service's shared one.
 impl PendingStatus {
     /// A transition to `status`, due `span` from now.
     pub fn in_a_span(status: &str, span: Duration) -> Self {
@@ -580,7 +604,9 @@ impl ExportTaskRecord {
                         // `StartExportTask`) has not been writing since before it existed,
                         // so its `COMPLETE` is owed one span after it began — the window a
                         // client that polled the task to a status it can act on then
-                        // cancels it in.
+                        // cancels it in. Both steps are the progression's own span shared
+                        // over them ([`EXPORT_STEP_SPAN`]), so the two of them together put
+                        // `COMPLETE` one whole [`EXPORT_PROGRESSION_SPAN`] after the start.
                         self.pending_status = Some(PendingStatus::in_a_span_after(
                             pending.due_at.max(self.started_at),
                             EXPORT_TASK_STATUS_COMPLETE,
@@ -622,15 +648,16 @@ impl ExportTaskRecord {
     /// `CANCELED`, so a caller reading straight after the cancel still sees the transient
     /// status, exactly as it would against the real service.
     ///
-    /// Owed after the same span the rest of the progression runs on
-    /// ([`EXPORT_STEP_SPAN`]): `CANCELING` is a status a client POLLS
-    /// `DescribeExportTasks` for, so it has to outlast the round trip of the read that looks
-    /// for it.
+    /// A cancellation is a progression of its own, and one a client polls
+    /// `DescribeExportTasks` for exactly as it polls the export's, so its terminal status is
+    /// owed one whole progression span after the call that started it
+    /// ([`EXPORT_PROGRESSION_SPAN`]): `CANCELING` outlasts the read that looks for it, and
+    /// the read after that one finds the task cancelled.
     pub fn begin_cancellation(&mut self) {
         self.status = EXPORT_TASK_STATUS_CANCELING.to_string();
         self.pending_status = Some(PendingStatus::in_a_span(
             EXPORT_TASK_STATUS_CANCELED,
-            EXPORT_STEP_SPAN,
+            EXPORT_PROGRESSION_SPAN,
         ));
     }
 

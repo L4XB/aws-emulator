@@ -3,15 +3,18 @@
 //! The export task's progression as a client OUT OF THIS PROCESS observes it: the statuses it
 //! polls for last longer than the read that looks for them.
 //!
-//! The rule under test: **a transient status this service owes a client that POLLS for it is
-//! due a span long enough to survive that client's round trip. `ExportTask$Status` is "the
-//! progress status of the export task" and `DescribeExportTasks` is the call a client polls it
-//! with, so an export that reached its terminal status before the first read after the start
-//! call arrives has no progression at all — whatever the store would report to a reader inside
-//! this process. The span is therefore the export family's own
-//! (`state::EXPORT_STEP_SPAN`), measured in seconds rather than in the milliseconds a
-//! resource nobody polls for a transient value settles in, and it is charged once per step so
-//! the whole progression is still over in a few seconds.**
+//! The rule under test: **a progression this service owes a client that POLLS for it ends
+//! BETWEEN two of that client's reads. `ExportTask$Status` is "the progress status of the
+//! export task" and `DescribeExportTasks` is the call a client polls it with, and two reads are
+//! what observing a progression costs such a client: the one it issues straight after the start
+//! call, which has to find the task on its way, and the NEXT one, which has to find it
+//! finished. So the whole walk — not each step of it — outlasts the first of those reads, or no
+//! client out of this process can ever see it, whatever the store would report to a reader
+//! inside this one; and it is over by the second, or the client that already asked twice sleeps
+//! a whole poll interval of its own before it may ask again. The span is therefore the export
+//! family's own (`state::EXPORT_PROGRESSION_SPAN`, shared over the steps it walks as
+//! `state::EXPORT_STEP_SPAN`) rather than the one a resource nobody polls for a transient value
+//! settles in.**
 //!
 //! Grounded in the model: `smithy_query(query="shape", shape="ExportTask")` documents `Status`
 //! as "The progress status of the export task" over the values CANCELED, CANCELING, COMPLETE,
@@ -48,11 +51,15 @@ use crate::rds_s3_integration::{create_bucket, emulator, export_role_policy, kms
 const MASTER_USER: &str = "emuadmin";
 const MASTER_PASSWORD: &str = "emu-Secret-99";
 
-/// The least a span a CLIENT polls for may be: a read that crosses a socket, a signature and
-/// a process boundary takes the better part of a second, so a status owed for less than this
-/// is one no client out of this process can observe. Written here as the requirement rather
-/// than read from the crate under test.
-const SURVIVES_A_CLIENT_ROUND_TRIP: Duration = Duration::from_secs(1);
+/// What ONE read of a client out of this process costs: a third of a second for a reporting
+/// call that crosses a socket, a signature and a process boundary. Written here as the
+/// requirement rather than read from the crate under test.
+///
+/// It bounds a polled progression from BOTH sides: a walk shorter than one such read is one no
+/// client out of this process can observe, and a walk longer than the two reads such a client
+/// has — the one that finds it under way and the next — is one that client cannot finish
+/// reading.
+const A_CLIENT_READ: Duration = Duration::from_millis(300);
 
 /// The statuses an export task is still UNDER WAY in, as `ExportTask$Status` publishes them:
 /// the two a task that has neither stopped nor been asked to stop reports. AWS publishes these
@@ -205,15 +212,23 @@ async fn fixture() -> Fixture {
     }
 }
 
-/// RULE: the span a transient export status is owed for is one a client's own read survives —
-/// stated on the constant itself, so no row depends on how fast this host runs.
+/// RULE: a polled progression ends between the two reads of the client that polls it — it
+/// outlasts that client's FIRST read, and it is over by its SECOND. Stated on the constant
+/// itself, so neither half depends on how fast this host runs.
 #[test]
-fn the_span_a_polling_client_waits_on_outlasts_a_read() {
+fn the_progression_a_polling_client_walks_outlasts_its_first_read_and_ends_by_its_second() {
     assert!(
-        st::EXPORT_STEP_SPAN >= SURVIVES_A_CLIENT_ROUND_TRIP,
-        "an export's transient statuses must outlast one client read ({:?}), got {:?}",
-        SURVIVES_A_CLIENT_ROUND_TRIP,
-        st::EXPORT_STEP_SPAN
+        st::EXPORT_PROGRESSION_SPAN > A_CLIENT_READ,
+        "the walk must still be running when the read after the start call arrives, which costs \
+         {A_CLIENT_READ:?}, got a walk of {:?}",
+        st::EXPORT_PROGRESSION_SPAN
+    );
+    let two_reads = A_CLIENT_READ * 2;
+    assert!(
+        st::EXPORT_PROGRESSION_SPAN <= two_reads,
+        "the walk must be over by the next read such a client makes, which arrives after \
+         {two_reads:?}, got a walk of {:?}",
+        st::EXPORT_PROGRESSION_SPAN
     );
 }
 

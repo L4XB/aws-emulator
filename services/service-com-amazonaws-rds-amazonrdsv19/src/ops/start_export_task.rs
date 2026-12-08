@@ -642,13 +642,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     kms_key_id: input.kms_key_id.clone(),
                     // The export's progression runs on the clock of the CALL that started it:
                     // the task is accepted `STARTING`, the step that has it writing comes due
-                    // one span after that call, and its `COMPLETE` one span after the step
-                    // before it (`crate::state::ExportTaskRecord::settle`). The span is the
-                    // export family's own (`crate::state::EXPORT_STEP_SPAN`), long enough
-                    // that the first read a client makes AFTER this call returns still finds
-                    // the task on its way — which is what the progression the real service
-                    // reports is for — and the statuses an export can be acted on in are
-                    // reachable.
+                    // one step span after that call, and its `COMPLETE` one step span after
+                    // the step before it (`crate::state::ExportTaskRecord::settle`), so the
+                    // whole progression is over one `crate::state::EXPORT_PROGRESSION_SPAN`
+                    // after this call. That span is the export family's own: long enough that
+                    // the first read a client makes AFTER this call returns still finds the
+                    // task on its way — which is what the progression the real service
+                    // reports is for, and what makes the statuses an export can be acted on
+                    // in reachable — and short enough that the NEXT read such a client makes
+                    // finds the task finished rather than leaving it to wait a poll interval
+                    // of its own.
                     status: crate::state::EXPORT_TASK_STATUS_STARTING.to_string(),
                     pending_status: Some(crate::state::PendingStatus::in_a_span(
                         crate::state::EXPORT_TASK_STATUS_IN_PROGRESS,

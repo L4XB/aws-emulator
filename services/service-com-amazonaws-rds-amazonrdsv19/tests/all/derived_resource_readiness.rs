@@ -753,9 +753,11 @@ async fn an_export_task_charges_its_steps_from_the_call_that_started_it() {
         st::EXPORT_STEP_SPAN
     );
     assert!(
-        due_at > snapshot_ready + st::STATUS_TRANSITION_DELAY,
+        due_at > snapshot_ready + st::EXPORT_STEP_SPAN,
         "case {case:?}: the step is charged from the call and not from the readiness of the \
-         snapshot it reads ({snapshot_ready:?}), got {due_at:?}"
+         snapshot it reads, which became ready at {snapshot_ready:?} and would have put the \
+         step one span ({:?}) after THAT, got {due_at:?}",
+        st::EXPORT_STEP_SPAN
     );
 
     // And a client that only REPORTS reaches a status it can act on.

@@ -164,42 +164,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // accepted against one view of the records and spent against another.
         let store = state.lock();
 
-        // A `NextToken` resumes after the page boundary it encodes, for the QUERY it was
-        // issued under: this listing is narrowed by its `HypervisorArn` filter, so the
-        // filter the request carries is part of the question the store is asked, and a
-        // token minted for another hypervisor's listing (or for the unfiltered one) is
-        // refused rather than spent against records it was never cut from — which would
-        // drop every machine sorting below that boundary and report this hypervisor as
-        // having none. One this service did not issue at all is refused the same way,
-        // never quietly treated as "start from the top".
-        let after = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(
-                store
-                    .resume_after(
-                        token,
-                        crate::state::VIRTUAL_MACHINE_RESOURCE_TYPE,
-                        &region,
-                        &[input.hypervisor_arn.as_deref()],
-                    )
-                    .ok_or_else(|| {
-                        ListVirtualMachinesErrorModeled::ValidationException(ValidationException {
-                            error_code: None,
-                            // The one sentence this service states for an unresolvable
-                            // pagination token, as in `list_gateways`: a condition of the
-                            // token's provenance rather than of a modelled constraint on
-                            // the member, and nothing of the request is echoed. One
-                            // sentence covers every token this listing did not issue,
-                            // whichever way it fails to be one — a boundary never minted,
-                            // or one minted for a differently filtered listing, which is
-                            // not a token a previous response of THIS listing returned.
-                            message: Some(
-                                crate::state::PAGE_TOKEN_INVALID_MESSAGE.to_string(),
-                            ),
-                        })
-                    })?,
-            ),
-        };
+        // Where the page starts is the service's one token rule — see
+        // `state::resume_page_after`. This listing is narrowed by its `HypervisorArn`
+        // filter, so the filter the request carries is part of the question the store is
+        // asked, and a token minted for another hypervisor's listing (or for the
+        // unfiltered one) is refused rather than spent against records it was never cut
+        // from — which would drop every machine sorting below that boundary and report
+        // this hypervisor as having none.
+        let after = store.resume_page_after(
+            input.next_token.as_deref(),
+            crate::state::VIRTUAL_MACHINE_RESOURCE_TYPE,
+            &region,
+            &[input.hypervisor_arn.as_deref()],
+            ListVirtualMachinesErrorModeled::ValidationException,
+        )?;
 
         // The page size is the service's one page rule — see `state::page_limit`.
         let limit = crate::state::page_limit(input.max_results);

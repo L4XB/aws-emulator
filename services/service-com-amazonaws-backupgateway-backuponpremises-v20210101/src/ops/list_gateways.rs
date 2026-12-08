@@ -157,37 +157,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // accepted against one view of the records and spent against another.
         let store = state.lock();
 
-        // A `NextToken` resumes after the page boundary it encodes. One this service did
-        // not issue is refused, never quietly treated as "start from the top" — which is
-        // a question for the store, since a boundary of the right SHAPE that this service
-        // never minted would include the whole listing and hand back page one.
-        let after = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(
-                store
-                    // No filters: this listing takes none beside its page controls (the
-                    // model gives it `MaxResults` and `NextToken` only), so every token
-                    // it issues is a token of the one listing of this region's gateways.
-                    .resume_after(token, crate::state::GATEWAY_RESOURCE_TYPE, &region, &[])
-                    .ok_or_else(|| {
-                        ListGatewaysErrorModeled::ValidationException(ValidationException {
-                            error_code: None,
-                            // An unresolvable pagination token is its OWN condition class,
-                            // not a violated constraint on the token member: the modelled
-                            // traits on `NextToken` are satisfied, and what fails is where
-                            // the token came from. So it is stated as AWS states that
-                            // class — one fixed sentence, kept in `crate::state` so every
-                            // listing of this service words it alike — rather than through
-                            // the member-constraint envelope `crate::service` renders. The
-                            // sentence takes nothing from the request, so the opaque token
-                            // is not echoed either.
-                            message: Some(
-                                crate::state::PAGE_TOKEN_INVALID_MESSAGE.to_string(),
-                            ),
-                        })
-                    })?,
-            ),
-        };
+        // Where the page starts is the service's one token rule — see
+        // `state::resume_page_after`. No filters: this listing takes none beside its page
+        // controls (the model gives it `MaxResults` and `NextToken` only), so every token
+        // it issues is a token of the one listing of this region's gateways.
+        let after = store.resume_page_after(
+            input.next_token.as_deref(),
+            crate::state::GATEWAY_RESOURCE_TYPE,
+            &region,
+            &[],
+            ListGatewaysErrorModeled::ValidationException,
+        )?;
 
         // The page size is the service's one page rule — see `state::page_limit`.
         let limit = crate::state::page_limit(input.max_results);

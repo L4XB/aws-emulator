@@ -157,34 +157,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // accepted against one view of the records and spent against another.
         let store = state.lock();
 
-        // A `NextToken` resumes after the page boundary it encodes. One this service did
-        // not issue for a hypervisor listing is refused, never quietly treated as "start
-        // from the top" — which is a question for the store, since a boundary of the right
-        // SHAPE that this service never minted would include the whole listing and hand
-        // back page one.
-        let after = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(
-                store
-                    // No filters, as in `list_gateways`: the model gives this listing
-                    // `MaxResults` and `NextToken` only, so a token it issues is a token
-                    // of the one listing of this region's hypervisors.
-                    .resume_after(token, crate::state::HYPERVISOR_RESOURCE_TYPE, &region, &[])
-                    .ok_or_else(|| {
-                        ListHypervisorsErrorModeled::ValidationException(ValidationException {
-                            error_code: None,
-                            // The one sentence this service states for an unresolvable
-                            // pagination token, as in `list_gateways`: a condition of the
-                            // token's provenance rather than of a modelled constraint on
-                            // the member, so it is not worded as a member-constraint
-                            // violation, and nothing of the request is echoed.
-                            message: Some(
-                                crate::state::PAGE_TOKEN_INVALID_MESSAGE.to_string(),
-                            ),
-                        })
-                    })?,
-            ),
-        };
+        // Where the page starts is the service's one token rule — see
+        // `state::resume_page_after`. No filters, as in `list_gateways`: the model gives
+        // this listing `MaxResults` and `NextToken` only, so a token it issues is a token
+        // of the one listing of this region's hypervisors.
+        let after = store.resume_page_after(
+            input.next_token.as_deref(),
+            crate::state::HYPERVISOR_RESOURCE_TYPE,
+            &region,
+            &[],
+            ListHypervisorsErrorModeled::ValidationException,
+        )?;
 
         // The page size is the service's one page rule — see `state::page_limit`.
         let limit = crate::state::page_limit(input.max_results);

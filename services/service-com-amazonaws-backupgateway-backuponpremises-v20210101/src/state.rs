@@ -1036,7 +1036,9 @@ pub fn page_limit(max_results: Option<i32>) -> usize {
 /// error shape and its `@httpError 400`.
 ///
 /// Kept here, in one place, because all three listings resolve a token through the one
-/// helper and so refuse an unissued one identically.
+/// helper ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::resume_page_after`],
+/// which is also where the refusal itself is composed) and so refuse an unissued one
+/// identically.
 pub const PAGE_TOKEN_INVALID_MESSAGE: &str = "The pagination token is invalid and cannot be processed.";
 
 /// How many tags one resource can carry.
@@ -2877,6 +2879,50 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
         (arn_is_in_region(&boundary, region)
             && self.is_minted_resource_arn(&boundary, resource_type))
         .then_some(boundary)
+    }
+
+    /// Where a paginated listing of `resource_type` records of `region` under `filters`
+    /// starts the page the request's own `NextToken` asks for — the whole
+    /// token-resolution rule of this service, in one place, as [`page_limit`] is the one
+    /// place its page SIZE rule lives.
+    ///
+    /// Every listing of this service answers a client-supplied token by this one rule, so
+    /// it is stated here rather than restated by each listing handler: nothing about it is
+    /// resource-specific beyond the three values a caller passes (the resource type, the
+    /// region and the filters the listing applies), and a listing that worded any part of
+    /// it itself could drift from the answer the others give for the same condition.
+    ///
+    /// * `None` — no token — starts the listing at the TOP: a first request names none.
+    /// * `Some` is RESOLVED against this store ([`Self::resume_after`]), never parsed for
+    ///   its shape: only a boundary this store really issued for this listing resumes it.
+    /// * Anything else is REFUSED — the common `ValidationException` carrying no
+    ///   `ErrorCode` and the one fixed [`PAGE_TOKEN_INVALID_MESSAGE`] sentence, at the 400
+    ///   that shape's `@httpError` declares — and never silently served as page one, which
+    ///   is what would let a client that mangled a token loop over page one for ever.
+    ///
+    /// `into_modeled` is the caller's own `ValidationException` variant — each operation
+    /// has its own generated error enum, which is the only part of the refusal that is per
+    /// operation, exactly as for [`resolve_resource_arn`] and [`MissingResource::refusal`].
+    pub fn resume_page_after<E>(
+        &self,
+        token: Option<&str>,
+        resource_type: &str,
+        region: &str,
+        filters: &[Option<&str>],
+        into_modeled: impl FnOnce(ValidationException) -> E,
+    ) -> Result<Option<String>, crate::scaffolded::Scaffolded<E>> {
+        match token {
+            None => Ok(None),
+            Some(token) => self
+                .resume_after(token, resource_type, region, filters)
+                .map(Some)
+                .ok_or_else(|| {
+                    crate::scaffolded::Scaffolded::Modeled(into_modeled(ValidationException {
+                        error_code: None,
+                        message: Some(PAGE_TOKEN_INVALID_MESSAGE.to_string()),
+                    }))
+                }),
+        }
     }
 
     /// Whether `arn` is one THIS STORE minted for a `resource_type` record — the question

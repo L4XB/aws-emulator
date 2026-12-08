@@ -143,15 +143,17 @@ pub const RESERVED_TAG_KEY: &str = "aws: prefixed tag key names are not allowed 
 /// the tags OF THE RESOURCE IT DECLARES in.
 ///
 /// Source: the property each type's provider arm reads a declaration's tags from, through
-/// [`super::provisioner::tags_of`]. `Tags` is the name nearly every type spells; the six below
+/// [`super::provisioner::tags_of`]. `Tags` is the name nearly every type spells; the eight below
 /// are the types of this crate that spell it otherwise — a hosted zone's and a health check's
-/// in Amazon Route 53 and a vault's and a plan's in AWS Backup
-/// (`super::provisioner::platform_services`, whose `BACKUP_VAULT_TAGS_PROPERTY` and
-/// `BACKUP_PLAN_TAGS_PROPERTY` name the last two), and a user pool's and an identity pool's in
-/// Amazon Cognito (`super::provisioning::cognito_user_pool`'s `USER_POOL_TAGS` and
-/// `super::provisioning::cognito_identity_pool`'s `IDENTITY_POOL_TAGS`). Each is spelled here
-/// rather than imported because every one of them is private to the module that reads it, and
-/// raising four modules' visibility to share six strings is wider than this rule needs.
+/// in Amazon Route 53, and in AWS Backup a vault's, a plan's, a report plan's and a tiering
+/// configuration's (`super::provisioner::platform_services`, whose `BACKUP_VAULT_TAGS_PROPERTY`
+/// and `BACKUP_PLAN_TAGS_PROPERTY` name the first two, and
+/// `super::provisioner::backup_resources`, which names the other two), and a user pool's and an
+/// identity pool's in Amazon Cognito (`super::provisioning::cognito_user_pool`'s
+/// `USER_POOL_TAGS` and `super::provisioning::cognito_identity_pool`'s `IDENTITY_POOL_TAGS`).
+/// Each is spelled here rather than imported because every one of them is private to the module
+/// that reads it, and raising five modules' visibility to share eight strings is wider than this
+/// rule needs.
 ///
 /// Two forms of declared tag are deliberately OUT OF SCOPE here, because neither is the
 /// declared resource's own tag set:
@@ -173,6 +175,8 @@ const DECLARED_TAG_PROPERTIES: &[&str] = &[
     "HealthCheckTags",
     "BackupVaultTags",
     "BackupPlanTags",
+    "ReportPlanTags",
+    "TieringConfigurationTags",
     "UserPoolTags",
     "IdentityPoolTags",
 ];

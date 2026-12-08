@@ -614,11 +614,54 @@ pub const FRAMEWORK_STATUS_ACTIVE: &str = "ACTIVE";
 /// recording status can be validated.
 pub const FRAMEWORK_STATUS_UNAVAILABLE: &str = "UNAVAILABLE";
 
-/// The smallest `MinRetentionDays` a logically air-gapped vault accepts, as the
-/// model documents for the member ("This setting specifies the minimum
-/// retention period that the vault retains its recovery points. The minimum
-/// value accepted is 7 days").
+/// The span of retention days the vault LOCK of a logically air-gapped vault
+/// admits, which is the window such a vault is created with: at least 7 days
+/// ("the minimum value accepted is 7 days", the model doc for
+/// `MinRetentionDays`) and at most 36,500 — the ceiling AWS Backup holds every
+/// vault lock's retention to ("no more than 36,500 days", `MaxRetentionDays`'s
+/// own rule).
 pub const MIN_RETENTION_DAYS_FLOOR: i64 = 7;
+pub const MAX_RETENTION_DAYS_CEILING: i64 = 36_500;
+
+/// That ceiling as the sentence below writes it: AWS groups the thousands in
+/// the message, so the number a client reads is spelled here and
+/// `the_written_retention_ceiling_is_the_one_enforced` holds it to the bound
+/// actually applied.
+const MAX_RETENTION_DAYS_CEILING_AS_WRITTEN: &str = "36,500";
+
+/// The sentence AWS states for "the retention window a logically air-gapped
+/// vault is created with is not a span inside the one its lock admits" — fixed
+/// text naming the two limits of that span and the ordering its two ends must
+/// keep, and nothing of the request: neither the member that broke it nor the
+/// day count submitted, so every violation of the window reads the same.
+pub fn air_gapped_retention_window_message() -> String {
+    format!(
+        "LogicallyAirGappedBackup vault Lock configuration retention days must be between \
+         {MIN_RETENTION_DAYS_FLOOR} and {MAX_RETENTION_DAYS_CEILING_AS_WRITTEN}, and minimum \
+         must be less than or equal to maximum."
+    )
+}
+
+/// The modelled refusal for such a window, or `None` for one the lock admits.
+///
+/// A logically air-gapped vault is locked by construction, so the window its
+/// create states IS its lock's: it has to be a span — the maximum at or above
+/// the minimum — and both ends have to lie inside the one AWS Backup admits.
+/// The three ways of breaking it are one condition, so they are one check and
+/// one sentence ([`air_gapped_retention_window_message`]).
+pub fn rejected_air_gapped_retention_window(
+    min_retention_days: i64,
+    max_retention_days: i64,
+) -> Option<InvalidParameterValueException> {
+    let inside = MIN_RETENTION_DAYS_FLOOR..=MAX_RETENTION_DAYS_CEILING;
+    let admitted = inside.contains(&min_retention_days)
+        && inside.contains(&max_retention_days)
+        && min_retention_days <= max_retention_days;
+    (!admitted).then(|| InvalidParameterValueException {
+        message: Some(air_gapped_retention_window_message()),
+        ..Default::default()
+    })
+}
 
 /// The `Code` AWS Backup carries on the `InvalidRequestException` that refuses
 /// an operation on a vault still in `CREATING` state.

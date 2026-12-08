@@ -3262,6 +3262,14 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // gives every type.)
     crate::state::provisioning::athena_resources::ATHENA_CAPACITY_RESERVATION,
     BACKUP_VAULT,
+    // The other four AWS Backup types that publish a return value of their own: an air-gapped
+    // vault's ARN, key, state and vault type, and the ARN AWS Backup minted for a report plan,
+    // a restore testing plan and a tiering configuration. (A restore testing SELECTION publishes
+    // none beyond the plan-and-selection pair its `Ref` already resolves to.)
+    crate::state::provisioner::backup_resources::BACKUP_LOGICALLY_AIR_GAPPED_BACKUP_VAULT,
+    crate::state::provisioner::backup_resources::BACKUP_REPORT_PLAN,
+    crate::state::provisioner::backup_resources::BACKUP_RESTORE_TESTING_PLAN,
+    crate::state::provisioner::backup_resources::BACKUP_TIERING_CONFIGURATION,
     BATCH_COMPUTE_ENVIRONMENT,
     BATCH_JOB_QUEUE,
     // The two types of the same service's SHARING plane: the policy a queue is scheduled by

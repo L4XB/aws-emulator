@@ -1548,6 +1548,13 @@ pub(super) enum Provisioner {
     BackupVault,
     BackupPlan,
     BackupSelection,
+    /// The other five `AWS::Backup::*` types a template may declare — the logically
+    /// air-gapped vault, the audit report plan, the restore testing plan and one of its
+    /// selections, and the tiering configuration — each created, read, changed and removed
+    /// through AWS Backup's own call for it ([`backup_resources`]). Which of the five the
+    /// declaration is travels with the variant, the one set of arms serving them all
+    /// ([`backup_resources::Resource`]).
+    BackupResource(backup_resources::Resource),
     /// `AWS::Bedrock::Guardrail`: a guardrail of Amazon Bedrock's own control plane, which
     /// `CreateGuardrail` creates under the name the template states, `UpdateGuardrail`
     /// changes and `DeleteGuardrail` removes. Amazon Bedrock MINTS the `guardrailId` and
@@ -3244,6 +3251,14 @@ impl Provisioner {
             // The delete addresses the selection by the PAIR AWS Backup keys one by, and
             // the plan half of that pair is on the resource's own declaration.
             Self::BackupSelection => delete_backup_selection(ctx, region, resource).await,
+            // Each of the other five AWS Backup resources is addressed by the handle it was
+            // created under: a name for four of them, the plan-and-selection pair for a
+            // restore testing selection, and — for a report plan, whose physical id is the ARN
+            // that service minted — the name its declaration states
+            // ([`backup_resources::delete_backup_resource`]).
+            Self::BackupResource(resource_kind) => {
+                delete_backup_resource(ctx, region, resource_kind, resource).await
+            }
             // The delete addresses the guardrail by the identifier Amazon Bedrock keyed it
             // by, which is this resource's physical id.
             Self::BedrockGuardrail => {
@@ -4449,6 +4464,21 @@ use appstream_resources::{
     describe_appstream_resource,
 };
 use backup_gateway_hypervisors::*;
+/// The other five AWS Backup arms: the logically air-gapped vault, the audit report plan, the
+/// restore testing plan and one of its selections, and the tiering configuration a template
+/// declares, each created in the service that owns it so a client's own `DescribeBackupVault`,
+/// `DescribeReportPlan`, `GetRestoreTestingPlan`, `GetRestoreTestingSelection` and
+/// `GetTieringConfiguration` resolve the handles the stack published. Visible to the rest of
+/// this service's state because the catalogue of declarable types, the naming rules and the
+/// return values each key an entry for the types these arms provision, and because the
+/// `Resource` these arms are reached through travels on the `Provisioner` variant the catalogue
+/// decides.
+pub(in crate::state) mod backup_resources;
+use backup_resources::{
+    backup_resource_readiness, backup_resource_ready_attributes, create_backup_resource,
+    delete_backup_resource, describe_backup_resource, retag_backup_resource,
+    update_backup_resource,
+};
 use amplify_ui_builder::*;
 use amplify_apps::*;
 use amplify_branches::*;

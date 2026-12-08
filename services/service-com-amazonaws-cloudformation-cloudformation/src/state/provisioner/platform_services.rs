@@ -2718,7 +2718,11 @@ pub(super) const BACKUP_UNTAG_URI: &str = "/untag";
 
 /// The URI that addresses the tags of ONE AWS Backup resource: the `@httpLabel` each
 /// tagging call binds the resource's ARN to, percent-encoded as a non-greedy label is sent.
-fn backup_tags_uri(prefix: &str, arn: &str) -> String {
+///
+/// Shared with the arms of that service's other resource types
+/// ([`super::backup_resources`]), so every tag reconciliation of it addresses a resource the
+/// one way.
+pub(super) fn backup_tags_uri(prefix: &str, arn: &str) -> String {
     format!("{prefix}/{}", percent_encoded(arn))
 }
 

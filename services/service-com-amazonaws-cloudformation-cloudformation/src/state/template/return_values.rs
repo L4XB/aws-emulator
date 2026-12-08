@@ -28,6 +28,11 @@ pub use edge_and_api_identities::*;
 pub use type_names::*;
 pub use outputs::*;
 
+// The names of the AWS Backup types beyond the vault, the plan and the selection, and the
+// attributes each of them publishes, which live beside the arms that provision them — so this
+// catalogue and those arms cannot name the same type or the same attribute differently.
+use crate::state::provisioner::backup_resources;
+
 // The two Lake Formation permission types: their own NAMES and the projections of what each
 // publishes live beside the arms that provision the grant
 // ([`crate::state::provisioner::lake_formation_permissions`]), so this catalogue and the
@@ -203,6 +208,21 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         ACMPCA_CERTIFICATE => &["Arn", "Certificate"],
         ACMPCA_CERTIFICATE_AUTHORITY_ACTIVATION => &["CompleteCertificateChain"],
         BACKUP_VAULT => &["BackupVaultArn", "BackupVaultName"],
+        // The other four AWS Backup types, each publishing the read-only values AWS Backup
+        // decides for it: an air-gapped vault's ARN, key, state and vault type, and the ARN that
+        // service minted for a report plan, a restore testing plan and a tiering configuration.
+        // (A restore testing SELECTION publishes none: its schema declares no read-only
+        // property.)
+        backup_resources::BACKUP_LOGICALLY_AIR_GAPPED_BACKUP_VAULT => {
+            backup_resources::BACKUP_AIR_GAPPED_VAULT_ATTRIBUTES
+        }
+        backup_resources::BACKUP_REPORT_PLAN => backup_resources::BACKUP_REPORT_PLAN_ATTRIBUTES,
+        backup_resources::BACKUP_RESTORE_TESTING_PLAN => {
+            backup_resources::BACKUP_RESTORE_TESTING_PLAN_ATTRIBUTES
+        }
+        backup_resources::BACKUP_TIERING_CONFIGURATION => {
+            backup_resources::BACKUP_TIERING_CONFIGURATION_ATTRIBUTES
+        }
         "AWS::SNS::Topic" => &["TopicArn", "TopicName"],
         SQS_QUEUE => &["Arn", "QueueName", "QueueUrl"],
         // Each of the SageMaker AI types publishes the one attribute that carries the
@@ -1610,6 +1630,13 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // states.)
         || resource_type == BACKUP_PLAN
         || resource_type == BACKUP_SELECTION
+        // An AWS Backup audit REPORT PLAN is one more: `CreateReportPlan` takes the plan's NAME
+        // and answers the `ReportPlanArn` AWS Backup minted, which carries a uniquifier after
+        // that name — the type's primary identifier, which is what its `Ref` returns — so the
+        // identifier in force is the one that service assigned. (An air-gapped VAULT, a RESTORE
+        // TESTING plan and a TIERING configuration are not: each one's identifier is the name
+        // the template states.)
+        || resource_type == backup_resources::BACKUP_REPORT_PLAN
         // An Amazon Bedrock guardrail is one more: `CreateGuardrail` takes the guardrail's
         // NAME and answers the `guardrailId` Amazon Bedrock minted (`^[a-z0-9]+$`) with the
         // ARN built around it, which is the identity every guardrail API takes as its
@@ -2536,7 +2563,14 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         crate::state::provisioner::appstream_resources::APPSTREAM_STACK_FLEET_ASSOCIATION => {
             crate::state::provisioner::appstream_resources::APPSTREAM_ASSOCIATION_IDENTITY
         }
-        // An `AWS::EMR::StudioSessionMapping` is `<StudioId>|<IdentityType>|<IdentityName>`,
+        // An `AWS::Backup::RestoreTestingSelection` is `<RestoreTestingPlanName>|<RestoreTesting
+        // SelectionName>`: a selection is a resource OF a restore testing plan, which
+        // `CreateRestoreTestingSelection`, `GetRestoreTestingSelection`,
+        // `UpdateRestoreTestingSelection` and `DeleteRestoreTestingSelection` each address by
+        // those two together, and AWS Backup mints no identifier for one.
+        backup_resources::BACKUP_RESTORE_TESTING_SELECTION => {
+            backup_resources::BACKUP_RESTORE_TESTING_SELECTION_IDENTITY
+        }        // An `AWS::EMR::StudioSessionMapping` is `<StudioId>|<IdentityType>|<IdentityName>`,
         // the triple `CreateStudioSessionMapping`, `GetStudioSessionMapping` and
         // `DeleteStudioSessionMapping` each address one mapping by — Amazon EMR mints no
         // identifier for one, and the type declares no name of its own.

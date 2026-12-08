@@ -1148,6 +1148,25 @@ impl Provisioner {
             // `BackupSelection` and no tags: AWS Backup tags a plan and a vault, not a
             // selection, so no tags are propagated to one.
             Self::BackupSelection => create_backup_selection(ctx, region, resource).await,
+            // Four of the other five AWS Backup types publish a tag set of their own — a
+            // vault's `BackupVaultTags`, a report plan's `ReportPlanTags`, a restore testing
+            // plan's `Tags` and a tiering configuration's `TieringConfigurationTags` — each the
+            // MAP its create takes, so each of those resources carries the tags CloudFormation
+            // gives it beside the ones its declaration asks for. A restore testing SELECTION
+            // publishes none, its create taking no tags at all, which that arm decides from the
+            // kind it carries. BOXED, for the reason the other heavy arms of this match are:
+            // the call's future is AWS Backup's whole handler, and holding one of those inline
+            // in this match's state machine is what takes a deployment past the thread's stack.
+            Self::BackupResource(resource_kind) => {
+                Box::pin(create_backup_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // `AWS::Bedrock::Guardrail` publishes `Tags`, and `CreateGuardrail` takes the
             // `TagList` of its own, so a guardrail a stack creates carries the tags
             // CloudFormation gives it beside the ones the declaration asks for.

@@ -618,6 +618,35 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // letters, digits and hyphens a generated name is built from but is shorter than
         // one may be.
         BACKUP_VAULT => rules(50, Characters::AsGenerated),
+        // AWS Backup `CreateLogicallyAirGappedBackupVault.BackupVaultName`: the same
+        // `BackupVaultName` pattern `^[a-zA-Z0-9\-\_]{2,50}$` (that service's own Smithy
+        // model), which admits the letters, digits and hyphens a generated name is built from
+        // but is shorter than one may be.
+        crate::state::provisioner::backup_resources::BACKUP_LOGICALLY_AIR_GAPPED_BACKUP_VAULT => {
+            rules(50, Characters::AsGenerated)
+        }
+        // AWS Backup `CreateReportPlan.ReportPlanName`: `ReportPlanName`,
+        // `@length(min: 1, max: 256)` with pattern `^[a-zA-Z][_a-zA-Z0-9]*$` (that service's own
+        // Smithy model), which admits NO HYPHEN at all — so a generated
+        // `<stack>-<logical id>-<unique id>` has to be fitted to the alphanumeric-and-underscore
+        // set that member takes.
+        crate::state::provisioner::backup_resources::BACKUP_REPORT_PLAN => {
+            rules(256, Characters::AlphanumericUnderscore)
+        }
+        // AWS Backup `CreateTieringConfiguration`'s `TieringConfigurationName`, pattern
+        // `^[a-zA-Z0-9_]{1,200}$` (that service's own Smithy model), which admits no hyphen
+        // either and bounds the name at 200.
+        crate::state::provisioner::backup_resources::BACKUP_TIERING_CONFIGURATION => {
+            rules(200, Characters::AlphanumericUnderscore)
+        }
+        // AWS Backup `CreateRestoreTestingPlan`'s `RestoreTestingPlanName`: that name "must
+        // consist of only alphanumeric characters and underscores"
+        // (`RestoreTestingPlanForCreate$RestoreTestingPlanName`'s own documentation) and its
+        // "maximum length is 50" (`CreateRestoreTestingPlanOutput$RestoreTestingPlanName`'s),
+        // so it admits no hyphen either.
+        crate::state::provisioner::backup_resources::BACKUP_RESTORE_TESTING_PLAN => {
+            rules(50, Characters::AlphanumericUnderscore)
+        }
         // Amazon MQ `CreateBroker.BrokerName`: that member's own rule is "1-50 characters
         // long, must contain only letters, numbers, dashes, and underscores" (`BrokerName`,
         // Amazon MQ's own Smithy model) — a generated name is already inside that character
@@ -1280,7 +1309,16 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
             Some("StatementName")
         }
         "AWS::BedrockAgentCore::Runtime" => Some("AgentRuntimeName"),
-        // The same control plane's `CreateConfigurationBundle` takes the bundle's own name as
+        // AWS Backup's `CreateLogicallyAirGappedBackupVault` takes the vault's own name as its
+        // `BackupVaultName` `@httpLabel` — the name every call of that service on a vault
+        // addresses it by, whatever kind of vault it is — so
+        // `AWS::Backup::LogicallyAirGappedBackupVault` publishes `BackupVaultName`, where the
+        // type's last segment is `LogicallyAirGappedBackupVault`: neither
+        // `LogicallyAirGappedBackupVaultName` nor `Name` finds it, and a generated
+        // `<stack>-<logical id>-<unique id>` would name no vault that service holds.
+        crate::state::provisioner::backup_resources::BACKUP_LOGICALLY_AIR_GAPPED_BACKUP_VAULT => {
+            Some("BackupVaultName")
+        }        // The same control plane's `CreateConfigurationBundle` takes the bundle's own name as
         // its `bundleName` member — the name every version and every read of the bundle
         // reports it under — so `AWS::BedrockAgentCore::ConfigurationBundle` publishes
         // `BundleName`, where the type's last segment is `ConfigurationBundle`: neither

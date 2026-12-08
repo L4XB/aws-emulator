@@ -289,6 +289,15 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         BACKUP_VAULT => Some(Provisioner::BackupVault),
         BACKUP_PLAN => Some(Provisioner::BackupPlan),
         BACKUP_SELECTION => Some(Provisioner::BackupSelection),
+        // Each of the other five AWS Backup resources names which of the five it is, so the one
+        // set of arms serves every type; the catalogue still lists every provisioned type here.
+        backup_resources::BACKUP_LOGICALLY_AIR_GAPPED_BACKUP_VAULT
+        | backup_resources::BACKUP_REPORT_PLAN
+        | backup_resources::BACKUP_RESTORE_TESTING_PLAN
+        | backup_resources::BACKUP_RESTORE_TESTING_SELECTION
+        | backup_resources::BACKUP_TIERING_CONFIGURATION => {
+            backup_resources::resource_of(resource_type).map(Provisioner::BackupResource)
+        }
         BEDROCK_GUARDRAIL => Some(Provisioner::BedrockGuardrail),
         BEDROCK_KNOWLEDGE_BASE => Some(Provisioner::BedrockKnowledgeBase),
         BEDROCK_DATA_SOURCE => Some(Provisioner::BedrockDataSource),

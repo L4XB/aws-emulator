@@ -217,6 +217,28 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // vault in place; its NAME is in this position through [`name_is_create_only`], and
         // its tags through that service's own tagging calls.)
         BACKUP_VAULT => &["EncryptionKeyArn"],
+        // A LOGICALLY AIR-GAPPED vault keeps the retention window it was created with: an
+        // air-gapped vault is immutable from the instant it exists — its `MinRetentionDays` and
+        // `MaxRetentionDays` are members of `CreateLogicallyAirGappedBackupVault` and of no call
+        // that changes a vault, that service publishing no update for one at all — so a
+        // declaration restating either asks for a DIFFERENT vault, which CloudFormation
+        // replaces. (Its resource policy and its notifications are each applied by a call of
+        // that service's own, so a change to either reaches the vault in place; its NAME is in
+        // this position through [`name_is_create_only`], and its tags travel through that
+        // service's own tagging calls.)
+        crate::state::provisioner::backup_resources::BACKUP_LOGICALLY_AIR_GAPPED_BACKUP_VAULT => {
+            &["MaxRetentionDays", "MinRetentionDays"]
+        }
+        // A RESTORE TESTING SELECTION keeps the plan it belongs to and the TYPE of protected
+        // resource it tests: `ProtectedResourceType` is a member of
+        // `CreateRestoreTestingSelection`'s body and of no member of
+        // `UpdateRestoreTestingSelection` — "each protected resource type can have one single
+        // value" — so a declaration restating it asks for a DIFFERENT selection, which
+        // CloudFormation replaces. (The plan's name and the selection's own are in that position
+        // by construction, being the two parts of its composite identifier.)
+        crate::state::provisioner::backup_resources::BACKUP_RESTORE_TESTING_SELECTION => {
+            &["ProtectedResourceType"]
+        }
         // A MediaConvert queue keeps the PRICING PLAN it was created with: `pricingPlan` is a
         // member of `CreateQueue` and of no member of `UpdateQueue` — which takes a queue's
         // description, status, concurrency and reservation plan and no pricing plan at all

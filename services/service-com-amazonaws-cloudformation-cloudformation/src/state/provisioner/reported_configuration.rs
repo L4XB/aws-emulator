@@ -873,6 +873,19 @@ impl Provisioner {
             Self::BackupPlan => describe_backup_plan(ctx, region, physical_resource_id).await,
             // Read back by the same plan-and-selection pair the delete uses.
             Self::BackupSelection => describe_backup_selection(ctx, region, resource).await,
+            // AWS Backup's own read of each of the other five resources, by the handle the
+            // stack published for it ([`backup_resources::describe_backup_resource`]). BOXED
+            // like the arms below, so the future of one arm stays off the stack frame this one
+            // `match` shares with every other.
+            Self::BackupResource(resource_kind) => {
+                Box::pin(describe_backup_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                ))
+                .await
+            }
             // Amazon Redshift's own read of the cluster the stack created, by the
             // identifier it was created under.
             Self::RedshiftCluster => {

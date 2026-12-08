@@ -448,6 +448,15 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Backup::BackupPlan",
     "AWS::Backup::BackupSelection",
     "AWS::Backup::BackupVault",
+    // The other five AWS Backup resources, each created in that service itself
+    // (`super::provisioner::backup_resources`): the logically air-gapped vault, the audit
+    // report plan, the restore testing plan and one of its selections, and the tiering
+    // configuration.
+    crate::state::provisioner::backup_resources::BACKUP_LOGICALLY_AIR_GAPPED_BACKUP_VAULT,
+    crate::state::provisioner::backup_resources::BACKUP_REPORT_PLAN,
+    crate::state::provisioner::backup_resources::BACKUP_RESTORE_TESTING_PLAN,
+    crate::state::provisioner::backup_resources::BACKUP_RESTORE_TESTING_SELECTION,
+    crate::state::provisioner::backup_resources::BACKUP_TIERING_CONFIGURATION,
     // AWS Backup Gateway. A hypervisor is the on-premises host that service's own
     // `ImportHypervisorConfiguration` connects to, which `super::provisioner` imports there.
     BACKUP_GATEWAY_HYPERVISOR,

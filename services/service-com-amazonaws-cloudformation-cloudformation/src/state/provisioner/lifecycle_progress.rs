@@ -303,6 +303,22 @@ impl Provisioner {
             Self::BackupGatewayHypervisor => {
                 backup_gateway_hypervisor_readiness(ctx, region, physical_resource_id).await
             }
+            // `CreateLogicallyAirGappedBackupVault` answers the vault `CREATING` — "the current
+            // state of the vault", in which it holds no recovery point — and `CreateReportPlan`
+            // leaves the plan `CREATE_IN_PROGRESS`, in which no report job of it would run, so
+            // each of those resources is held open until AWS Backup reports it settled. The
+            // other three of that family are complete as their creates answer, which is what
+            // that arm says of them.
+            Self::BackupResource(resource_kind) => {
+                Box::pin(backup_resource_readiness(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                    declared,
+                ))
+                .await
+            }
             // `CreatePipe` answers the pipe `CREATING` and `UpdatePipe` answers it
             // `UPDATING` — "the state the pipe is in" — and in neither does the pipe carry
             // the configuration the declaration asked for, so the resource is held open
@@ -828,6 +844,21 @@ impl Provisioner {
             // which is what a stack output reading it publishes.
             Self::SyntheticsCanary => {
                 canary_ready_attributes(ctx, region, physical_resource_id).await
+            }
+            // An air-gapped backup vault publishes three values its create could not carry: the
+            // key AWS Backup encrypts it with, the kind of vault it is, and the state it ends up
+            // in — the create having answered the transient one. All three are read off the
+            // vault once that service reports it available
+            // ([`backup_resources::backup_resource_ready_attributes`]); every other resource of
+            // that family publishes only what its create answered.
+            Self::BackupResource(resource_kind) => {
+                Box::pin(backup_resource_ready_attributes(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
             }
             // Each of the rest of the Amazon Bedrock AgentCore estate whose create answers a
             // transient status publishes a value that create could not carry: the status the

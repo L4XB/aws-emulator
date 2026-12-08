@@ -205,35 +205,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        // `MinRetentionDays` carries a documented floor the model expresses no
-        // `@range` for, and a retention window whose maximum is below its
-        // minimum admits no lifecycle at all: both are parameter values AWS
-        // refuses rather than vault settings it stores.
-        if input.min_retention_days < crate::state::MIN_RETENTION_DAYS_FLOOR {
+        // `MinRetentionDays` carries a documented floor, the vault lock's
+        // retention has a documented ceiling, and a window whose maximum is
+        // below its minimum admits no lifecycle at all: a logically air-gapped
+        // vault is locked by construction, so the window this request states IS
+        // its lock's and it is judged as one span rather than member by member
+        // (`crate::state::rejected_air_gapped_retention_window`).
+        if let Some(refusal) = crate::state::rejected_air_gapped_retention_window(
+            input.min_retention_days,
+            input.max_retention_days,
+        ) {
             return Err(
                 CreateLogicallyAirGappedBackupVaultErrorModeled::InvalidParameterValueException(
-                    InvalidParameterValueException {
-                        message: Some(format!(
-                            "MinRetentionDays must be at least {} days",
-                            crate::state::MIN_RETENTION_DAYS_FLOOR
-                        )),
-                        ..Default::default()
-                    },
-                )
-                .into(),
-            );
-        }
-        if input.max_retention_days < input.min_retention_days {
-            return Err(
-                CreateLogicallyAirGappedBackupVaultErrorModeled::InvalidParameterValueException(
-                    InvalidParameterValueException {
-                        message: Some(
-                            "MaxRetentionDays must be greater than or equal to \
-                             MinRetentionDays"
-                                .to_string(),
-                        ),
-                        ..Default::default()
-                    },
+                    refusal,
                 )
                 .into(),
             );

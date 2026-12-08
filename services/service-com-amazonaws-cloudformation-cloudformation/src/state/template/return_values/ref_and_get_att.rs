@@ -47,6 +47,14 @@ mod bedrock_estate;
 /// revision, the service environment, the scheduling policy, the consumable resource and the
 /// quota share — carried in a file of their own for the same reason.
 mod batch_identities;
+/// The four AWS Backup rows beyond the vault, the plan and the selection this table carries —
+/// the logically air-gapped vault, the audit report plan, the restore testing plan and the
+/// tiering configuration — carried in a file of their own for the same reason.
+mod backup_estate;
+
+// The names of the AWS Backup types those rows are for, which live beside the arms that
+// provision them, so this catalogue and those arms cannot name the same type differently.
+use crate::state::provisioner::backup_resources as backup;
 
 use crate::state::provisioner::agentcore_estate_resource_of;
 // The Amazon Bedrock AgentCore GATEWAY TARGET's property and attribute names, which live
@@ -4687,6 +4695,15 @@ pub(crate) fn return_values(
             );
             attributes.insert("BackupVaultName".to_string(), name.to_string());
             (name.to_string(), attributes)
+        }
+        // The other four AWS Backup rows — the logically air-gapped vault, the audit report
+        // plan, the restore testing plan and the tiering configuration — live beside the
+        // others ([`backup_estate`]) rather than inline here.
+        backup::BACKUP_LOGICALLY_AIR_GAPPED_BACKUP_VAULT
+        | backup::BACKUP_REPORT_PLAN
+        | backup::BACKUP_RESTORE_TESTING_PLAN
+        | backup::BACKUP_TIERING_CONFIGURATION => {
+            backup_estate::row(resource_type, name, region, attributes)
         }
         // "Ref returns the Amazon Resource Name (ARN) of the private CA"; Fn::GetAtt: Arn,
         // CertificateSigningRequest. Both are Amazon Web Services Private CA's OWN: it

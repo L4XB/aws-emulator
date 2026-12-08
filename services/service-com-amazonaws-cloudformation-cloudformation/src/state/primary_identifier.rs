@@ -313,6 +313,13 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // returns the hypervisor ARN") — the `ServerArn` every call on a hypervisor takes; the
         // type's own `Name` is only what the hypervisor is called.
         BACKUP_GATEWAY_HYPERVISOR => "HypervisorArn",
+        // An AWS Backup audit REPORT PLAN, identified by the ARN that service minted for it
+        // ("Ref returns the report plan ARN") — the plan's own `ReportPlanName` is what it is
+        // CALLED and the `@httpLabel` its operations take, while the ARN carries a uniquifier
+        // after that name and is what a client naming an existing plan supplies. (The other
+        // four types of that family are identified by their names, or — for a restore testing
+        // SELECTION — by the pair its composite identifier is, so each falls through.)
+        crate::state::provisioner::backup_resources::BACKUP_REPORT_PLAN => "ReportPlanArn",
         // An IAM Access Analyzer analyzer, identified by the ARN that service records for it
         // ("Ref returns the ARN of the analyzer"), and an ARCHIVE RULE of one by the identity
         // built around that ARN and the rule's own name. Either type's own name property is

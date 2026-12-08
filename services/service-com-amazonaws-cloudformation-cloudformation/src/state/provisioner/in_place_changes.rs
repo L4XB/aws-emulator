@@ -1300,6 +1300,24 @@ impl Provisioner {
             // ([`super::super::template::replacement_properties`]), and its tags travel
             // through [`Self::retag`].
             Self::BackupVault => update_backup_vault(ctx, region, resource, declared).await,
+            // Each of the other five AWS Backup resources is reached through the one call of
+            // that service that rewrites it — `UpdateReportPlan`, `UpdateRestoreTestingPlan`,
+            // `UpdateRestoreTestingSelection`, `UpdateTieringConfiguration` — and an air-gapped
+            // VAULT, which that service publishes no update of, through the two calls that
+            // carry its resource policy and its notifications
+            // ([`backup_resources::update_backup_resource`]). Every other property of each type
+            // is create-only, and their tags travel through [`Self::retag`]. BOXED for the
+            // reason the other heavy arms of this match are.
+            Self::BackupResource(resource_kind) => {
+                Box::pin(update_backup_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                ))
+                .await
+            }
             // `UpdatePackageGroup` takes a package group's contact information and its
             // description, and `UpdatePackageGroupOriginConfiguration` its origin restrictions,
             // so a changed declaration of any of them reaches the group CodeArtifact already
@@ -1767,6 +1785,23 @@ impl Provisioner {
             // reconciled — by the ARN it minted, which the type publishes as an attribute.
             Self::BackupVault => {
                 retag_backup_vault(ctx, region, resource, declared, propagated).await
+            }
+            // The tags of each of the other four taggable AWS Backup resources are reconciled
+            // the same way and for the same reason — each create's tag map applies to the
+            // resource that call creates and to no resource that already exists — by the ARN
+            // that service minted, which each type publishes as an attribute
+            // ([`backup_resources::retag_backup_resource`]). A restore testing SELECTION
+            // publishes no tag set, which that arm decides from the kind it carries.
+            Self::BackupResource(resource_kind) => {
+                Box::pin(retag_backup_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                    propagated,
+                ))
+                .await
             }
             // Every Amazon RDS resource's tags are that service's own `AddTagsToResource` and
             // `RemoveTagsFromResource`, addressed by the resource's ARN: each create's `Tags`

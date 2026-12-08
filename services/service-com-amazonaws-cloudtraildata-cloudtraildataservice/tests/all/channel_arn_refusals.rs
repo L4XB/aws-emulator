@@ -14,12 +14,14 @@
 //! 2. A channel reference outside the modelled `@pattern` of `ChannelArn` is refused by
 //!    the SERVICE, under the error its model declares for that fault, rather than by the
 //!    generic constraint walk under a code this service's model does not contain.
-//! 3. A channel ARN naming an account that is not the caller's is refused by the
-//!    authorization layer in FRONT of this service — HTTP 403 `AccessDeniedException`,
-//!    naming the action and the resource the request carried — and never by the service
-//!    under one of its own modelled shapes, so the answer states no verdict about what this
-//!    emulator holds. (The table spanning the accounts, Regions and grants that rule
-//!    generalises over is `identity_authorization.rs`, which owns the gate's wording.)
+//! 3. A channel ARN naming an account that is not the caller's, on a channel no attached
+//!    resource policy grants this caller the ingest on, is refused by the authorization
+//!    layer in FRONT of this service — HTTP 403 `AccessDeniedException`, naming the action
+//!    and the resource the request carried — and never by the service under one of its own
+//!    modelled shapes, so the answer states no verdict about what this emulator holds. (The
+//!    table spanning the accounts, Regions and grants that rule generalises over is
+//!    `identity_authorization.rs`, which owns the gate's wording; the one spanning what the
+//!    channel's OWN policy grants is rule 6 below.)
 //! 4. Both ways this service can state a refusal found before its handler ran — the
 //!    wrapper that serves the operation, and the service's own refusal seam — take ONE
 //!    decision about a channel reference, so the same violation set is answered the same
@@ -27,6 +29,10 @@
 //! 5. Every fault this operation's model declares a shape for is answered under THAT
 //!    shape — its code, its modelled status and its `message` member — so a generated
 //!    client, which has a handler for those shapes and for nothing else, can read it.
+//! 6. A cross-account channel whose OWN resource policy grants this caller the ingest is
+//!    past the account boundary, so the SERVICE answers it: the modelled
+//!    `ChannelInsufficientPermission`, because the caller's account is not the channel
+//!    owner's. One nothing attached grants is still the gate's 403.
 //!
 //! The client is this crate's one test harness, reached from the suite that owns it.
 
@@ -34,7 +40,9 @@ use std::sync::Arc;
 
 use crate::put_audit_events::{channel_arn, ev, Ev, Harness, Reply, REGION};
 use service_com_amazonaws_cloudtraildata_cloudtraildataservice::ops::put_audit_events::CHANNEL_ARN_PATTERN;
-use service_com_amazonaws_cloudtraildata_cloudtraildataservice::state::Channel;
+use service_com_amazonaws_cloudtraildata_cloudtraildataservice::state::{
+    set_channel_resource_policy, Channel, EXTERNAL_ID_CONDITION_KEY,
+};
 use service_com_amazonaws_cloudtraildata_cloudtraildataservice::EmulatedService;
 use smithy_server_runtime::{Refusal, Service, Violation, ViolationKind};
 
@@ -55,9 +63,7 @@ const DUPLICATED_AUDIT_EVENT_ID: &str =
 /// The sentence `ChannelInsufficientPermission` carries for the fault the model documents
 /// the shape for (`smithy_query(query="shape",
 /// shape="ChannelInsufficientPermission")`) — a channel this service RESOLVED whose
-/// registered owner is another account. A channel ARN NAMING another account never reaches
-/// that fault, so this suite reads the sentence only to assert such an answer does not
-/// state it.
+/// registered owner is another account.
 pub const CHANNEL_NOT_OWNED: &str =
     "The caller's account ID must be the same as the channel owner's account ID.";
 
@@ -311,18 +317,22 @@ struct ForeignChannel {
     external_id: Option<&'static str>,
 }
 
-/// A channel ARN naming an account that is not the caller's is refused by the authorization
-/// layer in front of this service — HTTP 403 `AccessDeniedException`, naming the action
-/// asked for and the resource it was asked on — and never by the service under one of its
-/// own modelled shapes: a resource of another account is reachable from no document of this
-/// one, and whether such a channel exists here is not this caller's to observe.
+/// A channel ARN naming an account that is not the caller's, on a channel no attached
+/// resource policy grants this caller the ingest on, is refused by the authorization layer in
+/// front of this service — HTTP 403 `AccessDeniedException`, naming the action asked for and
+/// the resource it was asked on — and never by the service under one of its own modelled
+/// shapes: no identity-based document of this account reaches another account's resource, and
+/// whether such a channel exists here is not this caller's to observe.
 ///
 /// The rows span what could make the service answer instead: which foreign account the ARN
 /// names (one far from the caller's, one differing by a single digit), the Region it names,
 /// whether a channel is registered under that very ARN, and whether the request also carries
-/// an `externalId` a resolved channel's resource policy would be held against. The caller's
-/// own account is the control. The identity-policy grants the rule holds under, and the
-/// gate's exact sentence, are tabled in `identity_authorization.rs`, which owns that
+/// an `externalId` a resolved channel's resource policy would be held against. None of the
+/// registered rows carries a resource policy, which is what keeps every row on this side of
+/// the account boundary (the rows whose channel policy DOES grant the call are
+/// `a_cross_account_channel_its_own_policy_admits_is_the_services_modelled_refusal`). The
+/// caller's own account is the control. The identity-policy grants the rule holds under, and
+/// the gate's exact sentence, are tabled in `identity_authorization.rs`, which owns that
 /// wording; this suite asserts only that the answer is not one of this service's modelled
 /// refusals.
 #[tokio::test]
@@ -754,15 +764,14 @@ struct ModelledFault {
 /// id and an event declaring no schema. One fault class per row, so a class answered under
 /// a code the model does not declare — or under the wrong status — fails on its own row.
 ///
-/// A channel ARN naming another ACCOUNT is NOT one of these rows: it is refused by the
-/// authorization layer in front of this service, under a shape this model does not declare
-/// (the table for it is
-/// `a_channel_arn_of_another_account_is_not_one_of_the_services_modelled_refusals`). The
-/// ownership fault the model documents `ChannelInsufficientPermission` for — a channel this
-/// service RESOLVED whose registration another account holds — cannot be driven over the
-/// wire, because the only reference that carries no account of its own is a bare channel id
-/// and `channelArn`'s modelled `@pattern ^arn:.*$` refuses one at the boundary, answered as
-/// `InvalidChannelARN` (the first row below); the `externalId` row covers the shape itself.
+/// A channel ARN naming another ACCOUNT is NOT one of these rows: unless the policy attached
+/// to that channel grants this caller the ingest, it is refused by the authorization layer in
+/// front of this service, under a shape this model does not declare (the table for it is
+/// `a_channel_arn_of_another_account_is_not_one_of_the_services_modelled_refusals`), and
+/// where that policy DOES grant it the service answers the ownership fault the model
+/// documents `ChannelInsufficientPermission` for (the table for that is
+/// `a_cross_account_channel_its_own_policy_admits_is_the_services_modelled_refusal`); the
+/// `externalId` row below covers the shape on a channel of the caller's own account.
 #[tokio::test]
 async fn a_fault_the_model_declares_is_answered_under_the_shape_it_declares() {
     let harness = Harness::new();
@@ -866,4 +875,388 @@ async fn a_fault_the_model_declares_is_answered_under_the_shape_it_declares() {
             reply.body
         );
     }
+}
+
+/// The IAM action this operation is performed under, as a policy statement spells it: this
+/// service's own namespace (`sigv4Name` `cloudtrail-data`) and the operation's name.
+const INGEST_ACTION: &str = "cloudtrail-data:PutAuditEvents";
+
+/// The external id a channel policy written below conditions its grant of the ingest on.
+const REQUIRED_EXTERNAL_ID: &str = "a-passphrase";
+
+/// A channel resource policy, as the CloudTrail control plane's `PutResourcePolicy` attaches
+/// one: the statements a row needs, under the policy language version AWS writes.
+fn policy_of(statements: serde_json::Value) -> String {
+    serde_json::json!({ "Version": "2012-10-17", "Statement": statements }).to_string()
+}
+
+/// A policy granting the ingest on `arn` to EVERY principal, which is the broadest grant a
+/// channel's owner can attach to it.
+fn grant_to_everyone(arn: &str) -> String {
+    policy_of(serde_json::json!([{
+        "Sid": "ChannelPolicy",
+        "Effect": "Allow",
+        "Principal": "*",
+        "Action": INGEST_ACTION,
+        "Resource": arn,
+    }]))
+}
+
+/// A policy granting the ingest on `arn` to the CALLER'S ACCOUNT, named by its account root —
+/// the spelling a resource policy delegates the decision to that account's own policies with.
+fn grant_to_the_callers_account(arn: &str) -> String {
+    policy_of(serde_json::json!([{
+        "Sid": "ChannelPolicy",
+        "Effect": "Allow",
+        "Principal": { "AWS": format!("arn:aws:iam::{}:root", engine::emulator_account_id()) },
+        "Action": INGEST_ACTION,
+        "Resource": arn,
+    }]))
+}
+
+/// A policy whose grant is conditional on the external id, written by hand rather than
+/// through the state API's builder so the CONDITION and the grant can be read in one place.
+fn grant_under_an_external_id(arn: &str) -> String {
+    policy_of(serde_json::json!([{
+        "Sid": "ChannelPolicy",
+        "Effect": "Allow",
+        "Principal": "*",
+        "Action": INGEST_ACTION,
+        "Resource": arn,
+        "Condition": { "StringEquals": { EXTERNAL_ID_CONDITION_KEY: REQUIRED_EXTERNAL_ID } },
+    }]))
+}
+
+/// A policy granting the CloudTrail control plane's own action instead of this service's: a
+/// namespace disjoint from `cloudtrail-data:`, so it grants this call nothing.
+fn grant_of_another_namespace(arn: &str) -> String {
+    policy_of(serde_json::json!([{
+        "Sid": "ChannelPolicy",
+        "Effect": "Allow",
+        "Principal": "*",
+        "Action": "cloudtrail:PutAuditEvents",
+        "Resource": arn,
+    }]))
+}
+
+/// A policy that grants the ingest and then denies it: an explicit deny no grant lifts.
+fn grant_then_deny(arn: &str) -> String {
+    policy_of(serde_json::json!([
+        {
+            "Sid": "ChannelPolicy",
+            "Effect": "Allow",
+            "Principal": "*",
+            "Action": INGEST_ACTION,
+            "Resource": arn,
+        },
+        {
+            "Sid": "ChannelPolicyDeny",
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": INGEST_ACTION,
+            "Resource": arn,
+        },
+    ]))
+}
+
+/// What this emulator holds for the channel a row names.
+enum Attached {
+    /// No registration at all, so nothing is attached to it either.
+    NoChannel,
+    /// Registered, carrying no resource policy.
+    NoPolicy,
+    /// Registered, carrying the policy this function writes for the row's own ARN.
+    Policy(fn(&str) -> String),
+    /// Registered, carrying the policy the state API's own builder writes for a channel whose
+    /// ingest is conditional on an external id
+    /// (`Channel::requiring_external_id`).
+    PolicyRequiringExternalId,
+}
+
+/// What the answer's prose member has to state.
+enum Stated {
+    /// The sentence the model documents for `ChannelInsufficientPermission`, verbatim.
+    TheOwnershipSentence,
+    /// IAM's refusal closed by the clause naming the document that could have allowed the
+    /// call across the account boundary.
+    NoResourcePolicyAllows,
+    /// IAM's refusal closed by the clause naming an explicit deny in that document.
+    AnExplicitResourceDeny,
+}
+
+/// One cross-account request: the channel it names, what this emulator holds for that
+/// channel, the external id the request presents, and the answer the rule gives it.
+struct CrossAccount {
+    case: &'static str,
+    /// The ARN's account segment — never the caller's.
+    account: &'static str,
+    region: &'static str,
+    channel_id: &'static str,
+    attached: Attached,
+    external_id: Option<&'static str>,
+    status: u16,
+    code: &'static str,
+    message: Stated,
+}
+
+/// THE RULE: a resource of another account is reachable only from the policy ATTACHED TO THAT
+/// RESOURCE, so a cross-account channel reference is refused by the authorization layer in
+/// front of this service only while no such policy grants this caller the ingest; one that
+/// DOES grant it carries the call past the account boundary, and the service then answers the
+/// fault its model declares a shape for — `ChannelInsufficientPermission` (HTTP 400) with the
+/// sentence the model documents, "The caller's account ID must be the same as the channel
+/// owner's account ID." — since the registration that channel resolved to is another
+/// account's.
+///
+/// The rows differ along what the rule generalises over: whether the channel is registered
+/// here at all, whether it carries a policy, WHO that policy names (every principal, the
+/// caller's own account root), which action it grants (this service's, the CloudTrail control
+/// plane's), whether its grant is conditional on an external id and what the request then
+/// carries for it, whether a deny stands beside the grant, and which foreign account and
+/// Region the ARN names. Nothing is persisted on any of them, refused either way.
+#[tokio::test]
+async fn a_cross_account_channel_its_own_policy_admits_is_the_services_modelled_refusal() {
+    let rows: Vec<CrossAccount> = vec![
+        CrossAccount {
+            case: "no channel registered under that ARN",
+            account: "111122223333",
+            region: REGION,
+            channel_id: "11111111-2222-3333-4444-555555555555",
+            attached: Attached::NoChannel,
+            external_id: None,
+            status: 403,
+            code: "AccessDeniedException",
+            message: Stated::NoResourcePolicyAllows,
+        },
+        CrossAccount {
+            case: "registered, carrying no resource policy",
+            account: "111122223333",
+            region: REGION,
+            channel_id: "22222222-3333-4444-5555-666666666666",
+            attached: Attached::NoPolicy,
+            external_id: None,
+            status: 403,
+            code: "AccessDeniedException",
+            message: Stated::NoResourcePolicyAllows,
+        },
+        CrossAccount {
+            case: "a policy granting the ingest to every principal",
+            account: "111122223333",
+            region: REGION,
+            channel_id: "33333333-4444-5555-6666-777777777777",
+            attached: Attached::Policy(grant_to_everyone),
+            external_id: None,
+            status: 400,
+            code: "ChannelInsufficientPermission",
+            message: Stated::TheOwnershipSentence,
+        },
+        CrossAccount {
+            case: "a policy granting the ingest to the caller's own account",
+            account: "444455556666",
+            region: "ap-southeast-2",
+            channel_id: "44444444-5555-6666-7777-888888888888",
+            attached: Attached::Policy(grant_to_the_callers_account),
+            external_id: None,
+            status: 400,
+            code: "ChannelInsufficientPermission",
+            message: Stated::TheOwnershipSentence,
+        },
+        CrossAccount {
+            case: "a conditional grant, the request carrying the external id it names",
+            account: "000000000001",
+            region: REGION,
+            channel_id: "55555555-6666-7777-8888-99999999999a",
+            attached: Attached::Policy(grant_under_an_external_id),
+            external_id: Some(REQUIRED_EXTERNAL_ID),
+            status: 400,
+            code: "ChannelInsufficientPermission",
+            message: Stated::TheOwnershipSentence,
+        },
+        CrossAccount {
+            case: "the builder's own conditional grant, the request carrying that id",
+            account: "111122223333",
+            region: REGION,
+            channel_id: "6666666a-7777-8888-9999-aaaaaaaaaaaa",
+            attached: Attached::PolicyRequiringExternalId,
+            external_id: Some(REQUIRED_EXTERNAL_ID),
+            status: 400,
+            code: "ChannelInsufficientPermission",
+            message: Stated::TheOwnershipSentence,
+        },
+        CrossAccount {
+            case: "a conditional grant, the request carrying no external id",
+            account: "111122223333",
+            region: REGION,
+            channel_id: "77777777-8888-9999-aaaa-bbbbbbbbbbbb",
+            attached: Attached::Policy(grant_under_an_external_id),
+            external_id: None,
+            status: 403,
+            code: "AccessDeniedException",
+            message: Stated::NoResourcePolicyAllows,
+        },
+        CrossAccount {
+            case: "a conditional grant, the request carrying another external id",
+            account: "111122223333",
+            region: REGION,
+            channel_id: "88888888-9999-aaaa-bbbb-cccccccccccc",
+            attached: Attached::Policy(grant_under_an_external_id),
+            external_id: Some("another-passphrase"),
+            status: 403,
+            code: "AccessDeniedException",
+            message: Stated::NoResourcePolicyAllows,
+        },
+        CrossAccount {
+            case: "a policy granting another namespace's action of the same name",
+            account: "111122223333",
+            region: REGION,
+            channel_id: "99999999-aaaa-bbbb-cccc-dddddddddddd",
+            attached: Attached::Policy(grant_of_another_namespace),
+            external_id: None,
+            status: 403,
+            code: "AccessDeniedException",
+            message: Stated::NoResourcePolicyAllows,
+        },
+        CrossAccount {
+            case: "a policy denying the ingest beside its grant",
+            account: "111122223333",
+            region: REGION,
+            channel_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            attached: Attached::Policy(grant_then_deny),
+            external_id: None,
+            status: 403,
+            code: "AccessDeniedException",
+            message: Stated::AnExplicitResourceDeny,
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        // A fresh engine per row: no row can pass on another's write.
+        let harness = Harness::new();
+        let arn = format!(
+            "arn:aws:cloudtrail:{}:{}:channel/{}",
+            row.region, row.account, row.channel_id
+        );
+        assert_ne!(
+            row.account,
+            engine::emulator_account_id(),
+            "case {case:?}: the row must name an account that is not the caller's"
+        );
+        let channel = Channel::from_arn(&arn, "Custom").expect("a channel ARN");
+        match row.attached {
+            Attached::NoChannel => {}
+            Attached::NoPolicy => harness.register(channel),
+            Attached::PolicyRequiringExternalId => {
+                harness.register(channel.requiring_external_id(REQUIRED_EXTERNAL_ID));
+            }
+            Attached::Policy(write) => {
+                harness.register(channel);
+                let attached = set_channel_resource_policy(
+                    &**harness.engine(),
+                    &arn,
+                    Some(write(&arn).as_str()),
+                );
+                assert_eq!(
+                    attached,
+                    Some(true),
+                    "case {case:?}: the row's policy must be attached to its channel"
+                );
+            }
+        }
+
+        let reply = harness
+            .put(&arn, row.external_id, &[ev("evt-1", GOOD_EVENT)])
+            .await;
+        assert_eq!(
+            (reply.status, reply.error_code().as_str()),
+            (row.status, row.code),
+            "case {case:?}: expected ({}, {:?}), got {} with body {}",
+            row.status,
+            row.code,
+            reply.status,
+            reply.body
+        );
+        let stated = message_of(&reply);
+        match row.message {
+            Stated::TheOwnershipSentence => {
+                assert_eq!(
+                    stated, CHANNEL_NOT_OWNED,
+                    "case {case:?}: expected the sentence the model documents \
+                     ({CHANNEL_NOT_OWNED:?}), got {stated:?}"
+                );
+                // The modelled shapes of this service spell their prose member `message`;
+                // the authorization layer's unmodelled `AccessDeniedException` spells it
+                // `Message`, so the spelling is part of the answer being the modelled shape.
+                assert!(
+                    reply.body.get("message").is_some(),
+                    "case {case:?}: the modelled shape states its sentence in `message`, \
+                     got body {}",
+                    reply.body
+                );
+            }
+            Stated::NoResourcePolicyAllows | Stated::AnExplicitResourceDeny => {
+                let clause = match row.message {
+                    Stated::AnExplicitResourceDeny => {
+                        "with an explicit deny in a resource-based policy".to_string()
+                    }
+                    _ => format!("because no resource-based policy allows the {INGEST_ACTION} action"),
+                };
+                assert!(
+                    stated.ends_with(&clause),
+                    "case {case:?}: the denial must close with {clause:?}, got {stated:?}"
+                );
+                for named in [INGEST_ACTION, arn.as_str()] {
+                    assert!(
+                        stated.contains(named),
+                        "case {case:?}: the denial must name {named:?}, got {stated:?}"
+                    );
+                }
+                // Neither of the service's own verdicts about a channel it resolved is this
+                // caller's to observe.
+                for withheld in ["could not be found", CHANNEL_NOT_OWNED] {
+                    assert!(
+                        !stated.contains(withheld),
+                        "case {case:?}: the denial must not state {withheld:?}, got \
+                         {stated:?}"
+                    );
+                }
+            }
+        }
+        assert!(
+            reply.body.get("successful").is_none() && reply.body.get("failed").is_none(),
+            "case {case:?}: a refused call reports no per-event outcome, got {}",
+            reply.body
+        );
+        assert!(
+            harness.ingest_log(&arn).is_empty(),
+            "case {case:?}: a refused call must persist nothing, got {:?}",
+            harness.ingest_log(&arn)
+        );
+    }
+
+    // The control, holding everything but the ARN's ACCOUNT segment fixed: the SAME policy on
+    // a channel of the caller's OWN account is a channel it owns, which is served and whose
+    // ingest log holds what it accepted — so the refusals above are keyed on the account the
+    // ARN names and not on the policy attached to it.
+    let harness = Harness::new();
+    let own = channel_arn("bbbbbbbb-cccc-dddd-eeee-ffffffffffff");
+    harness.register(Channel::from_arn(&own, "Custom").expect("a channel ARN"));
+    assert_eq!(
+        set_channel_resource_policy(&**harness.engine(), &own, Some(grant_to_everyone(&own).as_str())),
+        Some(true),
+        "case \"the caller's own account\": the control's policy must be attached"
+    );
+    let reply = harness.put(&own, None, &[ev("evt-1", GOOD_EVENT)]).await;
+    assert_eq!(
+        reply.status, 200,
+        "case \"the caller's own account\": expected HTTP 200, got {} with body {}",
+        reply.status, reply.body
+    );
+    assert_eq!(
+        harness.ingest_log(&own).len(),
+        1,
+        "case \"the caller's own account\": the accepted event must be in the ingest log, \
+         got {:?}",
+        harness.ingest_log(&own)
+    );
 }

@@ -6,8 +6,12 @@
 //!
 //! Two halves, both decided here because both are decided ahead of the service: whether the
 //! CALLER's own identity-based policies grant the action, and whether the resource the
-//! request named is one this account can reach at all — a resource of ANOTHER account is
-//! reachable from no document of this one ([`foreign_account_denial`]).
+//! request named is one this caller can reach ACROSS AN ACCOUNT BOUNDARY — a resource of
+//! ANOTHER account is reachable from no identity-based document of this one, so the only
+//! grant that can carry the call is the policy ATTACHED TO THAT RESOURCE
+//! ([`foreign_account_denial`]). A request the resource's own policy does allow crosses that
+//! boundary and is served, so what this SERVICE says about such a resource — its own
+//! modelled refusals included — is the answer the caller then meets.
 //!
 //! A signed call is decided by IAM ahead of the service, so a principal whose policies
 //! grant none of this service's actions is told it is not authorized whatever reference it
@@ -109,6 +113,12 @@ use crate::scaffolded::{AccessDeniedException, ACCESS_DENIED_CODE, ACCESS_DENIED
 /// channel a request names is read from before anything of the request is deserialized.
 const CHANNEL_ARN_PARAMETER: &str = "channelArn";
 
+/// The query parameter this service's operations bind the external id to
+/// (`PutAuditEventsRequest$externalId` is `@httpQuery("externalId")`, from the same query),
+/// which is where the value a resource policy's condition over
+/// [`crate::state::EXTERNAL_ID_CONDITION_KEY`] is decided against is read from.
+const EXTERNAL_ID_PARAMETER: &str = "externalId";
+
 /// The resource a request that names no channel at all is judged against: IAM's own resource
 /// wildcard, which is how it writes the resource of a request that addresses none.
 const ANY_CHANNEL: &str = "*";
@@ -171,8 +181,25 @@ fn channel_reference_named(uri: &str) -> Option<String> {
 /// ([`ANY_CHANNEL`]), while the boundary still holds that empty value to the member's
 /// expression and refuses it (see [`super::validation`]).
 pub(crate) fn channel_reference_bound(uri: &str) -> Option<String> {
+    bound_parameter(uri, CHANNEL_ARN_PARAMETER)
+}
+
+/// The external id `uri` names, or `None` when it binds none and for one bound with no
+/// value — a request that carries no external id at all, which is what a clause over
+/// [`crate::state::EXTERNAL_ID_CONDITION_KEY`] is then decided for.
+///
+/// Read exactly as the channel reference is ([`channel_reference_named`]), so the gate
+/// decides a policy's condition against the very value the handler holds that policy to.
+fn external_id_named(uri: &str) -> Option<String> {
+    let supplied = bound_parameter(uri, EXTERNAL_ID_PARAMETER)?;
+    (!supplied.is_empty()).then_some(supplied)
+}
+
+/// The value `uri` BINDS to the query parameter `name`, read through the tree's reader of a
+/// query-bound member — the one reading both of this operation's query members are bound by.
+fn bound_parameter(uri: &str, name: &str) -> Option<String> {
     let (_, query) = uri.split_once('?')?;
-    ::service_common::bound_query_parameter(query, CHANNEL_ARN_PARAMETER)
+    ::service_common::bound_query_parameter(query, name)
 }
 
 /// One modelled operation of this service, served behind the decision IAM takes in front of
@@ -219,7 +246,16 @@ impl<Inner: ErasedOperation, Eng: Send + Sync + 'static> ErasedOperation for Aut
             // carried. A refused request reaches neither the constraint boundary nor the
             // handler, so it reports nothing of what it submitted and persists nothing.
             let resource = judged_resource(req);
-            if let Some(denial) = refusal(&*self.engine, ctx, self.operation, &resource) {
+            // The external id the request bound, which is what a condition in the policy
+            // ATTACHED to that resource is decided against (see [`refusal`]).
+            let external_id = external_id_named(req.uri());
+            if let Some(denial) = refusal(
+                &*self.engine,
+                ctx,
+                self.operation,
+                &resource,
+                external_id.as_deref(),
+            ) {
                 crate::ops::put_audit_events::record_access(
                     ctx,
                     &resource,
@@ -300,14 +336,20 @@ fn denied_response(protocol: &dyn ServerHttpProtocol, denial: &str) -> RtRespons
 /// explicit deny in it — so the refusal names the one the decision rested on, in the order
 /// IAM reads them.
 ///
-/// Asked with NO store guard of this service held, and before the request's own channel
-/// reference is resolved.
+/// A call the identity-based half allows is then asked the SECOND question, the one about the
+/// account boundary ([`foreign_account_denial`]), which is where the policy attached to the
+/// resource is read — `external_id` is the value a condition of that policy is decided
+/// against, as the request bound it.
+///
+/// Asked before the request's own channel reference is resolved, and with NO store guard of
+/// this service held: the attached policy is read, and released, inside that question.
 #[must_use]
 pub fn refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     operation: &str,
     resource: &str,
+    external_id: Option<&str>,
 ) -> Option<String> {
     let action = action_for(operation);
     let caller = caller(engine, ctx);
@@ -344,9 +386,10 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     };
     if granted && scoped == Decision::Allowed && capped == Decision::Allowed {
         // A caller its own account allows is still outside a resource ANOTHER account
-        // owns: no document of this account reaches it, so the grant the call would need is
-        // one attached to the resource itself, which is what that refusal names.
-        return foreign_account_denial(&caller.arn, &action, resource);
+        // owns: no identity-based document of this account reaches it, so the grant the call
+        // would need is one attached to the resource itself — which is what that question
+        // reads, and what that refusal names when it allows nothing.
+        return foreign_account_denial(engine, &caller, &action, resource, external_id);
     }
     // An explicit deny is a fact about the document that carries it, so the refusal names
     // that document; otherwise the refusal names the document that WITHHELD the grant — the
@@ -373,32 +416,128 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     ))
 }
 
-/// `Some(sentence)` when `resource` names a channel of ANOTHER ACCOUNT — the authorization
-/// refusal such a request earns — and `None` for a resource of this account or a value that
-/// names no account at all.
+/// `Some(sentence)` when `resource` names a channel of ANOTHER ACCOUNT that the policy
+/// ATTACHED to it allows this caller nothing on — the authorization refusal such a request
+/// earns — and `None` for a resource of this account, a value that names no account at all,
+/// and a resource whose own policy DOES allow the call.
 ///
-/// A resource is addressable only from the account that owns it: an identity-based document
-/// of the calling account cannot reach another account's resource, whatever resources its
-/// statements name, so the only document that could allow the call is one ATTACHED TO THE
-/// RESOURCE in the owning account. The decision is taken from the ARN's ACCOUNT segment
-/// alone, before the resource is resolved, and the refusal is IAM's sentence closed by the
-/// clause naming that missing document ([`iam::not_authorized_by_resource_policy`]) — naming
-/// the principal that signed, the action asked for and the resource the request carried, and
-/// never a verdict about whether that resource exists or who owns it, which is not this
-/// caller's to observe. The identity-based clause is the SAME-ACCOUNT refusal, which
-/// [`refusal`] states, and names a document that could not have reached this resource.
+/// An identity-based document of the calling account cannot reach another account's
+/// resource, whatever resources its statements name, so the only document that can allow the
+/// call across that boundary is the one ATTACHED TO THE RESOURCE in the owning account —
+/// which is why a refusal here is IAM's sentence closed by the clause naming THAT document
+/// ([`iam::not_authorized_by_resource_policy`]), where the same-account refusal [`refusal`]
+/// states names the identity-based one. The sentence names the principal that signed, the
+/// action asked for and the resource the request carried, and never a verdict about whether
+/// that resource exists or who owns it, which is not this caller's to observe.
+///
+/// So the attached policy is what decides it ([`attached_policy_decision`]): a request that
+/// policy allows has the grant the boundary needs — the identity-based half has already
+/// allowed it by the time this is asked, and a cross-account call needs both — and is served,
+/// which leaves what the SERVICE says about such a resource to the service. One it allows
+/// nothing on, including every channel carrying no policy at all, is refused here, so a
+/// refusal states the same sentence whether or not a channel of that name is registered.
 ///
 /// The ARN is read through the SAME reading the handler resolves a channel reference with
 /// ([`crate::state::parse_channel_ref`]), so a reference the gate judges and one the handler
 /// resolves cannot disagree about which account a value names. A bare channel id names no
 /// account, so it carries no such refusal: what the registration it resolves to is owned by
 /// is a fact of the store, answered by the operation's own modelled refusal.
-fn foreign_account_denial(principal: &str, action: &str, resource: &str) -> Option<String> {
+fn foreign_account_denial<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    caller: &Caller,
+    action: &str,
+    resource: &str,
+    external_id: Option<&str>,
+) -> Option<String> {
     let crate::state::ChannelRef::Arn(arn) = crate::state::parse_channel_ref(resource)? else {
         return None;
     };
-    (arn.account_id != ::engine::emulator_account_id())
-        .then(|| iam::not_authorized_by_resource_policy(principal, action, resource))
+    if arn.account_id == ::engine::emulator_account_id() {
+        return None;
+    }
+    match attached_policy_decision(engine, &arn, caller, action, external_id) {
+        // The resource's own policy grants the call: the boundary is crossed, and the answer
+        // is the service's own to state.
+        Decision::Allowed => None,
+        // A statement of that policy denies it outright, which no grant lifts.
+        Decision::Denied => Some(iam::not_authorized_by_identity_policy(
+            &caller.arn,
+            action,
+            resource,
+            iam::RESOURCE_POLICY_EXPLICIT_DENY,
+        )),
+        // Nothing attached to the resource allows it.
+        _ => Some(iam::not_authorized_by_resource_policy(
+            &caller.arn,
+            action,
+            resource,
+        )),
+    }
+}
+
+/// What the policy ATTACHED to the channel `arn` says about `caller` performing `action` on
+/// it, decided by the shared evaluator against the external id the request carried.
+///
+/// [`Decision::NotStated`] where there is no such document to read — a channel this registry
+/// holds none for, one carrying no policy, and a store this emulator cannot reach — each of
+/// which is a resource nothing has been granted on.
+///
+/// The document is READ out of the registry and the guard released before it is decided, so
+/// this holds no store guard while it evaluates and none while its caller answers.
+fn attached_policy_decision<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arn: &crate::state::ChannelArn,
+    caller: &Caller,
+    action: &str,
+    external_id: Option<&str>,
+) -> Decision {
+    let Some(document) = attached_policy(engine, arn) else {
+        return Decision::NotStated;
+    };
+    // The spellings a resource statement may name this caller by: the principal itself, and
+    // the account it belongs to, which such a statement names to delegate the decision to
+    // that account's own identity-based policies — a decision already taken, and allowed, by
+    // the time this is asked.
+    let mut principals = vec![caller.arn.clone()];
+    principals.extend(iam::account_principals(&caller.arn));
+    // A channel's policy conditions its grant of the ingest on the external id
+    // ([`crate::state::EXTERNAL_ID_CONDITION_KEY`]), so the value the REQUEST bound is what
+    // that clause is decided against — the same value the handler holds the same document to
+    // ([`crate::state::Channel::accepts_external_id`]). The key is PUBLISHED, so a request
+    // carrying none is read as a caller that passed none rather than as a key this emulator
+    // cannot answer.
+    let context: Vec<(String, String)> = external_id
+        .map(|supplied| {
+            (
+                crate::state::EXTERNAL_ID_CONDITION_KEY.to_string(),
+                supplied.to_string(),
+            )
+        })
+        .into_iter()
+        .collect();
+    let published = [crate::state::EXTERNAL_ID_CONDITION_KEY];
+    let request = iam::Request::new(action, &arn.arn, &principals)
+        .with_context(&context)
+        .with_published_keys(&published);
+    iam::resource_decision(&document, &request)
+}
+
+/// The resource-based policy this service's registry holds for the channel `arn` — the
+/// document the CloudTrail control plane attached to it — or `None` when it holds no
+/// registration under that ARN, that registration carries no policy, or this store cannot be
+/// reached.
+fn attached_policy<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arn: &crate::state::ChannelArn,
+) -> Option<String> {
+    let state = crate::state::service_state(engine)?;
+    // Bound rather than returned directly, so the guard this statement takes is released
+    // here: the document travels on as an owned value and nothing is decided under the lock.
+    let held = state
+        .lock()
+        .channel(&crate::state::ChannelRef::Arn(arn.clone()))
+        .and_then(|channel| channel.resource_policy.clone());
+    held
 }
 
 /// The principal a request speaks for, and everything the decision is made from.

@@ -8,9 +8,10 @@
 //! (see [`crate::service::authorization`]) before anything of the request is read, the
 //! channel is then resolved from `channelArn`
 //! (full ARN or ARN suffix), a channel whose REGISTERED owner is not the caller's account
-//! is refused as insufficient permission on the channel — the fault a reference that named
-//! no account of its own can still carry, a reference NAMING another account being a
-//! resource no document of this account reaches and so refused by that gate — and the
+//! is refused as insufficient permission on the channel — the fault the model documents
+//! `ChannelInsufficientPermission` for, carried by every reference that resolves to a
+//! registration another account holds: one that names no account of its own, and one naming
+//! another account whose own resource policy let the call across that boundary — and the
 //! channel's
 //! external-id requirement (stated by the channel's resource policy, which the
 //! CloudTrail control plane's `PutResourcePolicy` / `DeleteResourcePolicy` carry into
@@ -240,12 +241,13 @@ pub const CHANNEL_INSUFFICIENT_PERMISSION_CODE: &str = "ChannelInsufficientPermi
 /// model documents for the shape.
 ///
 /// The ONE place that fault is answered. It is the fault of a channel this service
-/// RESOLVED whose registration another account holds — the only way a reference that names
-/// no account of its own (a bare channel id) can carry it. A reference that NAMES another
-/// account addresses a resource no document of this account reaches, which the gate in
-/// front of this operation refuses as an authorization denial before the channel is
-/// resolved. The sentence has no slot for a caller value, so it discloses nothing about
-/// what the registry holds.
+/// RESOLVED whose registration another account holds — whatever reference reached it: one
+/// that names no account of its own (a bare channel id), and one NAMING another account
+/// whose attached resource policy allowed the call across that boundary, which is the only
+/// grant that can (see [`crate::service::authorization`]). A reference naming another
+/// account that no such policy allows is refused by the gate in front of this operation,
+/// before the channel is resolved. The sentence has no slot for a caller value, so it
+/// discloses nothing about what the registry holds.
 fn channel_not_owned() -> PutAuditEventsError {
     PutAuditEventsErrorModeled::ChannelInsufficientPermission(ChannelInsufficientPermission {
         message: Some(CHANNEL_NOT_OWNED_MESSAGE.to_string()),
@@ -688,14 +690,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Ownership, for a reference that carried no account of its own: `channelArn` is
-        // documented as "The ARN or ID (the ARN suffix) of a channel", and the bare-id form
-        // names no account, so what the registration it resolved to is OWNED by is the only
-        // thing that decides the fault the model documents
-        // `ChannelInsufficientPermission` for. A reference that NAMES another account is a
-        // resource no document of this account reaches, so it never gets here: the gate in
-        // front of this operation (see [`crate::service::authorization`]) refuses it as the
-        // authorization denial it earns, before the channel is resolved.
+        // Ownership: `channelArn` is documented as "The ARN or ID (the ARN suffix) of a
+        // channel", and what the registration a reference RESOLVED to is OWNED by is what
+        // decides the fault the model documents `ChannelInsufficientPermission` for — "The
+        // caller's account ID must be the same as the channel owner's account ID." —
+        // whichever form the reference took. A reference naming another account reaches
+        // this only when the policy attached to that channel allowed the call across the
+        // account boundary; one nothing attached allows is refused by the gate in front of
+        // this operation (see [`crate::service::authorization`]) before it gets here.
         if channel.owner_account_id != ::engine::emulator_account_id() {
             record_access(
                 ctx,

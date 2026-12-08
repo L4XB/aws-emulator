@@ -30,10 +30,12 @@
 //! channel the request names is registered here at all.
 //!
 //! One of those tables is about the ACCOUNT the channel reference names: a resource of
-//! another account is reachable from no document of this one, so it is refused here too —
-//! with the same sentence closed by the RESOURCE-based-policy clause, since only a document
-//! attached to the resource could grant across that boundary, and never with a verdict about
-//! whether that channel exists.
+//! another account is reachable from no IDENTITY-based document of this one, so a channel no
+//! policy of its own grants this caller the ingest on is refused here too — with the same
+//! sentence closed by the RESOURCE-based-policy clause, since only a document attached to the
+//! resource could grant across that boundary, and never with a verdict about whether that
+//! channel exists. What a channel whose own policy DOES grant it is answered with belongs to
+//! the service, and is tabled in `channel_arn_refusals.rs`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -1189,15 +1191,17 @@ fn foreign_channels() -> Vec<ForeignChannel> {
     ]
 }
 
-/// THE RULE: a request whose resource ARN names an account other than the caller's is
-/// refused by the authorization layer in FRONT of this service — before the channel is
-/// resolved — with HTTP 403 `AccessDeniedException` and IAM's sentence naming the principal
-/// that signed, `cloudtrail-data:PutAuditEvents` and the ARN the request carried, closed by
-/// the RESOURCE-based-policy clause: no identity-based policy of the calling account reaches
+/// THE RULE: a request whose resource ARN names an account other than the caller's, on a
+/// resource whose OWN policy grants this caller nothing, is refused by the authorization
+/// layer in FRONT of this service — before the channel is resolved — with HTTP 403
+/// `AccessDeniedException` and IAM's sentence naming the principal that signed,
+/// `cloudtrail-data:PutAuditEvents` and the ARN the request carried, closed by the
+/// RESOURCE-based-policy clause: no identity-based policy of the calling account reaches
 /// another account's resource however widely its statements are written, so the only grant
 /// that could allow the call is one attached to the resource in the owning account. The
 /// denial states no verdict about whether that channel exists or who owns it, and the call
-/// stores nothing.
+/// stores nothing. No row's channel carries such a policy, which is what keeps every one of
+/// them on this side of the boundary.
 ///
 /// The control at the end holds everything but the ARN's ACCOUNT segment fixed: the same
 /// channel id in the caller's own account passes authorization and reaches the service's own

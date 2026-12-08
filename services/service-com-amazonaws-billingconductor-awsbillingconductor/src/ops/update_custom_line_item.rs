@@ -19,10 +19,14 @@
 //! [`crate::state::check_billing_period_range_is_modifiable`], the same check
 //! `CreateCustomLineItem` and `DeleteCustomLineItem` decide their own window with) — so
 //! a range starting anywhere else is refused and nothing is written. They are bounded
-//! below once more, at the earliest billing period the item itself applies in: an update
-//! never puts the item into a period that closed before the item existed, so a range
-//! reaching back past that period takes effect from it on — and a range that ends at or
-//! before it, naming no period the item has applied in at all, is refused.
+//! once more, TO the billing periods the item itself applies in: an update puts the item
+//! into no period that falls before the periods it applies in, and into none BETWEEN two
+//! stretches of them — a range a bounded `DeleteCustomLineItem` took every generation of
+//! the item out of — because such a period holds no version of the item to re-state. So a
+//! range reaching past such periods takes effect only in the periods of it the item is
+//! there to be re-stated in, and a range naming no such period at all is refused. How far
+//! FORWARD past the item's last period the range reaches is the request's own to choose,
+//! exactly as an absent end (the open future) is.
 //!
 //! ## Shape of an operation
 //!
@@ -383,46 +387,54 @@ fn merge(
             Some(range.inclusive_start_billing_period.clone()),
             range.exclusive_end_billing_period.clone(),
         );
-        // The periods the item HAS APPLIED IN run from the earliest billing period any
-        // generation of it applies in on — the first period a read reports a version of it
-        // for ([`crate::state::CustomLineItemRecord::applied_periods`]), and the first the
-        // item existed in at all, since the create that minted it applies it no earlier
-        // than the period that call was made in
-        // ([`crate::state::BillingPeriodSpan::started_now`]).
-        let from_the_item_on = crate::state::BillingPeriodSpan::new(
-            stored
-                .applied_periods()
-                .first()
-                .and_then(|span| span.inclusive_start.clone()),
-            None,
-        );
-        // The range this update is applied over is BOUNDED BELOW at that period: a write
-        // never puts the item into a billing period that closed before the item existed,
-        // because it was in no bill of such a period and a closed bill does not acquire a
-        // resource that was not in it — the bound the create path applies to its own range,
-        // and the one the association writers apply to this very shape
-        // ([`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::associable_billing_periods`]).
-        // How far FORWARD the range reaches is the request's to choose, exactly as an
-        // absent end (the open future) is.
-        let Some(applied_over) = from_the_item_on.intersection(&requested) else {
-            // A range that ends at or before the item's earliest period names no billing
-            // period this update may act in — every period it names closed before the item
-            // existed — so the request is refused and nothing is written, the answer the
-            // association writer gives a range covering no period it may act over.
+        // The periods the item HAS APPLIED IN: every stretch of billing periods some
+        // generation of it applies in, which is exactly the periods a read reports a
+        // version of it for ([`crate::state::CustomLineItemRecord::applied_periods`]). It is
+        // a LIST of stretches with the periods between them left out, because a bounded
+        // `DeleteCustomLineItem` takes a range out of the MIDDLE of them.
+        let mut acts_in = stored.applied_periods();
+        // How far FORWARD the range reaches is the request's to choose, exactly as an absent
+        // end (the open future) is — a write states the periods the item applies in from the
+        // one it is applied from on — so the LAST stretch is left OPEN here: what bounds the
+        // range is the periods before the item's first one and the periods BETWEEN its
+        // stretches, not how far the item happens to reach now.
+        if let Some(last) = acts_in.last_mut() {
+            last.exclusive_end = None;
+        }
+        // The range this update is applied over is BOUNDED TO those periods, stretch by
+        // stretch ([`crate::state::intersect_billing_periods`], the arithmetic the
+        // association writers bound this very shape with
+        // ([`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::associable_billing_periods`])):
+        // a write never puts the item into a billing period that falls before the periods it
+        // applies in, nor into one BETWEEN two of their stretches. Such a period holds no
+        // generation of the item for this update to re-state a version of — it closed before
+        // the item existed, or every generation of it was taken out of it — and a closed bill
+        // does not acquire a resource that was not in it. Bounding one range this way can
+        // leave SEVERAL stretches, and the periods between them stay periods the item
+        // applies in nothing.
+        let applied_over = crate::state::intersect_billing_periods(&acts_in, &requested);
+        if applied_over.is_empty() {
+            // A range the item applies in no period of names no billing period this update
+            // may act in, so the request is refused and nothing is written — the answer the
+            // sibling writer of this shape gives a range covering no period it may act over.
             return Err(validation(
                 "ILLEGAL_BILLING_PERIOD_RANGE",
                 "BillingPeriodRange",
                 format!(
-                    "the billing period range names no billing period from the first one the \
-                     custom line item {} applies in on",
+                    "the billing period range names no billing period the custom line item \
+                     {} applies in",
                     updated.arn
                 ),
             ));
-        };
-        // The first period the update is really applied from: the start the bound left,
-        // which is the request's own start unless the item applies in no period that early.
-        bounded_start = applied_over.inclusive_start.clone();
-        updated.spans = vec![applied_over];
+        }
+        // The first period the update is really applied from: the start of the earliest
+        // stretch the bound left, which is the request's own start unless the item applies
+        // in no period that early. The stretches are ascending, because the periods the
+        // item applies in are and bounding them keeps their order.
+        bounded_start = applied_over
+            .first()
+            .and_then(|span| span.inclusive_start.clone());
+        updated.spans = applied_over;
     }
 
     Ok((updated, bounded_start))

@@ -19,9 +19,17 @@
 //! `CANCEL_PENDING` from the call on and the clock owes it `INACTIVE`, while a job whose
 //! run has already stopped is left exactly as it was, because the operation is modelled
 //! `@idempotent`. The cancel's cases live beside the list's because both read and write
-//! the one persisted job record and the list is how a cancelled job is read back
-//! (`GetTrainedModelInferenceJob` is still a scaffold stub with its own issue); this crate
-//! still declares its suites by hand in `tests/all.rs`, which a fix may not edit.
+//! the one persisted job record and both reads report it back; this crate still declares
+//! its suites by hand in `tests/all.rs`, which a fix may not edit.
+//!
+//! The rule under test for the READ (at the end of this file): `GetTrainedModelInferenceJob`
+//! reports the one persisted job both labels of its route address — member for member, every
+//! member the start stored and no member the record does not hold, with whatever status change
+//! the clock already owed the job materialised first — and refuses any other address exactly as
+//! the cancel does: `ResourceNotFoundException` (404) for a membership this endpoint holds none
+//! of and for an ARN it holds no job under that membership for, `ValidationException` (400) for
+//! an ARN naming another membership. Its cases live here because they read the one persisted
+//! job record the cancel writes and the two lists project.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the same path a
@@ -52,12 +60,14 @@
 //! persisted job record, the cancel is the write they read back, and this crate still
 //! declares its suites by hand in `tests/all.rs`, which a fix may not edit.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_cleanroomsml_awsstarkcontrolservice::ops::types::{
-    InferenceOutputConfiguration, InferenceReceiverMember,
+    InferenceContainerExecutionParameters, InferenceOutputConfiguration, InferenceReceiverMember,
+    InferenceResourceConfig, ModelInferenceDataSource,
 };
 use service_com_amazonaws_cleanroomsml_awsstarkcontrolservice::state::{
     ml_input_channel_arn, trained_model_arn, trained_model_inference_job_arn,
@@ -188,6 +198,19 @@ fn inference_job(
         trained_model_version_identifier: None,
         configured_model_algorithm_association_arn: None,
         output_configuration: output_configuration("application/json", RECEIVER_ACCOUNT),
+        // What the job ran over and the compute it ran on: `dataSource` and
+        // `resourceConfig` are `@required` members of the job's own read, so every stored
+        // record holds them. A case that varies them overwrites these.
+        data_source: ModelInferenceDataSource {
+            ml_input_channel_arn: ml_input_channel_arn(membership, "channel-0", region),
+        },
+        resource_config: InferenceResourceConfig {
+            instance_type: INFERENCE_INSTANCE_TYPE.to_string(),
+            instance_count: 1,
+        },
+        container_execution_parameters: None,
+        environment: Default::default(),
+        kms_key_arn: None,
         description: None,
         creator_account_id: ACCOUNT.to_string(),
         ml_model_inference_payer_account_id: None,
@@ -2764,6 +2787,545 @@ async fn a_cancelled_job_is_read_back_through_the_membership_list() {
             SystemTime::now() < deadline,
             "the cancelled job never reached {CANCELLED:?} in the membership-scoped list, it \
              still reports {status:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `GetTrainedModelInferenceJob` — the read of one job
+// ---------------------------------------------------------------------------
+
+/// Values of `InferenceInstanceType`, from
+/// `smithy_query(query="shape", shape="InferenceInstanceType")`. The rows below cycle
+/// through them, so a read that reports one fixed instance type fails here. They include
+/// entries the issue cited none of.
+const INFERENCE_INSTANCE_TYPES: &[&str] = &[
+    "ml.m5.large",
+    "ml.c5.xlarge",
+    "ml.g4dn.2xlarge",
+    "ml.r6i.large",
+    "ml.p2.xlarge",
+];
+
+/// The bounds `InferenceResourceConfig$instanceCount` publishes, from
+/// `smithy_query(query="shape", shape="InferenceResourceConfig")`: `@range(min: 1, max: 10)`
+/// with `@default(1)`.
+const MIN_INSTANCE_COUNT: i32 = 1;
+const MAX_INSTANCE_COUNT: i32 = 10;
+
+/// The bounds `InferenceContainerExecutionParameters$maxPayloadInMB` publishes
+/// (`@range(min: 1, max: 100)`).
+const MIN_PAYLOAD_MB: i32 = 1;
+const MAX_PAYLOAD_MB: i32 = 100;
+
+/// The largest `InferenceEnvironmentMap` the model admits (`@length(min: 0, max: 16)`); the
+/// smallest is none at all.
+const MAX_ENVIRONMENT_ENTRIES: usize = 16;
+
+/// A `KmsKeyArn`, from that shape's pattern
+/// `^arn:aws[-a-z]*:kms:[-a-z0-9]+:[0-9]{12}:key/.+$`.
+fn kms_key_arn(region: &str, key: &str) -> String {
+    format!("arn:aws:kms:{region}:{ACCOUNT}:key/{key}")
+}
+
+/// `count` environment entries, keyed the way `InferenceEnvironmentMap`'s key pattern
+/// `^[a-zA-Z_][a-zA-Z0-9_]*$` requires.
+fn environment(count: usize) -> BTreeMap<String, String> {
+    (0..count)
+        .map(|index| (format!("VAR_{index}"), format!("value {index}")))
+        .collect()
+}
+
+/// A modelled `map<string, string>` as the wire reports it.
+fn map_json(entries: &BTreeMap<String, String>) -> Value {
+    Value::Object(
+        entries
+            .iter()
+            .map(|(key, value)| (key.clone(), json!(value)))
+            .collect(),
+    )
+}
+
+/// `GetTrainedModelInferenceJob` on `arn`, under `membership`, through `region`'s endpoint.
+async fn get_job(router: &MultiServiceRouter, region: &str, membership: &str, arn: &str) -> Answer {
+    signed_call(
+        router,
+        region,
+        "GET",
+        &format!(
+            "/memberships/{membership}/trained-model-inference-jobs/{}",
+            label(arn)
+        ),
+        None,
+    )
+    .await
+}
+
+/// The read reports the one persisted record, member for member: every member the start
+/// stored, and no member the record does not hold.
+///
+/// The rows differ along what the rule generalises over: the status the run is in (every
+/// value of `TrainedModelInferenceJobStatus`), which optional members the record carries,
+/// the content type and receiver its output goes to, the compute it ran on (both published
+/// `instanceCount` bounds and several instance types), the payload bound of its container
+/// (both published bounds, and the parameters with no bound at all), how many environment
+/// entries it holds (none, one, several, and the published maximum) and how many tags.
+#[tokio::test]
+async fn the_read_reports_the_stored_record() {
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "get-projection").await;
+
+    // (case, the ARN the record is keyed by, the answer the read must give for it)
+    let mut expected: Vec<(String, String, Value)> = Vec::new();
+    for (index, status) in INFERENCE_JOB_STATUSES.iter().copied().enumerate() {
+        let mut record =
+            inference_job(&collaboration, &membership, REGION, &format!("read-{index}"));
+        record.status = status.to_string();
+        record.create_time = instant(1_700_000_000 + index as u64);
+        record.update_time = instant(1_700_000_500 + index as u64);
+        record.data_source = ModelInferenceDataSource {
+            ml_input_channel_arn: ml_input_channel_arn(
+                &membership,
+                &format!("channel-{index}"),
+                REGION,
+            ),
+        };
+        record.resource_config = InferenceResourceConfig {
+            instance_type: INFERENCE_INSTANCE_TYPES[index % INFERENCE_INSTANCE_TYPES.len()]
+                .to_string(),
+            instance_count: match index {
+                0 => MIN_INSTANCE_COUNT,
+                1 => MAX_INSTANCE_COUNT,
+                other => other as i32,
+            },
+        };
+        record.output_configuration = output_configuration(
+            // `InferenceOutputConfiguration$accept` is a free-form string; the rows
+            // alternate so a read that reports one fixed content type fails here.
+            if index % 2 == 0 {
+                "application/json"
+            } else {
+                "text/csv"
+            },
+            if index % 3 == 0 {
+                RECEIVER_ACCOUNT
+            } else {
+                PAYER_ACCOUNT
+            },
+        );
+        record.environment = environment(match index {
+            7 => MAX_ENVIRONMENT_ENTRIES,
+            other => other,
+        });
+        record.tags = (0..index % 3)
+            .map(|tag| (format!("key-{tag}"), format!("value-{tag}")))
+            .collect();
+        record.container_execution_parameters = match index % 3 {
+            0 => None,
+            // The parameters' own member is optional, so a job may carry the structure
+            // with no payload bound in it at all.
+            1 => Some(InferenceContainerExecutionParameters {
+                max_payload_in_mb: None,
+            }),
+            _ => Some(InferenceContainerExecutionParameters {
+                max_payload_in_mb: Some(if index == 2 {
+                    MIN_PAYLOAD_MB
+                } else {
+                    MAX_PAYLOAD_MB
+                }),
+            }),
+        };
+        // Every other row carries the optional members, so a read that always reports
+        // them, or never does, fails here.
+        if index % 2 == 0 {
+            record.description = Some(format!("the {status} job"));
+            record.trained_model_version_identifier = Some(uuid(3_000 + index as u32));
+            record.configured_model_algorithm_association_arn = Some(format!(
+                "arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:membership/{membership}\
+                 /configured-model-algorithm-association/assoc-{index}"
+            ));
+            record.ml_model_inference_payer_account_id = Some(PAYER_ACCOUNT.to_string());
+            record.kms_key_arn = Some(kms_key_arn(REGION, &format!("key-{index}")));
+            record.metrics_status =
+                Some(PUBLISH_STATUSES[index % PUBLISH_STATUSES.len()].to_string());
+            record.metrics_status_details = Some(format!("metrics of job {index}"));
+            record.logs_status =
+                Some(PUBLISH_STATUSES[(index + 1) % PUBLISH_STATUSES.len()].to_string());
+            record.logs_status_details = Some(format!("logs of job {index}"));
+        }
+        if index == 1 {
+            // `NameString` admits 1..63 characters; a one-character name is the shortest
+            // the model allows.
+            record.name = "j".to_string();
+        }
+
+        let mut want = json!({
+            "trainedModelInferenceJobArn": &record.arn,
+            "membershipIdentifier": &membership,
+            "name": &record.name,
+            "status": &record.status,
+            "trainedModelArn": &record.trained_model_arn,
+            "dataSource": {
+                "mlInputChannelArn": &record.data_source.ml_input_channel_arn,
+            },
+            "resourceConfig": {
+                "instanceType": &record.resource_config.instance_type,
+                "instanceCount": record.resource_config.instance_count,
+            },
+            "outputConfiguration": {
+                "accept": &record.output_configuration.accept,
+                "members": [{
+                    "accountId": &record.output_configuration.members[0].account_id,
+                }],
+            },
+            "tags": map_json(&record.tags),
+            "createTime": epoch_seconds(record.create_time),
+            "updateTime": epoch_seconds(record.update_time),
+        });
+        for (member, value) in [
+            ("description", record.description.as_deref()),
+            (
+                "trainedModelVersionIdentifier",
+                record.trained_model_version_identifier.as_deref(),
+            ),
+            (
+                "configuredModelAlgorithmAssociationArn",
+                record.configured_model_algorithm_association_arn.as_deref(),
+            ),
+            (
+                "mlModelInferencePayerAccountId",
+                record.ml_model_inference_payer_account_id.as_deref(),
+            ),
+            ("kmsKeyArn", record.kms_key_arn.as_deref()),
+            ("metricsStatus", record.metrics_status.as_deref()),
+            (
+                "metricsStatusDetails",
+                record.metrics_status_details.as_deref(),
+            ),
+            ("logsStatus", record.logs_status.as_deref()),
+            ("logsStatusDetails", record.logs_status_details.as_deref()),
+        ] {
+            if let Some(value) = value {
+                want[member] = json!(value);
+            }
+        }
+        // A job whose start named no environment reports none, rather than an empty map.
+        if !record.environment.is_empty() {
+            want["environment"] = map_json(&record.environment);
+        }
+        if let Some(parameters) = &record.container_execution_parameters {
+            let mut reported = json!({});
+            if let Some(payload) = parameters.max_payload_in_mb {
+                reported["maxPayloadInMB"] = json!(payload);
+            }
+            want["containerExecutionParameters"] = reported;
+        }
+
+        expected.push((format!("a {status} job"), seed(&engine, record), want));
+    }
+
+    for (case, arn, want) in &expected {
+        let answer = get_job(&router, REGION, &membership, arn).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_summary(case, want, &answer.body);
+    }
+}
+
+/// A job is readable only where it is ADDRESSED: through the region it was started in,
+/// under the membership it was started under, by the ARN that names it. Every other address
+/// is refused — `ResourceNotFoundException` (404) naming what could not be resolved (the
+/// membership, when this endpoint holds none, else the job), or, when the ARN names a
+/// membership other than the one in the path, `ValidationException` (400), because the two
+/// labels of the route disagree and the request addresses no resource at all.
+///
+/// The rows differ along which part of the address is wrong: the membership in the path, the
+/// ARN in the path, the endpoint's region, and the shape of the job id the ARN carries.
+#[tokio::test]
+async fn a_job_is_readable_only_under_its_own_address() {
+    /// What one wrong address is refused with.
+    struct Refusal {
+        case: &'static str,
+        region: &'static str,
+        path_membership: String,
+        path_arn: String,
+        status: u16,
+        code: &'static str,
+        sentence: String,
+    }
+
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "get-address").await;
+    let (_, sibling_membership) =
+        collaboration_with_membership(&router, REGION, "get-address-sibling").await;
+    let (_, membership_elsewhere) =
+        collaboration_with_membership(&router, OTHER_REGION, "get-address-elsewhere").await;
+
+    let arn = seed(
+        &engine,
+        inference_job(&collaboration, &membership, REGION, "readable-0"),
+    );
+    let never_started = trained_model_inference_job_arn(&membership, "never-read", REGION);
+    let dotted = trained_model_inference_job_arn(&membership, "team.ml/jobs/read_1.v2", REGION);
+    let never_started_elsewhere =
+        trained_model_inference_job_arn(&membership_elsewhere, "never-read", OTHER_REGION);
+    let absent_membership = uuid(930);
+
+    let cases = vec![
+        Refusal {
+            case: "another membership of this endpoint, which the ARN does not name",
+            region: REGION,
+            path_membership: sibling_membership.clone(),
+            path_arn: arn.clone(),
+            status: 400,
+            code: "ValidationException",
+            sentence: format!("Resource {arn} must belong to membership Id {sibling_membership}."),
+        },
+        Refusal {
+            case: "an ARN this endpoint holds no job for",
+            region: REGION,
+            path_membership: membership.clone(),
+            path_arn: never_started.clone(),
+            status: 404,
+            code: "ResourceNotFoundException",
+            sentence: format!("Trained Model Inference Job: {never_started} does not exist."),
+        },
+        Refusal {
+            case: "an ARN whose job id carries the dots, slashes and underscores its pattern \
+                   admits",
+            region: REGION,
+            path_membership: membership.clone(),
+            path_arn: dotted.clone(),
+            status: 404,
+            code: "ResourceNotFoundException",
+            sentence: format!("Trained Model Inference Job: {dotted} does not exist."),
+        },
+        Refusal {
+            case: "a membership this endpoint holds none of",
+            region: REGION,
+            path_membership: absent_membership.clone(),
+            path_arn: arn.clone(),
+            status: 404,
+            code: "ResourceNotFoundException",
+            sentence: format!("Membership {absent_membership} does not exist."),
+        },
+        Refusal {
+            case: "another region's endpoint, where the membership is not held",
+            region: OTHER_REGION,
+            path_membership: membership.clone(),
+            path_arn: arn.clone(),
+            status: 404,
+            code: "ResourceNotFoundException",
+            sentence: format!("Membership {membership} does not exist."),
+        },
+        Refusal {
+            case: "another region's endpoint, under a membership that region does hold",
+            region: OTHER_REGION,
+            path_membership: membership_elsewhere.clone(),
+            path_arn: never_started_elsewhere.clone(),
+            status: 404,
+            code: "ResourceNotFoundException",
+            sentence: format!(
+                "Trained Model Inference Job: {never_started_elsewhere} does not exist."
+            ),
+        },
+    ];
+
+    for Refusal {
+        case,
+        region,
+        path_membership,
+        path_arn,
+        status: expected_status,
+        code,
+        sentence,
+    } in &cases
+    {
+        let answer = get_job(&router, region, path_membership, path_arn).await;
+        assert_eq!(
+            answer.status, *expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            *code,
+            "case {case:?}: expected {code}, got {:?}",
+            answer.body
+        );
+        let message = answer.at("message").as_str().unwrap_or_default().to_string();
+        assert_eq!(
+            &message, sentence,
+            "case {case:?}: expected the refusal to say {sentence:?}, got {message:?}"
+        );
+    }
+
+    // The job every refused call named is still there, and still reported under its own
+    // address.
+    let answer = get_job(&router, REGION, &membership, &arn).await;
+    assert_eq!(
+        answer.status, 200,
+        "the read under the job's own address must answer HTTP 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.at("trainedModelInferenceJobArn").as_str(),
+        Some(arn.as_str()),
+        "the read must report the job it addressed, got {:?}",
+        answer.body
+    );
+}
+
+/// The status the read reports is the one the clock owes the job NOW: a transition already
+/// due is materialised, one not yet due is not — and reading reports it without changing
+/// anything a later caller sees, so repeated reads of the same job agree.
+#[tokio::test]
+async fn the_read_reports_the_status_the_clock_owes_and_changes_nothing() {
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "get-clock").await;
+    let now = SystemTime::now();
+
+    // (case, the stored status, when the transition falls due, the status it moves to, the
+    //  status the read must report)
+    let cases: &[(&str, &str, Option<Duration>, &str, &str)] = &[
+        ("no transition owed", "ACTIVE", None, "ACTIVE", "ACTIVE"),
+        (
+            "a transition already due",
+            "CREATE_PENDING",
+            Some(Duration::from_secs(0)),
+            "ACTIVE",
+            "ACTIVE",
+        ),
+        (
+            "a transition not yet due",
+            "CREATE_IN_PROGRESS",
+            Some(Duration::from_secs(3_600)),
+            "ACTIVE",
+            "CREATE_IN_PROGRESS",
+        ),
+        (
+            "a cancel not yet due",
+            "CANCEL_PENDING",
+            Some(Duration::from_secs(3_600)),
+            "INACTIVE",
+            "CANCEL_PENDING",
+        ),
+    ];
+
+    let mut expected = Vec::new();
+    for (index, (case, stored, due_in, moves_to, reported)) in cases.iter().copied().enumerate() {
+        let mut record = inference_job(
+            &collaboration,
+            &membership,
+            REGION,
+            &format!("clock-{index}"),
+        );
+        record.status = stored.to_string();
+        record.pending = due_in.map(|due_in| PendingTransition {
+            // A transition "already due" is one whose instant has passed, so it is owed
+            // whether or not anybody called.
+            due: if due_in.is_zero() {
+                now - Duration::from_secs(1)
+            } else {
+                now + due_in
+            },
+            status: moves_to.to_string(),
+        });
+        let stored_update = epoch_seconds(record.update_time) as f64;
+        expected.push((case, seed(&engine, record), reported, stored_update));
+    }
+
+    for attempt in 0..2 {
+        for (case, arn, want, stored_update) in &expected {
+            let answer = get_job(&router, REGION, &membership, arn).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: attempt {attempt} expected HTTP 200, got {} with {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.at("status").as_str(),
+                Some(*want),
+                "case {case:?}: attempt {attempt} expected status {want:?}, got {:?}",
+                answer.body
+            );
+            // A read is a report: it never moves the instant the record was last written
+            // at, whichever status it materialised.
+            let reported_update = timestamp_seconds(&answer.at("updateTime"));
+            assert!(
+                (reported_update - stored_update).abs() < 0.001,
+                "case {case:?}: attempt {attempt} expected updateTime {stored_update:?} to \
+                 stay as stored, got {reported_update:?}"
+            );
+        }
+    }
+}
+
+/// The read reports the persisted record another handler wrote, not a copy of its own: a
+/// job stopped through `CancelTrainedModelInferenceJob` is read back here carrying the
+/// status that cancel gave it, and then the one the clock owes it.
+#[tokio::test]
+async fn a_cancelled_job_is_read_back_through_its_own_read() {
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "get-cancelled").await;
+    let arn = seed(
+        &engine,
+        inference_job(&collaboration, &membership, REGION, "cancelled-read-0"),
+    );
+
+    let before = get_job(&router, REGION, &membership, &arn).await;
+    assert_eq!(
+        before.at("status").as_str(),
+        Some("ACTIVE"),
+        "the seeded job must be read as ACTIVE before the cancel, got {:?}",
+        before.body
+    );
+
+    let answer = cancel(&router, REGION, &membership, &arn).await;
+    assert_eq!(
+        answer.status, 200,
+        "the cancel must answer HTTP 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+
+    let after = get_job(&router, REGION, &membership, &arn).await;
+    let status = after.at("status").as_str().unwrap_or_default().to_string();
+    // The cancel put the job on its way to stopping: the read reports the transient status,
+    // or — on a host slow enough for the clock-owed transition to have fallen due between
+    // the cancel and this read — the one that transition materialises.
+    assert!(
+        status == CANCELLING || status == CANCELLED,
+        "the cancelled job must be read back as {CANCELLING:?} or {CANCELLED:?}, got {:?}",
+        after.body
+    );
+    assert!(
+        timestamp_seconds(&after.at("updateTime")) - timestamp_seconds(&before.at("updateTime"))
+            >= 0.001,
+        "the cancel is a write, so the job's updateTime must move off {:?}, got {:?}",
+        before.at("updateTime"),
+        after.at("updateTime")
+    );
+
+    // The terminal status is owed by the CLOCK, so wait for that CONDITION.
+    let deadline = SystemTime::now() + SETTLE_DEADLINE;
+    loop {
+        let answer = get_job(&router, REGION, &membership, &arn).await;
+        let status = answer.at("status").as_str().unwrap_or_default().to_string();
+        if status == CANCELLED {
+            break;
+        }
+        assert!(
+            SystemTime::now() < deadline,
+            "the cancelled job never reached {CANCELLED:?} through its own read, it still \
+             reports {status:?}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }

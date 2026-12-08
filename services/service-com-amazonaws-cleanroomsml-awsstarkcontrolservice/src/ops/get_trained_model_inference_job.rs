@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetTrainedModelInferenceJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetTrainedModelInferenceJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the trained model inference job the two labels of the route address, from the
+//! one record [`crate::state`] holds for it — the model and the model version it ran, the
+//! association it ran through, the data it ran over, the compute it ran on, where its
+//! output goes and the status its run is in, with whatever status change the clock already
+//! owed the job materialised first.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetTrainedModelInferenceJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A job is a sub-resource of ONE membership, so both labels address it: a membership this
+//! regional endpoint holds none of, and an ARN it holds no job under that membership for,
+//! are the modelled `ResourceNotFoundException` (404); an ARN that names a membership other
+//! than the one in the path addresses no resource at all and is the modelled
+//! `ValidationException` (400).
 //!
 //! ## Shape of an operation
 //!
@@ -216,18 +218,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetTrainedModelInferenceJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetTrainedModelInferenceJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetTrainedModelInferenceJob"))
+        // This operation reports on the store; the region the request was signed for is the
+        // endpoint it reached, and a Clean Rooms ML endpoint is regional: it reports the jobs
+        // started under its own region and no others.
+        let region = crate::state::request_region(ctx.parts());
+        // See `CreateTrainingDataset` for why an engine with no store for this service
+        // answers the scaffold's 501.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+
+        // The job is started under a membership, which is a Clean Rooms resource, so the
+        // membership is read from the service that owns it: a membership this endpoint does
+        // not hold addresses no job at all. The read is taken before this service's store is
+        // locked, so only one store is ever held at a time.
+        if crate::state::membership_collaboration(
+            &*self.engine,
+            &input.membership_identifier,
+            &region,
+        )
+        .is_none()
+        {
+            return Err(GetTrainedModelInferenceJobErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(
+                    crate::state::KIND_MEMBERSHIP,
+                    &input.membership_identifier,
+                ),
+            )
+            .into());
+        }
+
+        // A membership-nested ARN names its own membership, and both labels of the route
+        // address the job: an ARN that names a membership other than the one in the path is
+        // not a resource this route can address at all, so the request itself is refused
+        // (`ValidationException`, 400) rather than answered as a resource that was looked
+        // for and not found.
+        if crate::state::arn_membership_identifier(&input.trained_model_inference_job_arn)
+            .is_some_and(|named| named != input.membership_identifier)
+        {
+            return Err(GetTrainedModelInferenceJobErrorModeled::ValidationException(
+                crate::state::foreign_membership_resource(
+                    &input.trained_model_inference_job_arn,
+                    &input.membership_identifier,
+                ),
+            )
+            .into());
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A job is a sub-resource of ONE membership, so the membership in the path is part
+        // of the address: a job held under another membership is not the one this request
+        // addresses, even though its ARN is well formed and the store holds it. The read
+        // materialises the status change the clock already owed the job — the only write a
+        // report takes, and one that was due at this instant whether or not anybody asked.
+        let addressed = store
+            .settled_trained_model_inference_job_mut(
+                &input.trained_model_inference_job_arn,
+                &region,
+                now,
+            )
+            .filter(|job| job.membership_identifier == input.membership_identifier);
+        let Some(job) = addressed else {
+            // The membership the request names holds no such job, so there is nothing to
+            // report: the refusal is the modelled `ResourceNotFoundException` (404), in the
+            // one sentence this service is recorded stating an unresolvable job of this kind
+            // in, whichever call resolved it ([`crate::state::resource_not_found`]).
+            return Err(GetTrainedModelInferenceJobErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(
+                    crate::state::KIND_TRAINED_MODEL_INFERENCE_JOB,
+                    &input.trained_model_inference_job_arn,
+                ),
+            )
+            .into());
+        };
+
+        Ok(GetTrainedModelInferenceJobOutput {
+            create_time: ::aws_smithy_types::DateTime::from(job.create_time),
+            update_time: ::aws_smithy_types::DateTime::from(job.update_time),
+            trained_model_inference_job_arn: job.arn.clone(),
+            configured_model_algorithm_association_arn: job
+                .configured_model_algorithm_association_arn
+                .clone(),
+            name: job.name.clone(),
+            status: job.status.clone(),
+            trained_model_arn: job.trained_model_arn.clone(),
+            trained_model_version_identifier: job.trained_model_version_identifier.clone(),
+            resource_config: job.resource_config.clone(),
+            output_configuration: job.output_configuration.clone(),
+            membership_identifier: job.membership_identifier.clone(),
+            data_source: job.data_source.clone(),
+            container_execution_parameters: job.container_execution_parameters.clone(),
+            // `statusDetails` states the code and the message of a run that FAILED, and
+            // nothing fails a job this emulator holds, so a reported job carries none — the
+            // same answer the trained model export job's projection gives for that member.
+            status_details: None,
+            description: job.description.clone(),
+            // The digest of the container image the inference ran in. This emulator pulls no
+            // container image, so there is no image for a digest to be of.
+            inference_container_image_digest: None,
+            // `InferenceEnvironmentMap` is the same modelled `map<string, string>` a `TagMap`
+            // is, so both reach the wire through the one converter. A job whose start named
+            // no environment reports none rather than an empty map.
+            environment: (!job.environment.is_empty())
+                .then(|| crate::state::tag_map(&job.environment)),
+            kms_key_arn: job.kms_key_arn.clone(),
+            metrics_status: job.metrics_status.clone(),
+            metrics_status_details: job.metrics_status_details.clone(),
+            logs_status: job.logs_status.clone(),
+            logs_status_details: job.logs_status_details.clone(),
+            tags: Some(crate::state::tag_map(&job.tags)),
+            ml_model_inference_payer_account_id: job.ml_model_inference_payer_account_id.clone(),
+        })
     }
 }

@@ -68,10 +68,11 @@ use crate::ops::types::{
     CollaborationTrainedModelSummary,
     ConfiguredModelAlgorithmAssociationSummary, ConfiguredModelAlgorithmSummary,
     ConflictException, ContainerConfig, Dataset,
-    IncrementalTrainingDataChannelOutput, InferenceContainerConfig, InferenceOutputConfiguration,
-    MLOutputConfiguration, PayerConfiguration, PrivacyConfiguration, ResourceNotFoundException,
-    TrainedModelExportOutputConfiguration, TrainedModelInferenceJobSummary, TrainingDatasetSummary,
-    ValidationException,
+    IncrementalTrainingDataChannelOutput, InferenceContainerConfig,
+    InferenceContainerExecutionParameters, InferenceOutputConfiguration, InferenceResourceConfig,
+    MLOutputConfiguration, ModelInferenceDataSource, PayerConfiguration, PrivacyConfiguration,
+    ResourceNotFoundException, TrainedModelExportOutputConfiguration,
+    TrainedModelInferenceJobSummary, TrainingDatasetSummary, ValidationException,
 };
 
 /// The region a minted ARN names when the request carries no SigV4 credential
@@ -537,6 +538,23 @@ pub struct TrainedModelInferenceJob {
     /// Where the inference output goes, held as the start named it so the read
     /// reports exactly what was stored.
     pub output_configuration: InferenceOutputConfiguration,
+    /// The data the job ran inference over — the ML input channel the start
+    /// named — held the same way: `GetTrainedModelInferenceJobResponse$dataSource`
+    /// is `@required`, so the read reports what the start stored for it.
+    pub data_source: ModelInferenceDataSource,
+    /// The compute the job ran on, as the start named it:
+    /// `GetTrainedModelInferenceJobResponse$resourceConfig` is `@required` too.
+    pub resource_config: InferenceResourceConfig,
+    /// The execution parameters the start named for the inference container, when
+    /// it named any.
+    pub container_execution_parameters: Option<InferenceContainerExecutionParameters>,
+    /// The environment variables the start named for that container, held in key
+    /// order the same way this store holds every other modelled
+    /// `map<string, string>`. Empty when the start named none.
+    pub environment: BTreeMap<String, String>,
+    /// The KMS key the start named for the job's customer-owned data, when it
+    /// named one.
+    pub kms_key_arn: Option<String>,
     pub description: Option<String>,
     /// The account of the member that started the job.
     pub creator_account_id: String,
@@ -1599,7 +1617,8 @@ impl ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState {
 
     /// The trained model inference job `arn` names, if the endpoint `region`
     /// serves it, with any status change the clock owes it already materialised
-    /// — the read `CancelTrainedModelInferenceJob` addresses one job through.
+    /// — the read `GetTrainedModelInferenceJob` and
+    /// `CancelTrainedModelInferenceJob` address one job through.
     pub fn settled_trained_model_inference_job_mut(
         &mut self,
         arn: &str,
@@ -2018,7 +2037,8 @@ pub const KIND_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION: &str =
 pub const KIND_TRAINED_MODEL: &str = "Trained Model";
 /// See [`KIND_TRAINING_DATASET`]. A trained model inference job is addressed under the
 /// membership it was started under, so this is the kind a call that addresses one —
-/// `CancelTrainedModelInferenceJob` — states when that membership holds no such job.
+/// `GetTrainedModelInferenceJob`, `CancelTrainedModelInferenceJob` — states when that
+/// membership holds no such job.
 pub const KIND_TRAINED_MODEL_INFERENCE_JOB: &str = "Trained Model Inference Job";
 /// See [`KIND_TRAINING_DATASET`].
 pub const KIND_MEMBERSHIP: &str = "Membership";

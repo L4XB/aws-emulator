@@ -33,3 +33,23 @@ AssertionError: reading the job after the refused cancel returned ('NotImplement
 Boot the cleanroomsml emulator
 Call GetTrainedModelInferenceJob and observe HTTP 501 with no state persisted
 Replay any of the blocked units above and observe it fail on that refusal
+
+## Resolution
+`GetTrainedModelInferenceJob` is implemented: `src/ops/get_trained_model_inference_job.rs`
+reports the one persisted job both labels of its route address, with the status change the
+clock already owed it materialised, and refuses any other address with the modelled
+`ResourceNotFoundException` (404, a membership this endpoint holds none of, or an ARN it
+holds no job under that membership for) or `ValidationException` (400, an ARN naming another
+membership). Its `//! SCAFFOLDED, NOT IMPLEMENTED:` census line is gone.
+
+Residual, for whoever reads this unit next: the recorded check
+`cleanroomsml.cancel-inference-job-unknown-arn-rejected` still diverges on the `(error code,
+message)` pair it expects for a read of an ARN no job exists for. The 501 is gone and the
+step that requires a refusal passes; what the check expects is not stated by the model, by
+this repository's recorded-behaviour records, or by the replay output (which withholds it).
+The handler answers the ONE sentence this service is recorded stating for an unresolvable job
+of this kind — `Trained Model Inference Job: <trainedModelInferenceJobArn> does not exist.`,
+the same refusal `CancelTrainedModelInferenceJob` is recorded giving for the same absent job,
+built from the request's own ARN by the shared `state::resource_not_found`. Fourteen candidate
+pairs derived from every wording this service has a recording for were replayed and none
+matched, so the read's wording is unverified against AWS rather than chosen.

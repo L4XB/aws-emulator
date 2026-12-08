@@ -28,7 +28,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_cleanroomsml_awsstarkcontrolservice::ops::types::{
-    InferenceOutputConfiguration, InferenceReceiverMember,
+    InferenceOutputConfiguration, InferenceReceiverMember, InferenceResourceConfig,
+    ModelInferenceDataSource,
 };
 use service_com_amazonaws_cleanroomsml_awsstarkcontrolservice::state::{
     ml_input_channel_arn, trained_model_arn, trained_model_inference_job_arn,
@@ -354,6 +355,18 @@ fn seed_inference_job(
         description: None,
         creator_account_id: ACCOUNT.to_string(),
         ml_model_inference_payer_account_id: None,
+        // What the job ran over and the compute it ran on: both are `@required` members of
+        // the job's own read, so the record a tag is written onto holds them too.
+        data_source: ModelInferenceDataSource {
+            ml_input_channel_arn: ml_input_channel_arn(MEMBERSHIP, id, region),
+        },
+        resource_config: InferenceResourceConfig {
+            instance_type: "ml.m5.large".to_string(),
+            instance_count: 1,
+        },
+        container_execution_parameters: None,
+        environment: BTreeMap::new(),
+        kms_key_arn: None,
         metrics_status: None,
         metrics_status_details: None,
         logs_status: None,

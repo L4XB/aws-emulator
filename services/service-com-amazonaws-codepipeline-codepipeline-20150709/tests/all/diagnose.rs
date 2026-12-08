@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How an execution ENTERS a stage, and what a start that follows another one does to a
-//! run still at that boundary — end to end over the wire the service speaks
-//! (`awsJson1_1`, `POST /` with `X-Amz-Target: CodePipeline_20150709.<Operation>`).
+//! How an execution ENTERS a stage, and what a start that follows another one does to the
+//! run already in it — end to end over the wire the service speaks (`awsJson1_1`,
+//! `POST /` with `X-Amz-Target: CodePipeline_20150709.<Operation>`).
 //!
-//! The rule under test: entering a stage is a transition the CLOCK owes, like every
-//! other step of an execution, so a run is at the boundary of its first stage for a span
-//! after the call that started it — it has NOT entered the stage yet. A newer run
-//! reaching the same boundary therefore catches up with it, and what
-//! `PipelineDeclaration$executionMode` decides is what becomes of the older one:
-//! `SUPERSEDED` (the default) keeps only the newest run waiting at a boundary and moves
-//! the older one to `Superseded` (`PipelineExecution$status`: "while this pipeline
-//! execution was waiting for the next stage to be completed, a newer pipeline execution
-//! advanced and continued through the pipeline instead"), `QUEUED` keeps every waiting
-//! run and lets them in the order they arrived, and `PARALLEL` runs them independently.
-//! A run that has already ENTERED a stage waits for nothing and is not superseded by a
-//! start that follows it (`tests/all/execution_entry_turn_taking.rs` covers the
-//! boundaries further in).
+//! The rule under test: a run nothing holds out of its first stage is ADMITTED by the call
+//! that started it — entering a stage is not work, so it owes the clock no span of its own;
+//! the span belongs to the ACTIONS inside the stage, which is what keeps the run
+//! `InProgress` with nothing of it performed yet. A start that follows such a run therefore
+//! finds it running that stage rather than waiting at its boundary, so it waits behind it
+//! and runs afterwards, and both runs reach `Succeeded` — in every
+//! `PipelineDeclaration$executionMode`. `Superseded` is for a run that really is waiting
+//! for a stage that is not available to it (`PipelineExecution$status`: "while this
+//! pipeline execution was waiting for the next stage to be completed, a newer pipeline
+//! execution advanced and continued through the pipeline instead"), which
+//! `tests/all/execution_entry_turn_taking.rs` covers at the first stage's boundary and at
+//! the boundaries further in.
 //!
 //! The rows span exactly what the rule generalises over: the three `ExecutionMode`
 //! values, against the two runs every one of these pipelines has — the one its creation
@@ -48,12 +47,12 @@ const ARTIFACT: &str = "SourceArtifact";
 /// The bytes the source object carries.
 const PAYLOAD: &[u8] = b"the entry bytes";
 
-/// RULE: a start that follows another run within the span that run is still at the
-/// boundary for catches up with it — in `SUPERSEDED` mode the newer run continues through
-/// the pipeline and the older one settles at `Superseded`, while `QUEUED` and `PARALLEL`
-/// keep both — and whichever run took the stage ran it to the end.
+/// RULE: a start that follows a run the pipeline has already admitted does not displace
+/// it — the earlier run is in its first stage, not waiting at its boundary — so the later
+/// one waits behind it and runs afterwards, and both reach `Succeeded` whatever the
+/// declared `executionMode` is, with the stage really run to the end.
 #[tokio::test]
-async fn a_following_start_catches_up_with_the_run_still_at_the_boundary() {
+async fn a_following_start_waits_behind_the_run_the_pipeline_admitted() {
     // (case, the executionMode declared, the status the run the CREATION started
     //  reaches, the status the following start reaches)
     let rows: Vec<(&str, Option<&str>, &str, &str)> = vec![
@@ -62,10 +61,10 @@ async fn a_following_start_catches_up_with_the_run_still_at_the_boundary() {
             // a declaration stating none is the same row as the one that states it.
             "the default mode",
             None,
-            "Superseded",
+            "Succeeded",
             "Succeeded",
         ),
-        ("SUPERSEDED", Some("SUPERSEDED"), "Superseded", "Succeeded"),
+        ("SUPERSEDED", Some("SUPERSEDED"), "Succeeded", "Succeeded"),
         ("QUEUED", Some("QUEUED"), "Succeeded", "Succeeded"),
         ("PARALLEL", Some("PARALLEL"), "Succeeded", "Succeeded"),
     ];
@@ -91,8 +90,8 @@ async fn a_following_start_catches_up_with_the_run_still_at_the_boundary() {
                 ),
             )
             .await;
-        // Creating a pipeline runs it once, and that run is still at the boundary of its
-        // first stage: this start reaches the same boundary.
+        // Creating a pipeline runs it once, and that run is already in its first stage:
+        // this start reaches a pipeline whose first stage is held by it.
         let created = creation_run(&emulator, &pipeline).await;
         let started = emulator
             .ok("StartPipelineExecution", &json!({"name": pipeline}))

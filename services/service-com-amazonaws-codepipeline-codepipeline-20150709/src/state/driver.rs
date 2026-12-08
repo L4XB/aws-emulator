@@ -304,12 +304,17 @@ struct StepContext<'a> {
 /// An execution is waiting at a boundary whenever it has not entered the stage beyond it,
 /// whatever keeps it out: another execution holds that stage, the stage's inbound
 /// transition is disabled, it has not entered the pipeline at all
-/// ([`PipelineExecutionRecord::queued`]), or the clock-owed step that takes it in has not
-/// fallen due yet ([`super::execution::StageRun::entry_due`]). What supersedes it is a
-/// newer execution having caught up with it there, and not what the boundary happens to be
-/// closed by at this instant — so releasing the thing that closed it (the execution in the
-/// stage finishing, an inbound transition being enabled) lets the NEWEST execution waiting
-/// there continue, not the one that reached the boundary first.
+/// ([`PipelineExecutionRecord::queued`]), or the step that lets it in past a hold like
+/// those has not fallen due yet ([`super::execution::StageRun::entry_due`]). What
+/// supersedes it is a newer execution having caught up with it there, and not what the
+/// boundary happens to be closed by at this instant — so releasing the thing that closed it
+/// (the execution in the stage finishing, an inbound transition being enabled) lets the
+/// NEWEST execution waiting there continue, not the one that reached the boundary first.
+///
+/// A run the pipeline ADMITS is not waiting at all: entering a stage nothing holds it out
+/// of is part of the call that started it ([`super::execution::StageRun::entry_due`]), so a
+/// start that follows such a run finds it running its first stage and waits behind it
+/// instead of displacing it.
 ///
 /// `QUEUED` keeps every waiting execution — they enter in the order they arrived — and a
 /// `PARALLEL` execution waits for no other one at all

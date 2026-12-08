@@ -15,14 +15,10 @@
 //!   progress is refused HTTP 400 `PipelineExecutionNotStoppableException`, whose message
 //!   is the one statement AWS makes for both reasons a stop cannot be served, with the
 //!   `pipelineExecutionId` and `pipelineName` taken from the request;
-//! * **of the executions waiting at one stage boundary, the newest is the one that
-//!   continues through the pipeline** (`PipelineExecution$status`, `Superseded`: "while
-//!   this pipeline execution was waiting for the next stage to be completed, a newer
-//!   pipeline execution advanced and continued through the pipeline instead"), so one run
-//!   drives a stage's `runOrder` groups one after another — a later group's action becomes
-//!   `InProgress` only once every action of the group before it has been answered — and
-//!   `ListActionExecutions` reports exactly one record per action execution of that run,
-//!   ordered by `startTime` rather than by `actionName`.
+//! * **one run drives a stage's `runOrder` groups one after another** — a later group's
+//!   action becomes `InProgress` only once every action of the group before it has been
+//!   answered — and `ListActionExecutions` reports exactly one record per action execution
+//!   of that run, ordered by `startTime` rather than by `actionName`.
 //!
 //! The harness is the execution plane's own (`tests/all/execution_engine.rs`), so every
 //! assertion here goes through the router, over the wire each service speaks.
@@ -34,7 +30,7 @@ use serde_json::{json, Value};
 
 use crate::execution_engine::{
     artifact_bucket, creation_run, declaration, deploy_stage, latest_execution, source_stage,
-    status_of, wait_for_terminal, Emulator, WAIT,
+    wait_for_terminal, Emulator, WAIT,
 };
 
 /// The bucket the source object of these pipelines lives in.
@@ -160,8 +156,8 @@ async fn published_token(emulator: &Emulator, pipeline: &str, action: &str, case
 /// Where the execution a stop is addressed at had got to when the stop arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum At {
-    /// At the boundary of the pipeline's first stage: the step that takes it in has not
-    /// fallen due, so nothing of it has run.
+    /// Waiting its turn at the boundary of the pipeline's first stage, behind the run the
+    /// pipeline's creation started: nothing of it has run.
     FirstBoundary,
     /// Waiting its turn behind the run that holds the approval stage, in `QUEUED` mode,
     /// after running the source stage itself.
@@ -260,8 +256,9 @@ async fn a_stop_settles_an_execution_with_nothing_in_flight_and_the_next_stop_is
         // The run the creation started, and then the execution this row stops.
         let created = creation_run(&emulator, &pipeline).await;
         let execution = match at {
-            // The start catches the creation's run at the first boundary, so it is the
-            // start's own run that is still there to be stopped.
+            // The creation's run holds the first stage, so the start below waits at that
+            // boundary with nothing of its own in flight: it is the start's own run that
+            // is there to be stopped.
             At::FirstBoundary => start(&emulator, &pipeline).await,
             At::BehindADisabledTransition => {
                 // The creation's run is held out of the approval stage once it has run
@@ -352,8 +349,7 @@ async fn a_stop_settles_an_execution_with_nothing_in_flight_and_the_next_stop_is
 /// names of the actions declared in it.
 type Groups = Vec<(i64, Vec<&'static str>)>;
 
-/// RULE: the newest run waiting at a boundary is the one that continues through the
-/// pipeline, and it drives a stage's `runOrder` groups one after another — an action of a
+/// RULE: one run drives a stage's `runOrder` groups one after another — an action of a
 /// later group becomes `InProgress` only once every action of the group before it has been
 /// answered — so `ListActionExecutions` reports one record per action execution of that
 /// run, ordered by `startTime` and not by `actionName`.
@@ -421,17 +417,9 @@ async fn one_run_sequences_a_stages_run_order_groups_and_every_action_is_reporte
             )
             .await;
 
-        // The start catches the creation's run at the first stage's boundary, so the
-        // newest of the two is the one that runs the pipeline and the older one is
-        // reported `Superseded`.
-        let created = creation_run(&emulator, &pipeline).await;
-        let execution = start(&emulator, &pipeline).await;
-        let older = wait_for_terminal(&emulator, &pipeline, &created).await;
-        assert_eq!(
-            older["pipelineExecution"]["status"],
-            json!("Superseded"),
-            "case {case:?}: the older run waiting at the boundary is superseded, got {older}"
-        );
+        // The run the pipeline's own creation started is the one that drives it: nothing
+        // else is started here, so one run alone sequences the stage's run orders.
+        let execution = creation_run(&emulator, &pipeline).await;
 
         // Each group in turn: its actions are reached together, and no action of a LATER
         // group has run at all until this one has been answered.
@@ -474,11 +462,6 @@ async fn one_run_sequences_a_stages_run_order_groups_and_every_action_is_reporte
             settled["pipelineExecution"]["status"],
             json!("Succeeded"),
             "case {case:?}: every group was answered, so the run completes, got {settled}"
-        );
-        assert_eq!(
-            status_of(&emulator, &pipeline, &created).await,
-            "Superseded",
-            "case {case:?}: the superseded run keeps the status it reached"
         );
 
         // One record per action execution of this run: the source action and every

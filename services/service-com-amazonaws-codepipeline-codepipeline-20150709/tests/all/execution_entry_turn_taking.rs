@@ -10,11 +10,12 @@
 //!   continues through the pipeline** — `PipelineExecution$status` documents `Superseded`
 //!   as "while this pipeline execution was waiting for the next stage to be completed, a
 //!   newer pipeline execution advanced and continued through the pipeline instead" — and
-//!   an execution waits at a boundary whenever it has not entered the stage beyond it,
-//!   whatever keeps it out: another execution holds that stage, the stage's inbound
-//!   transition is disabled, or the clock-owed step that takes it in has not fallen due.
-//!   A run that has ENTERED a stage waits for nothing and is never superseded, and
-//!   `PipelineDeclaration$executionMode` `QUEUED` supersedes nothing at all;
+//!   an execution waits at a boundary whenever something keeps it out of the stage beyond
+//!   it: another execution holds that stage, or the stage's inbound transition is
+//!   disabled, at the pipeline's first stage as much as at a boundary further in.
+//!   A run the pipeline ADMITTED has entered its stage, waits for nothing and is never
+//!   superseded, and `PipelineDeclaration$executionMode` `QUEUED` supersedes nothing at
+//!   all;
 //! * **an execution that has reached a terminal `PipelineExecutionStatus` reports no
 //!   action of its own as `InProgress`**: `ActionExecution$status` is "the status of the
 //!   action, or for a completed action, the last status of the action", and the last
@@ -22,9 +23,10 @@
 //!   (`ActionExecutionStatus` = `InProgress` | `Abandoned` | `Succeeded` | `Failed`),
 //!   whether the execution was superseded or stopped.
 //!
-//! The rows span what those rules generalise over: what holds the boundary (the step that
-//! has not fallen due, another execution, a disabled transition), the execution mode, and
-//! how a run ended (superseded, stopped, still in flight, ran its action).
+//! The rows span what those rules generalise over: which boundary is held and what holds
+//! it (another execution, a disabled transition at the pipeline's first stage, a disabled
+//! transition further in), the execution mode, and how a run ended (superseded, stopped,
+//! still in flight, ran its action).
 //!
 //! The harness comes from `tests/all/execution_engine.rs`, so these pipelines run their
 //! real actions through the emulated S3 service and every assertion goes through the
@@ -158,13 +160,12 @@ async fn register_custom_source(emulator: &Emulator, provider: &str) {
 /// What holds the boundary the runs of one row wait at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hold {
-    /// Nothing but the clock: the step that takes a run into the stage has not fallen due,
-    /// so every run of the row is still waiting at that boundary.
-    Nothing,
     /// Another execution holds the stage, because its action waits for a job worker.
     AnotherRun,
-    /// The stage's inbound transition is disabled.
-    DisabledTransition,
+    /// The inbound transition of the named stage is disabled, so every run reaching that
+    /// boundary is held out of it — the pipeline's FIRST stage included, where the runs
+    /// held out have run nothing at all yet.
+    DisabledTransition(&'static str),
 }
 
 /// RULE: of the runs WAITING at one stage boundary, the newest is the one that continues
@@ -181,12 +182,12 @@ async fn the_newest_run_waiting_at_a_boundary_is_the_one_that_continues() {
     #[allow(clippy::type_complexity)]
     let rows: Vec<(&str, Hold, Option<&str>, &str, &str, Option<&str>)> = vec![
         (
-            "both runs wait at the first stage boundary",
-            Hold::Nothing,
+            "both later runs are held out of the pipeline's first stage",
+            Hold::DisabledTransition("Source"),
             None,
-            "Superseded",
             "Succeeded",
-            None,
+            "Superseded",
+            Some("InProgress"),
         ),
         (
             "another run holds the stage",
@@ -198,7 +199,7 @@ async fn the_newest_run_waiting_at_a_boundary_is_the_one_that_continues() {
         ),
         (
             "a disabled inbound transition holds the stage",
-            Hold::DisabledTransition,
+            Hold::DisabledTransition("Deploy"),
             None,
             "Superseded",
             "InProgress",
@@ -206,7 +207,7 @@ async fn the_newest_run_waiting_at_a_boundary_is_the_one_that_continues() {
         ),
         (
             "a disabled inbound transition, in QUEUED mode",
-            Hold::DisabledTransition,
+            Hold::DisabledTransition("Deploy"),
             Some("QUEUED"),
             "InProgress",
             "InProgress",
@@ -247,13 +248,13 @@ async fn the_newest_run_waiting_at_a_boundary_is_the_one_that_continues() {
                 ),
             )
             .await;
-        if hold == Hold::DisabledTransition {
+        if let Hold::DisabledTransition(held) = hold {
             emulator
                 .ok(
                     "DisableStageTransition",
                     &json!({
                         "pipelineName": pipeline,
-                        "stageName": "Deploy",
+                        "stageName": held,
                         "transitionType": "Inbound",
                         "reason": "holding the boundary for this row",
                     }),
@@ -268,8 +269,7 @@ async fn the_newest_run_waiting_at_a_boundary_is_the_one_that_continues() {
         // with.
         if hold == Hold::AnotherRun {
             wait_until_holding(&emulator, &pipeline, "Src", case).await;
-        }
-        let second = start(&emulator, &pipeline).await;
+        }        let second = start(&emulator, &pipeline).await;
         let third = match third_status {
             Some(_) => Some(start(&emulator, &pipeline).await),
             None => None,
@@ -304,18 +304,24 @@ async fn the_newest_run_waiting_at_a_boundary_is_the_one_that_continues() {
 
         // Releasing the boundary lets the run holding the turn through: what the deploy
         // bucket holds is delivered by a run that was NOT superseded.
-        if hold == Hold::DisabledTransition {
+        if let Hold::DisabledTransition(held) = hold {
+            // The run that kept its turn at the released boundary: the newest of the ones
+            // this row started that was not superseded.
+            let kept = match (third.as_deref(), third_status) {
+                (Some(third), Some(status)) if status != "Superseded" => third.to_string(),
+                _ => second.clone(),
+            };
             emulator
                 .ok(
                     "EnableStageTransition",
                     &json!({
                         "pipelineName": pipeline,
-                        "stageName": "Deploy",
+                        "stageName": held,
                         "transitionType": "Inbound",
                     }),
                 )
                 .await;
-            wait_for_status(&emulator, &pipeline, &second, "Succeeded", case).await;
+            wait_for_status(&emulator, &pipeline, &kept, "Succeeded", case).await;
             let (status, bytes) = emulator.get_object(DEPLOY_BUCKET, &delivered).await;
             assert_eq!(
                 (status, bytes.as_slice()),

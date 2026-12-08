@@ -274,16 +274,38 @@ async fn the_state_reports_every_stored_stage_and_action_in_order() {
                  disable metadata, got {transition}"
             );
 
-            // Creating a pipeline RUNS it once, and ENTERING a stage is itself a
-            // clock-owed step (`state::execution::ACTION_STEP`), so at the instant this
-            // state is read — within that span of the create — the run that creation
-            // started has entered NO stage yet: it is waiting at the first one, which
-            // reports it as the execution inbound to it, and nothing has reached any
-            // stage at all. A revision only `PutActionRevision` records is not reported
-            // anywhere either.
-            let waited_at_by_the_creation_run = position == 0;
+            // Creating a pipeline RUNS it once, and a run nothing holds out of the first
+            // stage is admitted by the call that started it, so at the instant this state
+            // is read the creation's run is IN the first stage: that stage reports it as
+            // its latest execution, `InProgress`, and the ONE stage it waits to enter —
+            // the second — reports it as the execution inbound to it. No stage beyond that
+            // has been reached or waited at at all, and a revision only
+            // `PutActionRevision` records is not reported anywhere either.
+            let entered_by_the_creation_run = position == 0;
+            let waited_at_by_the_creation_run = position == 1;
             for absent in ["latestExecution", "inboundExecution"] {
+                if entered_by_the_creation_run && absent == "latestExecution" {
+                    let latest = &reported["latestExecution"];
+                    assert_eq!(
+                        latest["status"].as_str(),
+                        Some("InProgress"),
+                        "case {label:?} stage {stage:?}: the creation's run is in this \
+                         stage, so it is reported InProgress, got {reported}"
+                    );
+                    assert!(
+                        latest["pipelineExecutionId"].as_str().is_some(),
+                        "case {label:?} stage {stage:?}: the stage's latest execution \
+                         names the run, got {reported}"
+                    );
+                    continue;
+                }
                 if waited_at_by_the_creation_run && absent == "inboundExecution" {
+                    assert_eq!(
+                        reported["inboundExecution"]["status"].as_str(),
+                        Some("InProgress"),
+                        "case {label:?} stage {stage:?}: the creation's run waits to enter \
+                         this stage, so it is reported inbound to it, got {reported}"
+                    );
                     continue;
                 }
                 assert!(
@@ -292,11 +314,11 @@ async fn the_state_reports_every_stored_stage_and_action_in_order() {
                      must be absent, got {reported}"
                 );
             }
-            // `inboundExecutions` is the LIST of the executions held at this stage's
-            // inbound transition: part of the stage's state, so it is reported either
-            // way — carrying the creation run where that run is waiting, and empty
-            // nowhere else.
-            let expected_inbound = if waited_at_by_the_creation_run { 1 } else { 0 };
+            // `inboundExecutions` is the LIST of the executions waiting to enter this
+            // stage: part of the stage's state, so it is reported either way — carrying
+            // the creation's run at the one stage that run waits to enter, and empty
+            // everywhere else.
+            let expected_inbound = usize::from(waited_at_by_the_creation_run);
             let inbound = reported["inboundExecutions"].as_array().unwrap_or_else(|| {
                 panic!(
                     "case {label:?} stage {stage:?}: expected an inboundExecutions list, \

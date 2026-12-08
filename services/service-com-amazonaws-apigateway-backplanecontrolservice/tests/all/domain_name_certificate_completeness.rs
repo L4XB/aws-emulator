@@ -53,7 +53,9 @@ use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
 
 use crate::domain_name_collection::created_domain;
 use crate::patch_updates::{patch, replace};
-use crate::regional_custom_domain_front_door::dial;
+use crate::regional_custom_domain_front_door::{
+    dial, dialable_address, names_a_regional_endpoint_host,
+};
 use crate::rest_api_lifecycle::{assert_failure, page_items, string_member, Answer, Gateway};
 
 const BAD_REQUEST: &str = "BadRequestException";
@@ -692,15 +694,16 @@ async fn a_stored_record_publishes_one_dialable_address_through_every_operation_
         let domain_name = format!("published-{index}.example.com");
         let created = created_domain(&gateway, &domain_name, request).await;
         let published = string_member(&created, "regionalDomainName", case);
-        // The published value is an address a client DIALS rather than a name of another
-        // service's: a host of some other provider's zone does not parse as one.
+        // The published value is the DNS HOST NAME of the endpoint that serves the record —
+        // what a caller points a DNS record at — so it carries no port and is no address.
         assert!(
-            published.parse::<std::net::SocketAddr>().is_ok(),
-            "case {case:?}: expected an address a client can dial, got {published:?}"
+            names_a_regional_endpoint_host(&published),
+            "case {case:?}: expected the endpoint's own host name, got {published:?}"
         );
-        // And this emulator answers on it: the listener the create opened accepts a
-        // connection. What it then serves is the front-door suite's subject.
-        drop(dial(case, &published).await);
+        // And this emulator answers at the address that name stands for: the listener the
+        // create opened accepts a connection there. What it then serves is the front-door
+        // suite's subject.
+        drop(dial(case, &dialable_address(&gateway, &domain_name)).await);
 
         // Every operation that reports the record reports that one address: the read, the
         // collection, the patch and the read that follows it.

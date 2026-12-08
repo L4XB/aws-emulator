@@ -437,6 +437,10 @@ async fn update_domain_name_is_held_to_the_same_floor_and_changes_nothing_when_r
 pub(crate) struct Emulator {
     pub(crate) router: MultiServiceRouter,
     pub(crate) certificates: ::aws_sdk_acm::Client,
+    /// The shared engine both services are mounted on, kept so a suite can read a value this
+    /// model reports through NO operation — the `host:port` this emulator serves a custom
+    /// domain name at, which the published `ApiGatewayDomainName` stands for.
+    pub(crate) engine: Arc<engine::InMemoryEngine>,
 }
 
 /// A certificate-manager client for [`REGION`] over `callback`, the in-process seam this
@@ -473,6 +477,7 @@ pub(crate) fn emulator_with_certificates() -> Emulator {
     Emulator {
         certificates: certificate_client(&callback),
         router,
+        engine,
     }
 }
 

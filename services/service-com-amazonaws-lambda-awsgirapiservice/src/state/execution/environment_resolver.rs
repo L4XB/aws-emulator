@@ -38,6 +38,23 @@
 //! for a name: a resolver that answered an address it did not have would report a resolution
 //! that never happened.
 //!
+//! # The zone this emulator's own names lie in
+//!
+//! A client handed a name a service of this emulator PUBLISHED — the host a custom domain
+//! name's regional endpoint is reached at, a load balancer's own name — does more than resolve
+//! it: before it points a record of its own at that name it asks WHICH SERVERS hold the zone
+//! the name lies in, because that is the server its own record has to be answerable from.
+//! Every such name this emulator announces lies in the zone RFC 6761 reserves for the loopback
+//! interface the core binds its listeners on
+//! (`service_common::data_plane_addressing::announced_zone_of_authority`), and that zone is
+//! THIS MACHINE's: "the domain name 'localhost.' and any names falling within '.localhost.'
+//! … resolve to loopback addresses" (RFC 6761 §6.3), so no server anywhere else answers for it
+//! and this resolver is the one that does. A question about the zone itself is therefore
+//! answered out of that fact ([`announced_zone_authority`]): its `NS` names this server, with
+//! the address it answers at beside it, its `SOA` states this server's authority, and every
+//! answer about a name in it carries that authority. A name in any other zone is not this
+//! machine's to speak for, and a question about it is answered exactly as before.
+//!
 //! The messages themselves are read and written by the maintained `simple-dns` crate and the
 //! tree's one reading of a record's wire form (`service_common::dns_record_wire`), so what
 //! travels between a run and this server is a real DNS exchange rather than a shape of this
@@ -46,6 +63,7 @@
 use ::std::net::{IpAddr, Ipv4Addr};
 
 use ::service_common::authoritative_dns::AuthoritativeDnsPlane;
+use ::service_common::data_plane_addressing::LOOPBACK_ZONE;
 use ::service_common::dns_record_wire::{
     resource_record, write_response_code, RESPONSE_NAME_ERROR, RESPONSE_NO_ERROR,
 };
@@ -78,6 +96,27 @@ const ANSWER_TTL_SECONDS: i64 = 60;
 /// VPC bounds its own: a message is bounded only by what it can carry, so this is the bound on
 /// how many lookups one message may ask for. Well above the one question a client asks.
 const MAX_QUESTIONS_PER_MESSAGE: usize = 16;
+
+/// The LABEL this server is published under inside the zone a question about it names: the
+/// name its own `NS` and `SOA` records carry, under the zone itself —
+/// `ns.<zone>` — which resolves to the address this resolver answers at, because it is a name
+/// in that same zone ([`RESOLVER_ADDRESS`]).
+const NAME_SERVER_LABEL: &str = "ns";
+
+/// The mailbox this server's `SOA` names as responsible for the zone, under the zone itself:
+/// `hostmaster.<zone>`, the mailbox a zone's authority is conventionally written with (RFC 1033
+/// names `hostmaster` as the address a zone's administration is reached at).
+const HOSTMASTER_LABEL: &str = "hostmaster";
+
+/// The fields of this server's `SOA` after the two names it carries: the serial, and the
+/// refresh, retry, expire and minimum spans in seconds (RFC 1035 §3.3.13).
+///
+/// The zone is served out of this process rather than transferred to a secondary, so nothing
+/// reads the refresh and retry spans to decide when to ask again; they are written at the
+/// values Route 53 writes a zone's own `SOA` with, so a client that reads the record finds the
+/// fields a zone's authority carries. The serial is `1`: the zone has one version, which is
+/// whatever this process answers now.
+const AUTHORITY_FIELDS: &str = "1 7200 900 1209600 86400";
 
 /// The resolver configuration this environment publishes: the nameserver a program reads out
 /// of it.
@@ -127,6 +166,11 @@ pub fn reply(
         if answered.code != RESPONSE_NO_ERROR {
             code = answered.code;
         }
+        // The authority of this machine's own zone, where the question was about a name in it:
+        // no other server answers for that zone, so an answer out of it is authoritative.
+        if answered.authoritative {
+            reply.set_flags(PacketFlag::AUTHORITATIVE_ANSWER);
+        }
         for record in answered.records {
             reply.answers.push(record);
         }
@@ -135,6 +179,9 @@ pub fn reply(
         // cache it (RFC 2308 §3).
         for record in answered.authority {
             reply.name_servers.push(record);
+        }
+        for record in answered.additional {
+            reply.additional_records.push(record);
         }
     }
     let mut bytes = reply.build_bytes_vec().ok()?;
@@ -184,23 +231,35 @@ pub async fn carry_connection<S>(
     }
 }
 
-/// What ONE question comes to: the records of the answer section, the records of the AUTHORITY
-/// section, and the response code the client is answered with.
+/// What ONE question of a message came to: the records of the answer section, of the AUTHORITY
+/// section and of the additional section, the response code the client is answered with, and
+/// whether the answer comes out of a zone this server holds the authority of.
 struct Answered {
-    /// The answer section.
+    /// The answer section, in the order it was read.
     records: Vec<ResourceRecord<'static>>,
     /// The authority section: the `SOA` of the zone that established the name does not exist,
     /// for a negative answer a zone of this emulator stated, and empty otherwise.
     authority: Vec<ResourceRecord<'static>>,
-    /// The response code.
+    /// The additional section: the GLUE an answer carries beside it — the address of a name
+    /// server the answer named — and empty for every answer that names none.
+    additional: Vec<ResourceRecord<'static>>,
+    /// The response code the client is answered with.
     code: u8,
+    /// Whether this server holds the authority the answer was read out of, which is so for
+    /// this machine's own zone and for nothing else.
+    authoritative: bool,
 }
 
 /// What ONE question comes to ([`Answered`]).
 ///
-/// The name is resolved ONCE, by the reading every lookup of this environment is answered out
-/// of ([`super::guest_resolver::resolution_of`], asked with the same sources a lookup of the
-/// run is asked with). What that reading holds decides everything:
+/// A question about the ZONE THIS MACHINE holds — the loopback zone this emulator announces
+/// its own names in — is answered out of that authority first
+/// ([`announced_zone_authority`]): nothing else answers for that zone, so a client that asks
+/// which servers hold it, or asks for its authority, is answered this server.
+///
+/// Everything else is a name RESOLVED once, by the reading every lookup of this environment is
+/// answered out of ([`super::guest_resolver::resolution_of`], asked with the same sources a
+/// lookup of the run is asked with). What that reading holds decides the rest:
 ///
 /// * no address at all: the name does not exist as far as this resolver can establish, which
 ///   is `NXDOMAIN` — carrying, where a zone of this emulator ESTABLISHED that absence, that
@@ -215,6 +274,9 @@ fn answered(
     question: &Question<'_>,
 ) -> Answered {
     let asked = question.qname.to_string();
+    if let Some(answered) = announced_zone_authority(&asked, question.qtype) {
+        return answered;
+    }
     let resolved = super::guest_resolver::resolution_of(inside, served, &asked);
     if resolved.addresses.is_empty() {
         return Answered {
@@ -224,7 +286,9 @@ fn answered(
             // off (`service_common::published_resource_names`, the register of the names
             // services publish for their own resources).
             authority: authority_of(served, &asked),
+            additional: Vec::new(),
             code: RESPONSE_NAME_ERROR,
+            authoritative: false,
         };
     }
     let mut records: Vec<ResourceRecord<'static>> = Vec::new();
@@ -259,7 +323,12 @@ fn answered(
     Answered {
         records,
         authority: Vec::new(),
+        additional: Vec::new(),
         code: RESPONSE_NO_ERROR,
+        // A name of the zone THIS MACHINE holds is answered out of the authority this server
+        // holds for it: no other server answers for that zone, so the answer is this
+        // server's own rather than one it established from somewhere else.
+        authoritative: within_the_announced_zone(&asked),
     }
 }
 
@@ -282,6 +351,70 @@ fn authority_of(
     )
     .into_iter()
     .collect()
+}
+
+/// Whether `name` lies in the zone this emulator announces its OWN names in: the loopback zone
+/// RFC 6761 reserves for the interface the core binds its listeners on
+/// (`service_common::data_plane_addressing::LOOPBACK_ZONE`), which is the zone apex itself and
+/// every name under it.
+///
+/// A DNS name is compared without regard to case (RFC 4343), and the trailing dot that spells
+/// the root explicitly is no part of the comparison.
+fn within_the_announced_zone(name: &str) -> bool {
+    let named = name.trim().trim_end_matches('.').to_ascii_lowercase();
+    named == LOOPBACK_ZONE || named.ends_with(&format!(".{LOOPBACK_ZONE}"))
+}
+
+/// What a question about the ZONE a name of this machine lies in is answered with, and `None`
+/// for every question this server answers by RESOLVING the name instead.
+///
+/// Two questions are about the zone rather than about the name:
+///
+/// * `NS`, which asks which servers hold the zone the name lies in. A client that was handed a
+///   name this emulator published asks it before pointing a record of its own at that name,
+///   because the servers it comes back with are the ones its own record has to be answerable
+///   from. Every name this emulator announces lies in the zone reserved for this machine, which
+///   no server elsewhere answers for, so the answer is THIS server: an `NS` record naming it,
+///   with the address it answers at carried in the additional section as the glue a client
+///   would otherwise have to look up (RFC 1035 §4.1 names that section's purpose);
+/// * `SOA`, which asks for the authority of that zone, and is answered with this server's: the
+///   server itself, the mailbox responsible for it and the spans a zone's authority carries
+///   ([`AUTHORITY_FIELDS`]).
+///
+/// A name in any OTHER zone is not this machine's to speak for, whatever this resolver can
+/// establish about the name itself, so no authority is claimed for one.
+fn announced_zone_authority(asked: &str, qtype: QTYPE) -> Option<Answered> {
+    if !within_the_announced_zone(asked) {
+        return None;
+    }
+    let zone = asked.trim().trim_end_matches('.').to_ascii_lowercase();
+    let server = format!("{NAME_SERVER_LABEL}.{zone}");
+    let records = match qtype {
+        QTYPE::TYPE(TYPE::NS) => vec![resource_record(&zone, "NS", ANSWER_TTL_SECONDS, &server)?],
+        QTYPE::TYPE(TYPE::SOA) => vec![resource_record(
+            &zone,
+            "SOA",
+            ANSWER_TTL_SECONDS,
+            &format!("{server} {HOSTMASTER_LABEL}.{zone} {AUTHORITY_FIELDS}"),
+        )?],
+        _other => return None,
+    };
+    Some(Answered {
+        records,
+        authority: Vec::new(),
+        // The address the server just named answers at, so a client that has to reach it does
+        // not have to resolve the name it was given first.
+        additional: resource_record(
+            &server,
+            "A",
+            ANSWER_TTL_SECONDS,
+            &RESOLVER_ADDRESS.to_string(),
+        )
+        .into_iter()
+        .collect(),
+        code: RESPONSE_NO_ERROR,
+        authoritative: true,
+    })
 }
 
 /// Whether a question of type `qtype` is asking about records of type `kind`: that type itself,

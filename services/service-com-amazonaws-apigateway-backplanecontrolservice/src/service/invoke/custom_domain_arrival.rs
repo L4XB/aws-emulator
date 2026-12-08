@@ -139,14 +139,18 @@ fn carried_host<'p>(store: &ApiGatewayState, path: &'p str) -> Option<(&'p str, 
 /// The custom domain name record a request addressed to `host` arrived on, or `None` for a
 /// host that names none.
 ///
-/// TWO KINDS of spelling address one record, because a client of this emulator reaches it at a
-/// different address than a client of AWS reaches the custom domain at: the domain NAME
-/// itself — what a client states in `Host` after pointing DNS at the published address, read
-/// case-insensitively as a host is — and the address the record PUBLISHED for that DNS record
-/// to point at, which is what a client that resolves no name at all dials and states. A
-/// regional record publishes the `host:port` of its own socket and an edge-optimized one the
-/// distribution name API Gateway assigned it, so each is matched both as the whole authority
-/// and as the host within it.
+/// THREE KINDS of spelling address one record, because a client of this emulator reaches it at
+/// a different address than a client of AWS reaches the custom domain at:
+///
+/// * the domain NAME itself — what a client states in `Host` after pointing its own DNS record
+///   at the published host, read case-insensitively as a host is;
+/// * the host the record PUBLISHED for that DNS record to point at: the DNS host name of its
+///   regional endpoint, or the distribution name API Gateway assigned an edge-optimized record;
+/// * the ADDRESS that published host stands for, which is the `host:port` of the socket this
+///   emulator SERVES the record at ([`crate::state::CustomDomainEndpoint`]) — what a client
+///   that resolves no name at all dials and states.
+///
+/// Each is matched both as the whole authority and as the host within it.
 ///
 /// Every record of a PUBLIC endpoint type is addressed here — the two the model names a
 /// published alias for ([`crate::state::is_publicly_addressed_domain_name`]) — because the
@@ -170,19 +174,25 @@ pub(crate) fn addressed_record<'s>(
     }
     store
         .domain_names
-        .values()
-        .filter(|record| crate::state::is_publicly_addressed_domain_name(record))
-        .find(|record| {
+        .iter()
+        .filter(|(_key, record)| crate::state::is_publicly_addressed_domain_name(record))
+        .find(|(key, record)| {
             record.domain_name.eq_ignore_ascii_case(name)
-                || published_addresses(record).any(|published| {
-                    published.eq_ignore_ascii_case(authority) || published.eq_ignore_ascii_case(name)
-                })
+                || published_addresses(record)
+                    .chain(store.custom_domain_endpoints.get(*key).map(
+                        crate::state::CustomDomainEndpoint::authority,
+                    ))
+                    .any(|published| {
+                        published.eq_ignore_ascii_case(authority)
+                            || published.eq_ignore_ascii_case(name)
+                    })
         })
+        .map(|(_key, record)| record)
 }
 
-/// The addresses `record` PUBLISHED for a caller to point its own DNS record at: the regional
-/// endpoint's `host:port` and the edge-optimized record's distribution name, whichever the
-/// record's endpoint type gave it (`DomainName$regionalDomainName`,
+/// The addresses `record` PUBLISHED for a caller to point its own DNS record at: the DNS host
+/// name of its regional endpoint and the edge-optimized record's distribution name, whichever
+/// the record's endpoint type gave it (`DomainName$regionalDomainName`,
 /// `DomainName$distributionDomainName`).
 fn published_addresses(record: &DomainNameEntry) -> impl Iterator<Item = &str> {
     [

@@ -109,6 +109,43 @@ impl PublishedPlanes {
     }
 }
 
+impl PublishedPlanes {
+    /// Record that `signing_name`'s service answers at `authority` for as long as the answer
+    /// is HELD: the record is withdrawn when it drops, so a resource whose plane has been
+    /// closed leaves no address recorded as answering.
+    ///
+    /// The same write [`PublishedPlanes::publish`] makes, for the publisher that holds its
+    /// resource's plane on a handle rather than withdrawing the address from a delete path of
+    /// its own — the position a service is in when the announced address lives exactly as
+    /// long as the listener handle beside it.
+    #[must_use]
+    pub fn announcing(&self, authority: &str, signing_name: &str) -> AnnouncedPlane {
+        self.publish(authority, signing_name);
+        AnnouncedPlane {
+            planes: self.clone(),
+            authority: authority.to_string(),
+        }
+    }
+}
+
+/// The record of ONE announced address, held for as long as something answers there.
+///
+/// Dropping it withdraws the address ([`PublishedPlanes::withdraw`]), exactly as dropping a
+/// listener handle closes the port, so nothing is routed to a plane that is gone.
+#[derive(Debug)]
+pub struct AnnouncedPlane {
+    /// Where the record lives.
+    planes: PublishedPlanes,
+    /// The address this record announced, as it was announced.
+    authority: String,
+}
+
+impl Drop for AnnouncedPlane {
+    fn drop(&mut self) {
+        self.planes.withdraw(&self.authority);
+    }
+}
+
 /// One authority as it is keyed: as the client addressed it, lower-cased — a `host:port`,
 /// where the port is part of the key because one address per listener is the point.
 fn key(authority: &str) -> String {
@@ -184,5 +221,65 @@ mod tests {
             PublishedPlanes::of(&Elsewhere).is_none(),
             "expected no records for an engine of another kind"
         );
+    }
+
+    /// RULE: an address announced on a HELD record answers for as long as that record is held,
+    /// and is withdrawn when it drops — the same reading [`PublishedPlanes::publish`] makes,
+    /// for a publisher whose plane lives exactly as long as a handle it keeps.
+    ///
+    /// The rows span what the reading generalises over: the address forms a service announces
+    /// (a name a resource is published under, a `host:port`), two records held at once, and a
+    /// record announced again over one that was already there.
+    #[test]
+    fn an_announced_address_answers_until_the_record_that_holds_it_drops() {
+        let engine = ::engine::InMemoryEngine::new();
+        let planes = PublishedPlanes::of(&engine).expect("the engine vends the records");
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                "a name a resource is published under",
+                "d-a1b2c3d4e5.execute-api.us-west-2.localhost",
+                "execute-api",
+            ),
+            ("a listener's own address", "127.0.0.1:41887", "rds"),
+        ];
+        let held: Vec<AnnouncedPlane> = rows
+            .iter()
+            .map(|(_case, authority, signing_name)| planes.announcing(authority, signing_name))
+            .collect();
+        for (case, authority, signing_name) in rows {
+            let answered = planes.answering_service(authority);
+            assert_eq!(
+                answered.as_deref(),
+                Some(*signing_name),
+                "case {case:?}: expected {signing_name:?} while the record is held, got \
+                 {answered:?}"
+            );
+        }
+
+        // Announcing the same address again answers for it the same way, and the record that
+        // replaced the first one is the one holding it.
+        let (_case, authority, signing_name) = rows[0];
+        let again = planes.announcing(authority, signing_name);
+        assert_eq!(
+            planes.answering_service(authority).as_deref(),
+            Some(signing_name),
+            "case \"an address announced again\": expected it to keep answering"
+        );
+        drop(again);
+        assert_eq!(
+            planes.answering_service(authority),
+            None,
+            "case \"an address announced again\": expected the last record to withdraw it"
+        );
+
+        drop(held);
+        for (case, authority, _signing_name) in rows {
+            let answered = planes.answering_service(authority);
+            assert_eq!(
+                answered, None,
+                "case {case:?}: expected nothing to answer once the record dropped, got \
+                 {answered:?}"
+            );
+        }
     }
 }

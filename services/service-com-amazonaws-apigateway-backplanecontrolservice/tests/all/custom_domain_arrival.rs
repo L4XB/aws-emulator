@@ -44,7 +44,9 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use crate::base_path_mapping::create_mapping;
 use crate::domain_name_collection::created_domain;
 use crate::execute_api_data_plane::{deploy, invoke_on_host, json_template, mock_resource};
-use crate::regional_custom_domain_front_door::dial;
+use crate::regional_custom_domain_front_door::{
+    dial, dialable_address, names_a_regional_endpoint_host,
+};
 use crate::rest_api_lifecycle::{string_member, Gateway};
 
 /// The Region every call of this suite is signed for.
@@ -249,8 +251,8 @@ async fn fronted_by(
     .await;
     let published = string_member(&created, "regionalDomainName", domain_name);
     assert!(
-        published.parse::<std::net::SocketAddr>().is_ok(),
-        "setup CreateDomainName({domain_name:?}): expected an address a client can dial, got \
+        names_a_regional_endpoint_host(&published),
+        "setup CreateDomainName({domain_name:?}): expected the endpoint's own host name, got \
          {published:?}"
     );
     for base_path in base_paths {
@@ -266,7 +268,8 @@ async fn fronted_by(
             answer.status, answer.body
         );
     }
-    published
+    // The ADDRESS that name stands for, which is what a client in this process dials.
+    dialable_address(gateway, domain_name)
 }
 
 /// RULE 1: an api that disabled its default `execute-api` endpoint is refused there and keeps
@@ -601,6 +604,12 @@ async fn a_signed_invoke_on_a_custom_domain_name_is_authenticated_as_the_client_
     )
     .await;
     let published = string_member(&created, "regionalDomainName", "CreateDomainName");
+    assert!(
+        names_a_regional_endpoint_host(&published),
+        "setup CreateDomainName: expected the endpoint's own host name, got {published:?}"
+    );
+    // The ADDRESS that name stands for, which is what this suite's client dials.
+    let published = dialable_address(&gateway, domain_name);
     control(
         &gateway,
         &signer,

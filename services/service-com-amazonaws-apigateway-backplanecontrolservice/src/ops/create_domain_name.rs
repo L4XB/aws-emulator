@@ -548,14 +548,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(message));
         }
 
-        // The ADDRESS a REGIONAL domain name answers on, opened BEFORE the store is locked
-        // because opening a socket is asynchronous. `regionalDomainName` is the address a
-        // client points DNS at and then DIALS, so what is published is the `host:port` this
-        // emulator itself answers on ([`crate::state::open_custom_domain_endpoint`]); an
-        // engine that vends no listeners publishes the name API Gateway's own zone would
-        // carry instead. A create this request goes on to refuse drops the handle, which
-        // closes the port again.
-        let endpoint = if regional && !private {
+        // The ADDRESS a REGIONAL domain name is served at, opened BEFORE the store is locked
+        // because opening a socket is asynchronous. `regionalDomainName` is a DNS host name a
+        // client points a DNS record AT, so what the record publishes is the name composed
+        // below and what this socket owns is the address that name stands for
+        // ([`crate::state::open_custom_domain_endpoint`]). A create this request goes on to
+        // refuse drops the handle, which closes the port again.
+        let mut endpoint = if regional && !private {
             crate::state::open_custom_domain_endpoint(
                 &*self.engine,
                 ctx.callback().clone(),
@@ -566,6 +565,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             None
         };
+        // The zone this emulator may announce a name of its own in, read off the address THIS
+        // request reached it at (`::service_common::regional_custom_domain_host`): the name a
+        // record publishes is stored, so it is read once, here, and every later read of the
+        // record reports it unchanged.
+        let announced_zone = ::service_common::regional_custom_domain_host::announced_zone(ctx);
 
         let mut store = state.lock();
 
@@ -622,12 +626,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             certificate_upload_date: (!regional
                 && (input.certificate_arn.is_some() || input.certificate_body.is_some()))
             .then_some(now),
-            regional_domain_name: (regional && !private).then(|| match endpoint.as_ref() {
-                // The address the socket this create opened answers on: a client that dials
-                // what this domain name published reaches this domain name.
-                Some(endpoint) => endpoint.authority().to_string(),
-                None => regional_endpoint_domain_name(&endpoint_id, &region),
-            }),
+            // The DNS host name of the endpoint that serves this record, which is what a
+            // caller points a DNS record at: a name in the zone this emulator announces in,
+            // carrying no port. The socket opened above is the address it stands for, and the
+            // name is announced as one this emulator answers at just below.
+            regional_domain_name: (regional && !private)
+                .then(|| regional_endpoint_domain_name(&endpoint_id, &region, &announced_zone)),
             // The zone an alias record for that address targets, which is the Region's own;
             // see `crate::state::regional_endpoint_hosted_zone_id`.
             regional_hosted_zone_id: (regional && !private)
@@ -691,8 +695,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `GetDomainName` will report.
         store.domain_names.insert(key.clone(), entry);
         // The socket is held for exactly as long as the record it serves: dropping the
-        // handle closes the port, so the address stops answering with the domain name.
-        if let Some(endpoint) = endpoint {
+        // handle closes the port, so the address stops answering with the domain name. The
+        // name the record publishes is announced on that same handle, so a Route 53 record a
+        // caller points at it resolves to this socket's own interface for exactly as long.
+        if let Some(mut endpoint) = endpoint.take() {
+            if let Some(published) = store
+                .domain_names
+                .get(&key)
+                .and_then(|stored| stored.regional_domain_name.clone())
+            {
+                endpoint.announces(&published);
+            }
             store.custom_domain_endpoints.insert(key.clone(), endpoint);
         }
         let stored = store

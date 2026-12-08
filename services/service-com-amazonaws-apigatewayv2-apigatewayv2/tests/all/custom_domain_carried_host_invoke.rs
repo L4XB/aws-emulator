@@ -161,7 +161,7 @@ async fn a_request_carrying_a_custom_domain_name_in_its_path_is_served_by_its_ma
     )
     .await;
 
-    given_domain_name(&emulator, case, DOMAIN).await;
+    given_domain_name(&emulator, &engine, case, DOMAIN).await;
     given_mapping(&emulator, case, DOMAIN, &root_api, "$default", None).await;
     given_mapping(&emulator, case, DOMAIN, &keyed_api, "prod", Some("shop")).await;
     given_mapping(&emulator, case, DOMAIN, &keyed_api, "prod", Some("shop/eu")).await;

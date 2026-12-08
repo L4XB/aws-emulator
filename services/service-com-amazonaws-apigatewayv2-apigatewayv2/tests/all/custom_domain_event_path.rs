@@ -183,7 +183,7 @@ async fn a_custom_domain_names_api_mapping_key_stays_in_the_path_the_event_repor
     .await;
 
     let domain = "events.api.example.com";
-    let authority = given_domain_name(&emulator, case, domain).await;
+    let authority = given_domain_name(&emulator, &engine, case, domain).await;
     given_default_route(&emulator, case, &one_zero).await;
     given_default_route(&emulator, case, &two_zero).await;
     // A two-segment key, a one-segment key, and the mapping carrying NO key — which answers
@@ -353,7 +353,7 @@ async fn a_routing_rules_matched_base_path_stays_in_the_path_the_event_reports()
     .await;
 
     let domain = "rule-events.api.example.com";
-    given_domain_name_in_mode(&emulator, case, domain, Some(ROUTING_RULE_ONLY)).await;
+    given_domain_name_in_mode(&emulator, &engine, case, domain, Some(ROUTING_RULE_ONLY)).await;
     // One rule that REMOVES the base path it matched from the path the api is given, and one
     // that leaves it — "the strip base path setting"
     // (`RoutingRuleActionInvokeApi$StripBasePath`).
@@ -452,8 +452,8 @@ async fn a_host_two_records_stand_for_is_served_by_the_record_named_it() {
 
     let named = "shop.stores.example.com";
     let wildcard = "*.stores.example.com";
-    let named_authority = given_domain_name(&emulator, case, named).await;
-    let wildcard_authority = given_domain_name(&emulator, case, wildcard).await;
+    let named_authority = given_domain_name(&emulator, &engine, case, named).await;
+    let wildcard_authority = given_domain_name(&emulator, &engine, case, wildcard).await;
     given_mapping(&emulator, case, named, &named_api, "named", None).await;
     given_mapping(&emulator, case, wildcard, &wildcard_api, "covered", None).await;
 
@@ -546,7 +546,7 @@ async fn a_rule_conditioned_on_the_host_holds_at_every_door_of_the_name() {
     .await;
 
     let domain = "host-rules.api.example.com";
-    let authority = given_domain_name_in_mode(&emulator, case, domain, Some(ROUTING_RULE_ONLY))
+    let authority = given_domain_name_in_mode(&emulator, &engine, case, domain, Some(ROUTING_RULE_ONLY))
         .await;
     // The host-conditioned rule carries the LOWER priority value, so it takes the request from
     // the base-path rule beside it wherever its condition holds — and the request falls to that
@@ -624,6 +624,7 @@ async fn a_rule_conditioned_on_the_host_holds_at_every_door_of_the_name() {
     let wildcard = "*.other.example.com";
     let other_authority = given_domain_name_in_mode(
         &emulator,
+        &engine,
         case,
         wildcard,
         Some(ROUTING_RULE_ONLY),

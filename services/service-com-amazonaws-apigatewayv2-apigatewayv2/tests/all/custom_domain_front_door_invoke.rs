@@ -165,7 +165,7 @@ async fn a_request_carrying_a_custom_domain_names_host_is_served_by_its_mapped_s
     )
     .await;
 
-    given_domain_name(&emulator, case, DOMAIN).await;
+    given_domain_name(&emulator, &engine, case, DOMAIN).await;
     let root_mapping = given_mapping(&emulator, case, DOMAIN, &root_api, "$default", None).await;
     given_mapping(&emulator, case, DOMAIN, &keyed_api, "prod", Some("shop")).await;
     given_mapping(&emulator, case, DOMAIN, &keyed_api, "prod", Some("shop/eu")).await;
@@ -205,7 +205,7 @@ async fn a_request_carrying_a_custom_domain_names_host_is_served_by_its_mapped_s
     // A WILDCARD record stands for one label under its own suffix, so a client that resolved
     // such a name reaches the mapping of that record — and a name with two labels under the
     // suffix is not under it.
-    given_domain_name(&emulator, case, WILDCARD_DOMAIN).await;
+    given_domain_name(&emulator, &engine, case, WILDCARD_DOMAIN).await;
     given_mapping(&emulator, case, WILDCARD_DOMAIN, &keyed_api, "prod", None).await;
     let answer = fetch(&emulator, "berlin.stores.example.com", "/items").await;
     assert_eq!(
@@ -240,9 +240,9 @@ async fn a_request_carrying_a_custom_domain_names_host_is_served_by_its_mapped_s
     // publishes its own endpoints in, which is a name no customer can be issued. A record
     // written over either of them takes neither this emulator's own endpoint nor another
     // service's traffic.
-    given_domain_name(&emulator, case, EMULATOR_OWN_HOST).await;
+    given_domain_name(&emulator, &engine, case, EMULATOR_OWN_HOST).await;
     given_mapping(&emulator, case, EMULATOR_OWN_HOST, &keyed_api, "prod", None).await;
-    given_domain_name(&emulator, case, AWS_ZONE_DOMAIN).await;
+    given_domain_name(&emulator, &engine, case, AWS_ZONE_DOMAIN).await;
     given_mapping(&emulator, case, AWS_ZONE_DOMAIN, &keyed_api, "prod", None).await;
     for (label, host) in [
         ("a record written over this emulator's own address", EMULATOR_ENDPOINT),

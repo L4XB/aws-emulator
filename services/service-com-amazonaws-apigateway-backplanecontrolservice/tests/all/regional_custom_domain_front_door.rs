@@ -4,14 +4,16 @@
 //! process: the address itself, the TLS handshake, the certificate presented, the
 //! mutual-TLS contract its truststore enforces, and the stage a base path mapping routes to.
 //!
-//! The rule under test: **`DomainName$regionalDomainName` is an address a client can dial —
-//! "you set up this association by adding a DNS record that points the custom domain name to
-//! this regional domain name" — and the front door on it terminates TLS under the
+//! The rule under test: **`DomainName$regionalDomainName` is the DNS HOST NAME of the endpoint
+//! that serves the record — "you set up this association by adding a DNS record that points the
+//! custom domain name to this regional domain name", so it is a name a `CNAME` or a Route 53
+//! ALIAS may target and carries no port — and the front door at the address that name stands
+//! for terminates TLS under the
 //! certificate Certificate Manager holds for the record's `regionalCertificateArn`, enforces
 //! the record's `mutualTlsAuthentication` truststore ("clients must present a trusted
 //! certificate to access your API": no certificate is refused at the TLS layer, an untrusted
 //! one with `403` `Forbidden`, a trusted one is served), and answers from the api and stage
-//! the record's base path mapping names.** Only a regional record publishes such an address:
+//! the record's base path mapping names.** Only a regional record publishes such a name:
 //! an edge-optimized one publishes its CloudFront distribution's name and a private one
 //! publishes neither.
 //!
@@ -248,11 +250,57 @@ async fn get_domain_name(gateway: &Gateway, domain_name: &str) -> Value {
 // The client that dials the published address
 // ---------------------------------------------------------------------------
 
-/// Whether `published` is an address a client on this machine can DIAL: the `host:port` of
+/// Whether `published` is the DNS HOST NAME a regional custom domain name publishes for its
+/// endpoint: a name, with no port and no address literal, in the zone this emulator announces
+/// its own names in — the zone RFC 6761 reserves for the loopback interface the core binds its
+/// listeners on — carrying the `d-<id>.execute-api.<region>` labels AWS gives that endpoint
+/// (`service_common::regional_custom_domain_host`).
+///
+/// It is what a caller points a `CNAME` or a Route 53 ALIAS at, so it is a NAME and never the
+/// `host:port` of the socket the name stands for ([`dialable_address`]).
+pub(crate) fn names_a_regional_endpoint_host(published: &str) -> bool {
+    // The zone an emulator reached at an ADDRESS announces its own names in, which is the zone
+    // every record of this suite is created under: a request reaches the router in process, so
+    // there is no endpoint host of this emulator's own to read a zone off
+    // (`service_common::data_plane_addressing::LOOPBACK_ZONE`).
+    let zone = service_common::data_plane_addressing::LOOPBACK_ZONE;
+    let labels: Vec<&str> = published.split('.').collect();
+    let [first, endpoint, region, last] = labels.as_slice() else {
+        return false;
+    };
+    !published.contains(':')
+        && published.parse::<std::net::IpAddr>().is_err()
+        && first.starts_with("d-")
+        && *endpoint == "execute-api"
+        && region.contains('-')
+        && *last == zone
+}
+
+/// The `host:port` this emulator SERVES `domain_name` at: the address the record's published
+/// name stands for, which is the socket the create opened for it.
+///
+/// Read out of the SHARED ENGINE's own store, where the handle that keeps that socket open is
+/// held, because the published member is a domain name and carries no port: the port the core
+/// assigned is this emulator's own, and a client in this process reaches the socket at it.
+pub(crate) fn dialable_address(gateway: &Gateway, domain_name: &str) -> String {
+    use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
+        domain_name_key, service_state,
+    };
+
+    let state = service_state(gateway.engine()).expect("the engine carries this service's store");
+    let store = state.lock();
+    store
+        .custom_domain_endpoints
+        .get(&domain_name_key(domain_name, None))
+        .map(|endpoint| endpoint.authority().to_string())
+        .unwrap_or_else(|| panic!("expected a socket to be open for {domain_name}"))
+}
+
+/// Whether `authority` is an address a client on this machine can DIAL: the `host:port` of
 /// a listener this emulator opened, which is the set of values a client dials without
 /// resolving a name.
-pub(crate) fn is_reachable_authority(published: &str) -> bool {
-    published.parse::<std::net::SocketAddr>().is_ok()
+pub(crate) fn is_reachable_authority(authority: &str) -> bool {
+    authority.parse::<std::net::SocketAddr>().is_ok()
 }
 
 /// Open a TCP connection to a published address of THIS emulator.
@@ -543,15 +591,23 @@ async fn a_regional_custom_domain_enforces_its_mutual_tls_truststore_on_its_publ
     )
     .await;
 
-    let published = string_member(&created, "regionalDomainName", "CreateDomainName");
+    let published_host = string_member(&created, "regionalDomainName", "CreateDomainName");
+    assert!(
+        names_a_regional_endpoint_host(&published_host),
+        "expected the record to publish the DNS host name of its endpoint, got \
+         {published_host:?}"
+    );
+    // The ADDRESS that name stands for: the socket this emulator serves the record on, which
+    // is what a client in this process dials ([`dialable_address`]).
+    let published = dialable_address(&gateway, domain_name);
     assert!(
         is_reachable_authority(&published),
-        "expected the record to publish an address a client can dial, got {published:?}"
+        "expected the record to be served at an address a client can dial, got {published:?}"
     );
     let read_back = get_domain_name(&gateway, domain_name).await;
     assert_eq!(
         read_back["regionalDomainName"].as_str(),
-        Some(published.as_str()),
+        Some(published_host.as_str()),
         "expected GetDomainName to report the same address, got {:?}",
         read_back["regionalDomainName"]
     );
@@ -662,11 +718,14 @@ async fn a_regional_custom_domain_routes_by_base_path_and_refuses_an_unmapped_pa
         }),
     )
     .await;
-    let published = string_member(&created, "regionalDomainName", "CreateDomainName");
+    let published_host = string_member(&created, "regionalDomainName", "CreateDomainName");
     assert!(
-        is_reachable_authority(&published),
-        "expected the record to publish an address a client can dial, got {published:?}"
+        names_a_regional_endpoint_host(&published_host),
+        "expected the record to publish the DNS host name of its endpoint, got \
+         {published_host:?}"
     );
+    // The ADDRESS that name stands for ([`dialable_address`]).
+    let published = dialable_address(&gateway, domain_name);
     let answer = create_mapping(
         &gateway,
         domain_name,
@@ -763,7 +822,14 @@ async fn mutual_tls_is_enforced_for_a_certificate_no_key_material_is_held_for() 
         }),
     )
     .await;
-    let published = string_member(&created, "regionalDomainName", "CreateDomainName");
+    let published_host = string_member(&created, "regionalDomainName", "CreateDomainName");
+    assert!(
+        names_a_regional_endpoint_host(&published_host),
+        "expected the record to publish the DNS host name of its endpoint, got \
+         {published_host:?}"
+    );
+    // The ADDRESS the record's published name stands for ([`dialable_address`]).
+    let published = dialable_address(&gateway, domain_name);
     let answer = create_mapping(
         &gateway,
         domain_name,
@@ -831,7 +897,14 @@ async fn a_truststore_version_the_store_holds_nothing_under_trusts_no_client() {
         }),
     )
     .await;
-    let published = string_member(&created, "regionalDomainName", "CreateDomainName");
+    let published_host = string_member(&created, "regionalDomainName", "CreateDomainName");
+    assert!(
+        names_a_regional_endpoint_host(&published_host),
+        "expected the record to publish the DNS host name of its endpoint, got \
+         {published_host:?}"
+    );
+    // The ADDRESS the record's published name stands for ([`dialable_address`]).
+    let published = dialable_address(&gateway, domain_name);
     let answer = create_mapping(
         &gateway,
         domain_name,
@@ -893,8 +966,9 @@ async fn only_a_regional_record_publishes_a_dialable_address() {
         let published = created["regionalDomainName"].as_str();
         match regional {
             true => assert!(
-                published.is_some_and(is_reachable_authority),
-                "case {case}: expected a dialable regionalDomainName, got {published:?}"
+                published.is_some_and(names_a_regional_endpoint_host),
+                "case {case}: expected the endpoint's own host name in regionalDomainName, got \
+                 {published:?}"
             ),
             false => assert!(
                 published.is_none(),
@@ -948,10 +1022,18 @@ async fn an_update_that_migrates_a_record_to_a_regional_endpoint_publishes_a_dia
         "case the migration: expected 200 from UpdateDomainName, got {} with {:?}",
         answer.status, answer.body
     );
-    let published = string_member(&answer.body, "regionalDomainName", "UpdateDomainName");
+    let published_host = string_member(&answer.body, "regionalDomainName", "UpdateDomainName");
+    assert!(
+        names_a_regional_endpoint_host(&published_host),
+        "case the migration: expected the endpoint's own host name in regionalDomainName, got \
+         {published_host:?}"
+    );
+    // The ADDRESS that name stands for ([`dialable_address`]).
+    let published = dialable_address(&gateway, domain_name);
     assert!(
         is_reachable_authority(&published),
-        "case the migration: expected a dialable regionalDomainName, got {published:?}"
+        "case the migration: expected the migrated record to be served at a dialable address, \
+         got {published:?}"
     );
 
     // The address ANSWERS: the record holds no base path mapping, so the front door turns

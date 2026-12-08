@@ -64,8 +64,13 @@ const INSYNC: &str = "INSYNC";
 const NOERROR: &str = "NOERROR";
 
 /// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
-/// `core/router/src/lib.rs` mounts them.
-fn build_router() -> MultiServiceRouter {
+/// `core/router/src/lib.rs` mounts them — and that engine, so the suite can read the
+/// `host:port` this emulator SERVES a custom domain name at.
+///
+/// What API Gateway PUBLISHES for the record is a DNS host name, which carries no port
+/// (`DomainName$regionalDomainName`), so the port a client on this machine dials is read from
+/// the socket the create opened for the record rather than from the published value.
+fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -75,9 +80,26 @@ fn build_router() -> MultiServiceRouter {
         ),
     );
     router.register_service(
-        service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(engine),
+        service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(Arc::clone(&engine)),
     );
-    router
+    (router, engine)
+}
+
+/// The `host:port` this emulator SERVES the custom domain name `domain_name` at: the address
+/// the name the record published stands for, read out of the shared engine's own store, where
+/// the handle that keeps that socket open is held.
+fn served_authority(engine: &Arc<engine::InMemoryEngine>, domain_name: &str) -> String {
+    use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
+        domain_name_key, service_state,
+    };
+
+    let state = service_state(&**engine).expect("the engine carries API Gateway's store");
+    let store = state.lock();
+    store
+        .custom_domain_endpoints
+        .get(&domain_name_key(domain_name, None))
+        .map(|endpoint| endpoint.authority().to_string())
+        .unwrap_or_else(|| panic!("expected a socket to be open for {domain_name}"))
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `service`, which is what
@@ -182,7 +204,7 @@ async fn an_alias_to_a_regional_custom_domain_resolves_to_the_address_it_is_serv
 
     for row in rows {
         let case = row.case;
-        let router = build_router();
+        let (router, engine) = build_router();
 
         // 1. The custom domain name, created through API Gateway's own API, and read back
         //    until the status its create owes has come due.
@@ -238,13 +260,18 @@ async fn an_alias_to_a_regional_custom_domain_resolves_to_the_address_it_is_serv
             "case {case:?}: expected a regional hosted zone id to alias with, got \
              {hosted_zone_id:?}"
         );
-        // The address a client dials: the `host:port` the front door answers on.
-        let authority: std::net::SocketAddr = published.parse().unwrap_or_else(|error| {
-            panic!(
-                "case {case:?}: expected regionalDomainName to be an address a client can \
-                 dial, got {published:?}: {error}"
-            )
-        });
+        // The published value is a DNS host NAME, so it carries no port and is no address:
+        // the address a client dials is the socket this emulator serves the record on.
+        assert!(
+            published.parse::<std::net::IpAddr>().is_err() && !published.contains(':'),
+            "case {case:?}: expected regionalDomainName to be a DNS host name with no port, \
+             got {published:?}"
+        );
+        let authority: std::net::SocketAddr = served_authority(&engine, row.domain_name)
+            .parse()
+            .unwrap_or_else(|error| {
+                panic!("case {case:?}: the served address is no address: {error}")
+            });
 
         // 2. The zone, and the ALIAS record set that points the custom domain at what API
         //    Gateway published — exactly the record AWS documents for this association.

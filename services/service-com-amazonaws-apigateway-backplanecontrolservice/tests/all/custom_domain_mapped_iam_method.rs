@@ -58,7 +58,8 @@ use crate::execute_api_data_plane::{
     deploy, integration_response, json_template, method_response, put_integration, put_method,
 };
 use crate::regional_custom_domain_front_door::{
-    assert_forbidden, import_certificate, is_reachable_authority, leaf_covering, tls_request, Sent,
+    assert_forbidden, dialable_address, import_certificate, is_reachable_authority,
+    leaf_covering, names_a_regional_endpoint_host, tls_request, Sent,
 };
 use crate::rest_api_lifecycle::{create_api, gateway_with_acm_and_s3, resource_under, string_member};
 
@@ -203,10 +204,18 @@ async fn an_iam_method_mapped_under_a_custom_domain_serves_a_request_carrying_a_
         "a regional record this create serves from the moment it exists must report \
          {AVAILABLE}, got {created}"
     );
-    let published = string_member(&created, "regionalDomainName", "CreateDomainName");
+    let published_host = string_member(&created, "regionalDomainName", "CreateDomainName");
+    assert!(
+        names_a_regional_endpoint_host(&published_host),
+        "expected the record to publish the DNS host name of its endpoint, got \
+         {published_host:?}"
+    );
+    // The ADDRESS that name stands for: the socket this emulator serves the record on, which
+    // is what a client in this process dials ([`dialable_address`]).
+    let published = dialable_address(&gateway, DOMAIN_NAME);
     assert!(
         is_reachable_authority(&published),
-        "expected the record to publish an address a client can dial, got {published:?}"
+        "expected the record to be served at an address a client can dial, got {published:?}"
     );
     for base_path in [BASE_PATH, UNCLAIMED_BASE_PATH] {
         let answer = create_mapping(

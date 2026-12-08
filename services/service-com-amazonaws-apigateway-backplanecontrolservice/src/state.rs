@@ -1867,12 +1867,16 @@ pub fn edge_distribution_domain_name(id: &str) -> String {
     format!("d{id}.cloudfront.net")
 }
 
-/// The `regionalDomainName` of a regional custom domain name: the Region's API Gateway
-/// endpoint, which the member documents as "returned by API Gateway when you create a
-/// regional endpoint" and which a caller points a DNS record at. The host label is
-/// minted and stored the way [`edge_distribution_domain_name`]'s is.
-pub fn regional_endpoint_domain_name(id: &str, region: &str) -> String {
-    format!("d-{id}.execute-api.{region}.amazonaws.com")
+/// The `regionalDomainName` of a regional custom domain name: the DNS host name of the
+/// endpoint that serves it, which the member documents as "returned by API Gateway when you
+/// create a regional endpoint" and which a caller points a DNS record at.
+///
+/// A NAME and never an address: composed by the tree's one composer of it
+/// ([`::service_common::regional_custom_domain_host`], shared with API Gateway V2's
+/// `ApiGatewayDomainName`), over the `zone` this emulator may announce a name of its own in.
+/// The host label is minted and stored the way [`edge_distribution_domain_name`]'s is.
+pub fn regional_endpoint_domain_name(id: &str, region: &str, zone: &str) -> String {
+    ::service_common::regional_custom_domain_host::regional_endpoint_host(id, region, zone)
 }
 
 /// How many characters follow the leading `Z` of a hosted zone id, matching the

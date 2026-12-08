@@ -31,6 +31,7 @@
 //! The control-plane surface of a domain name and its mappings is not restated here:
 //! `domain_name_lifecycle.rs` and `api_mapping_lifecycle.rs` own it.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -126,13 +127,19 @@ pub(crate) async fn control(
     (status, parsed)
 }
 
-/// Create the custom domain name and answer the address it published.
+/// Create the custom domain name and answer the ADDRESS this emulator serves it at.
+///
+/// The record publishes a DNS host name (`DomainNameConfiguration$ApiGatewayDomainName`),
+/// which carries no port, so what a client in this process dials is the socket that name
+/// stands for — read out of the shared engine
+/// (`crate::api_lifecycle::served_domain_name_authority`).
 pub(crate) async fn given_domain_name(
     emulator: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     domain: &str,
 ) -> String {
-    given_domain_name_in_mode(emulator, case, domain, None).await
+    given_domain_name_in_mode(emulator, engine, case, domain, None).await
 }
 
 /// [`given_domain_name`] for a record created in a stated `RoutingMode`, which is what
@@ -141,6 +148,7 @@ pub(crate) async fn given_domain_name(
 /// mode the service's own default, which is what every case below creates.
 pub(crate) async fn given_domain_name_in_mode(
     emulator: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     domain: &str,
     routing_mode: Option<&str>,
@@ -175,13 +183,13 @@ pub(crate) async fn given_domain_name_in_mode(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    // The member exists for a client to DIAL, so what is published has to be an address this
-    // machine can open a connection to.
+    // The member is a DNS host name a caller points its own DNS record AT, so it carries no
+    // port; what a client dials is the socket that name stands for.
     assert!(
-        published.parse::<std::net::SocketAddr>().is_ok(),
-        "case {case:?}: expected an address a client can dial, got {published:?}"
+        crate::api_lifecycle::names_a_regional_endpoint_host(&published),
+        "case {case:?}: expected the endpoint's own host name, got {published:?}"
     );
-    published
+    crate::api_lifecycle::served_domain_name_authority(engine, domain)
 }
 
 /// Map `api`'s `stage` onto `key` of the domain name, and answer the mapping's id.
@@ -313,7 +321,7 @@ async fn a_request_to_a_custom_domain_name_is_served_by_the_stage_its_mapping_na
     .await;
 
     let domain = "shop.api.example.com";
-    let authority = given_domain_name(&emulator, case, domain).await;
+    let authority = given_domain_name(&emulator, &engine, case, domain).await;
     let root_mapping = given_mapping(&emulator, case, domain, &root_api, "$default", None).await;
     given_mapping(&emulator, case, domain, &keyed_api, "prod", Some("shop")).await;
     given_mapping(&emulator, case, domain, &keyed_api, "prod", Some("shop/eu")).await;
@@ -457,7 +465,7 @@ async fn deleting_the_domain_name_closes_the_address_it_published() {
     )
     .await;
     let domain = "closing.api.example.com";
-    let authority = given_domain_name(&emulator, case, domain).await;
+    let authority = given_domain_name(&emulator, &engine, case, domain).await;
     given_mapping(&emulator, case, domain, &api_id, "$default", None).await;
 
     // While the domain name exists its address serves the mapped stage.

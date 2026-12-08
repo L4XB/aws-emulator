@@ -264,33 +264,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             store.mint_domain_name_id()
         };
-        // The address this record PUBLISHES has to be one a client can dial: the socket this
-        // domain name is reached on is opened with the store's guard released, and the record
-        // is written once it has landed — so the value `ApiGatewayDomainName` reports is the
-        // address that socket answers on.
+        // The address this record is SERVED at has to be one a client can reach: the socket
+        // this domain name is reached on is opened with the store's guard released, and the
+        // record is written once it has landed. What `ApiGatewayDomainName` publishes is a DNS
+        // HOST NAME a caller points its own DNS record at, composed below, and that socket is
+        // the address the name stands for.
         let opened = crate::service::domain_name_socket::open_for_domain_name(
             &*self.engine,
             ctx.callback().clone(),
             &input.domain_name,
         )
         .await;
-        let (api_gateway_domain_name, socket) = match opened {
-            Ok(opened) => (opened.authority, Some(opened.listener)),
+        // The zone this emulator may announce a name of its own in, read off the address THIS
+        // request reached it at (`::service_common::regional_custom_domain_host`, the one
+        // composer of the host both API Gateway surfaces publish for a custom domain name).
+        let api_gateway_domain_name = crate::state::api_gateway_domain_host(
+            &domain_id,
+            &region,
+            &::service_common::regional_custom_domain_host::announced_zone(ctx),
+        );
+        let socket = match opened {
+            Ok(opened) => Some(opened.listener),
             Err(reason) => {
-                // An emulator that could not open a socket for this domain name publishes the
-                // name API Gateway's own zone would carry: the record is still created — its
-                // whole control plane is unaffected — and only the address nothing serves is
-                // what a client cannot reach.
+                // An emulator that could not open a socket for this domain name still
+                // publishes the record's own name — its whole control plane is unaffected —
+                // and only the address that name would have stood for is missing, so nothing
+                // of this emulator answers for it.
                 ::tracing::warn!(
                     domain_name = %input.domain_name,
                     %reason,
-                    "this custom domain name is published under the name API Gateway's own \
-                     zone would carry: no socket of this emulator could be opened for it"
+                    "this custom domain name's published name stands for no address of this \
+                     emulator: no socket could be opened for it"
                 );
-                (
-                    crate::state::api_gateway_domain_host(&domain_id, &region),
-                    ::std::option::Option::None,
-                )
+                ::std::option::Option::None
             }
         };
         let mut store = state.lock();
@@ -319,10 +325,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(socket) = socket {
             // The socket's life is this record's from here on: the handle is held on the store
-            // under the record's own key, and the delete drops it.
+            // under the record's own key, and the delete drops it. The name the record
+            // publishes is announced beside it, so a Route 53 record a caller points at that
+            // name resolves to this socket's own interface for exactly as long.
             store
                 .domain_name_transport
                 .remember(&input.domain_name, socket);
+            store.domain_name_transport.announces(
+                &input.domain_name,
+                &api_gateway_domain_name,
+                ::service_common::published_data_planes::PublishedPlanes::of(&*self.engine)
+                    .as_ref(),
+                crate::state::EXECUTE_API_LABEL,
+            );
         }
         let record = crate::state::DomainName {
             domain_name_arn: crate::state::domain_name_arn(&input.domain_name, &region),

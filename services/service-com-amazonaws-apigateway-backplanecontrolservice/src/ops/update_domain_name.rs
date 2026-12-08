@@ -409,30 +409,21 @@ fn apply_endpoint_type_patch(
 /// by the CloudFront distribution API Gateway puts in front of it and a regional one by
 /// the Region's API Gateway endpoint, so the migrated record carries the names of the
 /// endpoint it is served by NOW and none of the one it left. A record moved to a REGIONAL
-/// endpoint publishes the address of the socket this update opened for it (`published`), as
-/// a created one does; otherwise the new endpoint's host label is drawn by the store's own
-/// identifier mint, as the create mints it, and stored, so every later read reports the same
-/// name. The migration itself is a transition the CLOCK
+/// endpoint publishes the DNS host name of that endpoint, written over the `zone` this
+/// emulator announces its own names in, as a created one does; the new endpoint's host label
+/// is drawn by the store's own identifier mint, as the create mints it, and stored, so every
+/// later read reports the same name. The migration itself is a transition the CLOCK
 /// owes: until it is due the record reports [`DOMAIN_NAME_UPDATING`], and
 /// `AVAILABLE` after it.
-fn migrate_endpoint(
-    entry: &mut DomainNameEntry,
-    endpoint_id: &str,
-    region: &str,
-    published: Option<&str>,
-) {
+fn migrate_endpoint(entry: &mut DomainNameEntry, endpoint_id: &str, region: &str, zone: &str) {
     if endpoint_types(entry)
         .iter()
         .any(|kind| kind == REGIONAL_ENDPOINT_TYPE)
     {
-        // The address the socket this update opened answers on, and the name API Gateway's
-        // own zone would carry on an engine that vends no listeners — the same two values
-        // `CreateDomainName` publishes, so a migrated record publishes a reachable address
-        // exactly as a created one does.
-        entry.regional_domain_name = Some(match published {
-            Some(authority) => authority.to_string(),
-            None => regional_endpoint_domain_name(endpoint_id, region),
-        });
+        // The DNS host name of the endpoint that serves the record now — the same value
+        // `CreateDomainName` publishes, so a migrated record publishes a name a caller can
+        // point a DNS record at exactly as a created one does.
+        entry.regional_domain_name = Some(regional_endpoint_domain_name(endpoint_id, region, zone));
         // The zone an alias record for that address targets, assigned from the Region the
         // migrated record is served from — the value `CreateDomainName` assigns a regional
         // record.
@@ -687,6 +678,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             None
         };
+        // The zone this emulator may announce a name of its own in, read off the address THIS
+        // request reached it at (`::service_common::regional_custom_domain_host`), exactly as
+        // the create reads it.
+        let announced_zone = ::service_common::regional_custom_domain_host::announced_zone(ctx);
 
         let mut store = state.lock();
         // Patched on a COPY: a list whose later op is refused leaves the stored record
@@ -740,14 +735,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let migrated = endpoint_types(&updated) != served_by;
         if migrated {
             let endpoint_id = store.mint_id();
-            migrate_endpoint(
-                &mut updated,
-                &endpoint_id,
-                &region,
-                opened
-                    .as_ref()
-                    .map(crate::state::CustomDomainEndpoint::authority),
-            );
+            migrate_endpoint(&mut updated, &endpoint_id, &region, &announced_zone);
         }
 
         // Reading the record back means what the caller is told is what a later
@@ -761,15 +749,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // regional, so a port is never held open for a record no connection could be served
         // for.
         if migrated {
-            let regional = store
+            let published = store
                 .domain_names
                 .get(&key)
-                .is_some_and(crate::state::is_regional_domain_name);
-            match opened.filter(|_opened| regional) {
-                Some(endpoint) => {
+                .filter(|stored| crate::state::is_regional_domain_name(stored))
+                .and_then(|stored| stored.regional_domain_name.clone());
+            match (opened, published) {
+                (Some(mut endpoint), Some(published)) => {
+                    // The name the migrated record publishes is announced on the handle that
+                    // holds the socket it stands for, as the create announces it.
+                    endpoint.announces(&published);
                     store.custom_domain_endpoints.insert(key.clone(), endpoint);
                 }
-                None => {
+                _ => {
                     store.custom_domain_endpoints.remove(&key);
                 }
             }

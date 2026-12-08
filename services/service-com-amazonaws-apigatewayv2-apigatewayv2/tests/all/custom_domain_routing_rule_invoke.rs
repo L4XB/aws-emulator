@@ -37,6 +37,8 @@
 //! `domain_name_lifecycle.rs`, `routing_rule_lifecycle.rs` and `routing_rule_read_back.rs` own
 //! it, and the api-mapping half of the same front door is `custom_domain_mapping_invoke.rs`.
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -61,17 +63,18 @@ const API_MAPPING_ONLY: &str = "API_MAPPING_ONLY";
 const ROUTING_RULE_ONLY: &str = "ROUTING_RULE_ONLY";
 const ROUTING_RULE_THEN_API_MAPPING: &str = "ROUTING_RULE_THEN_API_MAPPING";
 
-/// Create the custom domain name in `routing_mode` and answer the address it published,
-/// through the one create-and-read-back-the-published-address helper the suites that drive a
-/// custom domain name's front door share
+/// Create the custom domain name in `routing_mode` and answer the ADDRESS this emulator
+/// serves it at, through the one create-and-read-the-served-address helper the suites that
+/// drive a custom domain name's front door share
 /// (`custom_domain_mapping_invoke::given_domain_name_in_mode`).
 async fn given_domain_name(
     emulator: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     domain: &str,
     routing_mode: &str,
 ) -> String {
-    given_domain_name_in_mode(emulator, case, domain, Some(routing_mode)).await
+    given_domain_name_in_mode(emulator, engine, case, domain, Some(routing_mode)).await
 }
 
 /// Create one routing rule of `domain` and answer its `RoutingRuleId`.
@@ -182,7 +185,7 @@ async fn a_routing_rules_conditions_and_priority_decide_which_stage_serves_a_req
     let (alpha, beta) = given_two_apis(&emulator, case, &function).await;
 
     let domain = "rules.api.example.com";
-    let authority = given_domain_name(&emulator, case, domain, ROUTING_RULE_ONLY).await;
+    let authority = given_domain_name(&emulator, &engine, case, domain, ROUTING_RULE_ONLY).await;
     // The base-path rule, which names no `stripBasePath` — so it is served under the setting a
     // request that names none takes.
     let widgets = given_rule(
@@ -424,7 +427,7 @@ async fn the_routing_mode_decides_whether_the_rules_or_the_mappings_answer() {
         (ROUTING_RULE_ONLY, "rules-only.api.example.com"),
         (ROUTING_RULE_THEN_API_MAPPING, "rules-then.api.example.com"),
     ] {
-        let authority = given_domain_name(&emulator, mode, domain, mode).await;
+        let authority = given_domain_name(&emulator, &engine, mode, domain, mode).await;
         given_rule(
             &emulator,
             mode,

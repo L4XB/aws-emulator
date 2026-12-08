@@ -33,6 +33,11 @@ pub fn authority_of(listener: &ResourceListener) -> String {
 #[derive(Default)]
 pub struct ListenerRegistry {
     listeners: BTreeMap<String, Arc<ResourceListener>>,
+    /// The NAME each of those records publishes for the socket it holds, recorded as a name
+    /// this emulator answers at ([`ListenerRegistry::announces`]). Never read: an entry is
+    /// held because dropping it withdraws that name, exactly as dropping the listener beside
+    /// it closes the port.
+    announced: BTreeMap<String, ::service_common::published_data_planes::AnnouncedPlane>,
 }
 
 // By hand, because a `ResourceListener` is a live socket and carries no `Debug` of its own:
@@ -48,6 +53,7 @@ impl std::fmt::Debug for ListenerRegistry {
         formatter
             .debug_struct("ListenerRegistry")
             .field("listeners", &listeners)
+            .field("announced", &self.announced.keys().collect::<Vec<_>>())
             .finish()
     }
 }
@@ -79,9 +85,35 @@ impl ListenerRegistry {
             .map(|(key, _listener)| key.as_str())
     }
 
+    /// Announce `published` — the NAME the record `key` publishes for the socket it holds — as
+    /// a name this emulator ANSWERS at, so a caller that does what the publishing member's own
+    /// documentation says and points a DNS record at it is answered the address that socket is
+    /// bound on (`::service_common::published_data_planes`, which is where Route 53 reads
+    /// whether an alias or a `CNAME` target names a plane of this emulator).
+    ///
+    /// `planes` is that register and `None` on an engine that vends none, and `signing_name`
+    /// the service answering there. The record is held beside the listener, so it is withdrawn
+    /// when the resource's socket is forgotten ([`Self::forget`]) and a name nothing answers at
+    /// resolves to nothing again.
+    pub fn announces(
+        &mut self,
+        key: &str,
+        published: &str,
+        planes: Option<&::service_common::published_data_planes::PublishedPlanes>,
+        signing_name: &str,
+    ) {
+        let Some(planes) = planes else {
+            return;
+        };
+        self.announced
+            .insert(key.to_string(), planes.announcing(published, signing_name));
+    }
+
     /// Close the record's socket — what the record being deleted does to its address. Dropping
-    /// the handle severs every connection that was open on it.
+    /// the handle severs every connection that was open on it, and the name that socket was
+    /// announced under is withdrawn with it.
     pub fn forget(&mut self, key: &str) {
         self.listeners.remove(key);
+        self.announced.remove(key);
     }
 }

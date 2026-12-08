@@ -32,7 +32,7 @@ use service_com_amazonaws_apigateway_backplanecontrolservice::ops::types::{
     SECURITY_POLICY_VALUES,
 };
 use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
-    invalid_request_input, DEFAULT_SECURITY_POLICY, DOMAIN_NAME_AVAILABLE, DOMAIN_NAME_CREATE_SPAN,
+    invalid_request_input, DEFAULT_SECURITY_POLICY, DOMAIN_NAME_AVAILABLE,
     DOMAIN_NAME_MIGRATION_SPAN, DOMAIN_NAME_UPDATING, EDGE_DISTRIBUTION_HOSTED_ZONE_ID,
     IPV4_ADDRESS_TYPE, MAX_POLICY_CHARS, MAX_STRING_CHARS,
 };
@@ -45,9 +45,33 @@ const BAD_REQUEST: &str = "BadRequestException";
 const NOT_FOUND: &str = "NotFoundException";
 const CONFLICT: &str = "ConflictException";
 
-/// Slack added to a stored span before asserting the state it is due in, so a loaded
-/// machine does not read the record one tick early.
-const MARGIN: Duration = Duration::from_millis(100);
+/// How often this suite looks again for a transition the CLOCK owes, and how long it keeps
+/// looking ([`settled`]).
+///
+/// The wait is on the CONDITION — the status the record reports — and the deadline is only the
+/// point past which the suite stops looking, far above anything a loaded host needs for a span
+/// this service measures in milliseconds.
+const LOOK_AGAIN: Duration = Duration::from_millis(25);
+const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
+
+/// Read `name` again until it reports [`DOMAIN_NAME_AVAILABLE`] — the status a transition the
+/// clock owes leaves it in — and answer the record that read, or fail once
+/// [`SETTLE_DEADLINE`] has passed.
+async fn settled(gateway: &Gateway, name: &str, case: &str) -> Value {
+    let started = std::time::Instant::now();
+    loop {
+        let read = get_domain(gateway, name, "").await;
+        if read.body["domainNameStatus"].as_str() == Some(DOMAIN_NAME_AVAILABLE) {
+            return read.body;
+        }
+        assert!(
+            started.elapsed() < SETTLE_DEADLINE,
+            "case {case}: expected the record to reach {DOMAIN_NAME_AVAILABLE}, got {:?}",
+            read.body["domainNameStatus"]
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
 
 /// One `patchOperations` entry, as a client spells it on the wire; `None` is an op that
 /// carries no `value`.
@@ -856,9 +880,9 @@ async fn an_endpoint_type_migration_reassigns_the_endpoint_and_moves_the_status(
         "case the created edge record: expected a distribution domain name, got {created:?}"
     );
 
-    // Wait the create span out, so the status asserted below is the migration's and not
-    // the create's.
-    tokio::time::sleep(DOMAIN_NAME_CREATE_SPAN + MARGIN).await;
+    // The status the create owes comes due on its own: the record is read again until it
+    // reports it, so the status asserted below is the migration's and not the create's.
+    settled(&gateway, name, "the created edge record").await;
     let started = std::time::Instant::now();
     let migrated = patch_ok(
         &gateway,
@@ -889,15 +913,15 @@ async fn an_endpoint_type_migration_reassigns_the_endpoint_and_moves_the_status(
         "regionalDomainName",
         "migrate EDGE to REGIONAL",
     );
-    // `regionalDomainName` is the address a client points DNS at and then DIALS, so a
-    // migrated record publishes an address this emulator answers on — the `host:port` of the
-    // socket the update opened for it. The front door on it is driven end to end by the
-    // `regional_custom_domain_front_door` suite.
+    // `regionalDomainName` is the DNS host name a client points its own DNS record AT, so a
+    // migrated record publishes a name in the zone this emulator announces in, carrying no
+    // port — the address it stands for is the socket the update opened for it. The front door
+    // at that address is driven end to end by the `regional_custom_domain_front_door` suite.
     assert!(
-        regional_domain_name
-            .parse::<std::net::SocketAddr>()
-            .is_ok(),
-        "case migrate EDGE to REGIONAL: expected an address a client can dial, got \
+        crate::regional_custom_domain_front_door::names_a_regional_endpoint_host(
+            &regional_domain_name
+        ),
+        "case migrate EDGE to REGIONAL: expected the endpoint's own host name, got \
          {regional_domain_name:?}"
     );
 
@@ -922,12 +946,12 @@ async fn an_endpoint_type_migration_reassigns_the_endpoint_and_moves_the_status(
         }
     }
 
-    // Once the span has passed the record is available again, at the endpoint the
-    // migration moved it to, and a later read reports exactly that.
-    tokio::time::sleep(DOMAIN_NAME_MIGRATION_SPAN + MARGIN).await;
-    let read = get_domain(&gateway, name, "").await;
+    // Once the migration the clock owes has come due the record is available again, at the
+    // endpoint the migration moved it to — read again until it reports that status rather than
+    // after a fixed wait.
+    let read = settled(&gateway, name, "after the migration").await;
     assert_members(
-        &read.body,
+        &read,
         &[
             ("domainNameStatus", json!(DOMAIN_NAME_AVAILABLE)),
             ("regionalDomainName", json!(regional_domain_name)),

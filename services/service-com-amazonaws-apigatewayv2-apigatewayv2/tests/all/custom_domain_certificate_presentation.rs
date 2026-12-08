@@ -41,7 +41,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use crate::api_lifecycle::call_in_region;
+use crate::api_lifecycle::{
+    call_in_region, names_a_regional_endpoint_host, served_domain_name_authority,
+};
 use crate::domain_name_tls_preconditions::{emulator_with_certificates, Emulator, REGION};
 
 /// How long one case gives one dial, one handshake and one exchange — all of it inside this
@@ -163,16 +165,17 @@ async fn import(emulator: &Emulator, case: &str, minted: &Minted) -> String {
 // ---------------------------------------------------------------------------
 
 /// `CreateDomainName` for `domain` naming `certificate_arns` as its configuration entries,
-/// answering the address the record published.
+/// answering the NAME the record published and the ADDRESS that name stands for.
 ///
-/// The published member exists for a client to DIAL, so what it answers has to be an address
-/// this machine can open a connection to.
+/// The published member is a DNS host name a caller points its own DNS record AT, so it
+/// carries no port; what a client then dials is the socket this emulator serves the record on,
+/// read out of the shared engine.
 async fn created_domain(
     emulator: &Emulator,
     case: &str,
     domain: &str,
     certificate_arns: &[&str],
-) -> String {
+) -> (String, String) {
     let configurations: Vec<Value> = certificate_arns
         .iter()
         .map(|arn| json!({ "certificateArn": arn }))
@@ -194,10 +197,16 @@ async fn created_domain(
     );
     let published = published_address(&created);
     assert!(
-        published.parse::<std::net::SocketAddr>().is_ok(),
-        "case {case:?}: expected an address a client can dial, got {published:?}"
+        names_a_regional_endpoint_host(&published),
+        "case {case:?}: expected the endpoint's own host name, got {published:?}"
     );
-    published
+    let dialed = served_domain_name_authority(&emulator.engine, domain);
+    assert!(
+        dialed.parse::<std::net::SocketAddr>().is_ok(),
+        "case {case:?}: expected the record to be served at an address a client can dial, got \
+         {dialed:?}"
+    );
+    (published, dialed)
 }
 
 /// The `ApiGatewayDomainName` a `DomainName` answer publishes, which every configuration
@@ -441,7 +450,7 @@ async fn the_published_address_presents_the_certificate_the_client_asked_for() {
     let other_arn = import(&emulator, case, &other).await;
     let wildcard_arn = import(&emulator, case, &wildcard).await;
 
-    let published = created_domain(
+    let (published, dialed) = created_domain(
         &emulator,
         case,
         domain,
@@ -452,7 +461,7 @@ async fn the_published_address_presents_the_certificate_the_client_asked_for() {
     assert_eq!(
         published_address(&record),
         published,
-        "case {case:?}: GetDomainName must report the address the create published, got {record}"
+        "case {case:?}: GetDomainName must report the name the create published, got {record}"
     );
 
     // The rows: which name the client asks for, and which imported leaf the front door must
@@ -479,7 +488,7 @@ async fn the_published_address_presents_the_certificate_the_client_asked_for() {
     for (row, server_name, expected) in rows {
         // The `Host` is the domain name a caller pointed at this address, which is what a
         // client of the custom domain sends whichever name it asked for in the handshake.
-        let presented = tls_exchange(row, &published, *server_name, domain).await;
+        let presented = tls_exchange(row, &dialed, *server_name, domain).await;
         assert_eq!(
             presented.leaf,
             expected.der,
@@ -507,9 +516,9 @@ async fn an_update_that_swaps_the_certificate_swaps_the_leaf_presented() {
         "case {case:?}: the two imported leaves must differ, or the rotation proves nothing"
     );
 
-    let published = created_domain(&emulator, case, domain, &[&old_arn]).await;
+    let (published, dialed) = created_domain(&emulator, case, domain, &[&old_arn]).await;
     settled(&emulator, case, domain).await;
-    let before = tls_exchange("before the rotation", &published, Some(domain), domain).await;
+    let before = tls_exchange("before the rotation", &dialed, Some(domain), domain).await;
     assert_eq!(
         before.leaf, old.der,
         "case {case:?}: expected the certificate the create named, got {} bytes",
@@ -537,7 +546,7 @@ async fn an_update_that_swaps_the_certificate_swaps_the_leaf_presented() {
     assert_eq!(
         published_address(&record),
         published,
-        "case {case:?}: expected the published address to survive the rotation, got {record}"
+        "case {case:?}: expected the published name to survive the rotation, got {record}"
     );
     assert_eq!(
         record
@@ -551,7 +560,7 @@ async fn an_update_that_swaps_the_certificate_swaps_the_leaf_presented() {
     // Three handshakes after the rotation: the new leaf is presented, and stays presented.
     for attempt in 1..=3 {
         let row = format!("handshake {attempt} after the rotation");
-        let after = tls_exchange(&row, &published, Some(domain), domain).await;
+        let after = tls_exchange(&row, &dialed, Some(domain), domain).await;
         assert_eq!(
             after.leaf, new.der,
             "case {row:?}: expected the rotated leaf of {} bytes, got {} bytes",

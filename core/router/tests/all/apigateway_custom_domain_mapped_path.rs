@@ -545,12 +545,13 @@ fn a_mapped_path_of_a_custom_domain_name_is_served_at_every_address_it_is_reache
 
                 // 5. And the published addresses really are the record's own: the member each
                 //    endpoint type publishes is the one the rows above addressed, and a
-                //    regional record publishes an address a client can DIAL.
+                //    regional record publishes the DNS HOST NAME of its endpoint — a name a
+                //    caller points its own DNS record at, carrying no port.
                 assert!(
-                    regional_published
-                        .parse::<std::net::SocketAddr>()
-                        .is_ok(),
-                    "expected regionalDomainName to be an address a client can dial, got \
+                    regional_published.parse::<std::net::IpAddr>().is_err()
+                        && !regional_published.contains(':')
+                        && regional_published.contains(".execute-api."),
+                    "expected regionalDomainName to be the endpoint's own host name, got \
                      {regional_published:?}"
                 );
                 assert!(

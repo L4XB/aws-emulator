@@ -4133,13 +4133,18 @@ pub fn domain_name_arn(domain_name: &str, region: &str) -> String {
     format!("arn:aws:{ARN_SERVICE}:{region}::/domainnames/{domain_name}")
 }
 
-/// The regional host API Gateway serves a custom domain name on: the
-/// `d-{id}.execute-api.{region}.amazonaws.com` form a caller aliases their own DNS
-/// record to, built from an id this store minted (see
-/// [`ComAmazonawsApigatewayv2Apigatewayv2State::mint_domain_name_id`]) and the api
-/// endpoint host `CreateApiResponse$ApiEndpoint` documents.
-pub fn api_gateway_domain_host(domain_id: &str, region: &str) -> String {
-    format!("d-{domain_id}.execute-api.{region}.amazonaws.com")
+/// The regional host API Gateway serves a custom domain name on: the DNS host name a caller
+/// points their own DNS record at (`DomainNameConfiguration$ApiGatewayDomainName`), carrying
+/// the `d-{id}.execute-api.{region}` labels AWS gives the endpoint over the `zone` this
+/// emulator may announce a name of its own in.
+///
+/// Composed by the tree's one composer of that host
+/// ([`::service_common::regional_custom_domain_host`], shared with API Gateway's own
+/// `regionalDomainName`), from an id this store minted (see
+/// [`ComAmazonawsApigatewayv2Apigatewayv2State::mint_domain_name_id`]) and so assigned once
+/// and reported unchanged by every later read.
+pub fn api_gateway_domain_host(domain_id: &str, region: &str, zone: &str) -> String {
+    ::service_common::regional_custom_domain_host::regional_endpoint_host(domain_id, region, zone)
 }
 
 /// Resolve a request's whole `DomainNameConfigurations` list into the records to store.

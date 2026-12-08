@@ -843,13 +843,21 @@ fn resolve<'s, 'r>(
     // published for one of its resources is not such a host: the claim this resolving is
     // reached through declines it ahead of every addressing here,
     // [`answered_by_another_service`].)
+    //
+    // A prefix naming no api of this account is left to the addressings below rather than
+    // answered here: a CUSTOM DOMAIN NAME's own published host is written in the same shape as
+    // an api's endpoint host — its first label is the endpoint's id and not an api id
+    // (`::service_common::regional_custom_domain_host`) — so a client that carried THAT host
+    // across is addressing the record it names, which the arrival below resolves.
     if let Some((api_id, invoke_path)) = split_execute_api_prefix(addressed.path) {
-        return store.rest_apis.get(api_id).map(|api| Resolved {
-            api,
-            invoke_path,
-            source_vpce: addressed.delivered_through,
-            custom_domain: None,
-        });
+        if let Some(api) = store.rest_apis.get(api_id) {
+            return Some(Resolved {
+                api,
+                invoke_path,
+                source_vpce: addressed.delivered_through,
+                custom_domain: None,
+            });
+        }
     }
     // A CUSTOM DOMAIN NAME of this account, before the path addressings below: the host names
     // the front door a caller put in front of an api rather than the api's own endpoint, so

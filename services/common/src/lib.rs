@@ -520,6 +520,10 @@ pub mod data_plane_addressing;
 /// route an in-process client that was handed that address, which cannot read a service off
 /// an address the way it can off an endpoint host.
 pub mod published_data_planes;
+/// The HOST a REGIONAL custom domain name of either API Gateway surface publishes for the
+/// endpoint that serves it — a DNS host name, with no port, in the zone this emulator answers
+/// for — composed once so the two surfaces cannot publish one in two forms.
+pub mod regional_custom_domain_host;
 /// The ONE reading of WHICH SERVICE the credential a presigned URL carries in its own query
 /// names — the SigV4 scope's service field, through the front door's own reader of it, and
 /// the legacy query form, which is one service's own — for everything that has to attribute

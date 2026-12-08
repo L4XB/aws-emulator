@@ -54,6 +54,51 @@ pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemor
     (router, engine)
 }
 
+/// The `host:port` this emulator SERVES the custom domain name `domain` at: the address the
+/// name the record publishes (`DomainNameConfiguration$ApiGatewayDomainName`) stands for,
+/// which is the socket the create opened for it.
+///
+/// Read out of the SHARED ENGINE's own store, where the handle that keeps that socket open is
+/// held, because the published member is a domain name and carries no port: the port the core
+/// assigned is this emulator's own, and a client in this process reaches the socket at it.
+pub(crate) fn served_domain_name_authority(
+    engine: &Arc<engine::InMemoryEngine>,
+    domain: &str,
+) -> String {
+    let state = service_com_amazonaws_apigatewayv2_apigatewayv2::state::service_state(&**engine)
+        .expect("the engine carries this service's store");
+    let store = state.lock();
+    store
+        .domain_name_transport
+        .authority(domain)
+        .unwrap_or_else(|| panic!("expected a socket to be open for {domain}"))
+}
+
+/// Whether `published` is the DNS HOST NAME a custom domain name publishes for the endpoint
+/// that serves it: a name, with no port and no address literal, in the zone this emulator
+/// announces its own names in — the zone RFC 6761 reserves for the loopback interface the core
+/// binds its listeners on — carrying the `d-<id>.execute-api.<region>` labels AWS gives that
+/// endpoint (`service_common::regional_custom_domain_host`).
+///
+/// It is what a caller points a `CNAME` or a Route 53 ALIAS at, so it is a NAME and never the
+/// `host:port` of the socket the name stands for ([`served_domain_name_authority`]).
+pub(crate) fn names_a_regional_endpoint_host(published: &str) -> bool {
+    // Every record of these suites is created through a router reached in process, so there is
+    // no endpoint host of this emulator's own to read a zone off and the name sits in the
+    // loopback zone (`service_common::data_plane_addressing::LOOPBACK_ZONE`).
+    let zone = service_common::data_plane_addressing::LOOPBACK_ZONE;
+    let labels: Vec<&str> = published.split('.').collect();
+    let [first, endpoint, region, last] = labels.as_slice() else {
+        return false;
+    };
+    !published.contains(':')
+        && published.parse::<std::net::IpAddr>().is_err()
+        && first.starts_with("d-")
+        && *endpoint == "execute-api"
+        && region.contains('-')
+        && *last == zone
+}
+
 /// A fresh emulator holding this service AND the API Gateway (v1) service that owns REST
 /// APIs — the arrangement the router assembles.
 ///

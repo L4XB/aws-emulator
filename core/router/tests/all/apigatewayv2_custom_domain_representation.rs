@@ -113,8 +113,13 @@ const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
 const LOOK_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
-/// `core/router/src/lib.rs` mounts them.
-fn build_router() -> MultiServiceRouter {
+/// `core/router/src/lib.rs` mounts them — and that engine, so the suite can read the
+/// `host:port` this emulator SERVES a custom domain name at.
+///
+/// What API Gateway PUBLISHES for the record is a DNS host name, which carries no port
+/// (`DomainNameConfiguration$ApiGatewayDomainName`), so the port a client on this machine
+/// dials is read from the socket the create opened for the record.
+fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -122,9 +127,22 @@ fn build_router() -> MultiServiceRouter {
         service_com_amazonaws_apigatewayv2_apigatewayv2::EmulatedService::new(Arc::clone(&engine)),
     );
     router.register_service(
-        service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(engine),
+        service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(Arc::clone(&engine)),
     );
-    router
+    (router, engine)
+}
+
+/// The `host:port` this emulator SERVES the custom domain name `domain` at: the address the
+/// name the record published stands for, read out of the shared engine's own store, where the
+/// handle that keeps that socket open is held.
+fn served_authority(engine: &Arc<engine::InMemoryEngine>, domain: &str) -> String {
+    let state = service_com_amazonaws_apigatewayv2_apigatewayv2::state::service_state(&**engine)
+        .expect("the engine carries API Gateway v2's store");
+    let store = state.lock();
+    store
+        .domain_name_transport
+        .authority(domain)
+        .unwrap_or_else(|| panic!("expected a socket to be open for {domain}"))
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `service` and `region`, which
@@ -340,21 +358,21 @@ async fn read(router: &MultiServiceRouter, case: &str, region: &str, domain: &st
     document
 }
 
-/// What a client that DIALS the published address is answered: the whole status line and
-/// headers, and the body.
-async fn exchange(case: &str, published: &str, host: &str) -> (u16, String) {
-    let authority: std::net::SocketAddr = published.parse().unwrap_or_else(|error| {
+/// What a client that DIALS the address a record is served at is answered: the whole status
+/// line and headers, and the body.
+async fn exchange(case: &str, served: &str, host: &str) -> (u16, String) {
+    let authority: std::net::SocketAddr = served.parse().unwrap_or_else(|error| {
         panic!(
-            "case {case:?}: expected apiGatewayDomainName to be an address a client can \
-             dial, got {published:?}: {error}"
+            "case {case:?}: expected the record to be served at an address a client can dial, \
+             got {served:?}: {error}"
         )
     });
     let connecting = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, authority.port()));
     let mut stream = tokio::time::timeout(EXCHANGE_TIMEOUT, connecting)
         .await
-        .unwrap_or_else(|_| panic!("case {case:?}: {published} did not accept a connection"))
+        .unwrap_or_else(|_| panic!("case {case:?}: {served} did not accept a connection"))
         .unwrap_or_else(|error| {
-            panic!("case {case:?}: {published} refused a connection: {error}")
+            panic!("case {case:?}: {served} refused a connection: {error}")
         });
     let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     tokio::time::timeout(EXCHANGE_TIMEOUT, stream.write_all(request.as_bytes()))
@@ -364,7 +382,7 @@ async fn exchange(case: &str, published: &str, host: &str) -> (u16, String) {
     let mut raw = Vec::new();
     tokio::time::timeout(EXCHANGE_TIMEOUT, stream.read_to_end(&mut raw))
         .await
-        .unwrap_or_else(|_| panic!("case {case:?}: {published} did not answer in time"))
+        .unwrap_or_else(|_| panic!("case {case:?}: {served} did not answer in time"))
         .unwrap_or_else(|error| panic!("case {case:?}: the answer was not read: {error}"));
     let answered = String::from_utf8_lossy(&raw).to_string();
     let (head, body) = answered
@@ -384,7 +402,7 @@ async fn exchange(case: &str, published: &str, host: &str) -> (u16, String) {
 /// the tags member the create was asked for.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_created_custom_domain_representation_is_the_one_every_read_reports() {
-    let router = build_router();
+    let (router, engine) = build_router();
 
     for row in rows() {
         let case = row.case;
@@ -463,11 +481,12 @@ async fn the_created_custom_domain_representation_is_the_one_every_read_reports(
         //    there for the domain's own Host reaches the custom domain's front door, which
         //    turns it away because no api mapping of the domain answers the path.
         let published = pairs[0].1.clone();
-        let (status, body) = exchange(case, &published, row.domain).await;
+        let served = served_authority(&engine, row.domain);
+        let (status, body) = exchange(case, &served, row.domain).await;
         assert_eq!(
             status, NO_MAPPING,
-            "case {case:?}: expected the front door at {published} to answer {NO_MAPPING} \
-             for a domain with no api mapping, got {status} with {body:?}"
+            "case {case:?}: expected the front door at {served} (published as {published}) to \
+             answer {NO_MAPPING} for a domain with no api mapping, got {status} with {body:?}"
         );
         let answered: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
         assert_eq!(
@@ -505,12 +524,14 @@ async fn the_created_custom_domain_representation_is_the_one_every_read_reports(
     }
 }
 
-/// The alias leg: the pair the representation publishes, written into a zone as Route 53
-/// documents the association, resolves to the address this emulator serves the domain name
-/// on — for both kinds of endpoint zone.
+/// The alias leg: the pair the representation publishes for the endpoint this emulator SERVES
+/// the domain name at, written into a zone as Route 53 documents the association, resolves to
+/// the address that endpoint answers at — and the pair of an EDGE-fronted entry, whose zone id
+/// is CloudFront's own and therefore holds distribution names rather than the host published
+/// here, is refused as a target outside the zone it was declared under.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_alias_written_from_the_published_pair_resolves_to_the_served_address() {
-    let router = build_router();
+    let (router, engine) = build_router();
     let aliased: Vec<Row> = rows()
         .into_iter()
         .filter(|row| row.region == "us-west-2")
@@ -524,13 +545,29 @@ async fn an_alias_written_from_the_published_pair_resolves_to_the_served_address
     for row in aliased {
         let case = row.case;
         let created = create(&router, &row).await;
-        let (hosted_zone_id, published) = alias_pairs(case, &created)[0].clone();
-        let authority: std::net::SocketAddr = published.parse().unwrap_or_else(|error| {
-            panic!(
-                "case {case:?}: expected apiGatewayDomainName to be an address a client can \
-                 dial, got {published:?}: {error}"
-            )
-        });
+        let pairs = alias_pairs(case, &created);
+        // The entry whose zone holds the names this emulator serves the domain name at: the
+        // REGIONAL one. An EDGE-fronted entry reports the one CloudFront zone
+        // (`AliasTarget$HostedZoneId`, "CloudFront distribution: Specify `Z2FDTNDATAQYW2`"),
+        // whose names are distributions', so its own pair is the refusal asserted below.
+        let regional = row
+            .endpoint_types
+            .iter()
+            .position(|endpoint_type| *endpoint_type == REGIONAL)
+            .unwrap_or_else(|| panic!("case {case:?}: every aliased row carries a regional entry"));
+        let (hosted_zone_id, published) = pairs[regional].clone();
+        // The published value is a DNS host NAME, so it carries no port and is no address:
+        // the address a client dials is the socket this emulator serves the record on.
+        assert!(
+            published.parse::<std::net::IpAddr>().is_err() && !published.contains(':'),
+            "case {case:?}: expected apiGatewayDomainName to be a DNS host name with no port, \
+             got {published:?}"
+        );
+        let authority: std::net::SocketAddr = served_authority(&engine, row.domain)
+            .parse()
+            .unwrap_or_else(|error| {
+                panic!("case {case:?}: the served address is no address: {error}")
+            });
 
         // The zone the caller owns, and the ALIAS record set that points the custom domain
         // name at what API Gateway published — exactly the record AWS documents for this
@@ -557,6 +594,46 @@ async fn an_alias_written_from_the_published_pair_resolves_to_the_served_address
             .trim_start_matches("/hostedzone/")
             .to_string();
         let record_name = format!("api.{zone_name}");
+
+        // The pair of an EDGE-fronted entry names CloudFront's own zone, which holds the names
+        // of distributions and not the host this emulator serves the domain name at, so an
+        // alias written from it targets a name outside the zone it was declared under and is
+        // refused — the one answer that says the pair is read rather than taken on trust.
+        for (index, endpoint_type) in row.endpoint_types.iter().enumerate() {
+            if *endpoint_type != EDGE {
+                continue;
+            }
+            let (edge_zone_id, edge_published) = pairs[index].clone();
+            let (status, refused) = route53(
+                &router,
+                row.region,
+                "POST",
+                &format!("/2013-04-01/hostedzone/{zone_id}/rrset"),
+                &format!(
+                    "<ChangeResourceRecordSetsRequest \
+                     xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"><ChangeBatch>\
+                     <Changes><Change><Action>CREATE</Action><ResourceRecordSet>\
+                     <Name>edge.{zone_name}</Name><Type>A</Type><AliasTarget>\
+                     <HostedZoneId>{edge_zone_id}</HostedZoneId>\
+                     <DNSName>{edge_published}</DNSName>\
+                     <EvaluateTargetHealth>false</EvaluateTargetHealth></AliasTarget>\
+                     </ResourceRecordSet></Change></Changes></ChangeBatch>\
+                     </ChangeResourceRecordSetsRequest>"
+                ),
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?} (configuration {index}, {endpoint_type}): expected 400 for a \
+                 target outside the zone it was declared under, got {status} with {refused}"
+            );
+            assert!(
+                refused.contains("InvalidChangeBatch")
+                    && refused.contains("does not lie within the target zone"),
+                "case {case:?} (configuration {index}, {endpoint_type}): expected the service's \
+                 own sentence for a target outside its zone, got {refused}"
+            );
+        }
 
         let (status, changed) = route53(
             &router,
@@ -650,7 +727,7 @@ async fn an_alias_written_from_the_published_pair_resolves_to_the_served_address
              core binds its listeners on, got {:?}",
             resolved[0]
         );
-        let (status, body) = exchange(case, &published, row.domain).await;
+        let (status, body) = exchange(case, &authority.to_string(), row.domain).await;
         assert_eq!(
             status, NO_MAPPING,
             "case {case:?}: expected the front door the alias resolves to to answer \

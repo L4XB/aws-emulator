@@ -4,14 +4,14 @@
 //! same `MultiServiceRouter` the emulator serves from, through the shared harness in
 //! `tests/all/kafka_harness.rs`.
 //!
-//! RULE under test: an address a cluster publishes for a client to dial is an address THIS
-//! emulator accepts that broker node's connections at. Amazon MSK answers one ACCESS METHOD
-//! on one PORT shared by its broker nodes and tells one node from another by the HOST it
-//! publishes it under; this emulator is reached at ONE host, so each broker node of a method
-//! owns a socket of its own here and the PORT names both the method a pair reaches and the
-//! node it addresses. `GetBootstrapBrokers` therefore answers, for each method the cluster
-//! enables, a string carrying one `hostname:port` pair per broker node, each on that node's
-//! own port; no two methods of a cluster share a port, so their strings are two different
+//! RULE under test: an address a cluster publishes for a client to dial names the broker node
+//! it addresses in its HOST and the access method in its PORT. Amazon MSK answers one ACCESS
+//! METHOD on one PORT shared by its broker nodes and tells one node from another by the host it
+//! publishes it under — that node's own `b-<index>` label on the one cluster DNS name every node
+//! shares — and so does this emulator. `GetBootstrapBrokers` therefore answers, for each method
+//! the cluster
+//! enables, a string carrying one `hostname:port` pair per broker node, all on that method's
+//! one port; no two methods of a cluster share a port, so their strings are two different
 //! values; a member the cluster does not enable is absent from the payload rather than
 //! present and empty; and each of those ports is a socket this emulator really answers the
 //! Apache Kafka wire protocol on, where a client is reported the cluster's whole broker
@@ -154,12 +154,12 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: a port per broker node of each access method — so each published string carries a
-/// port per pair, no two methods of the cluster share a port and their strings therefore
-/// differ, members of one method repeat its string, and a member the cluster does not enable
-/// is absent.
+/// RULE: one port per access method, shared by every broker node of it — so each published
+/// string carries one port and a host per pair, no two methods of the cluster share a port and
+/// their strings therefore differ, members of one method repeat its string, and a member the
+/// cluster does not enable is absent.
 #[tokio::test]
-async fn a_port_per_broker_node_of_every_access_method() {
+async fn one_port_per_access_method_shared_by_its_broker_nodes() {
     let emulator = Emulator::new();
     let rows = rows();
     let mut arns = Vec::new();
@@ -208,6 +208,7 @@ async fn a_port_per_broker_node_of_every_access_method() {
                  {pairs:?}"
             );
             let mut ports: BTreeSet<u16> = BTreeSet::new();
+            let mut hosts: BTreeSet<String> = BTreeSet::new();
             for pair in pairs {
                 let (host, port) = split(pair, &probe);
                 assert!(
@@ -216,15 +217,22 @@ async fn a_port_per_broker_node_of_every_access_method() {
                      emulator answers on, got {pair:?}"
                 );
                 ports.insert(port);
+                hosts.insert(host.to_ascii_lowercase());
             }
-            // THE INVARIANT: a port per broker node of the method, so the port a client
-            // dialled is the node it is addressing and every one of them is an address this
-            // emulator accepts that node's connections at.
+            // THE INVARIANT: ONE port for the whole method, which is what a client reads the
+            // method off, and a host per broker node, which is what addresses one node of it
+            // rather than its sibling.
             assert_eq!(
                 ports.len(),
+                1,
+                "case {probe:?}: expected every entry of the method to carry its one port, \
+                 got {ports:?} in {pairs:?}"
+            );
+            assert_eq!(
+                hosts.len(),
                 row.brokers,
-                "case {probe:?}: expected a port of its own for every broker node of the \
-                 method, got {ports:?} in {pairs:?}"
+                "case {probe:?}: expected a host of its own for every broker node of the \
+                 method, got {hosts:?} in {pairs:?}"
             );
             let method = method_of(member, &probe);
             // Two members of ONE method publish one string: an `Ipv6` member is that
@@ -248,15 +256,15 @@ async fn a_port_per_broker_node_of_every_access_method() {
             string_of_method.insert(method, pairs.join(","));
         }
 
-        // Across the methods: no port is published twice, so a port identifies both the
-        // method and the broker node it reaches, and there are as many distinct strings as
+        // Across the methods: no port is published twice, so a port identifies the method a
+        // client reaches, and there are as many distinct strings as
         // methods, since their ports differ.
         let published_ports: usize = port_of_method.values().map(BTreeSet::len).sum();
         let distinct_ports: BTreeSet<u16> = port_of_method.values().flatten().copied().collect();
         assert_eq!(
             distinct_ports.len(),
             published_ports,
-            "case {case:?}: expected a port of its own for every broker node of every access \
+            "case {case:?}: expected a port of its own for every access \
              method, got {port_of_method:?}"
         );
         let distinct_strings: BTreeSet<&String> = string_of_method.values().collect();
@@ -316,10 +324,9 @@ async fn every_published_pair_answers_and_reports_every_broker_node() {
             .find(|(member, _)| member == "bootstrapBrokerString")
             .map(|(_, pairs)| pairs)
             .unwrap_or_else(|| panic!("case {case:?}: the cluster published no plaintext string"));
-        // Every pair carries the METHOD and the broker node it addresses in its port: this
-        // emulator is reached at one host, so each node owns the socket its pair is answered
-        // on and what a client reads off a pair it took is which node it reaches over this
-        // method.
+        // Every pair carries the METHOD in its port — shared by every entry of the string —
+        // and the broker node it addresses in its host, which is that node's own name: so
+        // what a client reads off a pair it took is which node it reaches over this method.
         let split = |pair: &str, case: &str| crate::bootstrap_broker_cardinality::split(pair, case);
         let ports: BTreeSet<u16> = pairs.iter().map(|pair| split(pair, case).1).collect();
         let hosts: BTreeSet<String> = pairs.iter().map(|pair| split(pair, case).0).collect();
@@ -330,9 +337,15 @@ async fn every_published_pair_answers_and_reports_every_broker_node() {
         );
         assert_eq!(
             ports.len(),
+            1,
+            "case {case:?}: expected every entry to carry the method's one port, got \
+             {ports:?} in {pairs:?}"
+        );
+        assert_eq!(
+            hosts.len(),
             usize::try_from(*brokers).unwrap_or_default(),
             "case {case:?}: expected the cluster's broker nodes to be told apart by their \
-             ports, got {ports:?} in {pairs:?}"
+             hosts, got {hosts:?} in {pairs:?}"
         );
         assert!(
             pairs.contains(&dialled),

@@ -14,10 +14,9 @@
 //! records at all, because the zone is the cluster's own and there is nothing to recurse for.
 //!
 //! What the cluster PUBLISHES as an address to dial is the other half, asserted here too: a
-//! bootstrap string is DIALLED, so every pair of it is an address THIS emulator accepts
-//! connections at — the interface the core bound the broker node's socket on, at that node's own
-//! port — one pair per node, and never one of the per-node NAMES above, which only the DNS of the
-//! cluster's VPC answers.
+//! bootstrap string is DIALLED, so every pair of it carries one of those per-node NAMES — the
+//! identity `ListNodes` reports and the DNS of this VPC answers — on the ONE port the access
+//! method is published at, one pair per node.
 //!
 //! This suite lives beside the router because every half of that rule belongs to a different
 //! service on ONE shared engine, exactly as the production router mounts them: the VPC, the
@@ -387,10 +386,9 @@ async fn a_clusters_broker_names_resolve_to_its_interfaces_inside_the_client_vpc
             .to_string();
         active_cluster(&router, &cluster_arn, case).await;
 
-        // WHAT THE CLUSTER PUBLISHES: one pair per broker node, each of them an address this
-        // emulator accepts that node's connections at — a port of its own on the interface the
-        // core bound — and none of them a per-node name, which is what `ListNodes` reports and
-        // what the VPC resolves below.
+        // WHAT THE CLUSTER PUBLISHES: one pair per broker node, each carrying that node's own
+        // DNS NAME — the name `ListNodes` reports and the VPC resolves below — on the one port
+        // the access method is published at.
         let pairs = published_member(&router, &cluster_arn, row.member, case).await;
         assert_eq!(
             pairs.len(),
@@ -402,22 +400,22 @@ async fn a_clusters_broker_names_resolve_to_its_interfaces_inside_the_client_vpc
         for pair in &pairs {
             let (host, port) = split(pair, case);
             assert!(
-                host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok(),
-                "case {case:?}: expected the address the core bound the node's socket on, got \
-                 {host:?}"
+                host.trim_matches(['[', ']']).parse::<IpAddr>().is_err(),
+                "case {case:?}: expected the broker node's own DNS name, got the address \
+                 literal {host:?}"
             );
             ports.insert(port);
             published_hosts.insert(host.to_ascii_lowercase());
         }
         assert_eq!(
             ports.len(),
-            usize::try_from(row.brokers).unwrap_or_default(),
-            "case {case:?}: expected a port of its own for every broker node, got {ports:?}"
+            1,
+            "case {case:?}: expected the access method's one port in every pair, got {ports:?}"
         );
         assert_eq!(
             published_hosts.len(),
-            1,
-            "case {case:?}: every pair carries the one interface this emulator answers on, got \
+            usize::try_from(row.brokers).unwrap_or_default(),
+            "case {case:?}: expected a host of its own for every broker node, got \
              {published_hosts:?}"
         );
 
@@ -533,16 +531,18 @@ async fn a_clusters_broker_names_resolve_to_its_interfaces_inside_the_client_vpc
             1,
             "case {case:?}: every broker name must share ONE cluster DNS name, got {shared:?}"
         );
-        // And the names the cluster REPORTS are not what it published to dial: a client that
-        // read a bootstrap entry holds an address this emulator answers on, while the per-node
-        // name is the identity the control plane reports and the VPC resolves below.
-        for name in &node_names {
-            assert!(
-                !published_hosts.contains(&name.to_ascii_lowercase()),
-                "case {case:?}: a published pair must carry the address the node's socket was \
-                 bound at rather than its name {name:?}, got {pairs:?}"
-            );
-        }
+        // And the names the cluster REPORTS are the very hosts it published to dial: a client
+        // that read a bootstrap entry holds the name of the node it addresses, which this VPC
+        // resolves below.
+        assert_eq!(
+            node_names
+                .iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect::<BTreeSet<String>>(),
+            published_hosts,
+            "case {case:?}: expected every published pair to carry a node's own name, got \
+             {pairs:?} beside {node_names:?}"
+        );
         let cluster_dns_name = shared
             .iter()
             .next()

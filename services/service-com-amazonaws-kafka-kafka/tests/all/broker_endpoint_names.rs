@@ -5,14 +5,21 @@
 //! `tests/all/kafka_harness.rs`).
 //!
 //! RULE under test: a `host:port` a cluster PUBLISHES is an address this emulator ANSWERS — the
-//! interface the core bound the broker node's socket on, at that node's own port — so a
-//! bootstrap string carries one pair per broker node, the pairs differ in their port, and the
+//! broker node's own DNS NAME on the one port its access method is published at — so a
+//! bootstrap string carries one pair per broker node, the pairs differ in their host, and the
 //! register of the planes this emulator serves in process holds a record under each published
 //! pair. The node's own `b-<index>` DNS NAME, its index label on the ONE cluster DNS name every
 //! node of the cluster shares, is its identity everywhere the control plane reports it:
-//! `ListNodes` reports it, the register holds a record of its own under it at that node's port,
-//! and the DNS of the cluster's client VPC answers it with the address of the interface the node
-//! holds there.
+//! `ListNodes` reports it, every bootstrap pair of that node carries it, the register holds a
+//! record under it at the method's port, and the DNS of the cluster's client VPC answers it with
+//! the address of the interface the node holds there.
+//!
+//! What this adds to the suites beside it: `bootstrap_broker_cardinality` counts the pairs,
+//! `bootstrap_broker_ports` pins the per-method port, `bootstrap_host_is_resolved_and_answered`
+//! hands each pair to the stock resolver and `bootstrap_addresses_dialled_as_published` dials
+//! them — none of them asks whether what `ListNodes` reports for a node is answered where that
+//! node's published pair is, nor whether that name is reachable where this emulator answers
+//! names.
 //!
 //! What this adds to the suites beside it: `bootstrap_broker_cardinality` counts the pairs,
 //! `bootstrap_broker_ports` pins the per-node port, `bootstrap_host_is_resolved_and_answered`
@@ -167,14 +174,14 @@ async fn every_published_pair_is_the_address_this_emulator_answers_the_node_at()
             row.awaited
         );
         // The hosts every published pair of the cluster carries, across every member of every
-        // method: this emulator is reached at ONE of them.
+        // method: one per broker node of the cluster.
         let mut published_hosts: BTreeSet<String> = BTreeSet::new();
         // The ports each member is published on, which cover the cluster's node ids.
         let mut ports_by_member: BTreeMap<String, Vec<u16>> = BTreeMap::new();
         for (member, pairs) in &members {
             let probe = format!("{case} / {member}");
-            // One pair per broker node the cluster holds, each the address the core bound that
-            // node's socket for this method at.
+            // One pair per broker node the cluster holds, each naming that node on the port the
+            // core bound this method's socket at.
             assert_eq!(
                 pairs.len(),
                 usize::try_from(row.brokers).unwrap_or_default(),
@@ -210,17 +217,17 @@ async fn every_published_pair_is_the_address_this_emulator_answers_the_node_at()
             }
             assert_eq!(
                 ports.iter().collect::<BTreeSet<&u16>>().len(),
-                ports.len(),
-                "case {probe:?}: expected a port of its own for every broker node, got \
+                1,
+                "case {probe:?}: expected every entry to carry the method's one port, got \
                  {ports:?} in {pairs:?}"
             );
             ports_by_member.insert(member.clone(), ports);
         }
         assert_eq!(
             published_hosts.len(),
-            1,
-            "case {case:?}: expected every pair to carry the one interface this emulator answers \
-             on, got {published_hosts:?}"
+            usize::try_from(row.brokers).unwrap_or_default(),
+            "case {case:?}: expected a host of its own for every broker node, the same hosts \
+             under every access method, got {published_hosts:?}"
         );
 
         // And the NAMES: `ListNodes` reports each node's own `b-<index>` name on the cluster's

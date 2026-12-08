@@ -9,12 +9,13 @@
 //! NODE the cluster holds, which is what a client that splits the string to size its
 //! connection pool, fan out per broker or pin a replication factor counts — each pair naming
 //! that NODE: Amazon MSK gives every broker node its own `b-<index>` label on the one cluster
-//! DNS name the cluster's nodes share and shares one port per method across them, but what a
-//! client does with a pair is DIAL it, and this emulator is reached at ONE host — the
-//! interface the core binds its listeners on. So each broker node owns a SOCKET of its own
-//! here and the pairs of one string differ in their port and in nothing else, each of them
-//! answered as that node; the per-node NAME is what `ListNodes` reports and what the DNS of
-//! the cluster's client VPC answers.
+//! DNS name the cluster's nodes share and shares ONE PORT per method across them, and so does
+//! this emulator. So the pairs of one string carry the method's one port — a port names the
+//! ACCESS METHOD, which is what a security-group rule or a client configuration written per
+//! port reads off it — and differ in their HOST, each host being the name of the node it
+//! stands for: the name `ListNodes` reports, which the DNS of the cluster's client VPC
+//! answers with that node's own interface address and which the register of the planes this
+//! emulator serves in process answers as that node.
 //! A method the
 //! cluster does not enable has no string at all — a member is populated exactly when
 //! the cluster's encryption-in-transit setting AND its client authentication admit a
@@ -26,8 +27,8 @@
 //! is refused with `BadRequestException` rather than answered with endpoints nothing
 //! serves on.
 //!
-//! The address is a socket the CORE owns, opened per BROKER NODE of each ACCESS METHOD of the
-//! cluster on the first read of its endpoints and kept for as long as the store lives
+//! The address is a socket the CORE owns, opened per ACCESS METHOD of the cluster on the
+//! first read of its endpoints and kept for as long as the store lives
 //! ([`crate::state::broker_plane::ensure_cluster_endpoints`]) — so every later read
 //! answers the same addresses, and the broker behind each of them serves the protocol a
 //! client takes the string to: the SASL exchange the method requires, the topic
@@ -356,11 +357,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The ADDRESSES each access method is announced at lead to the brokers the emulator
-        // ANSWERS Apache Kafka connections as: the core binds a socket per BROKER NODE of each
-        // ACCESS METHOD of the cluster on this emulator's own interface and this service serves
-        // the Kafka wire protocol there as that node's broker ([`crate::state::broker_plane`]),
-        // so a client that takes any pair of a bootstrap string verbatim reaches a broker of
-        // the cluster over the method that pair's port names. A method whose
+        // ANSWERS Apache Kafka connections as: the core binds ONE socket per ACCESS METHOD of
+        // the cluster on this emulator's own interface and this service serves the Kafka wire
+        // protocol there ([`crate::state::broker_plane`]), with every broker node of the
+        // cluster published on that one port under its own name — answered as that node in the
+        // DNS of the cluster's client VPC and in the register of the planes this emulator
+        // serves in process. So a client that takes any pair of a bootstrap string reaches a
+        // broker of the cluster over the method that pair's port names. A method whose
         // socket could not be opened is reported as a server fault rather than announced
         // as an address nothing serves.
         //
@@ -457,7 +460,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // One string per access method the cluster enables, each naming every broker
-        // node of the cluster at that method's own port. A method the cluster does not
+        // node of the cluster by name at that method's own port. A method the cluster does not
         // enable has no endpoint at all, so its member is absent rather than empty.
         let when = |enabled: bool, path: Method| enabled.then(|| endpoint(path)).flatten();
 

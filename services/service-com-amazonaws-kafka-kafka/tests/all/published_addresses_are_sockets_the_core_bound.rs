@@ -7,17 +7,17 @@
 //! RULE under test: an address a client is told to connect to — every `host:port` of every
 //! `bootstrapBrokerString*` member, every broker the `Metadata` answer behind one of them
 //! reports, and the coordinator a `FindCoordinator` names — is an address THIS emulator
-//! accepts connections at: the interface the core bound the socket on, at the port it
-//! assigned, never a name this service merely composes. A client resolves the pair it was
-//! handed with its own resolver and then dials it, so a host nothing outside this process
-//! answers for is an address no client can use, however it is spelled.
+//! answers at: a host it answers that name under, at a port the core assigned a socket of its
+//! own, and never a name in a zone Amazon Web Services serves its own endpoints in. A client
+//! resolves the pair it was handed and then dials it, so a host nothing answers for is an
+//! address no client can use, however it is spelled.
 //!
-//! This emulator is reached at ONE host, so the PORT is what tells one broker node of an
-//! access method from another: each node owns a socket of its own, the pairs of one string
-//! are distinct, and the broker behind each of them answers as the node that pair stands for.
-//! The per-node NAME Amazon MSK gives a broker — its `b-<index>` label on the one cluster DNS
-//! name every node shares — stays the control plane's: `ListNodes` reports it, and no
-//! published pair carries it.
+//! Amazon MSK publishes one PORT per access method, shared by its broker nodes, and tells one
+//! node from another by the HOST: the node's own `b-<index>` label on the one cluster DNS name
+//! every node shares, which is the name `ListNodes` reports for it. So the pairs of one string
+//! are distinct in their host, every pair carries the name of the node it stands for, and this
+//! emulator answers each of those names where it answers names at all — in the register of the
+//! planes it serves in process, and in the DNS of the cluster's client VPC.
 //!
 //! The rows differ along what the rule generalises over: how many broker nodes the cluster
 //! holds (one, two, three), how many client subnets they are spread over, and which access
@@ -25,12 +25,12 @@
 //! public and multi-VPC siblings of those).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::IpAddr;
 
 use ::kafka_protocol::messages::{
     ApiKey, FindCoordinatorRequest, FindCoordinatorResponse, MetadataRequest, MetadataResponse,
 };
 use ::kafka_protocol::protocol::StrBytes;
+use ::service_common::dialable_data_planes::DialablePlanes;
 
 use crate::bootstrap_broker_cardinality::{published, split};
 // The wire a published member is served over, and the per-node name the control plane holds:
@@ -118,19 +118,15 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// Assert `host` is an address THIS emulator accepts connections at: the interface the core
-/// bound its listeners on, as the core says that socket is dialable at — an address literal,
-/// which is what a client hands its socket without resolving anything, and never a name this
-/// service composed.
-fn assert_the_host_is_a_bound_address(host: &str, case: &str) {
-    let literal = host.trim_matches(['[', ']']);
-    assert!(
-        literal.parse::<IpAddr>().is_ok(),
-        "case {case:?}: expected the address the core bound the socket on, got {host:?}"
-    );
+/// Assert `host` is a host THIS emulator answers at: a name under the zone it announces its
+/// own names in, or the address the core bound its listeners on — never a name in a zone
+/// Amazon Web Services serves its own endpoints in, which is a name a client would resolve
+/// away from this process.
+fn assert_the_host_is_one_this_emulator_answers(host: &str, case: &str) {
     assert!(
         ::service_common::data_plane_addressing::names_the_loopback_interface(host),
-        "case {case:?}: expected an address of this emulator's own interface, got {host:?}"
+        "case {case:?}: expected a host leading back to this emulator's own interface, got \
+         {host:?}"
     );
     assert!(
         !::service_common::data_plane_addressing::addresses_an_aws_endpoint(host),
@@ -153,6 +149,8 @@ async fn every_address_a_client_is_handed_is_a_socket_this_emulator_bound() {
     for row in &rows {
         clusters.push(emulator.create_ok(&row.created).await);
     }
+    let planes = DialablePlanes::of(&*emulator.engine)
+        .expect("the engine vends the register of the planes it serves");
 
     for (row, cluster) in rows.iter().zip(&clusters) {
         let case = row.case;
@@ -168,14 +166,14 @@ async fn every_address_a_client_is_handed_is_a_socket_this_emulator_bound() {
             row.awaited
         );
         let brokers = usize::try_from(row.brokers).unwrap_or_default();
-        // The names the control plane holds for the nodes, which no published pair carries.
+        // The names the control plane holds for the nodes, which every published pair carries.
         let names = reported_names(&emulator, cluster, case).await;
 
         let mut hosts: BTreeSet<String> = BTreeSet::new();
         for (member, pairs) in &members {
             let probe = format!("{case} / {member}");
-            // ONE PAIR PER BROKER NODE, each of them distinct: a node owns the socket its
-            // pair is answered on, so a client that took one pair is addressing that node.
+            // ONE PAIR PER BROKER NODE, each of them distinct: a pair names the node it stands
+            // for, so a client that took one pair is addressing that node.
             assert_eq!(
                 pairs.len(),
                 brokers,
@@ -190,23 +188,29 @@ async fn every_address_a_client_is_handed_is_a_socket_this_emulator_bound() {
             let mut ports: BTreeSet<u16> = BTreeSet::new();
             for pair in pairs {
                 let (host, port) = split(pair, &probe);
-                assert_the_host_is_a_bound_address(&host, &probe);
-                // And no pair carries a per-node NAME: that identity is the control plane's,
-                // reported by `ListNodes`, and this emulator answers no such name to a client
-                // that resolves it with its own resolver.
+                assert_the_host_is_one_this_emulator_answers(&host, &probe);
+                // Every pair carries the per-node NAME the control plane reports for that
+                // node, which is the identity a client addresses one broker of a cluster by.
                 assert!(
-                    !names.values().any(|name| name.eq_ignore_ascii_case(&host)),
-                    "case {probe:?}: a published pair must carry the address the socket was \
-                     bound at rather than the node's own name, got {pair:?} among {names:?}"
+                    names.values().any(|name| name.eq_ignore_ascii_case(&host)),
+                    "case {probe:?}: a published pair must carry the name of the node it stands \
+                     for, got {pair:?} beside {names:?}"
+                );
+                // And that name is ANSWERED at that port: the register of the planes this
+                // emulator serves in process holds a record under it, which is the vantage
+                // point a VPC-only bootstrap address is reachable from.
+                assert!(
+                    planes.dialable(&host, port).is_some(),
+                    "case {probe:?}: {pair:?} must resolve to a plane this emulator serves"
                 );
                 ports.insert(port);
-                hosts.insert(host);
+                hosts.insert(host.to_ascii_lowercase());
             }
             assert_eq!(
                 ports.len(),
-                brokers,
-                "case {probe:?}: expected a port of its own for every broker node, got \
-                 {ports:?} in {pairs:?}"
+                1,
+                "case {probe:?}: expected every entry to carry the access method's one port, \
+                 got {ports:?} in {pairs:?}"
             );
 
             // Every pair is DIALLED as published, over the wire its method is served on, and
@@ -226,12 +230,13 @@ async fn every_address_a_client_is_handed_is_a_socket_this_emulator_bound() {
                 );
             }
         }
-        // ONE interface, under every method: this emulator answers on the one the core bound.
+        // The same broker HOSTS under every method: a broker node is one node whichever method
+        // a client reaches it over, so only the port differs between two methods.
         assert_eq!(
             hosts.len(),
-            1,
-            "case {case:?}: expected every pair to carry the one interface this emulator \
-             answers on, got {hosts:?}"
+            brokers,
+            "case {case:?}: expected a host of its own for every broker node, the same hosts \
+             under every access method, got {hosts:?}"
         );
 
         // And the addresses the BROKER ITSELF hands back are the same ones: a client that
@@ -277,7 +282,7 @@ async fn every_address_a_client_is_handed_is_a_socket_this_emulator_bound() {
             );
             for (node_id, address) in &reported {
                 let (host, _port) = split(address, &probe);
-                assert_the_host_is_a_bound_address(&host, &probe);
+                assert_the_host_is_one_this_emulator_answers(&host, &probe);
                 assert!(
                     pairs.contains(address),
                     "case {probe:?}: expected broker {node_id} to be reported at one of the \
@@ -305,7 +310,7 @@ async fn every_address_a_client_is_handed_is_a_socket_this_emulator_bound() {
                 .await;
             let answered = format!("{}:{}", coordinator.host.as_str(), coordinator.port);
             let (host, _port) = split(&answered, &probe);
-            assert_the_host_is_a_bound_address(&host, &probe);
+            assert_the_host_is_one_this_emulator_answers(&host, &probe);
             assert_eq!(
                 reported.get(&coordinator.node_id.0),
                 Some(&answered),

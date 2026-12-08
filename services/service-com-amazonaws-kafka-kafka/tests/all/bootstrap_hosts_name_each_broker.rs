@@ -8,18 +8,19 @@
 //! emulator accepts connections at, and each pair addresses ONE broker node of the cluster.
 //! Amazon MSK publishes its nodes by NAME — each node's own `b-<index>` label on the one
 //! cluster DNS name every node shares, the name `ListNodes` reports — and shares one PORT per
-//! access method across them; this emulator is reached at ONE host, the interface the core
-//! binds its listeners on, so what tells one node of a method from another in a published pair
-//! is its PORT: each node owns a socket of its own, and the broker behind a pair reports itself
-//! as that node. A client reads broker identity off the pair it dialled — it reconnects to the
+//! access method across them, and so does this emulator: the pairs of one string carry the
+//! method's one port and differ in their HOST, which is the name of the node that pair stands
+//! for. A client reads broker identity off the pair it dialled — it reconnects to the
 //! address the broker metadata hands back for a node, derives per-broker health checks and
-//! partition-leader affinity from it — and the per-node NAME stays what the control plane
-//! reports and what the DNS of the cluster's client VPC answers. The boundary is the cluster
+//! partition-leader affinity from it — and each of those names is ANSWERED as that node: in
+//! the DNS of the cluster's client VPC and in the register of the planes this emulator serves
+//! in process. The boundary is the cluster
 //! kind that holds no broker node of its OWN (MSK Serverless provisions them itself): it has
-//! one endpoint, so it publishes one pair.
+//! one endpoint and no per-node name, so it publishes one pair, at the address that endpoint
+//! is answered at.
 //!
 //! What this adds to the suites beside it: `bootstrap_broker_cardinality` counts the pairs,
-//! `bootstrap_broker_ports` pins the per-node port, `bootstrap_endpoints_are_served_here` dials
+//! `bootstrap_broker_ports` pins the per-method port, `bootstrap_endpoints_are_served_here` dials
 //! them and `broker_endpoint_names` asserts each pair is held in the register of the planes this
 //! emulator serves — none of them asks WHICH broker node of the cluster each pair stands for,
 //! which is what every client and operator tool reads off a bootstrap string.
@@ -122,7 +123,7 @@ fn rows() -> Vec<Row> {
 
 /// The endpoint name `ListNodes` reports for each broker node of `arn`, by broker id — the
 /// per-node name the control plane holds for a node, which is the identity the DNS of the
-/// cluster's client VPC answers and no published pair carries.
+/// cluster's client VPC answers and the host every published pair of that node carries.
 ///
 /// `pub(crate)` because the suites that read a node's own name share this one reading of it
 /// rather than each keeping a copy.
@@ -158,10 +159,10 @@ pub(crate) async fn reported_names(
         .collect()
 }
 
-/// RULE: every pair of every bootstrap member addresses one broker node of the cluster — at a
-/// port of that node's own, on the interface this emulator answers connections at — one pair per
-/// node, every pair answered as the node it stands for, and the per-node NAME still what
-/// `ListNodes` reports for it.
+/// RULE: every pair of every bootstrap member addresses one broker node of the cluster — under
+/// that node's own name, on the one port its access method is published at — one pair per node,
+/// every pair answered as the node it stands for, and that name the one `ListNodes` reports for
+/// it.
 #[tokio::test]
 async fn every_published_pair_addresses_the_broker_node_it_stands_for() {
     let emulator = Emulator::new();
@@ -272,32 +273,37 @@ async fn every_published_pair_addresses_the_broker_node_it_stands_for() {
                 ports.insert(port);
                 hosts.insert(host.to_ascii_lowercase());
             }
-            // A PORT PER NODE, and one host: this emulator is reached at the interface the
-            // core binds its listeners on, so the pairs of a string differ in their port and
-            // in nothing else — which is what addresses broker N rather than its sibling.
+            // ONE PORT, the method's, and a host per node: a port names the access method and
+            // the host names the broker node, which is what addresses broker N rather than its
+            // sibling.
             assert_eq!(
                 ports.len(),
-                usize::try_from(row.brokers).unwrap_or_default(),
-                "case {probe:?}: expected a port of its own for every broker node, got \
+                1,
+                "case {probe:?}: expected every entry to carry the method's one port, got \
                  {ports:?} in {pairs:?}"
             );
             assert_eq!(
                 hosts.len(),
-                1,
-                "case {probe:?}: every pair must name the one interface this emulator answers \
-                 on, got {hosts:?} in {pairs:?}"
+                usize::try_from(row.brokers).unwrap_or_default(),
+                "case {probe:?}: expected a host of its own for every broker node, got \
+                 {hosts:?} in {pairs:?}"
             );
             // WHICH node each pair stands for: the string lists the nodes in id order, and the
-            // port of the pair listed for a node is the port that NODE's own name is answered
-            // at in the register of the planes this emulator serves — so the string and the
-            // names the control plane reports agree about the broker behind each port.
+            // host of the pair listed for a node is the NAME the control plane reports for that
+            // node — so the string and `ListNodes` agree about the broker behind each pair.
             for (index, pair) in pairs.iter().enumerate() {
                 let id = i32::try_from(index + 1).unwrap_or(1);
-                let (_host, port) = split(pair, &probe);
+                let (host, port) = split(pair, &probe);
                 let name = held
                     .get(&id)
                     .cloned()
                     .unwrap_or_else(|| panic!("case {probe:?}: ListNodes reported no broker {id}"));
+                assert_eq!(
+                    host.to_ascii_lowercase(),
+                    name.to_ascii_lowercase(),
+                    "case {probe:?}: the pair {pair:?} listed for broker {id} must carry that \
+                     node's own name {name:?}"
+                );
                 assert!(
                     planes.dialable(&name, port).is_some(),
                     "case {probe:?}: the pair {pair:?} listed for broker {id} must be answered \

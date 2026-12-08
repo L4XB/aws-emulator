@@ -4,15 +4,17 @@
 //! emulator's own, taken exactly as the control plane wrote it.
 //!
 //! RULE under test: the `host:port` a service publishes for a caller to connect to leads to
-//! the broker it addresses over THIS emulator — the interface this process accepts connections
-//! on, at the port the core bound that broker node's socket at, never a name of AWS's own
-//! naming and never a name nothing resolves. A client hands the pair it was given to
+//! the broker it addresses over THIS emulator — the broker node's own name, under a zone this
+//! process answers names in, at the port the core bound that access method's socket at, never a
+//! name of AWS's own naming and never a name nothing resolves. A client hands the pair it was
+//! given to
 //! its resolver and its socket, so a host that leads anywhere but back here is an address
 //! nothing serves.
 //!
 //! What this asserts, for every pair of every bootstrap string a cluster publishes:
 //!
-//! * the host is one of THIS emulator's — the interface the core binds its listeners on
+//! * the host leads back to THIS emulator — the interface the core binds its listeners on, or
+//!   a name under the zone RFC 6761 reserves for it
 //!   (`service_common::data_plane_addressing::names_the_loopback_interface`) — and the port
 //!   is one the core assigned;
 //! * the pair resolves, in the register of the planes this emulator serves in process
@@ -201,29 +203,26 @@ async fn every_published_bootstrap_address_is_one_a_client_can_reach() {
                 negotiated.error_code
             );
         }
-        // No two access METHODS and no two broker NODES are published at one address: the
-        // port a pair carries is what says which method a client reached and which node of
-        // it, since this emulator is reached at one host. So what is counted here is the
-        // distinct PORTS against every pair published.
+        // No two access METHODS are published on one port, and no two broker NODES at one
+        // address: a port says which method a client reached and the host which node of it. So
+        // what is counted here is the distinct PORTS against the methods published, and the
+        // distinct pairs against every pair published.
         let every_port: BTreeSet<u16> = members
             .iter()
             .flat_map(|(_, pairs)| pairs)
             .map(|pair| crate::bootstrap_broker_cardinality::split(pair, case).1)
             .collect();
-        // Two members of ONE method publish the same string, so the pairs are counted per
-        // METHOD rather than per member.
-        let every_pair: BTreeSet<(&str, &String)> = members
+        // Two members of ONE method publish the same string, so the methods are counted
+        // rather than the members.
+        let every_method: BTreeSet<&str> = members
             .iter()
-            .flat_map(|(member, pairs)| {
-                let method = crate::bootstrap_broker_ports::method_of(member, case);
-                pairs.iter().map(move |pair| (method, pair))
-            })
+            .map(|(member, _)| crate::bootstrap_broker_ports::method_of(member, case))
             .collect();
         assert_eq!(
             every_port.len(),
-            every_pair.len(),
-            "case {case:?}: every broker node of every access method must be published on a \
-             port of its own, got {members:?}"
+            every_method.len(),
+            "case {case:?}: every access method must be published on a port of its own, shared \
+             by its broker nodes, got {members:?}"
         );
         for (member, pairs) in &members {
             let distinct: BTreeSet<&String> = pairs.iter().collect();

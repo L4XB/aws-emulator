@@ -8,8 +8,9 @@
 //! or more hostname:port pairs" (`GetBootstrapBrokers` output members and documentation)
 //! carrying ONE PAIR PER BROKER NODE the cluster was provisioned with, and every pair of it
 //! is an address THIS emulator answers the Apache Kafka wire protocol on for that access
-//! method — one socket per broker node, so the pairs of one string are DISTINCT and each of
-//! them addresses the node it is answered as. So the `Metadata`
+//! method — one socket per access method, carrying that method's one port, so the pairs of
+//! one string are DISTINCT in their HOST and each of them addresses the node it names. So the
+//! `Metadata`
 //! the broker behind any published pair answers reports the same addresses: one entry per
 //! broker node, each where the string publishes it.
 //!
@@ -193,9 +194,11 @@ async fn every_bootstrap_string_names_one_distinct_pair_per_broker_node() {
                  {pairs:?}"
             );
             // Each address is one this emulator serves, and the pairs of one string are
-            // DISTINCT: a broker node owns the socket its pair is answered on, so a client
-            // that took one pair is addressing that node rather than its sibling.
+            // DISTINCT: every entry carries the method's one port and the HOST of the broker
+            // node it stands for, so a client that took one pair is addressing that node
+            // rather than its sibling.
             let mut ports: BTreeSet<u16> = BTreeSet::new();
+            let mut hosts: BTreeSet<String> = BTreeSet::new();
             for pair in pairs {
                 let (host, port) = split(pair, &probe);
                 assert!(
@@ -204,12 +207,19 @@ async fn every_bootstrap_string_names_one_distinct_pair_per_broker_node() {
                     "case {probe:?}: {pair:?} must name an address this emulator serves"
                 );
                 ports.insert(port);
+                hosts.insert(host.to_ascii_lowercase());
             }
             assert_eq!(
                 ports.len(),
+                1,
+                "case {probe:?}: every entry of one access method must carry that method's one \
+                 port, got {ports:?} in {pairs:?}"
+            );
+            assert_eq!(
+                hosts.len(),
                 pairs.len(),
-                "case {probe:?}: every broker node must be published at a port of its own, got \
-                 {ports:?} in {pairs:?}"
+                "case {probe:?}: every broker node must be published under a host of its own, \
+                 got {hosts:?} in {pairs:?}"
             );
         }
     }

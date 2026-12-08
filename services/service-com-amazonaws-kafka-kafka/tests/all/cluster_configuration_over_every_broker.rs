@@ -390,9 +390,10 @@ async fn every_published_broker_serves_the_clusters_configuration() {
             );
         }
 
-        // Each published pair carries the port the core assigned that broker node's
-        // socket, on the one interface this emulator answers at.
+        // Each published pair carries the port the core assigned the method's socket, shared
+        // by every node, and the name of the broker node it stands for.
         let mut ports: BTreeSet<u16> = BTreeSet::new();
+        let mut hosts: BTreeSet<String> = BTreeSet::new();
         for pair in &pairs {
             let (host, port) = split(pair, case);
             assert!(
@@ -401,12 +402,19 @@ async fn every_published_broker_serves_the_clusters_configuration() {
                  interface, got {pair:?}"
             );
             ports.insert(port);
+            hosts.insert(host.to_ascii_lowercase());
         }
         assert_eq!(
             ports.len(),
+            1,
+            "case {case:?}: every broker node of the method answers on the method's one port, \
+             got {ports:?} in {pairs:?}"
+        );
+        assert_eq!(
+            hosts.len(),
             pairs.len(),
-            "case {case:?}: every broker node of the method answers on a port of its own, got \
-             {ports:?} in {pairs:?}"
+            "case {case:?}: every broker node of the method is published under a host of its \
+             own, got {hosts:?} in {pairs:?}"
         );
     }
 }
